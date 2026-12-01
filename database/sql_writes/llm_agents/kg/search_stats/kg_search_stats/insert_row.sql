@@ -36,13 +36,21 @@
 --   $28 walk_top           REAL — top blended walk score (NULL = no walk row)
 --   $29 top_nodes          JSONB — [{name, kind, score}, …] (≤ 10)
 --   $30 latency_ms         REAL — wall time of the answered call
+--   $31 rerank_read        BOOLEAN — the relevance judge returned scores
+--   $32 rerank_applied     BOOLEAN — the served order of the kept nodes differs from their engine order
+--   $33 rerank_top1_changed BOOLEAN — the served top node is not the engine's
+--   $34 rerank_scores      JSONB — [{name, p}, …] the judge's relevance in served order (≤ 10)
+-- ($31..$34 — the 2026-11-27 rerank round; the columns default, so a
+--  pre-rerank writer's 30-param call stays valid only through its OWN
+--  action file — this file always carries all 34.)
 INSERT INTO llm.kg_search_stats
     (query, namespace, full_detail, hops, max_results, forced_scope,
      entity_hash, replayed, replay_chain_id, replay_exact,
      replay_similarity, gate_read, gate_rejected, gate_accepted,
      promoted, n_nodes, n_tables, n_edges, n_tokens, n_seeds,
      n_seed_kept, n_seed_pruned, n_walk, n_walk_kept, n_walk_pruned,
-     n_fuzzy_tokens, seed_top, walk_top, top_nodes, latency_ms)
+     n_fuzzy_tokens, seed_top, walk_top, top_nodes, latency_ms,
+     rerank_read, rerank_applied, rerank_top1_changed, rerank_scores)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
         $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-        $27, $28, $29::jsonb, $30)
+        $27, $28, $29::jsonb, $30, $31, $32, $33, $34::jsonb)

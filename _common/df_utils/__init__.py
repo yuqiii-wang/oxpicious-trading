@@ -137,6 +137,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "grouped_rolling_agg": ("_common.df_utils.rolling", "grouped_rolling_agg"),
     "grouped_rolling_quantile": ("_common.df_utils.rolling", "grouped_rolling_quantile"),
     "grouped_rolling_rank_pct": ("_common.df_utils.rolling", "grouped_rolling_rank_pct"),
+    # rolling Pearson corr from running sums (cuDF lacks rolling().corr)
+    "corr_from_running_sums": ("_common.df_utils.rolling", "corr_from_running_sums"),
     # Pairwise rolling corr — CuPy fallback for the op cuDF lacks
     "pairwise_rolling_corr": ("_common.df_utils.rolling_corr", "pairwise_rolling_corr"),
     # Return CuPy pooled VRAM to the driver after a GPU burst
@@ -148,6 +150,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "sanitize_for_db_insert": ("_common.df_utils.sanitize", "sanitize_for_db_insert"),
     # datetime64 -> python date object columns (DB-write boundary)
     "to_py_dates": ("_common.df_utils.sanitize", "to_py_dates"),
+    # one frame date scalar -> python date (dict keys / per-bar reads)
+    "py_date_scalar": ("_common.df_utils.sanitize", "py_date_scalar"),
+    # datetime64 series/array -> object array of python dates (ONE pass)
+    "py_date_array": ("_common.df_utils.sanitize", "py_date_array"),
     # GPU-safe column-name materialization (avoids cudf Index fallback)
     "safe_columns": ("_common.df_utils.sanitize", "safe_columns"),
     # host-pure column membership (replaces `c in df.columns`)

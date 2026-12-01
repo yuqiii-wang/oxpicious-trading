@@ -16,8 +16,9 @@ BARS compute in-engine per code (the mov_rsi convention; the panel's
 own 252-row pct_rank/z gauges are panel-side readings, never the
 family's bars).
 
-Rows without a volatility row (a base row outside the panel's built
-scope — the panel runs index only for now, the 10 study indices)
+Rows without a volatility row (a base row the panel has not built
+yet — the panel runs index only for now, every index code since
+2026-11-29)
 carry NULL vols — no trigger can fire there (the engine's masks fill
 before compare), and the trailing quantile windows skip NULLs against
 min_periods. The family's universe is DATA-DRIVEN (the crowdedness/

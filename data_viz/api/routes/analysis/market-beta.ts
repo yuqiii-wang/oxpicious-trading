@@ -5,6 +5,7 @@
 
 import { Router, type Request, type Response } from "express";
 import {
+  getIndustryCurve,
   getMarketBetaChart,
   getMarketBetaChartByCode,
   getMarketParticipation,
@@ -33,6 +34,12 @@ const router = Router();
 //     Returns per-index close time series for ONE industry. One entry per
 //     member index, each with its raw daily close series. The frontend
 //     rebases each to 100 at the start of the visible (zoom) window.
+//
+//   GET /api/analysis/market-beta/industry-curve?industry_id=BANKS
+//     Returns ONE industry's composite close series only (stats.industry_
+//     basic_stats 'all' slice: the member indices' mean close rebased to 100
+//     at history start) — for a page that needs just the industry's own
+//     curve (the News page's trend card), not every member index's.
 router.get("/market-beta/themes", wrapAsync(async (req: Request, res: Response) => {
   const exchange = strParam(req, "exchange");
   res.json(await listMarketBetaThemes(exchange));
@@ -47,6 +54,14 @@ router.get("/market-beta/strategy-themes", wrapAsync(async (req: Request, res: R
 router.get("/market-beta/chart", wrapAsync(async (req: Request, res: Response) => {
   const industryId = strParam(req, "industry_id", { required: true });
   res.json(await getMarketBetaChart(industryId));
+}));
+
+/** GET /api/analysis/market-beta/industry-curve?industry_id=BROAD_SSE
+ *  ONE industry's composite close series — the light read for the News
+ *  page's trend card (one curve, no member-index series, no benchmarks). */
+router.get("/market-beta/industry-curve", wrapAsync(async (req: Request, res: Response) => {
+  const industryId = strParam(req, "industry_id", { required: true });
+  res.json(await getIndustryCurve(industryId));
 }));
 
 /** GET /api/analysis/market-beta/chart-by-code?code=931696

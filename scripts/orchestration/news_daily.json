@@ -1,0 +1,23 @@
+{
+ "1": {
+  "script": "downloads.macro.zhihu.news",
+  "src_host": "zhihu",
+  "can_be_parallel": false,
+  "note": "Zhihu news crawl → temps/zhihu_news; loaded by builds.text (step 3). Left downloads_daily (its step 19) 2026-11-28 with the gov crawl: a slow crawl must not hold the builds tier, and nothing in builds_daily reads it — chain order keeps downloads.macro.ai_daily (downloads_daily step 12, whose embedded topic-search phase shares the zhihu host) ahead of this tier"
+ },
+ "2": {
+  "script": "downloads.macro.gov.news",
+  "src_host": "gov",
+  "can_be_parallel": false,
+  "note": "gov.cn / ndrc news + policy title lists and article crawls → temps/gov_*; loaded by builds.text (step 3). Left downloads_daily (its step 20) 2026-11-28 — a 402-article backlog crawl ran 07:16→15:00 that day and held nine downloads plus the whole builds tier behind it"
+ },
+ "3": {
+  "script": "builds.text",
+  "after": [
+   "downloads.macro.zhihu.news",
+   "downloads.macro.gov.news"
+  ],
+  "can_be_parallel": false,
+  "note": "loads the temps/ai_daily/*.json artifacts written by downloads.macro.ai_daily (downloads_daily step 12): answers + reference hits -> text.news, Q&A -> llm.llm_qa (+ llm_qa_refs / news-group provenance) — AND the two news crawls above (loaders/zhihu.py, loaders/gov.py), hence after them and in THIS tier. It left builds_daily (its step 11) 2026-11-28 so the ten data builds no longer wait on the news crawls, while text.news still carries the night's articles before analysis_daily reads it; nothing in builds_daily reads its output. Jev-using (the digestions) — the runner offloads the model host before the tier"
+ }
+}

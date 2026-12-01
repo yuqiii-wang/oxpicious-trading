@@ -102,13 +102,26 @@ class StandaloneCellsMixin(RuleEntry):
         # registered cell through their signal_rule_ids (the cells
         # themselves are never portfolio rows) — the market cells
         # ride every pair's trio_wash rule, a leg cell its own
-        # pair's rules that witness the legs (both today)
+        # pair's rules that witness the legs (both today). The broad
+        # market that is ALSO a debt flagship (沪深300 — the DEBT mode's
+        # 2026-11-29 two-leg refactor dropped the market from the debt
+        # rule) carries a DUAL role: still the market for the industry
+        # trio, and the index LEG for its own debt pairs (the writer
+        # resolves ``leg`` / ``leg_subs`` beside the market targeting)
+        debt_index_legs = (
+            {p["leg_a"] for p in self._debt.pairs}
+            if getattr(self, "_debt", None) is not None else set())
         for row in s_cells:
-            row["_sourced_member"] = (
-                {"market": True, "subs": list(SOURCED_MARKET_SUBS)}
-                if row["code"] == cfg.HP_MARKET_CODE
-                else {"leg": row["code"],
-                      "subs": list(SOURCED_LEG_SUBS)})
+            if row["code"] == cfg.HP_MARKET_CODE:
+                marker = {"market": True,
+                          "subs": list(SOURCED_MARKET_SUBS)}
+                if row["code"] in debt_index_legs:
+                    marker["leg"] = row["code"]
+                    marker["leg_subs"] = list(SOURCED_LEG_SUBS)
+                row["_sourced_member"] = marker
+            else:
+                row["_sourced_member"] = {"leg": row["code"],
+                                          "subs": list(SOURCED_LEG_SUBS)}
         logger.info(f"[hedge_pairs] registered standalone cells: "
                     f"{len(s_cells)} mov_rsi rows (is_in_portfolio), "
                     f"{len(s_events)} events")

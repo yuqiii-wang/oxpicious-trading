@@ -26,6 +26,8 @@ import logging
 import os
 import sys
 
+from _common.numba_cache import NumbaCache
+
 
 def _gpu_compute_smoke_test() -> tuple[int, int, list[str]]:
     """Run a tiny numeric groupby+merge+sort through cudf.pandas and count
@@ -185,6 +187,12 @@ def maybe_enable_cudf_pandas(mode: str = "auto") -> tuple[bool, str]:
     # LOG_FAST_FALLBACK=0.
     os.environ.setdefault("LOG_FAST_FALLBACK", "1")
 
+    # Pin numba's on-disk JIT cache BEFORE cudf (→ numba) is imported —
+    # cached @njit kernels (see _common.numba_cache) then persist under
+    # .cache/numba and a fresh process loads them instead of
+    # recompiling. setdefault: an explicit NUMBA_CACHE_DIR wins.
+    NumbaCache.ensure_cache_dir()
+
     try:
         import cudf.pandas
 
@@ -243,6 +251,28 @@ def maybe_enable_cudf_pandas(mode: str = "auto") -> tuple[bool, str]:
             desc += f" | RMM pool retained (reinit failed: {exc})"
     else:
         desc += " | RMM: pool allocator (OXPICIOUS_RMM_POOL=1)"
+
+    # Resource monitor (2026-11-27): COUNT what goes through the current
+    # device resource — the per-process VRAM the Service Monitor shows.
+    # Per-process GPU memory is not observable from outside under WSL,
+    # and the stock resource exposes no byte counter, so the resource
+    # set by the policy above is wrapped in a pass-through counting
+    # adaptor; _common/service_metrics.py then only READS it
+    # (get_allocated_bytes on every beat — it never wraps, swaps or
+    # initializes anything). The wrap belongs HERE: on the activating
+    # thread, after the policy, so it always wraps the final resource
+    # (pool or plain) and never races the reinitialize above.
+    try:
+        import rmm
+
+        _resource = rmm.mr.get_current_device_resource()
+        if not isinstance(_resource, rmm.mr.TrackingResourceAdaptor):
+            rmm.mr.set_current_device_resource(
+                rmm.mr.TrackingResourceAdaptor(_resource)
+            )
+        desc += " | RMM tracking: on (resource monitor)"
+    except Exception as exc:
+        desc += f" | RMM tracking: off ({exc})"
 
     # Compute smoke test — distinguishes "hook installed" from "ops
     # actually running on GPU". If CPU(fallback) calls appear even for

@@ -102,16 +102,21 @@ def _safe_to_numeric(series: pd.Series) -> pd.Series:
     """Convert a series to float64 — clean-data fast path first.
 
     downloads' conversion writes plain normalized floats, so the hot path
-    is a direct ``astype(float)`` (no strip/comma/regex passes). Only when
-    that raises does the legacy routine run: comma thousands stripping,
+    is ``pd.to_numeric(errors="coerce")`` (cudf-native, zero fallbacks).
+    The former direct ``astype(float)`` logged a ValueError fallback per
+    dirty column before raising into the legacy cleaner (467/run in the
+    2026-11-25 stock build) — to_numeric(coerce) returns the identical
+    result without the raise. The legacy routine runs only when the
+    coerce LOST an originally-non-null value (comma thousands / dashes /
+    placeholders to_numeric cannot parse): comma thousands stripping,
     whitespace/dash/placeholder handling, regex-validated subset cast.
     """
     if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
         return series.astype(float)
-    try:
-        return series.astype(float)
-    except (ValueError, TypeError):
-        pass
+    coerced = pd.to_numeric(series, errors="coerce")
+    lost = bool((coerced.isna() & series.notna()).any())
+    if not lost:
+        return coerced.astype("float64")
     # --- legacy fallback: defensive numeric cleaning -----------------------
     s = series.astype(str)
     s = s.str.strip()

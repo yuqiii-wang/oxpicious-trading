@@ -18,13 +18,17 @@ model's published ``generation_config`` ships ``use_cache: false``;
 serving passes ``use_cache=True`` so long transcriptions keep the KV
 cache (a page of layout tokens without one is quadratic).
 
-load/offload/unload machinery is the shared two-tier lifecycle (see
-``.base``): bf16 on CUDA with a CUDA→CPU fallback at load, idle GPU→CPU
-offload, RAM drop, lock-serialized inference. ``_warmup`` runs ONE tiny
-transcription forward on a generated blank image with the lock ALREADY
-held by ``ModelBackend.load`` — it calls the locked internals directly,
-never :meth:`transcribe` (whose ``run_locked`` would re-acquire and
-self-deadlock; the same trap the jev warm-up notes).
+load/offload machinery is the shared lifecycle (see ``.base``): bf16 on
+CUDA with a CUDA→CPU fallback at load, the weights loading STRAIGHT onto
+the GPU (``device_map``, see ``.direct_loader``) with the disk → CPU
+RAM → GPU route as the fallback; an idle model leaves VRAM and RAM
+outright after ``idle_offload_s`` (offload to disk — there is no RAM
+tier); lock-serialized inference.
+``_warmup`` runs ONE tiny transcription forward on a generated blank
+image with the lock ALREADY held by ``ModelBackend.load`` — it calls
+the locked internals directly, never :meth:`transcribe` (whose
+``run_locked`` would re-acquire and self-deadlock; the same trap the
+jev warm-up notes).
 """
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..config import ModelBackendSpec
 from .base import DTYPE_MAP, ModelBackend
+from .direct_loader import DirectWeightLoader
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +58,8 @@ class OcrBackend(ModelBackend):
     docstring."""
 
     def __init__(self, spec: ModelBackendSpec,
-                 default_idle_offload_s: float,
-                 default_idle_unload_s: float) -> None:
-        super().__init__(spec, default_idle_offload_s,
-                         default_idle_unload_s)
+                 default_idle_offload_s: float) -> None:
+        super().__init__(spec, default_idle_offload_s)
         model_dir = spec.resolved_path()
         if model_dir is None or not Path(model_dir).is_dir():
             raise ValueError(
@@ -70,19 +73,14 @@ class OcrBackend(ModelBackend):
         self._model = None
         self._resolved_device = "cpu"
         self._resolved_dtype = spec.dtype
+        self._loader = DirectWeightLoader(self.model_id)
 
     # ------------------------------------------------------------ lifecycle
     def _load(self) -> None:
         import torch
-        from transformers import (AutoModelForImageTextToText,
-                                  AutoProcessor)
+        from transformers import AutoProcessor
 
-        device = self.spec.device
-        if device.startswith("cuda") and not torch.cuda.is_available():
-            logger.warning(
-                "local model host: %s — cuda unavailable, falling back "
-                "to cpu", self.model_id)
-            device = "cpu"
+        device = self._resolve_device()
         self._resolved_device = device
         dtype_name = DTYPE_MAP.get(self.spec.dtype.lower(),
                                    "torch.bfloat16")
@@ -105,25 +103,33 @@ class OcrBackend(ModelBackend):
                 "(%s); spotting reuses the default processor",
                 self.model_id, exc)
             self._spotting_processor = self._processor
-        model = AutoModelForImageTextToText.from_pretrained(
-            self._model_dir)
+        # The serving dtype goes into the loader (same reason as the jev
+        # backend's _load; this model's config already says bfloat16),
+        # and the route is the loader's: straight onto the GPU, the CPU
+        # route as the fallback (DirectWeightLoader).
+        model = self._loader.load(self._model_dir, device, dtype,
+                                  self._load_model_class)
         model = model.to(dtype).to(device).eval()
         self._model = model
         self._resolved_dtype = dtype_name
         logger.info(
-            "local model host: %s weights on %s (%s) in %.1fs",
-            self.model_id, device, dtype_name, time.perf_counter() - t0)
+            "local model host: %s weights on %s (%s) via %s in %.1fs",
+            self.model_id, device, dtype_name, self._loader.last_path,
+            time.perf_counter() - t0)
 
-    def _offload(self) -> None:
-        import torch
+    @staticmethod
+    def _load_model_class(model_dir: Path, dtype, **loader_kwargs):
+        """The OCR weights through ``AutoModelForImageTextToText`` —
+        the serving ``dtype`` and the loader route's kwargs
+        (``device_map`` on the straight-to-GPU route) go to the loader
+        (see :meth:`_load` and ``.direct_loader``)."""
+        from transformers import AutoModelForImageTextToText
 
-        assert self._model is not None
-        self._model.to("cpu")
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        return AutoModelForImageTextToText.from_pretrained(
+            model_dir, dtype=dtype, **loader_kwargs)
 
     def _unload(self) -> None:
-        """Drop the weights from RAM entirely — the next load() re-reads
+        """Drop every reference to the weights — the next load() re-reads
         them from disk."""
         import gc
 
@@ -311,6 +317,7 @@ class OcrBackend(ModelBackend):
             "path": str(self._model_dir),
             "resolved_device": self._resolved_device,
             "resolved_dtype": self._resolved_dtype,
+            "load_path": self._loader.last_path,
             "loaded": self._model is not None,
         })
         return detail

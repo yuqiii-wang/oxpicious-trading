@@ -8,7 +8,10 @@
  * 5-bar-window pivots scanned daily, one action PER SIDE per 5-day
  * window — a buy and a sell may sit within the same 5 rows, same-side
  * actions sit >= 5 rows apart, y = that bar's own close). The v1
- * no_action diamond class is unused.
+ * no_action diamond class is unused. The DEBT scope renders the same
+ * builder over the curve's YIELD series with its own labels (the
+ * BOND-polarity actions: buy at a yield local high / sell at a yield
+ * local low) — OracleChartLabels.
  */
 import type { EChartsOption } from "echarts";
 import type { ThemeMode } from "@/store/filters";
@@ -21,12 +24,23 @@ import {
 } from "@/shared/charts/signalMarker";
 import type { OracleCloseRow, OracleRow } from "@shared/types";
 
+/** The builder's per-scope display labels (the security sec_types'
+ *  defaults name the price path; the debt scope renames the overlay +
+ *  markers for the yield series with its bond-polarity actions). */
+export interface OracleChartLabels {
+  series?: string;
+  buy?: string;
+  sell?: string;
+}
+
 export function buildOracleChartOption(
   closes: OracleCloseRow[],
   rows: OracleRow[],
   mode: ThemeMode,
+  labels: OracleChartLabels = {},
 ): EChartsOption {
   const c = axisColors(mode);
+  const seriesName = labels.series ?? "Close";
   const dates = closes.map((p) => p.date);
   const closeByDate = new Map<string, number | null>(
     closes.map((p) => [p.date, p.close]),
@@ -40,8 +54,8 @@ export function buildOracleChartOption(
     .map((r) => ({ date: r.date, action: r.action }));
   const markerSeries = signalEventScatterSeries(events, closeByDate, {
     names: [
-      "Oracle Buy (local min)",
-      "Oracle Sell (local max)",
+      labels.buy ?? "Oracle Buy (local min)",
+      labels.sell ?? "Oracle Sell (local max)",
       SIGNAL_EVENT_SERIES_NAMES[2],
       SIGNAL_EVENT_SERIES_NAMES[3],
       SIGNAL_EVENT_SERIES_NAMES[4],
@@ -51,7 +65,7 @@ export function buildOracleChartOption(
 
   return baseChartOption(mode, {
     legend: {
-      data: ["Close", ...markerSeries.map((s) => String(s.name))],
+      data: [seriesName, ...markerSeries.map((s) => String(s.name))],
       type: "scroll",
       top: 0,
     },
@@ -72,7 +86,7 @@ export function buildOracleChartOption(
     },
     series: [
       {
-        name: "Close",
+        name: seriesName,
         type: "line",
         data: closes.map((p) => p.close),
         showSymbol: false,

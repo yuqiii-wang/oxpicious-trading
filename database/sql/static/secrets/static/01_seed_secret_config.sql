@@ -1,6 +1,6 @@
 -- ----------------------------------------------------------------------------
 --  Seed — static.secret_config initial population (fresh-install source
---  of record; re-appliable). SIX structural rows. The THREE local-host
+--  of record; re-appliable). SEVEN structural rows. The THREE local-host
 --  rows (llm/dummy, jev/local, tokenization/local) embed their API key
 --  INLINE: the KNOWN DUMMY value `lmh-dummy` (plaintext documented
 --  right here — it is NOT a secret; the resident host checks that the
@@ -13,25 +13,40 @@
 --
 --    llm        / zhipu (ext_llm_provider)  / glm-5.3-flash / general
 --                 / chat URL / KEYLESS (real key)
+--    llm        / tencent (ext_llm_provider) / hy4-flash / general
+--                 / the Tencent TokenHub MaaS gateway chat URL /
+--                 IS_DEFAULT — THE general chat lane's credential
+--                 (the deep agent's chat config resolves it first) /
+--                 PLACEHOLDER key `dummy` embedded — REPLACE through
+--                 the Config → Secrets tab before real use
 --    llm        / dummy (ext_llm_provider)  / dummy-1       / general
 --                 / NULL — the ALWAYS-PRESENT offline test double
 --                 (INACTIVE: activating it makes the deep agent run the
 --                 dummy LLM) / lmh-dummy embedded
 --    jev        / local (ext_llm_provider)  / onejev-1.6-4b / general
---                 / the resident host's /v1/systemone URL — its REAL
+--                 / IS_DEFAULT — the family's one default / the
+--                 resident host's /v1/systemone URL — its REAL
 --                 Jev / System One decision model (retyped out of llm
 --                 2026-11-11: a decision-model credential, NOT a chat
 --                 one — the deep agent's chat config reads ONLY llm
 --                 rows, so activating it redirects nothing)
 --                 / lmh-dummy embedded
 --    tokenization / local (ext_llm_provider) / word-segmenter-zh
---                 / general / the resident host's segment URL — its
+--                 / general / IS_DEFAULT — the family's one default /
+--                 the resident host's segment URL — its
 --                 StructBERT word segmenter (the ChineseWordSegmenter
 --                 host-first lane) / lmh-dummy embedded
 --    web_search / zhipu (ext_http_source)   / search_pro    / pro
---                 / web_search URL / KEYLESS (real key)
+--                 / IS_DEFAULT — the family's one default /
+--                 web_search URL / KEYLESS (real key)
 --    web_search / zhihu (ext_http_source)   / NULL          / general
 --                 / zhihu search URL / KEYLESS (real key)
+--
+--  EVERY secret_type seeds exactly ONE is_default row (the partial
+--  unique index uq_secret_config_default allows one per family; the
+--  general lanes resolve their family's default first): llm → the
+--  tencent chat row, web_search → the zhipu search_pro engine,
+--  jev / tokenization / ocr → the resident local-model host's rows.
 --
 --  provider joins static.label_dim per the SELECTED-DOMAIN contract:
 --  'ext_llm_provider' for the llm / jev / tokenization rows,
@@ -67,7 +82,40 @@ WHERE st.domain = 'secret_type' AND st.label = 'llm'
   AND om.domain = 'llm_modality' AND om.label = 'text'
 ON CONFLICT (secret_type, provider, COALESCE(model_name, '')) DO NOTHING;
 
--- The dummy langgraph double (test/dummy_langgraph at the project
+-- THE DEFAULT general chat credential (is_default): Tencent TokenHub's
+-- unified MaaS gateway (POST
+-- https://tokenhub.tencentmaas.com/v1/chat/completions, Bearer auth,
+-- OpenAI request shape — the shared OpenAI-compatible chat provider
+-- family: TencentChatProvider / TencentLlmAskProvider; the label
+-- rides the ext_llm_provider vocabulary, code 3). is_default
+-- TRUE is what makes it the general lane's credential: the deep
+-- agent's chat config orders is_default DESC before updated_at, and
+-- the chat providers resolve their model from the registry instead of
+-- any hardcoded constant. The API key here is the PLACEHOLDER
+-- `dummy` (plaintext documented right here — replace it through the
+-- Config → Secrets tab before real use; a 401 until then), embedded
+-- in the INSERT below in the seed's standard encrypted-blob format.
+INSERT INTO static.secret_config
+    (secret_type, provider, sub_type, model_name, context_length,
+     input_modality, output_modality, api_url,
+     api_key_enc, api_key_hint, is_active, is_default, notes)
+SELECT st.code, ld.code, sd.code, 'hy4-flash', NULL,
+       im.code, om.code,
+       'https://tokenhub.tencentmaas.com/v1/chat/completions',
+       'v1:H/kiHtdK3pTzeTSU.NHKF/PCicXt1ZyJEK6DoK3VtS+Hj',
+       '••••••••ummy', TRUE, TRUE,
+       'seed — the DEFAULT general chat credential (is_default): '
+       'the Tencent TokenHub MaaS gateway (hy4-flash); the API key is '
+       'the PLACEHOLDER dummy — replace it through the Config → '
+       'Secrets tab before real use'
+FROM static.label_dim st, static.label_dim ld, static.label_dim sd,
+     static.label_dim im, static.label_dim om
+WHERE st.domain = 'secret_type' AND st.label = 'llm'
+  AND ld.domain = 'ext_llm_provider' AND ld.label = 'tencent'
+  AND sd.domain = 'secret_sub_type' AND sd.label = 'general'
+  AND im.domain = 'llm_modality' AND im.label = 'text'
+  AND om.domain = 'llm_modality' AND om.label = 'text'
+ON CONFLICT (secret_type, provider, COALESCE(model_name, '')) DO NOTHING;
 -- root): the offline provider the langgraph / agent tests and smoke
 -- runs use so the harness exercises without provider spend. INACTIVE
 -- by construction — is_active TRUE would make this row THE active llm
@@ -119,18 +167,19 @@ ON CONFLICT (secret_type, provider, COALESCE(model_name, '')) DO NOTHING;
 -- its auth_token is null), embedded in the INSERT below.
 INSERT INTO static.secret_config
     (secret_type, provider, sub_type, model_name, context_length, api_url,
-     api_key_enc, api_key_hint, is_active, notes)
+     api_key_enc, api_key_hint, is_active, is_default, notes)
 SELECT st.code, ld.code, sd.code, 'onejev-1.6-4b', NULL,
        'http://127.0.0.1:8767/v1/systemone',
        'v1:dxz8FPC5ahDXh3VA.RyvWUbpS93ch+/Pm3b2y4rZxCmYFxKeiCw==',
-       '••••••••ummy', TRUE,
+       '••••••••ummy', TRUE, TRUE,
        'seed — the resident local-model host''s Jev / System One '
        'decision model (server_cluster.llm, onejev-1.6-4b, the '
        'standard /v1/systemone contract; typed jev, not llm — the '
        'deep agent''s chat config reads only llm rows, so activation '
-       'redirects nothing; the lmh-dummy api key is embedded in this '
-       'seed (encrypted at rest) — the host accepts any non-empty '
-       'Bearer while its auth_token is null)'
+       'redirects nothing; the family''s is_default row; the '
+       'lmh-dummy api key is embedded in this seed (encrypted at '
+       'rest) — the host accepts any non-empty Bearer while its '
+       'auth_token is null)'
 FROM static.label_dim st, static.label_dim ld, static.label_dim sd
 WHERE st.domain = 'secret_type' AND st.label = 'jev'
   AND ld.domain = 'ext_llm_provider' AND ld.label = 'local'
@@ -149,19 +198,20 @@ ON CONFLICT (secret_type, provider, COALESCE(model_name, '')) DO NOTHING;
 -- lmh-dummy key story as the jev row above — embedded in the INSERT.
 INSERT INTO static.secret_config
     (secret_type, provider, sub_type, model_name, context_length, api_url,
-     api_key_enc, api_key_hint, is_active, notes)
+     api_key_enc, api_key_hint, is_active, is_default, notes)
 SELECT st.code, ld.code, sd.code, 'word-segmenter-zh', NULL,
        'http://127.0.0.1:8767/v1/tokenization/segment',
        'v1:IMWx/xnqEtUrN3dZ.4Fe/noGL82hFyBwQfRg+41mjvZOx77S5KQ==',
-       '••••••••ummy', TRUE,
+       '••••••••ummy', TRUE, TRUE,
        'seed — the resident local-model host''s StructBERT Chinese '
        'word segmenter (server_cluster.llm, word-segmenter-zh, '
        'POST /v1/tokenization/segment; the host-first lane of '
        '_common/tokenization/chinese_word_segmenter.py — the '
        'in-process torch path stays the fallback; model_name is '
        'informational, the endpoint resolves the host''s single '
-       'registered segmenter; the lmh-dummy api key is embedded in '
-       'this seed, encrypted at rest)'
+       'registered segmenter; the family''s is_default row; the '
+       'lmh-dummy api key is embedded in this seed, encrypted at '
+       'rest)'
 FROM static.label_dim st, static.label_dim ld, static.label_dim sd
 WHERE st.domain = 'secret_type' AND st.label = 'tokenization'
   AND ld.domain = 'ext_llm_provider' AND ld.label = 'local'
@@ -173,44 +223,46 @@ ON CONFLICT (secret_type, provider, COALESCE(model_name, '')) DO NOTHING;
 -- (base64/multipart), per-image transcription out; the layout mode's
 -- text spotting feeds builds/text/image_text.py's Pseudo Imagea
 -- blocks). Typed ocr (NOT llm) — a model-serving credential like
--- jev/tokenization; input_modality text+vision (it ACCEPTS images),
--- output text. The endpoint enforces the Bearer like every serving
--- route — same KNOWN DUMMY lmh-dummy key story as the jev row above,
--- embedded in the INSERT below.
+-- jev/tokenization; input_modality image (IMAGES ONLY in, no text
+-- part — 2026-11-27), output text; the family's is_default row. The
+-- endpoint enforces the Bearer like every serving route — same KNOWN
+-- DUMMY lmh-dummy key story as the jev row above, embedded in the
+-- INSERT below.
 INSERT INTO static.secret_config
     (secret_type, provider, sub_type, model_name, context_length,
      input_modality, output_modality, api_url,
-     api_key_enc, api_key_hint, is_active, notes)
+     api_key_enc, api_key_hint, is_active, is_default, notes)
 SELECT st.code, ld.code, sd.code, 'paddleocr-vl-1.6', NULL,
        im.code, om.code,
        'http://127.0.0.1:8767/v1/ocr',
        'v1:dxz8FPC5ahDXh3VA.RyvWUbpS93ch+/Pm3b2y4rZxCmYFxKeiCw==',
-       '••••••••ummy', TRUE,
+       '••••••••ummy', TRUE, TRUE,
        'seed — the resident local-model host''s PaddleOCR-VL image '
        'transcriber (server_cluster.llm, paddleocr-vl-1.6, '
        'POST /v1/ocr; typed ocr, not llm — a model-serving credential; '
-       'input_modality text+vision: the model accepts images, output '
-       'text; the endpoint enforces the Bearer like every serving '
-       'route — the lmh-dummy api key is embedded in this seed '
-       '(encrypted at rest), the host accepts any non-empty Bearer '
-       'while its auth_token is null)'
+       'input_modality image: IMAGES ONLY in, no text part, output '
+       'text; the family''s is_default row; the endpoint enforces the '
+       'Bearer like every serving route — the lmh-dummy api key is '
+       'embedded in this seed (encrypted at rest), the host accepts '
+       'any non-empty Bearer while its auth_token is null)'
 FROM static.label_dim st, static.label_dim ld, static.label_dim sd,
      static.label_dim im, static.label_dim om
 WHERE st.domain = 'secret_type' AND st.label = 'ocr'
   AND ld.domain = 'ext_llm_provider' AND ld.label = 'local'
   AND sd.domain = 'secret_sub_type' AND sd.label = 'general'
-  AND im.domain = 'llm_modality' AND im.label = 'text+vision'
+  AND im.domain = 'llm_modality' AND im.label = 'image'
   AND om.domain = 'llm_modality' AND om.label = 'text'
 ON CONFLICT (secret_type, provider, COALESCE(model_name, '')) DO NOTHING;
 
 INSERT INTO static.secret_config
     (secret_type, provider, sub_type, model_name, context_length, api_url,
-     is_active, notes)
+     is_active, is_default, notes)
 SELECT st.code, ld.code, sd.code, 'search_pro', NULL,
-       'https://open.bigmodel.cn/api/paas/v4/web_search', TRUE,
+       'https://open.bigmodel.cn/api/paas/v4/web_search', TRUE, TRUE,
        'seed — mirrors ZhipuSearchProvider''s built-in constants (engine '
-       '+ web_search URL); the API key migrates from the root .env or '
-       'is set through the Config → Secrets tab'
+       '+ web_search URL); the family''s is_default row; the API key '
+       'migrates from the root .env or is set through the Config → '
+       'Secrets tab'
 FROM static.label_dim st, static.label_dim ld, static.label_dim sd
 WHERE st.domain = 'secret_type' AND st.label = 'web_search'
   AND ld.domain = 'ext_http_source' AND ld.label = 'zhipu'

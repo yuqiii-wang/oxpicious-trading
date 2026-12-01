@@ -1,0 +1,13 @@
+{
+  "service": "analysis.debt_analytics",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "priority": 70,
+  "schedule": "every A-share trading date, after builds_daily in the 16:00 nightly chain (analysis_daily step 9 — since 2026-11-29 BEFORE analysis_signals, which reads the equity premium for the hedge_pairs DEBT mode and the ERP amplifier)",
+  "notes": "Debt / rates analytics behind the Analysis app's Debt tab (GET /api/analysis/debt/*), eight tables from the stats.debt_* family: analysis.debt_equity_premium (the 10 study indices' earnings yield 100/PE over the 10Y ChinaBond treasury yield — 股债性价比 — with the rolling 756-row mean/std z channel and the expanding percentile rank), analysis.debt_stock_bond_seesaw (the 10 study indices' daily return against the CGB yield change at 1Y / 5Y / 10Y / 30Y — 股债跷跷板: rolling correlation / beta over 20 / 60 / 120 rows, the expanding and the calendar-year correlation; the nightly scope is these 10 only — the Equity-Bond Premium and Stock-Bond See-Saw pages build any other index on demand via --code, a single-index run that upserts that code's rows in BOTH per-index tables and skips the four market-level tables), analysis.debt_curve_pca + analysis.debt_curve_pca_loadings (the level / slope / curvature principal components of the treasury curve's daily changes over the nine tenors 1Y..30Y: point-in-time expanding-window loadings, cumulative scores restated on the average yield / 30Y−1Y spread / 2Y butterfly, variance shares), analysis.debt_carry (each tenor's yield − the FDR007 fixing + the one-year roll-down on the day's curve + their sum) and analysis.debt_ncd_policy_spread (the 1Y NCD curves by rating vs the MLF and 7D OMO policy-rate steps — the MLF leg ends 2025-04-28 by design), analysis.debt_yield_streaks (band-break excursion streaks of the treasury + 12 credit yield series: episodes above/below the series' own month-anchored trailing percentile band, periods 252/504/756/1260 x tightness 1/5/10 — yields historically HIGH or LOW; wholesale DELETE+COPY rebuilt on every run because episodes shift — DebtTableWriter.REPLACE_TABLES). Every row is point-in-time, so the frames are always built over the full history and only missing keys are written (incremental); --force truncates + COPY-rebuilds.",
+  "source_ref": "scripts/orchestration/analysis_daily.json",
+  "updated_at": "2026-11-29T00:00:00+00:00"
+}

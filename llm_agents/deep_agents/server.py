@@ -331,7 +331,11 @@ class RunResponse(BaseModel):
     answer: str
     steps: int
     n_tool_calls: int
-    model: str
+    # The resolved model label (request override → config row → the
+    # provider's registry default) — null when nothing names one (the
+    # run then fails at its first request; the stop/fail lanes still
+    # report honestly).
+    model: Optional[str]
     thread_id: Optional[str] = None
     super_thread_id: Optional[str] = None
     plan: List[PlanStepState] = Field(default_factory=list)
@@ -700,25 +704,30 @@ async def _resolve_action_runtime(
     uses (static.llm_config's active row at action start; the lifespan
     env-key fallback). An explicit *provider_label* wins over the row
     (the RunRequest.provider contract — a test action names 'dummy' and
-    never spends zhipu tokens). Returns (provider, model)."""
+    never spends zhipu tokens). Returns (provider, model); the model is
+    the config row's model_name or None — None lets the provider
+    resolve its registry default at request time (no hardcoded model
+    since 2026-11-27)."""
     cfg = (await load_llm_config()
            if not provider_label else None)
     if cfg is not None:
         provider = build_chat_provider(
-            cfg.provider, api_key=cfg.api_key, api_url=cfg.api_url)
-        model = cfg.model_name or ZhipuChatProvider.DEFAULT_MODEL
+            cfg.provider, api_key=cfg.api_key, api_url=cfg.api_url,
+            model=cfg.model_name)
+        model = cfg.model_name
     elif provider_label:
         provider = build_chat_provider(provider_label.strip().lower())
-        model = ZhipuChatProvider.DEFAULT_MODEL
+        model = None
     else:
         assert _provider is not None  # lifespan ran before any request
         provider = _provider
-        model = ZhipuChatProvider.DEFAULT_MODEL
+        model = None
     return provider, model
 
 
 async def _run_node_child(run: SubagentRun, hooks: SpawnHooks, *,
-                          provider: ZhipuChatProvider, model: str,
+                          provider: ZhipuChatProvider,
+                          model: Optional[str],
                           fork_child: bool) -> None:
     """One UI node action's child conversation — the spawner's
     ``_execute_subagent`` face without a parent loop: the request-stamped
@@ -1181,10 +1190,12 @@ async def _run_one(req: RunRequest, thread_id: str) -> RunResponse:
 
     The provider + model resolve AT AGENT START: static.llm_config's
     active row (llm_config.load_llm_config — one DB read per run, never
-    cached past it) names the provider (build_chat_provider — zhipu or
-    the dummy test double) and becomes a fresh key/endpoint/model; no
-    row or a failed load falls back to the lifespan-built env-key
-    provider and the class DEFAULT_MODEL. An explicit RunRequest.model
+    cached past it) names the provider (build_chat_provider — zhipu,
+    tencent, or the dummy test double) and becomes a fresh
+    key/endpoint/model; the family's is_default row is tried first, so
+    THE default credential serves the general lane. No row or a failed
+    load falls back to the lifespan-built env-key provider (its model
+    resolved from the registry at startup). An explicit RunRequest.model
     / RunRequest.provider still wins over the config's — a request
     naming a DIFFERENT provider than the row runs that provider on its
     own defaults (the row's key/endpoint/model do not leak across).
@@ -1229,16 +1240,20 @@ async def _run_one(req: RunRequest, thread_id: str) -> RunResponse:
         provider = build_chat_provider(
             label,
             api_key=cfg.api_key if row_applies else None,
-            api_url=cfg.api_url if row_applies else None)
+            api_url=cfg.api_url if row_applies else None,
+            model=cfg.model_name if row_applies else None)
     else:
         # No row, no request override — the lifespan-built env-key
         # provider (its key resolved once at startup).
         assert _provider is not None  # lifespan ran before any request
         provider = _provider
         row_applies = False
+    # No hardcoded model fallback: an unset model rides to the agent
+    # loop, whose chat_complete resolves the provider's registry
+    # default (ctor model, else the provider label's secret row).
     model = (req.model
              or (cfg.model_name if row_applies else None)
-             or ZhipuChatProvider.DEFAULT_MODEL)
+             or getattr(provider, "default_model", None))
     async with McpToolClient(url=DEFAULT_MCP_URL) as mcp:
         return await _run_chain(
             req, thread_id, provider, mcp=mcp, goal=req.goal,
@@ -1247,7 +1262,7 @@ async def _run_one(req: RunRequest, thread_id: str) -> RunResponse:
 
 async def _run_chain(
     req: RunRequest, thread_id: str, provider: ZhipuChatProvider, *,
-    mcp: McpToolClient, goal: str, model: str,
+    mcp: McpToolClient, goal: str, model: Optional[str],
     decision_engine: Optional[Any], self_test: Optional[DummySelfTestRun],
     sandbox: Optional[Any] = None,
 ) -> RunResponse:

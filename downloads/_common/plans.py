@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -16,9 +16,12 @@ from _common._holidays_and_weekdays import (
     business_days,
     date_range_backward,
     date_range_forward,
+    expected_publish_session,
+    last_business_day,
 )
 from downloads._common.filescan import (
     MIN_VALID_BYTES,
+    scan_present_chunk_dates,
     scan_present_chunk_keys,
     scan_present_day_keys,
     scan_present_year_keys,
@@ -297,6 +300,7 @@ def build_chunk_download_plan(
     ext_glob: str = "*.xlsx",
     db_table: Optional[str] = None,
     db_date_column: str = "date",
+    always_refresh_keys: Optional[Iterable[Tuple[date, date]]] = None,
 ) -> ChunkDownloadPlan:
     """Build a per-chunk download plan.
 
@@ -308,10 +312,16 @@ def build_chunk_download_plan(
 
     This is a heuristic — the build script processes chunks sequentially, so
     the end date being present implies the chunk was fully processed.
+
+    *always_refresh_keys* — chunk keys that never count as present: the
+    chunk twin of the year plan's ``always_refresh_years``. A caller that
+    knows a chunk's CONTENT is behind (:class:`ChunkCoverage`) hands the key
+    here and the plan queues it although a valid file sits on disk.
     """
     type_keys = list(type_configs.keys())
     prefix_map = {tk: type_configs[tk]["prefix"] for tk in type_keys}
     prefixes = list(prefix_map.values())
+    refresh: Set[Tuple[date, date]] = set(always_refresh_keys or ())
 
     # Same DB-unreachable fallback as the per-day plan: a connection
     # failure downgrades the chunk plan to the local-file scan below.
@@ -368,7 +378,7 @@ def build_chunk_download_plan(
         plan.total_expected += len(chunks)
         for (cs, ce) in chunks:
             key = (cs, ce)
-            if key in present:
+            if key in present and key not in refresh:
                 plan.present_count += 1
             else:
                 plan.items.append(
@@ -376,6 +386,136 @@ def build_chunk_download_plan(
                 )
 
     return plan
+
+
+def stabilize_open_chunk(
+    chunks: List[Tuple[date, date]],
+    end: date,
+    today: Optional[date] = None,
+) -> List[Tuple[date, date]]:
+    """Key a window's open-ended trailing chunk by its YEAR END.
+
+    A window that runs into the present ends its last chunk at "today".
+    Keyed by that date the chunk got a NEW file name on every run
+    (shibor_his_20260101_20261127, …_20261128, … — 101 overlapping
+    year-to-date files per data type by 2026-11-28) while a name already on
+    disk was never refreshed: the 07:16 run named the day's chunk before
+    the 11:00 fixing existed, and the 16:00 run then skipped it as cached —
+    the newest chunk sat a session behind for good.
+
+    The year-end key gives the partial year ONE stable name across runs —
+    the completed years' own convention, and the chinabond / us_treasury
+    year files' — so a refresh overwrites instead of accumulating. Only a
+    January-anchored chunk of a window that actually reaches the present is
+    re-keyed; a historical window (an explicit past ``--end-date``) keeps
+    its exact chunks. The REQUEST window stays clamped to ``end``: callers
+    pass ``min(chunk_end, end)`` to the source and use the key for the
+    file name only.
+    """
+    today = today or date.today()
+    if not chunks:
+        return []
+    cs, ce = chunks[-1]
+    year_end = date(cs.year, 12, 31)
+    if (ce == end and cs == date(cs.year, 1, 1)
+            and ce < year_end and end >= last_business_day(today)):
+        return [*chunks[:-1], (cs, year_end)]
+    return list(chunks)
+
+
+class ChunkCoverage:
+    """Whether a prefix's dated chunk files are COMPLETE — the content
+    gate of a chunked daily series (SHIBOR, the ChinaMoney repo fixings).
+
+    A chunk file on disk is not a finished chunk. ``is_fresh_within``'s
+    rule applies: a file says nothing about whether the source published
+    newer records since it was written. The gate names the dates the
+    source still OWES and maps them to the chunks to fetch again:
+
+      * interior holes — every WEEKDAY session of the family calendar
+        that no chunk holds (``family_dates``: the debt family's identity
+        dates, the interbank calendar). Weekends are left out on purpose:
+        ChinaBond also publishes on the year-end valuation days
+        (2022-12-31, 2023-12-31) and no fixing does, so those identity
+        dates are sessions a fixing source does not owe — counted, they
+        re-fetched two full years on every run;
+      * the frontier — ``expected_latest`` when no chunk holds it yet:
+        ``expected_publish_session`` (time-of-day aware) unless the caller
+        supplies the date for a series with its own cadence.
+
+    Nothing owed → the caller makes no request at all; a chunk holding an
+    owed date → fetched again over the same file. ``held_dates`` is the
+    union over every chunk file of the prefix, so legacy overlapping names
+    still count for what they hold.
+    """
+
+    def __init__(self, held_dates: Set[date], *,
+                 family_dates: Iterable[date] = (),
+                 expected_latest: Optional[date] = None) -> None:
+        self.held_dates: Set[date] = set(held_dates)
+        self.family_dates: Set[date] = {d for d in family_dates if d.weekday() < 5}
+        self.expected_latest: Optional[date] = expected_latest
+
+    @property
+    def missing_dates(self) -> Set[date]:
+        """The dates the source owes: interior holes plus the frontier."""
+        owed = (self.family_dates - self.held_dates)
+        if (self.expected_latest is not None
+                and self.expected_latest not in self.held_dates):
+            owed = owed | {self.expected_latest}
+        return owed
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.missing_dates
+
+    def stale_keys(self, chunks: Iterable[Tuple[date, date]]) -> Set[Tuple[date, date]]:
+        """The chunks that hold an owed date — the ones to fetch again."""
+        owed = self.missing_dates
+        return {(cs, ce) for (cs, ce) in chunks
+                if any(cs <= d <= ce for d in owed)}
+
+    def summary(self) -> str:
+        """The gate's one-line reading for the run log."""
+        if not self.held_dates:
+            return "no local dates held"
+        newest = max(self.held_dates)
+        if self.is_complete:
+            return f"complete through {newest} ({len(self.held_dates):,} dates held)"
+        owed = sorted(self.missing_dates)
+        return (f"holding {len(self.held_dates):,} dates through {newest}; "
+                f"owed {len(owed)}: {', '.join(str(d) for d in owed[:8])}"
+                f"{' …' if len(owed) > 8 else ''}")
+
+    @classmethod
+    def of(cls, out_dir: Path, prefix: str, *, date_column: str,
+           family_table: Optional[str] = None, eod_hour: int = 17,
+           now: Optional[datetime] = None,
+           first_chunk_start: Optional[date] = None,
+           expected_latest: Optional[date] = None) -> "ChunkCoverage":
+        """Read the gate's inputs for one prefix: the local content
+        (always) and the family calendar (DB-first — an unreachable table
+        degrades to the frontier rule alone, the plan builders' own
+        fallback; None = a series with no per-session calendar).
+        ``eod_hour`` is the source's publication hour: at/after it on a
+        trading day the day's session is expected, before it only the
+        previous one (expected_publish_session) — unless the caller hands
+        in ``expected_latest`` for a series that publishes on its own
+        cadence."""
+        held = scan_present_chunk_dates(out_dir, prefix=prefix, date_column=date_column)
+        family: Set[date] = set()
+        if family_table:
+            from _common.pre_check_and_load.identity import identity_dates
+            try:
+                family = identity_dates(family_table, first_chunk_start)
+            except Exception as e:
+                logger.warning(
+                    "family table %s unreachable (%s: %s) — chunk coverage "
+                    "falls back to the frontier rule alone",
+                    family_table, type(e).__name__, e)
+        if expected_latest is None:
+            expected_latest = expected_publish_session(now, eod_hour=eod_hour)
+        return cls(held, family_dates=family, expected_latest=expected_latest)
 
 
 

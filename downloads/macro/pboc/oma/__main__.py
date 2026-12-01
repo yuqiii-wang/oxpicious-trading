@@ -862,6 +862,13 @@ class PbocOmaDownload(DownloadJob):
         # are tracked independently — `cached_dates` alone would skip the second
         # one as a false cache hit.
         existing_file_stems: set = {f.stem for f in out_dir.glob(f"{OMA_FILE_PREFIX}_*.md")}
+        # …and the slugs themselves (the stem's tail token): a saved notice
+        # is skipped BEFORE its detail page is requested, so the daily cycle
+        # is the list walk plus only the notices that are new. (The stem
+        # check below used to run after fetch_detail — every cached notice
+        # paid a request each run, which kept this full-recrawl module out
+        # of the nightly chain from 2026-07 on.)
+        existing_slugs: set = {stem.rsplit("_", 1)[-1] for stem in existing_file_stems}
 
         logger.info("Starting PBoC OMA download: %s -> %s", _start, _end)
 
@@ -901,6 +908,11 @@ class PbocOmaDownload(DownloadJob):
                     mslug = RE_DETAIL_SLUG.search(item.detail_url)
                     if mslug:
                         item.detail_slug = mslug.group(1)
+
+                    if item.detail_slug and item.detail_slug in existing_slugs:
+                        stats.skipped_cached += 1
+                        page_in_range_count += 1
+                        continue
 
                     ok = self.fetch_detail(session, item, proxy)
                     if not ok:
@@ -947,6 +959,7 @@ class PbocOmaDownload(DownloadJob):
                     stats.downloaded += 1
                     stats.files.append(str(fpath))
                     existing_file_stems.add(fname[:-3])
+                    existing_slugs.add(item.detail_slug or "x")
                     logger.info(
                         "  [saved] %s pub=%s type=%s kws=%s (%s)",
                         item.title[:45],

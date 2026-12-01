@@ -6,8 +6,8 @@
   "is_resident": false,
   "freq": "daily",
   "priority": 70,
-  "schedule": "nightly (trading days) via the strategy_daily tier — the all-families portfolio (comb on) over indices, incremental (natural-key skip; only codes with newly arrived dates recompute). strategy_once remains the full-universe on-demand pass",
-  "notes": "Discover available securities, backtest them, then calculate run risk metrics. Daily tier: scripts/orchestration/strategy_daily.json (index, all families). On-demand tier: scripts/orchestration/strategy_once.json (full universe).",
+  "schedule": "nightly (trading days) via the strategy_daily tier — step 1 the all-families portfolio (comb on) + its sub-algos, step 3 the oracle, over indices. INCREMENTAL MISSING-DATE RUN (2026-11-28): one live run per (strategy, sec_type, code, config) extended in place — up-to-date codes are skipped before any fetch, only missing / changed dates are written, risks are recomputed for the runs written. strategy_once remains the full-universe on-demand pass",
+  "notes": "Discover available securities, backtest them, then calculate run risk metrics. Incremental missing-date run (the default, no --force): before any fetch every code gets a verdict — up_to_date (skipped), extend (recomputed whole, the stored rows verified against the recompute, only dates from the live run's end_date on rewritten), rebuild in place (--force, an unchanged config, or a stored head the recompute no longer reproduces), new (no live run, or a changed config — the old run is kept as inactive history). The risk pass recomputes exactly the runs written. Contract: strategy/_common/incremental.py. Daily tier: scripts/orchestration/strategy_daily.json (index; step 1 the signals portfolio, step 3 the oracle). On-demand tier: scripts/orchestration/strategy_once.json (full universe).",
   "source_ref": "scripts/orchestration/strategy_daily.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "updated_at": "2026-11-28T09:22:23.000000+00:00"
 }

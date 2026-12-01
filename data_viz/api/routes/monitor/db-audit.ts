@@ -1,10 +1,12 @@
 /**
- * GET /db/tables + GET /db/partitions + GET /db/trend + GET /db/alerts +
- * GET /db/instances — the DB tab's per-table workload audit (main tables
+ * GET /db/tables + GET /db/partitions + GET /db/trend + GET /db/alerts
+ * (raw trail and family-filtered) + GET /db/alerts/top + GET
+ * /db/instances — the DB tab's per-table workload audit (main tables
  * only; partitions load lazily per family; source=live|archive — the
  * per-pass audit vs the computed daily rollup's lifetime aggregate), the
- * write-heavy alert trail and the instance vitals panel. Full route
- * docs: see index.ts.
+ * write-heavy alert trail, its per-TOP-table family aggregate (whose row
+ * expansion reads the family-filtered trail) and the instance vitals
+ * panel. Full route docs: see index.ts.
  */
 
 import { Router, type Request, type Response } from "express";
@@ -349,9 +351,16 @@ router.get("/db/trend", wrapAsync(async (req: Request, res: Response) => {
 
 // ---------------------------------------------------------------------------
 //  Write-heavy alert trail — GET /db/alerts?limit=50
+//                            GET /db/alerts?schema=&table=&hours=24&limit=50
 //  The monitor log behind the flags: monitor.db_table_alert's STATE
 //  TRANSITIONS (raise / downgrade / clear), newest first — severity
-//  arrives DECODED like write_flag above (0 ok = a clear).
+//  arrives DECODED like write_flag above (0 ok = a clear). With schema +
+//  table the endpoint becomes the FAMILY-FILTERED mode behind the
+//  by-top-table aggregate's row expansion (db_alerts_top folds the trail
+//  up to family roots; this resolves the given name — root OR any member
+//  — to its root and lists exactly the rows that aggregate counted,
+//  dropped partitions included): rows of the same shape, the response
+//  echoing the resolved family + the window it spans.
 // ---------------------------------------------------------------------------
 
 interface DbAlertRow {
@@ -385,15 +394,16 @@ export interface DbAlertsResponse {
   rows: DbAlertEntry[];
 }
 
-router.get("/db/alerts", wrapAsync(async (req: Request, res: Response) => {
-  const limit = intParam(req, "limit", { default: 50, clamp: [1, 500] });
-  const pool = getReadPool();
-  const { sql, params } = renderSqlView(
-    "data_viz/api/routes/monitor/db_alerts",
-    { limit },
-  );
-  const agg = await pool.query<DbAlertRow>(sql, params);
-  const rows: DbAlertEntry[] = agg.rows.map((r) => ({
+export interface DbAlertsFamilyResponse extends DbAlertsResponse {
+  /** The requested family name (root or member), echoed. */
+  schema: string;
+  table: string;
+  /** The trailing window the rows span (0 = the full retained trail). */
+  hours: number;
+}
+
+function toDbAlertEntry(r: DbAlertRow): DbAlertEntry {
+  return {
     id: Number(r.id),
     raisedAt: r.raised_at.toISOString(),
     schema: r.table_schema,
@@ -404,10 +414,124 @@ router.get("/db/alerts", wrapAsync(async (req: Request, res: Response) => {
     thresholdRate: Number(r.threshold_rate),
     windowS: r.window_s,
     message: r.message,
-  }));
+  };
+}
+
+router.get("/db/alerts", wrapAsync(async (req: Request, res: Response) => {
+  const limit = intParam(req, "limit", { default: 50, clamp: [1, 500] });
+  const schema = String(req.query.schema ?? "");
+  const table = String(req.query.table ?? "");
+  const pool = getReadPool();
+  if (schema !== "" || table !== "") {
+    // family-filtered mode: both names required, identifier-shaped
+    if (!/^[a-z_][a-z0-9_]*$/.test(schema) || !/^[a-z_][a-z0-9_]*$/.test(table)) {
+      throw new HttpError(400, "INVALID_PARAM", "bad schema or table name");
+    }
+    const hours = intParam(req, "hours", { default: 24, clamp: [0, 168] });
+    const { sql, params } = renderSqlView(
+      "data_viz/api/routes/monitor/db_alerts_family",
+      { schema, table, hours, limit },
+    );
+    const agg = await pool.query<DbAlertRow>(sql, params);
+    const body: DbAlertsFamilyResponse = {
+      success: true,
+      generatedAt: new Date().toISOString(),
+      schema,
+      table,
+      hours,
+      rows: agg.rows.map(toDbAlertEntry),
+    };
+    res.json(body);
+    return;
+  }
+  const { sql, params } = renderSqlView(
+    "data_viz/api/routes/monitor/db_alerts",
+    { limit },
+  );
+  const agg = await pool.query<DbAlertRow>(sql, params);
   const body: DbAlertsResponse = {
     success: true,
     generatedAt: new Date().toISOString(),
+    rows: agg.rows.map(toDbAlertEntry),
+  };
+  res.json(body);
+}));
+
+// ---------------------------------------------------------------------------
+//  Write-heavy alerts by TOP table — GET /db/alerts/top?hours=24&limit=50
+//  The trail's aggregate over partition families: db_table_alert is written
+//  PER TABLE (per partition when a partitioned family trips — an ingest
+//  family floods the trail with one raise per partition), so this view
+//  rolls every alert row up to its family root (the same one-hop
+//  pg_inherits mapping the workload panel uses; dropped partitions'
+//  trailing rows roll to themselves) and collapses to ONE row per top
+//  table over the trailing window (hours=0 = the trail's full retained
+//  history): transition count, distinct alerting tables, the worst
+//  severity reached, the peak tripping rate with the strictest threshold
+//  line involved, and the latest transition. max_severity arrives DECODED
+//  like severity above. Ordered worst-severity-first, then recency.
+// ---------------------------------------------------------------------------
+
+interface DbAlertTopRow {
+  top_schema: string;
+  top_name: string;
+  alert_count: string | number;
+  table_count: string | number;
+  max_severity: number;
+  peak_write_rate: string;
+  peak_threshold_rate: string;
+  last_raised_at: Date;
+}
+
+export interface DbAlertTopEntry {
+  /** The family root (the top table itself when it is not a partition). */
+  schema: string;
+  table: string;
+  /** Alert trail rows rolled into the family (raises + downgrades + clears). */
+  alertCount: number;
+  /** Distinct audited tables (partitions + the top itself) that alerted. */
+  tableCount: number;
+  /** Worst db_write_flag code reached in the window (0 ok = clears only). */
+  maxSeverity: number;
+  maxSeverityLabel: string;
+  /** The largest tripping rate among the rolled rows. */
+  peakRate: number;
+  /** The strictest threshold line involved (the worst raise's line). */
+  peakThresholdRate: number;
+  lastRaisedAt: string;
+}
+
+export interface DbAlertsTopResponse {
+  success: true;
+  generatedAt: string;
+  hours: number;
+  rows: DbAlertTopEntry[];
+}
+
+router.get("/db/alerts/top", wrapAsync(async (req: Request, res: Response) => {
+  const hours = intParam(req, "hours", { default: 24, clamp: [0, 168] });
+  const limit = intParam(req, "limit", { default: 50, clamp: [1, 500] });
+  const pool = getReadPool();
+  const { sql, params } = renderSqlView(
+    "data_viz/api/routes/monitor/db_alerts_top",
+    { hours, limit },
+  );
+  const agg = await pool.query<DbAlertTopRow>(sql, params);
+  const rows: DbAlertTopEntry[] = agg.rows.map((r) => ({
+    schema: r.top_schema,
+    table: r.top_name,
+    alertCount: Number(r.alert_count),
+    tableCount: Number(r.table_count),
+    maxSeverity: r.max_severity,
+    maxSeverityLabel: decodeLabel("db_write_flag", r.max_severity) ?? "ok",
+    peakRate: Number(r.peak_write_rate),
+    peakThresholdRate: Number(r.peak_threshold_rate),
+    lastRaisedAt: r.last_raised_at.toISOString(),
+  }));
+  const body: DbAlertsTopResponse = {
+    success: true,
+    generatedAt: new Date().toISOString(),
+    hours,
     rows,
   };
   res.json(body);

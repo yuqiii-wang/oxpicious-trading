@@ -3,20 +3,25 @@
 This module orchestrates the MIXED mode of :class:`AlgoSignalCollector`:
 
   1. :meth:`PortfolioRunner.run_sub_algos` (Phase 1): async-gather each
-     sub-algo's full backtest. Each sub-algo runs INDEPENDENTLY via the shared
-     runner, writing its own ``strategy_identity`` row (``strategy_name =
-     algo_name``) with skip-if-already-found (idempotent). Sub-algos with
-     weight 0 are skipped. A connection POOL is used so the sub-algos run
+     sub-algo's backtest. Each sub-algo runs INDEPENDENTLY via the shared
+     runner, writing its own ``strategy_identity`` run (``strategy_name =
+     algo_name``) — incrementally: a sub-algo's live run for a code is
+     extended in place, an up-to-date code is skipped before any fetch
+     (``strategy._common.incremental``). Sub-algos with weight 0 are
+     skipped. A connection POOL is used so the sub-algos run
      concurrently — a single asyncpg connection serializes queries.
 
   2. :meth:`PortfolioRunner.build_algo_portfolio` (Phase 2): after sub-algos
      finish, run the PORTFOLIO backtest using the collector's blended
-     fetch+apply+engine. The portfolio is a NEW ``strategy_identity``
-     (``strategy_name = portfolio_name(selection)``) that combines sub-algo
-     signals by weight into one consolidated ``signal_confidence``, then runs
-     the same signal-agnostic engine. The portfolio's OHLC period
-     (start_date / end_date on strategy_identity) is the union of sub-algo
-     periods.
+     fetch+apply+engine. The portfolio is its own ``strategy_identity``
+     run (``strategy_name = portfolio_name(selection)``) that combines
+     sub-algo signals by weight into one consolidated ``signal_confidence``,
+     then runs the same signal-agnostic engine — likewise extended in
+     place. The portfolio's OHLC period (start_date / end_date on
+     strategy_identity) is the union of sub-algo periods.
+
+Both phases report a :class:`RunOutcome`; ``touched_seq_ids`` collects
+every run written so the risk pass recomputes exactly those.
 
 Position-awareness
 ------------------
@@ -35,6 +40,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from strategy._common.incremental import RunOutcome
 from strategy.factors_and_algos import get_algo
 from strategy.factors_and_algos._algo.registry import short_name
 from strategy.factors_and_algos._algo.fault_tolerance import append_ft_suffix
@@ -75,7 +81,7 @@ def portfolio_name(
     dict is ignored — the CLI no longer produces one). The name is
     stable (sorted by family name) so the same selection always maps to
     the same strategy_name — this is what makes the portfolio idempotent
-    (skip-if-already-found in strategy_identity).
+    (its live run is found by strategy_name and extended in place).
     """
     parts = [short_name(name) for name in sorted(selection)]
     base = "portfolio:" + ("+".join(parts) if parts else "empty")
@@ -181,6 +187,20 @@ class PortfolioRunner:
         self.force = force
         self.seq_no = seq_no
         self.t0 = t0
+        #: Every run_one_sec_type outcome of this orchestrator (Phase 1
+        #: sub-algos + Phase 2 portfolio) — the risk pass scope.
+        self.outcomes: List[RunOutcome] = []
+
+    @property
+    def touched_seq_ids(self) -> List[int]:
+        """Every run written by this orchestrator, Phase 1 + Phase 2
+        (insertion order, no duplicates)."""
+        out: List[int] = []
+        for outcome in self.outcomes:
+            for seq_id in outcome.touched_seq_ids:
+                if seq_id not in out:
+                    out.append(seq_id)
+        return out
 
     async def _run_one_sub_algo(
         self,
@@ -189,17 +209,18 @@ class PortfolioRunner:
         sec_type: str,
         codes: List[str],
         dry_run: bool,
-    ) -> str:
-        """Run ONE sub-algo's full backtest on its own pooled connection.
+    ) -> RunOutcome:
+        """Run ONE sub-algo's backtest on its own pooled connection.
 
         Loads the algo's DB-backed params (algo defaults < DB < trading-layer
         overrides), then calls the shared ``run_one_sec_type``. The strategy_name
         stored in strategy_identity is the algo_name itself (e.g.
         "macd"), or ``algo_name_ft{N}`` when fault_tolerance > 0,
         so each algo's runs are stored and queried under their own name.
-        skip-if-already-found is handled inside ``upsert_strategy_seq``.
+        The run is incremental: a code's live run is extended in place,
+        an up-to-date code is skipped before any fetch.
 
-        Returns the algo_name (for logging).
+        Returns the run's outcome (the risk pass scope).
         """
         from strategy._common.runner import StrategyRunner
         from strategy.factors_and_algos import (
@@ -229,7 +250,7 @@ class PortfolioRunner:
 
             # Binary collector for this one algo.
             collector = AlgoSignalCollector({algo_name: 1.0})
-            await StrategyRunner(
+            return await StrategyRunner(
                 conn, force=self.force, seq_no=self.seq_no,
                 dry_run=dry_run, t0=self.t0,
             ).run_one_sec_type(
@@ -241,7 +262,6 @@ class PortfolioRunner:
                 backtest_fn=collector.run_backtest,
                 daily_fn=collector.compute_daily_rows,
             )
-        return algo_name
 
     async def run_sub_algos(
         self,
@@ -250,11 +270,12 @@ class PortfolioRunner:
         codes: List[str],
         dry_run: bool,
     ) -> List[str]:
-        """Phase 1: async-gather each sub-algo's full backtest.
+        """Phase 1: async-gather each sub-algo's backtest.
 
         Each sub-algo (weight != 0) runs independently on its own pooled
         connection via :func:`_run_one_sub_algo`. ``asyncio.gather`` runs them
-        concurrently. Returns the list of algo_names that ran.
+        concurrently; every outcome lands on ``self.outcomes``. Returns the
+        list of algo_names that ran.
 
         ``trading_layer`` carries the engine-consumed keys (min_holding_period,
         buy_notional, skip_final_liquidation) shared across all sub-algos.
@@ -287,37 +308,47 @@ class PortfolioRunner:
         for name, res in zip(ran_names, results):
             if isinstance(res, Exception):
                 logger.error(f"    [Phase 1] {name}: ERROR {type(res).__name__}: {res}")
+                self._record_failure(sec_type, name, res)
             else:
-                logger.info(f"    [Phase 1] {name}: done")
+                self.outcomes.append(res)
+                logger.info(f"    [Phase 1] {name}: {res.summary()}")
         return ran_names
 
-    async def build_algo_portfolio(
-        self,
-        *,
-        sec_type: str,
-        codes: List[str],
-        dry_run: bool,
-    ) -> None:
-        """Phase 2: run the portfolio backtest (blended signals).
+    @staticmethod
+    def _record_failure(sec_type: str, algo_name: str, exc: BaseException) -> None:
+        """A failed sub-algo must not sink the others — but it must not
+        vanish either: the process still exits 0, so the failure rides a
+        caution row (Monitor → Cautions tab; the dedupe key folds a
+        recurring failure onto one open row)."""
+        from _common import caution_log
 
-        The portfolio uses the collector's MIXED-mode fetch (union of per-algo
-        data) + apply (weight-blend) + the same signal-agnostic engine. The
-        strategy_name stored in strategy_identity is
-        ``portfolio_name(selection, fault_tolerance)`` — a stable name derived
-        from the algo->weight map (plus ``_ft{N}`` suffix when FT > 0) so the
-        portfolio is idempotent (skip-if-already-found).
+        caution_log.record_service_error(
+            f"strategy.singleton_trading [{sec_type}]: sub-algo "
+            f"'{algo_name}' failed ({type(exc).__name__}); the other "
+            f"sub-algos and the portfolio still ran",
+            dedupe_key=(f"singleton-trading:sub-algo:{sec_type}:{algo_name}:"
+                        f"{type(exc).__name__}"),
+            detail={"sec_type": sec_type, "algo": algo_name,
+                    "error": f"{type(exc).__name__}: {exc}"[:2000]},
+            severity="error",
+        )
+        # The run may exit right after this — outlive the daemon writer.
+        caution_log.flush(timeout_s=5.0)
 
-        After the backtest, risks are computed for the portfolio
-        (same as a standalone algo run) — handled by the caller (__main__.py)
-        to keep this module focused on the backtest itself.
+    async def portfolio_params(
+        self, *, sec_type: str, codes: List[str],
+    ) -> Dict[str, Any]:
+        """Resolve the portfolio run's params dict: the trading layer +
+        the comb config (code-defaults < the portfolio's algo_configs row
+        < --comb-json) + the trainer's Set A/B keys + the provenance of
+        the row the comb was resolved from.
+
+        Split out of :meth:`build_algo_portfolio` so the exact params a
+        portfolio run resolves with can be reproduced outside a run (the
+        config fingerprint / A/B harnesses) — same code path, same dict.
         """
-        from strategy._common.runner import StrategyRunner
         from strategy.factors_and_algos import load_algo_config, load_config_source
         from strategy.factors_and_algos._comb import PARAMS_VERSION, resolve_comb
-
-        pf_name = portfolio_name(self.selection, fault_tolerance=self.fault_tolerance)
-        logger.info(f"\n[Phase 2] Building portfolio '{pf_name}' "
-              f"(blended backtest over {len(codes)} code(s))...")
 
         # The collector is in MIXED mode (multiple algos). Its fetch/apply/
         # backtest handle the blend internally. The params dict carries the
@@ -371,7 +402,8 @@ class PortfolioRunner:
             # Provenance: link the run to the algo_configs row the comb
             # was resolved from (trained row date / default / version).
             params["config_source"] = config_source.model_dump(mode="json")
-        logger.info(f"    [comb] {pf_name}: enabled={comb.enabled} "
+        logger.info(f"    [comb] {portfolio_name(self.selection, fault_tolerance=self.fault_tolerance)}: "
+              f"enabled={comb.enabled} "
               f"gate={comb.regime_gate.enabled}(w{comb.regime_gate.window}) "
               f"weights={comb.weights.mode}@{comb.weights.window_rows} "
               f"u2={comb.quantile_sizing.enabled} u3={comb.vol_state.enabled} "
@@ -382,8 +414,37 @@ class PortfolioRunner:
               f"(cap {comb.adhoc_actions.low_cap_lots}/"
               f"{comb.adhoc_actions.healthy_cap_lots})"
               + (" (CLI/DB override)" if db_params or self.comb_overrides else ""))
+        return params
 
-        await StrategyRunner(
+    async def build_algo_portfolio(
+        self,
+        *,
+        sec_type: str,
+        codes: List[str],
+        dry_run: bool,
+    ) -> RunOutcome:
+        """Phase 2: run the portfolio backtest (blended signals).
+
+        The portfolio uses the collector's MIXED-mode fetch (union of per-algo
+        data) + apply (weight-blend) + the same signal-agnostic engine. The
+        strategy_name stored in strategy_identity is
+        ``portfolio_name(selection, fault_tolerance)`` — a stable name derived
+        from the algo->weight map (plus ``_ft{N}`` suffix when FT > 0), so
+        the portfolio's live run is found by name and extended in place.
+        Returns the run's outcome.
+
+        After the backtest, risks are computed for every run written
+        (sub-algos + portfolio) — handled by the caller (__main__.py) over
+        ``touched_seq_ids`` to keep this module focused on the backtest.
+        """
+        from strategy._common.runner import StrategyRunner
+
+        pf_name = portfolio_name(self.selection, fault_tolerance=self.fault_tolerance)
+        logger.info(f"\n[Phase 2] Building portfolio '{pf_name}' "
+              f"(blended backtest over {len(codes)} code(s))...")
+        params = await self.portfolio_params(sec_type=sec_type, codes=codes)
+
+        outcome = await StrategyRunner(
             self.conn, force=self.force, seq_no=self.seq_no,
             dry_run=dry_run, t0=self.t0,
         ).run_one_sec_type(
@@ -395,7 +456,9 @@ class PortfolioRunner:
             backtest_fn=self.collector.run_backtest,
             daily_fn=self.collector.compute_daily_rows,
         )
-        logger.info(f"    [Phase 2] portfolio '{pf_name}' backtest complete.")
+        self.outcomes.append(outcome)
+        logger.info(f"    [Phase 2] portfolio '{pf_name}': {outcome.summary()}")
+        return outcome
 
 
 # ---------------------------------------------------------------------------

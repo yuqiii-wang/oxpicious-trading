@@ -1,6 +1,7 @@
 /**
  * GET /stream/runs + GET /stream/runs/log — one pipeline process's run
- * audit history and one run's component log tail.
+ * audit history (each run with its resource PEAKS since the 2026-11-27
+ * resource monitor) and one run's component log tail.
  * Full route docs: see index.ts.
  */
 
@@ -27,6 +28,14 @@ interface AuditLifeRow {
   ended_at: Date | null;
   exit_reason: string | null;
   is_normal_exit: boolean | null;
+  /** The life's resource peaks (2026-11-27 resource monitor — the
+   *  stream_runs view's LATERAL max() over its
+   *  monitor.service_resource_audit rows; null for a run that predates
+   *  the monitor). Absent on the day drill-down (stream_runs_day selects
+   *  no peaks) — mapped to null there. */
+  peak_cpu_pct?: number | null;
+  peak_rss_bytes?: number | null;
+  peak_vram_bytes?: number | null;
 }
 
 /** snake_case audit row → the wire shape the UI's ServiceAuditEntry
@@ -42,6 +51,9 @@ function toAuditEntry(r: AuditLifeRow) {
     endedAt: r.ended_at ? r.ended_at.toISOString() : null,
     exitReason: r.exit_reason,
     isNormalExit: r.is_normal_exit,
+    peakCpuPct: r.peak_cpu_pct ?? null,
+    peakRssBytes: r.peak_rss_bytes ?? null,
+    peakVramBytes: r.peak_vram_bytes ?? null,
   };
 }
 
@@ -143,8 +155,12 @@ router.get("/stream/runs/day", wrapAsync(async (req: Request, res: Response) => 
  *  order: import-time setup_logger(...) names (these keyed the legacy
  *  file), then the entry declarations (DataPipeline `component` attrs,
  *  setup_logging(...) names) — __main__.py before the rest of the
- *  package (capped); the dotted name's last segment is the final
- *  fallback. */
+ *  package (capped); then the same parse over each ancestor package's
+ *  FLAT modules (direct .py children, deepest first) — a `python -m`
+ *  package run whose first import-time setup call lives in a
+ *  parent-package module (gov.news's main_gov → gov_main.log) keyed the
+ *  legacy file outside the service's own tree; the dotted name's last
+ *  segment is the final fallback. */
 async function logComponentCandidates(service: string): Promise<string[]> {
   const rel = service.split(".").join(path.sep);
   const modFile = `${path.join(REPO_ROOT, rel)}.py`;
@@ -183,9 +199,12 @@ async function logComponentCandidates(service: string): Promise<string[]> {
   const rxComponent = /\bcomponent(?:\s*:\s*\w+)?\s*=\s*"([^"]+)"/;
   const rxSetup = /setup_logging\(\s*"([^"]+)"/;
   const rxSetupLogger = /setup_logger\(\s*"([^"]+)"/;
-  const importTimeNames: string[] = [];
-  const entryNames: string[] = [];
-  const collect = async (files: string[], cap?: number): Promise<void> => {
+  const collect = async (
+    files: string[],
+    importTime: string[],
+    entry: string[],
+    cap?: number,
+  ): Promise<void> => {
     for (const f of files.slice(0, cap ?? files.length)) {
       try {
         const src = await readFile(f, "utf8");
@@ -193,17 +212,50 @@ async function logComponentCandidates(service: string): Promise<string[]> {
           const m = rx.exec(src);
           if (m && m[1] !== "" && !into.includes(m[1])) into.push(m[1]);
         };
-        first(rxSetupLogger, importTimeNames);
-        first(rxComponent, entryNames);
-        first(rxSetup, entryNames);
+        first(rxSetupLogger, importTime);
+        first(rxComponent, entry);
+        first(rxSetup, entry);
       } catch {
         // unreadable source — skip the file
       }
     }
   };
-  await collect(mainFiles);
-  await collect(otherFiles, 60);
-  const names = [...importTimeNames, ...entryNames];
+  const importTimeNames: string[] = [];
+  const entryNames: string[] = [];
+  await collect(mainFiles, importTimeNames, entryNames);
+  await collect(otherFiles, importTimeNames, entryNames, 60);
+
+  // Ancestor packages' flat modules (deepest first, direct .py children
+  // only — same caps) as the second tier: see the docstring's parent-
+  // package import-time note (gov_main for gov.news).
+  const ancImportTime: string[] = [];
+  const ancEntry: string[] = [];
+  const ancFiles: string[] = [];
+  const parts = service.split(".");
+  for (let i = parts.length - 1; i >= 1; i--) {
+    let entries;
+    try {
+      entries = await readdir(
+        path.join(REPO_ROOT, ...parts.slice(0, i)),
+        { withFileTypes: true },
+      );
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.endsWith(".py")) {
+        ancFiles.push(path.join(REPO_ROOT, ...parts.slice(0, i), entry.name));
+      }
+    }
+  }
+  await collect(ancFiles, ancImportTime, ancEntry, 60);
+
+  // One dedupe across ALL tiers — the same name found at import time and
+  // as an entry declaration is ONE candidate, not two ("tried:
+  // gov_news.log, gov_news.log, news.log" read like two different files).
+  const names = [...new Set([
+    ...importTimeNames, ...entryNames, ...ancImportTime, ...ancEntry,
+  ])];
   const last = service.split(".").at(-1);
   if (last && last !== "" && !names.includes(last)) names.push(last);
   return names;

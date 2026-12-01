@@ -5,9 +5,12 @@ definitions).
 
 The pipeline is STRUCTURED for all security sec_types (etf / index /
 stock — each mapped to its own stats.*_basic_stats / *_intraday_5min
-sources below), but only RUNS for the enabled subset — index for now,
-per the study-scope rule. Industry stays out of scope (pool grain, not
-a security)."""
+sources below), but only RUNS for the enabled subset — index for now.
+Industry stays out of scope (pool grain, not a security). The RUN SCOPE
+within a sec_type is never a constant here: it is the passed ``--codes``
+argument (``_common.code_scope.CodeScope`` — no ``--codes`` = every code
+of the sec_type with bars, the nightly / dev scope since 2026-11-29;
+``--codes test`` = the named test scope)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -42,31 +45,22 @@ SEC_TYPE_SOURCES: dict[str, SecTypeSources] = {
     ),
 }
 
-# The pipeline's run scope — index only for now (oxpicious-dev-conventions
-# study scope). Widening = adding sec_type strings here (the universe
-# resolver and per-sec_type sources are already wired; industry stays
-# out — pool grain, not a security).
+# The pipeline's enabled sec_types — index only for now (the universe
+# resolver and per-sec_type sources are already wired for all three;
+# widening = adding sec_type strings here; industry stays out — pool
+# grain, not a security).
 ENABLED_SEC_TYPES: tuple[str, ...] = ("index",)
 
 
 # ---------------------------------------------------------------------------
 #  Universes — which codes each sec_type processes.
 # ---------------------------------------------------------------------------
-# The 10 study indices (the index run scope per the study-scope rule;
-# widening = a config change — the table and code are sec_type-ready).
-STUDY_INDEX_CODES: tuple[str, ...] = (
-    "000001", "931743", "931160", "931071", "000015", "930708",
-    "931994", "931594", "000683", "000991",
-)
-
-
-def universe_for(sec_type: str) -> tuple[str, ...] | None:
-    """The FIXED universe for a sec_type, or None = data-driven (resolve
-    every code with bars in the sec_type's own basic-stats table at run
-    time — the etf / stock path via the universe_codes view)."""
-    if sec_type == "index":
-        return STUDY_INDEX_CODES
-    return None
+# DATA-DRIVEN for every sec_type since 2026-11-29 (user-directed: the 10
+# study indices are the test scope only, development runs cover all
+# indices): the run's codes are the passed --codes argument
+# (_common.code_scope.CodeScope), default every code with bars in the
+# sec_type's own basic-stats table (fetch.VolatilitySources.resolve_codes
+# → the universe_codes view). No fixed list lives in this config.
 
 
 # ---------------------------------------------------------------------------

@@ -21,7 +21,9 @@
  *   sector, rows whose sector_id matches directly (the denormalized parent
  *   sector written by the tagging pipeline) OR — for rows stored before that
  *   column was backfilled — whose industry_id belongs to the sector; else
- *   unscoped.
+ *   unscoped. The tree's Unclassified bucket (NEWS_UNCLASSIFIED_ID as the
+ *   sector_id or industry_id) scopes to the articles whose industry tag is
+ *   missing or outside the industry catalog.
  *   keyword search — per term: the GIN-indexed search_tsv (Chinese,
  *   StructBERT-segmented on both sides) OR a raw title/content substring;
  *   ALL terms must hit (AND) unless searchAny ORs them.
@@ -43,7 +45,7 @@ import type {
   SectorNode,
 } from "@shared/types";
 import { cachedRows } from "../infra/classification-cache.js";
-import { labelDecodeSql } from "../infra/label-codes.js";
+import { labelDecodeSql, LABEL_CODE } from "../infra/label-codes.js";
 import { segmentSearchTerms, splitSearchTerms } from "../infra/search-query.service.js";
 
 // ---------------------------------------------------------------------------
@@ -74,6 +76,21 @@ async function getSectorIndustryIds(sectorId: string): Promise<string[]> {
   return rows.filter((r) => r.sector_id === sectorId).map((r) => r.industry_id);
 }
 
+/** The news tree's synthetic Unclassified bucket (LEFT column) — the articles
+ *  whose industry tag is missing or outside the INDUSTRY catalog. A RESERVED
+ *  id, never a catalog one: the bucket used to reuse the catalog's own
+ *  fallback id OTHER, which duplicated the L1 key against the real 其他
+ *  sector and left the bucket's click unresolvable (2026-11-30). Both the
+ *  L1 bucket chip and its single L2 chip carry it, and the scope filter
+ *  (buildFilterSql) resolves it to exactly the set buildNewsTree counts. */
+export const NEWS_UNCLASSIFIED_ID = "UNCLASSIFIED";
+
+/** The INDUSTRY catalog's ids (the is_industry_not_strategy=TRUE rows). */
+async function listIndustryCatalogIds(): Promise<string[]> {
+  const rows = await listCatalogRows();
+  return rows.filter((r) => r.is_industry_not_strategy).map((r) => r.industry_id);
+}
+
 // ---------------------------------------------------------------------------
 // Shared filter SQL fragments
 // ---------------------------------------------------------------------------
@@ -93,6 +110,14 @@ interface NewsFilters {
   searchAny?: boolean;
   source?: string | null;
   author?: string | null;
+  /** PROVIDER-family filter — the registry's provider_type label
+   *  ('prc_gov' | 'social_media' | 'ai_digest' | 'web' | 'other'),
+   *  route-validated against LABEL_CODE. Matches the origin through the
+   *  provider-level registry row (author=''), which every source has. */
+  providerType?: string | null;
+  /** MEDIA-type filter — the registry's news_type label ('news_article' |
+   *  'financial_report' | 'social_media' | 'ai_digest' | 'other'). */
+  newsType?: string | null;
   /** true = only articles whose mapped industry had a big market move on the
    *  article's date (text.news.is_big_fluctuation — the builds.text
    *  big_market_mv pass: |day change| >= 3% AND RSI(3) pinned, 5-td
@@ -110,7 +135,7 @@ interface NewsFilters {
 
 /**
  * The API's DEFAULT exclusions as extra WHERE clauses on the text.news row
- * aliased `${alias}` ("" = the bare table — count_by_industry has no alias):
+ * aliased `${alias}`:
  *  • fake — the article's text.news_digestions row flagged is_fake_news
  *    (NOT EXISTS keeps undigested rows visible);
  *  • blocked — the row's ORIGIN (source, author COALESCED to the '' sentinel,
@@ -118,12 +143,19 @@ interface NewsFilters {
  * Applied by every list endpoint unless includeFake/includeBlocked opt out,
  * so the feed, chips, tree counts and date bar all agree on one visible
  * corpus.
+ *
+ * `alias` MUST be text.news's alias in the caller's FROM — every clause is
+ * a CORRELATED subquery over its own table (d / np). On the bare table the
+ * unqualified outer names (news_id / source / author) resolve to the
+ * SUBQUERY's columns instead, each predicate compares a row to itself, and
+ * the exclusions swallow the whole corpus (the news tree counts read 0 on
+ * every chip until the 2026-11-30 fix).
  */
 function defaultExclusionSql(
   alias: string,
   filters: NewsFilters,
 ): string[] {
-  const a = alias ? `${alias}.` : "";
+  const a = `${alias}.`;
   const clauses: string[] = [];
   if (!filters.includeFake) {
     clauses.push(
@@ -146,7 +178,15 @@ async function buildFilterSql(
   params: unknown[],
 ): Promise<string> {
   const clauses: string[] = [];
-  if (filters.industryId) {
+  // The tree's Unclassified bucket (its L1 chip or its L2 chip — both carry
+  // the reserved id): the articles whose industry tag is missing or outside
+  // the INDUSTRY catalog — the same set buildNewsTree counts into it.
+  const unclassifiedScope =
+    filters.industryId === NEWS_UNCLASSIFIED_ID || filters.sectorId === NEWS_UNCLASSIFIED_ID;
+  if (unclassifiedScope) {
+    params.push(await listIndustryCatalogIds());
+    clauses.push(`(n.industry_id IS NULL OR n.industry_id <> ALL($${params.length}::text[]))`);
+  } else if (filters.industryId) {
     params.push(filters.industryId);
     clauses.push(`n.industry_id = $${params.length}`);
   } else if (filters.industryIds != null) {
@@ -190,6 +230,28 @@ async function buildFilterSql(
   if (filters.bigFluctuationOnly) {
     clauses.push(`n.is_big_fluctuation`);
   }
+  // Type filters — through the provider-level registry row (author=''),
+  // which the registry sync guarantees for every source. The labels were
+  // route-validated against LABEL_CODE; the integer codes ride as params.
+  const registryTypeClauses = (
+    column: "provider_type" | "news_type",
+    label: string,
+    alias: string,
+  ): string => {
+    const code = LABEL_CODE[column === "provider_type" ? "provider_type" : "news_type"][label];
+    params.push(code);
+    return (
+      `EXISTS (SELECT 1 FROM text.news_providers rt` +
+      ` WHERE rt.source = ${alias}source AND rt.author = ''` +
+      ` AND rt.${column} = $${params.length})`
+    );
+  };
+  if (filters.providerType) {
+    clauses.push(registryTypeClauses("provider_type", filters.providerType, "n."));
+  }
+  if (filters.newsType) {
+    clauses.push(registryTypeClauses("news_type", filters.newsType, "n."));
+  }
   // Default exclusions (fake verdicts + blocked origins) — see
   // defaultExclusionSql; includeFake / includeBlocked opt out.
   clauses.push(...defaultExclusionSql("n", filters));
@@ -214,7 +276,9 @@ async function buildFilterSql(
       params.push(tokens);
       const q = `$${params.length}`;
       return (
-        `(n.search_tsv @@ websearch_to_tsquery('simple', ${q})` +
+        // tokens = the per-term to_tsquery predicate (search-query.service —
+        // the join-aware compound clause)
+        `(n.search_tsv @@ to_tsquery('simple', ${q})` +
         ` OR n.title ILIKE ${p} OR n.content ILIKE ${p})`
       );
     });
@@ -233,30 +297,47 @@ async function buildFilterSql(
 // ---------------------------------------------------------------------------
 
 /** Cached article count per industry_id, optionally scoped to one source /
- *  author (refreshed more often than the catalog: builds.text runs daily).
- *  The default exclusions ride along (bare-alias clauses — the template
- *  reads text.news without an alias) and the flags join the cache key. */
+ *  author / registry type (refreshed more often than the catalog:
+ *  builds.text runs daily). The default exclusions ride along (the template
+ *  reads text.news aliased n — the same alias as the list endpoints, so the
+ *  correlated exclusion subqueries bind the outer row) and the flags join
+ *  the cache key. */
 async function getNewsCountByIndustry(
   source?: string | null,
   author?: string | null,
   exclusions?: Pick<NewsFilters, "includeFake" | "includeBlocked">,
+  providerType?: string | null,
+  newsType?: string | null,
 ): Promise<Map<string, number>> {
   const key = `news:counts-by-industry:${source ?? "all"}:${author ?? "all"}:` +
+    `${providerType ?? "all"}:${newsType ?? "all"}:` +
     `${exclusions?.includeFake ? 1 : 0}:${exclusions?.includeBlocked ? 1 : 0}`;
   const rows = await cachedRows<{ industry_id: string; n: string } & QueryResultRow>(
     key,
     () => {
       const params: unknown[] = [];
       const clauses: string[] = [
-        ...defaultExclusionSql("", { includeFake: exclusions?.includeFake, includeBlocked: exclusions?.includeBlocked }),
+        ...defaultExclusionSql("n", { includeFake: exclusions?.includeFake, includeBlocked: exclusions?.includeBlocked }),
       ];
       if (source) {
         params.push(source);
-        clauses.push(`source = $${params.length}`);
+        clauses.push(`n.source = $${params.length}`);
       }
       if (author) {
         params.push(author);
-        clauses.push(`author = $${params.length}`);
+        clauses.push(`n.author = $${params.length}`);
+      }
+      // Type filters through the provider-level registry row (the template's
+      // text.news alias is n).
+      for (const column of ["provider_type", "news_type"] as const) {
+        const label = column === "provider_type" ? providerType : newsType;
+        if (!label) continue;
+        params.push(LABEL_CODE[column][label]);
+        clauses.push(
+          `EXISTS (SELECT 1 FROM text.news_providers rt` +
+          ` WHERE rt.source = n.source AND rt.author = ''` +
+          ` AND rt.${column} = $${params.length})`,
+        );
       }
       // The SELECT lives in the sql view
       // data_viz/api/services/news/count_by_industry (where_clause rides a
@@ -291,10 +372,12 @@ async function buildNewsTree(
   source?: string | null,
   author?: string | null,
   exclusions?: Pick<NewsFilters, "includeFake" | "includeBlocked">,
+  providerType?: string | null,
+  newsType?: string | null,
 ): Promise<SectorNode[]> {
   const [rows, counts] = await Promise.all([
     listCatalogRows(),
-    getNewsCountByIndustry(source, author, exclusions),
+    getNewsCountByIndustry(source, author, exclusions, providerType, newsType),
   ]);
   const catalogByIndustry = new Map(
     rows.filter((r) => r.is_industry_not_strategy === industryPrimary)
@@ -360,17 +443,19 @@ async function buildNewsTree(
 
   // The Unclassified bucket is only meaningful in the LEFT (industry) column:
   // an industry-tagged article has no strategy classification, and counting
-  // it as "unclassified strategy" would swamp the strategy tree.
+  // it as "unclassified strategy" would swamp the strategy tree. It carries
+  // the RESERVED id (never the catalog's fallback OTHER — see
+  // NEWS_UNCLASSIFIED_ID) so the nav can resolve the pick by id.
   if (unclassified > 0 && industryPrimary) {
     sectors.push({
-      sector_id: "OTHER",
+      sector_id: NEWS_UNCLASSIFIED_ID,
       sector_label: "未分类",
       count: unclassified,
       industries: [
         {
-          industry_id: "OTHER",
+          industry_id: NEWS_UNCLASSIFIED_ID,
           industry_label: "未分类",
-          industry_slug: "other",
+          industry_slug: "unclassified",
           count: unclassified,
           items: [],
         },
@@ -382,13 +467,17 @@ async function buildNewsTree(
 
 /** LEFT column — sector → industry tree (is_industry_not_strategy=TRUE).
  *  Both tree columns count over the API's default corpus (fake verdicts +
- *  blocked origins excluded; includeFake / includeBlocked opt out). */
+ *  blocked origins excluded; includeFake / includeBlocked opt out) scoped
+ *  to the origin filters (source / author / registry provider + news
+ *  types). */
 export function listNewsThemes(
   source?: string | null,
   author?: string | null,
   exclusions?: Pick<NewsFilters, "includeFake" | "includeBlocked">,
+  providerType?: string | null,
+  newsType?: string | null,
 ): Promise<SectorNode[]> {
-  return buildNewsTree(true, source, author, exclusions);
+  return buildNewsTree(true, source, author, exclusions, providerType, newsType);
 }
 
 /** RIGHT column — parallel strategy → theme tree (is_industry_not_strategy=FALSE). */
@@ -396,8 +485,10 @@ export function listNewsStrategyThemes(
   source?: string | null,
   author?: string | null,
   exclusions?: Pick<NewsFilters, "includeFake" | "includeBlocked">,
+  providerType?: string | null,
+  newsType?: string | null,
 ): Promise<SectorNode[]> {
-  return buildNewsTree(false, source, author, exclusions);
+  return buildNewsTree(false, source, author, exclusions, providerType, newsType);
 }
 
 /**
@@ -409,10 +500,22 @@ export function listNewsStrategyThemes(
  */
 export async function listNewsAuthors(
   filters: Omit<NewsFilters, "author">,
+  authorSearch?: string | null,
 ): Promise<Array<{ author: string; count: number; prestige: Record<string, unknown> | null }>> {
   const params: unknown[] = [];
-  const conditions = await buildFilterSql(filters, params);
+  let conditions = await buildFilterSql(filters, params);
   if (conditions === "1=0") return [];
+  // Author-NAME search (the L3 chip box — the corpus `search` filter
+  // matches article text, which is useless for reaching a 2,600+-author
+  // tail). Same %term% ILIKE idiom as the search clauses above; the
+  // chips' own author param is deliberately untouched (scoped by
+  // everything EXCEPT the author itself).
+  if (authorSearch) {
+    params.push(`%${authorSearch}%`);
+    conditions = conditions
+      ? `${conditions} AND n.author ILIKE $${params.length}`
+      : `n.author ILIKE $${params.length}`;
+  }
   // The SELECT lives in the sql view data_viz/api/services/news/authors
   // (where_clause rides a fragment; its params stay caller-assembled).
   const whereClause = conditions
@@ -444,17 +547,32 @@ export async function listNewsAuthors(
  */
 export async function listNewsProviders(
   filters: Omit<NewsFilters, "source">,
-): Promise<Array<{ provider: string; count: number; prestige: Record<string, unknown> | null }>> {
+): Promise<Array<{
+  provider: string;
+  count: number;
+  prestige: Record<string, unknown> | null;
+  provider_type: number;
+  provider_type_label: string | null;
+  news_type: number;
+  news_type_label: string | null;
+}>> {
   const params: unknown[] = [];
   const conditions = await buildFilterSql(filters, params);
   if (conditions === "1=0") return [];
   // The SELECT lives in the sql view data_viz/api/services/news/providers
-  // (where_clause rides a fragment; its params stay caller-assembled).
+  // (where_clause rides a fragment; its params stay caller-assembled; the
+  // type decodes ride labelDecodeSql fragments).
   const rows = await queryRows<
-    { provider: string; n: string; prestige: Record<string, unknown> | null } & QueryResultRow
+    {
+      provider: string; n: string; prestige: Record<string, unknown> | null;
+      provider_type: number; provider_type_label: string | null;
+      news_type: number; news_type_label: string | null;
+    } & QueryResultRow
   >(
     renderSqlView("data_viz/api/services/news/providers", {
       where_clause: sqlFrag(conditions ? `WHERE ${conditions}` : ""),
+      provider_type_decode: sqlFrag(labelDecodeSql("provider_type", "np.provider_type")),
+      news_type_decode: sqlFrag(labelDecodeSql("news_type", "np.news_type")),
     }).sql,
     params,
   );
@@ -462,6 +580,10 @@ export async function listNewsProviders(
     provider: r.provider,
     count: Number(r.n),
     prestige: r.prestige ?? null,
+    provider_type: Number(r.provider_type),
+    provider_type_label: r.provider_type_label ?? null,
+    news_type: Number(r.news_type),
+    news_type_label: r.news_type_label ?? null,
   }));
 }
 

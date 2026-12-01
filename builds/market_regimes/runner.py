@@ -1,13 +1,22 @@
 """Orchestration + DB writes for builds.market_regimes.
 
-The retired builds.market_hypes runner's DELETE-scope / chunked-COPY
-write path, writing stats.market_regimes PLUS the derived
-stats.market_regime_spans shading table (both wholesale-rebuilt per
-scope on every run — margin_changes precedent: ETF adj_close
-back-adjustments rewrite price history, so per-date incremental
-upserts cannot be trusted). The spans are the gaps-and-islands
-collapse of the daily states (the former per-query VIEW, now a
-materialized table the /api/analysis/market-regimes endpoint reads).
+Two run modes over the same compute (compute.py):
+
+  - INCREMENTAL (the default, ``MarketRegimesIncremental`` in
+    incremental.py): scope each code against the registry's own
+    footprint, recompute from a warm-start window, audit the stored rows
+    against the recompute and write only what is new — a code is rebuilt
+    whole only when its stored rows no longer reproduce (source rewrite,
+    calibration change).
+  - WHOLESALE (``--force`` / ``--code``, :class:`MarketRegimesRunner.run`
+    here): the retired builds.market_hypes runner's DELETE-scope /
+    chunked-COPY write path — both tables are purged for the scope and
+    re-materialized from the FULL per-code history.
+
+Both write stats.market_regimes PLUS the derived stats.market_regime_spans
+shading table (the gaps-and-islands collapse of the daily states — the
+former per-query VIEW, now a materialized table the
+/api/analysis/market-regimes endpoint reads).
 """
 from __future__ import annotations
 
@@ -37,16 +46,19 @@ from builds.market_regimes.config import (
     SPANS_TABLE,
     TABLE,
     VOL_BAR,
-    VOL_MIN_PERIODS,
     VOL_SPAN,
     VOL_Z_MIN_PERIODS,
     VOL_Z_WINDOW,
 )
 from builds.market_regimes.compute import (
+    attach_build_parameters,
     compute_market_regimes,
     compute_regime_spans,
+    spans_write_frame,
+    states_write_frame,
 )
 from builds.market_regimes.fetch import fetch_regime_source
+from builds.market_regimes.incremental import MarketRegimesIncremental
 
 import logging
 logger = logging.getLogger(__name__)
@@ -61,6 +73,14 @@ logger = logging.getLogger(__name__)
 # chunk never splits one code's day history across commit boundaries.
 _CHUNK_ROWS = DEFAULT_COMMIT_CHUNK_ROWS
 _PARTITION_KEY = "code"
+
+
+def _rows_affected(status: str | None) -> int:
+    """Row count parsed from an asyncpg status tag ("DELETE 1234")."""
+    try:
+        return int(status.rsplit(" ", 1)[-1]) if status else 0
+    except ValueError:
+        return 0
 
 
 class MarketRegimesRunner:
@@ -202,41 +222,29 @@ class MarketRegimesRunner:
         )
 
         # ---- Step 2: recorded build parameters -----------------------------
-        out["vol_span"] = VOL_SPAN
-        out["vol_min_periods"] = VOL_MIN_PERIODS
-        out["vol_z_window"] = VOL_Z_WINDOW
-        out["vol_z_min_periods"] = VOL_Z_MIN_PERIODS
-        out["amt_z_window"] = AMT_Z_WINDOW
-        out["amt_z_min_periods"] = AMT_Z_MIN_PERIODS
-        out["vol_bar"] = VOL_BAR
-        out["amt_bar"] = AMT_BAR
-        # NUMERIC(6,4) parameter columns: round at the write boundary.
-        out["vol_bar"] = out["vol_bar"].round(4)
-        out["amt_bar"] = out["amt_bar"].round(4)
+        out = attach_build_parameters(out)
 
         n_codes = out[["sec_type_id", "code"]].drop_duplicates().shape[0]
         cov = out["regime"].value_counts(normalize=True) * 100
+        # host-pure .get: Series.get on a proxied value_counts result
+        # logs a "Fast implementation not available" fallback per label.
+        cov = {k: float(v) for k, v in cov.items()}
         logger.info(f"[mr2/4] {len(out):,} state rows across {n_codes:,} "
               f"(sec_type, code) groups — coverage: "
               + " ".join(f"{r}={cov.get(REGIME_CODE[r], 0.0):.1f}%" for r in
                          ("calm", "hot", "panic", "quiet")))
 
         # ---- Step 3: collapse the daily states into contiguous spans -----
-        # BEFORE the states frame's column reindex — the collapse selects the
-        # sec_type_id frame-code column. Write boundary: the sec_type column
-        # stores its static.label_dim SMALLINT code (the label-code contract)
-        # — the frame's sec_type_id code column IS the stored value, so it
-        # rides through unchanged; the reindex drops the frame-code column.
-        spans = compute_regime_spans(out)
-        spans["sec_type"] = spans["sec_type_id"]
-        spans = spans.reindex(columns=list(MARKET_REGIME_SPANS_COLUMNS))
+        # BEFORE the states frame's reindex — the collapse selects the
+        # sec_type_id frame-code column; spans_write_frame re-materializes
+        # the stored SMALLINT sec_type code at the write boundary.
+        spans = spans_write_frame(compute_regime_spans(out))
         spans_per_code = len(spans) / n_codes if n_codes else 0.0
         logger.info(f"[mr3/4] {len(spans):,} regime spans "
               f"({spans_per_code:.0f}/code avg) for stats.market_regime_spans")
 
         # ---- Write boundary (states frame): SMALLINT sec_type + table order --
-        out["sec_type"] = out["sec_type_id"]
-        out = out.reindex(columns=list(MARKET_REGIMES_COLUMNS))
+        out = states_write_frame(out)
 
         # ---- Step 4: replace the scope's rows wholesale (both tables) -----
         # SQL binds the sec_type column's SMALLINT code (the label-code
@@ -253,6 +261,12 @@ class MarketRegimesRunner:
                     f"WHERE sec_type = $1 AND code = $2",
                     SEC_TYPE_CODE[st], code_filter,
                 )
+                # The log line below reads both counters on EVERY branch:
+                # unassigned here, it raised UnboundLocalError AFTER the
+                # two autocommitted deletes — --code mode emptied the
+                # code and never re-inserted it (found 2026-11-26).
+                n_del = _rows_affected(status)
+                n_spans_del = _rows_affected(spans_status)
             else:
                 n_del = await chunked_purge_async(
                     self.conn, TABLE, where_sql="sec_type = $1",
@@ -293,29 +307,40 @@ class MarketRegimesRunner:
     ) -> None:
         """Run the market-regimes build over the requested sec_types.
 
-        Per-sec_type loop bounds peak memory (the stock universe's full
-        history is the big one). Full-universe --force truncates BOTH
-        tables (registry + derived spans) upfront; a scoped run relies on
-        the per-scope DELETE so the other sec_types' rows are untouched.
+        Default (no ``--force``, no ``--code``): the INCREMENTAL build per
+        sec_type (:class:`MarketRegimesIncremental`) — the registry is
+        advanced, never purged. ``--force`` / ``--code`` take the
+        WHOLESALE path below: per-sec_type loop bounds peak memory (the
+        stock universe's full history is the big one); full-universe
+        --force truncates BOTH tables (registry + derived spans) upfront;
+        a scoped run relies on the per-scope DELETE so the other
+        sec_types' rows are untouched.
         """
         t0 = time.time()
+        incremental = not force and code_filter is None
         scope = f"sec_type={','.join(sec_types)}" + (
             f", code={code_filter}" if code_filter else ""
         )
         logger.info("\n" + "=" * 78)
         logger.info("  BUILD MARKET REGIMES (stats.market_regimes)")
         logger.info("=" * 78)
-        logger.info(f"    scope: {scope}; mode: "
-              + ("FORCE (truncate + full recompute)" if force
-                 else "wholesale per-sec_type recompute"))
+        logger.info(f"    scope: {scope}; mode: " + (
+            "FORCE (truncate + full recompute)" if force
+            else f"wholesale rebuild of {code_filter}" if code_filter
+            else "INCREMENTAL (warm-start; per-code drift audit — only "
+                 "what drifted is rebuilt)"))
 
         if force and not code_filter and set(sec_types) == set(SEC_TYPES):
             await truncate_table_async(self.conn, TABLE)
             await truncate_table_async(self.conn, SPANS_TABLE)
             logger.info("    -> truncated target tables (registry + spans)")
 
+        builder = MarketRegimesIncremental(self.conn)
         for i, st in enumerate(sec_types, start=1):
             logger.info(f"\n[{i}/{len(sec_types)}] sec_type={st}")
+            if incremental:
+                await builder.run(st)
+                continue
             df = await fetch_regime_source(self.conn, st, code_filter=code_filter)
             logger.info(f"    -> {len(df):,} (code, date) source rows")
             if df.empty:

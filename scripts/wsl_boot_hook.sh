@@ -34,3 +34,12 @@ if [ ! -d "$_repo/scripts" ]; then
 fi
 
 su - yuqi -c 'nohup bash /mnt/e/oxpicious-trading/scripts/wsl_boot_services.sh >> /mnt/e/oxpicious-trading/logs/wsl_boot.log 2>&1 &'
+
+# The cache-watermark ACTION no longer lives in a root boot-loop (the
+# 2026-12 migration): database.computer_monitor (a yuqi monitor-area
+# resident) is the CONDITION TRIGGER — it samples memory and POSTs
+# /cache-drop to the maintainer, whose scoped sudo -n NOPASSWD entry
+# (/etc/sudoers.d/oxpicious-cache-drop) runs the root-owned helper
+# /usr/local/bin/oxpicious-cache-drop.sh (the verbatim copy of
+# scripts/cache_drop_helper.sh). Root context is only needed for the
+# one-time deployments (the helper + the sudoers entry), not at boot.

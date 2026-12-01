@@ -6,5 +6,5 @@
       "table": "stats.market_regimes"
     }
   ],
-  "notes": "DB-only wholesale rebuild (reads the basic_stats closes). Presence = the session in stats.market_regimes."
+  "notes": "DB-only incremental build (reads the basic_stats closes; detects its scope against this very table per code). Presence = the session in stats.market_regimes."
 }

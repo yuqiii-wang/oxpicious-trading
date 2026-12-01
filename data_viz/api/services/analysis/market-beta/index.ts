@@ -6,6 +6,8 @@
  *   meta.ts          cached per-index classification rows (composition-only)
  *   themes.ts        the two ThemeSelector trees
  *   chart.ts         per-industry / per-code close series + aggregation + benchmarks
+ *   curve.ts         ONE industry's composite close curve (the light read —
+ *                    no member-index series, no benchmarks)
  *   participation.ts the Market Participation panel series (whole-market
  *                    turnover / SSE share / advance-decline breadth)
  */
@@ -17,6 +19,7 @@ export {
   getMarketBetaChart,
   getMarketBetaChartByCode,
 } from "./chart.js";
+export { getIndustryCurve } from "./curve.js";
 export {
   getMarketParticipation,
   type MarketParticipationRow,

@@ -47,6 +47,14 @@ per restart — the same degradation db_health accepts for its samples);
 ``--once`` therefore writes a BASELINE pass (NULL rates), useful as a
 smoke test and for first-time boot.
 
+DEFERRED-PARTITION TRIGGER (the 2026-11-27 news-partition study): the
+news article tables stay plain while they are small — their partition
+design of record (RANGE by date) lives in the ``text.news`` DDL banner.
+Each primary pass checks their live row count / total size against
+PARTITION_TRIGGER_ROWS / PARTITION_TRIGGER_BYTES (both are already in
+every snapshot); a table crossing either bound gets one deduped
+``monitor.caution_log`` row — the cue to run that migration.
+
 Run:
 
   python -u -m database.db_table_audit            # foreground loop
@@ -64,6 +72,7 @@ from typing import Optional
 import psycopg
 from pydantic import BaseModel
 
+from _common.caution_log import record as record_caution
 from _common.db_commons import get_db_connection
 from _common.db_commons._helpers import _get_conn_params, _get_replica_conn_params
 from _common.labels import DB_INSTANCE_CODE, DB_WRITE_FLAG_CODE
@@ -87,6 +96,20 @@ RED_WRITE_RPS = 1000.0
 # is plenty of trend; the alert trail is a handful of rows per day, keep 90.
 _DEFAULT_RETAIN_DAYS = 30
 _DEFAULT_ALERT_RETAIN_DAYS = 90
+
+# Deferred-partition trigger (design of record: the text.news DDL banner).
+# A candidate table crossing EITHER bound on the primary is big enough for
+# its partition migration — the cue is one deduped monitor.caution_log row.
+# Below these bounds a single table with the right indexes is the faster and
+# simpler store (the news tables were 30k–436k rows / ≤ 365 MB at the study).
+PARTITION_TRIGGER_ROWS = 5_000_000
+PARTITION_TRIGGER_BYTES = 2 * 1024 ** 3
+PARTITION_TRIGGER_TABLES: frozenset = frozenset({
+    ("text", "news"),
+    ("text", "news_keywords"),
+    ("text", "news_digestions"),
+    ("text", "news_comments"),
+})
 
 # A health sampler that hangs defeats itself — fail the snapshot after 5s
 # and treat the instance as skipped this pass.
@@ -227,6 +250,9 @@ class DbTableAuditSampler:
         self._prev: dict[str, dict[tuple[str, str], TableSnapshot]] = {}
         # (schema, table) -> last evaluated write_flag code (primary only)
         self._flags: dict[tuple[str, str], int] = {}
+        # (schema, table) of candidate tables currently over the deferred-
+        # partition trigger — the caution fires once per crossing.
+        self._partition_triggered: set[tuple[str, str]] = set()
 
     # -- sampling -----------------------------------------------------------
 
@@ -256,6 +282,51 @@ class DbTableAuditSampler:
             n_tup_ins=r[6], n_tup_upd=r[7], n_tup_del=r[8],
             n_live_tup=r[9], n_dead_tup=r[10], table_size_bytes=r[11],
         ) for r in rows]
+
+    def _check_partition_triggers(
+        self, instance: str, snapshots: list[TableSnapshot],
+    ) -> None:
+        """One deduped caution per candidate table that crossed the
+        deferred-partition trigger (primary only — the write-side truth).
+
+        Fires once per crossing: a table already over the bound is not
+        re-reported every pass, and dropping back under it re-arms the check.
+        """
+        if instance != "primary":
+            return
+        for snap in snapshots:
+            key = (snap.table_schema, snap.table_name)
+            if key not in PARTITION_TRIGGER_TABLES:
+                continue
+            over_rows = snap.n_live_tup >= PARTITION_TRIGGER_ROWS
+            over_bytes = snap.table_size_bytes >= PARTITION_TRIGGER_BYTES
+            if not (over_rows or over_bytes):
+                self._partition_triggered.discard(key)
+                continue
+            if key in self._partition_triggered:
+                continue
+            self._partition_triggered.add(key)
+            table = f"{key[0]}.{key[1]}"
+            message = (
+                f"{table} crossed the deferred-partition trigger "
+                f"({snap.n_live_tup:,} live rows / "
+                f"{snap.table_size_bytes / 1024 ** 2:,.0f} MB >= "
+                f"{PARTITION_TRIGGER_ROWS:,} rows / "
+                f"{PARTITION_TRIGGER_BYTES // 1024 ** 2:,} MB) — apply its "
+                f"partition design of record (database/sql/text/news.sql "
+                f"banner)")
+            logger.warning("[ALERT] %s", message)
+            record_caution(
+                "service", "warning", message,
+                dedupe_key=f"partition-trigger:{table}",
+                detail={
+                    "table": table,
+                    "n_live_tup": snap.n_live_tup,
+                    "table_size_bytes": snap.table_size_bytes,
+                    "trigger_rows": PARTITION_TRIGGER_ROWS,
+                    "trigger_bytes": PARTITION_TRIGGER_BYTES,
+                    "design_of_record": "database/sql/text/news.sql",
+                })
 
     def _audit_rows(
         self, instance: str, now: float, snapshots: list[TableSnapshot],
@@ -355,6 +426,7 @@ class DbTableAuditSampler:
                 snapshots = self._fetch_snapshots(instance)
                 if snapshots is None:
                     continue
+                self._check_partition_triggers(instance, snapshots)
                 rows, flags, rates, seen = self._audit_rows(instance, now, snapshots)
                 # the window this pass diffed against (before the state
                 # advance below) — the evidence window for alert rows

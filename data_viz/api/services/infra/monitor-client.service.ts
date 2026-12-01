@@ -197,17 +197,24 @@ export interface MonitorOrchestrationStepStatus {
   script: string;
   /** waiting_priority = held back while a strictly higher-priority run
    *  is in flight (the service_config priority give-way);
+   *  queued_resource = the step's resource pre-check failed (child exit
+   *  11 VRAM short / 12 RAM short) and it is parked for a timed retry
+   *  (RAM after the retry delay, a first VRAM short at once after the
+   *  model-host reclaim) — not failed until its retries are used up;
    *  skipped_not_due = the arrangement's verdict (the freq window
    *  holds — the arranged run never spawned the step). */
   state:
     | "pending"
     | "waiting_priority"
     | "running"
+    | "queued_resource"
     | "done"
     | "failed"
     | "skipped_not_due";
   tag: string | null;
   exit_code: number | null;
+  /** Epoch seconds of a queued_resource step's next try; null unless queued. */
+  retry_at: number | null;
   priority: number;
 }
 

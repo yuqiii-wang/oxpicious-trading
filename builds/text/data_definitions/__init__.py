@@ -8,6 +8,7 @@ its own module, so a definition module can import back from here without
 circular-import cycles."""
 
 _EXPORTS = {
+    "ArticleWritePlan": "_article_write_plan",
     "LANGUAGE": "_qa_doc",
     "_QaDoc": "_qa_doc",
 }

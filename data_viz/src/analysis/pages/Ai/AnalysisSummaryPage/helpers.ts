@@ -1,5 +1,4 @@
 /** The AnalysisSummaryPage's pure predicates + normalizers. */
-import type { SecNavSecType } from "@/shared/components/sec-nav";
 import type {
   AiPrompt,
   AiSummaryRun,
@@ -7,20 +6,9 @@ import type {
   PromptLabelSets,
 } from "@/lib/api-client/aiSummary";
 
-/** itemKind per sec_type (the SecNavShell mapping); "all" has no L3 row. */
-export function itemKindFor(
-  secType: SecNavSecType,
-): "ETF" | "Index" | "Stock" | "Industry" | undefined {
-  return secType === "etf"
-    ? "ETF"
-    : secType === "index"
-      ? "Index"
-      : secType === "industry"
-        ? "Industry"
-        : secType === "stock"
-          ? "Stock"
-          : undefined;
-}
+/** itemKind per sec_type — the mapping lives in the nav kit (navScope,
+ *  shared with SecNavShell); re-exported for the page's imports. */
+export { itemKindFor } from "@/shared/components/sec-classification/navScope";
 
 /** The picker's selectable prompt types — the skills approach
  *  instructions and the plan prompt (system rows stay unmanaged). */

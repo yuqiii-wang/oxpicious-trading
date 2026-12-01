@@ -6,13 +6,13 @@
 export {
   ROOF_COLOR,
   FLOOR_COLOR,
-} from "./colors";
+} from "@/shared/charts/roofFloor/colors";
 export {
   EMPTY_ROOF_FLOOR_WIN,
   pickRoofFloorWinFields,
   type RoofFloorWinFields,
 } from "./winFields";
-export { trendlineSegment, rollingExtremes } from "./envelope";
+export { trendlineSegment, rollingExtremes } from "@/shared/charts/roofFloor/envelope";
 export {
   buildRoofFloorState,
   type RoofFloorState,
@@ -23,7 +23,7 @@ export {
   buildRoofFloorEstimateState,
   type RoofFloorEstimateState,
   type EstimateMarkLine,
-} from "./estimate";
+} from "@/shared/charts/roofFloor/estimate";
 export {
   aggregateReboundAudit,
   type ReboundAuditStats,

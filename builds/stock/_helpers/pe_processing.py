@@ -185,7 +185,10 @@ async def _read_sse_pe_files(
         gate_max = row_gate_max.get(gate_code)
         if gate_max is not None and len(df) > 0:
             n_before = len(df)
-            df = df[df["date"] > pd.Timestamp(gate_max)]
+            # np.datetime64 scalar: cudf-native comparison (a pd.Timestamp
+            # scalar logs "Cannot transform _Unusable" + a __gt__ fallback
+            # per file — 2026-11-26 probe temp_scripts/probe_scalar_date_ops.py)
+            df = df[df["date"] > np.datetime64(gate_max, "ns")]
             n_rows_gated_out += n_before - len(df)
             if df.empty:
                 continue
@@ -356,9 +359,6 @@ async def _read_archive_trend_files(
             logger.info(f"    [ARCHIVE] No archive files with new data to read")
         return pd.DataFrame()
 
-    sd = pd.to_datetime(start_date) if start_date else None
-    ed = pd.to_datetime(end_date) if end_date else None
-
     frames: list[pd.DataFrame] = []
     for path in files_to_read:
         df = _read_one(path)
@@ -368,9 +368,15 @@ async def _read_archive_trend_files(
             # tag with the per-code DB max; ONE vectorized filter after
             # concat (per-file date conversion pays cudf kernel overhead)
             db_max = db_max_by_code.get(file_codes[path])
-            # Timestamp for the datetime64 column comparison (host-side
-            # constructor — not the GPU Timestamp method fallback path)
-            df["_db_max"] = pd.Timestamp(db_max) if db_max is not None else pd.NaT
+            # np.datetime64 scalars, sentinel pre-applied: cudf-native
+            # setitem + comparison (pd.Timestamp scalars log "Cannot
+            # transform _Unusable" + a fallback per op — 2026-11-26 probe
+            # temp_scripts/probe_scalar_date_ops.py). The 1900 sentinel
+            # keeps rows for codes with no DB max (null > x → null).
+            df["_db_max"] = (
+                np.datetime64(db_max, "ns") if db_max is not None
+                else np.datetime64("1900-01-01", "ns")
+            )
         frames.append(df)
 
     if not frames:
@@ -382,19 +388,18 @@ async def _read_archive_trend_files(
     combined["date"] = _safe_to_datetime(combined["date"])
     combined = combined.dropna(subset=["date"])
     if apply_db_filter:
-        # keep only rows newer than each code's DB max; sentinel fill
-        # avoids cudf Kleene-logic null-comparison traps (null > x → null)
+        # keep only rows newer than each code's DB max (the sentinel
+        # already occupies the no-DB-max slots)
         n_before = len(combined)
-        combined["_db_max"] = combined["_db_max"].fillna(pd.Timestamp("1900-01-01"))
         combined = combined[combined["date"] > combined["_db_max"]]
         combined = combined.drop(columns=["_db_max"])
         if verbose and n_before > len(combined):
             logger.info(f"    [ARCHIVE] Per-code DB-max filter: "
                   f"{n_before:,} → {len(combined):,} rows")
-    if sd is not None:
-        combined = combined[combined["date"] >= sd]
-    if ed is not None:
-        combined = combined[combined["date"] <= ed]
+    if start_date is not None:
+        combined = combined[combined["date"] >= np.datetime64(start_date, "ns")]
+    if end_date is not None:
+        combined = combined[combined["date"] <= np.datetime64(end_date, "ns")]
     if combined.empty:
         return pd.DataFrame()
 

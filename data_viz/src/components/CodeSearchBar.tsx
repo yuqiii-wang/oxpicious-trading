@@ -102,7 +102,7 @@ export default function CodeSearchBar({
 export function findCodeInThemes(
   sectors: SectorNode[],
   rawCode: string,
-): { sectorId: string; industrySlug: string; name: string } | null {
+): { sectorId: string; industrySlug: string; name: string; code: string } | null {
   const normalized = rawCode.trim().toUpperCase().replace(/\.(SS|SZ|SH|BJ|HK)$/i, "");
   if (!normalized) return null;
   const stripSuffix = (c: string) => c.toUpperCase().replace(/\.(SS|SZ|SH|BJ|HK)$/i, "");
@@ -114,7 +114,7 @@ export function findCodeInThemes(
           || stripSuffix(it.code) === normalized,
       );
       if (hit) {
-        return { sectorId: s.sector_id, industrySlug: ind.industry_slug, name: hit.name };
+        return { sectorId: s.sector_id, industrySlug: ind.industry_slug, name: hit.name, code: hit.code };
       }
     }
   }
@@ -131,7 +131,7 @@ export function findCodeInThemes(
 export function findCodeInStrategyThemes(
   strategies: StrategyNode[],
   rawCode: string,
-): { strategyId: string; themeSlug: string; name: string } | null {
+): { strategyId: string; themeSlug: string; name: string; code: string } | null {
   const normalized = rawCode.trim().toUpperCase().replace(/\.(SS|SZ|SH|BJ|HK)$/i, "");
   if (!normalized) return null;
   const stripSuffix = (c: string) => c.toUpperCase().replace(/\.(SS|SZ|SH|BJ|HK)$/i, "");
@@ -142,7 +142,7 @@ export function findCodeInStrategyThemes(
           || stripSuffix(it.code) === normalized,
       );
       if (hit) {
-        return { strategyId: s.sector_id, themeSlug: th.industry_slug, name: hit.name };
+        return { strategyId: s.sector_id, themeSlug: th.industry_slug, name: hit.name, code: hit.code };
       }
     }
   }

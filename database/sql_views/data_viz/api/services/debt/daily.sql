@@ -1,5 +1,6 @@
--- Daily debt rows from stats.v_debt_daily (debt_identity + omo + repo +
--- outright_repo + mlf + shibor + treasury join) with the date-range filter
+-- Daily debt rows from stats.v_debt_daily (debt_calendar + omo + repo +
+-- outright_repo + mlf + shibor + treasury join — one row per session)
+-- with the date-range filter
 -- pushed down to the database (index-driven WHERE). Columns kept in sync
 -- with debt.service transformRow. Serves GET /api/debt/daily.
 -- args:

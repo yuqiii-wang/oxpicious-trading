@@ -8,6 +8,10 @@
       {
         "sector_id": "BROAD",
         "industry_id": "BROAD_GEM"
+      },
+      {
+        "sector_id": "BROAD",
+        "industry_id": "benchmark_broadmarket"
       }
     ],
     "is_industry_not_strategy": false

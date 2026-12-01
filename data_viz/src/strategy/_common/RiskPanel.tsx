@@ -641,11 +641,28 @@ interface RiskFactorBreakdownProps {
   factorSum: number;
 }
 
+/**
+ * Horizontal-bar width (percent) for one factor's contribution, on the
+ * shared |contribution| / max|contribution| scale (so every factor shares
+ * one magnitude scale: the largest factor fills the track).
+ *
+ * A DISCOUNT (negative contribution from gain-dominated asymmetry) is
+ * additionally damped by its exponential factor e^contribution — 1.0 at a
+ * 0.0 score, decaying toward 0 as the discount deepens. Without it the
+ * deepest discount (e.g. −27 vs the largest penalty +17) renders as a FULL
+ * green bar that outranks the real loss penalties.
+ */
+function factorBarPct(contrib: number, maxContrib: number): number {
+  const linear = maxContrib > 0 ? (Math.abs(contrib) / maxContrib) * 100 : 0;
+  return contrib < 0 ? linear * Math.exp(contrib) : linear;
+}
+
 function RiskFactorBreakdown({ factors, totalScore, factorSum }: RiskFactorBreakdownProps) {
   // Use ABSOLUTE contribution for the bar scale so DISCOUNT factors
   // (negative contributions from gain-dominated asymmetry) get a visible
-  // bar width. The sign of the contribution value (displayed separately)
-  // indicates direction: + = loss penalty, − = gain discount.
+  // bar width, then damp them by e^contribution (see factorBarPct). The
+  // sign of the contribution value (displayed separately) indicates
+  // direction: + = loss penalty, − = gain discount.
   const maxContrib = Math.max(...factors.map((f) => Math.abs(f.contribution ?? 0)), 0.01);
   return (
     <Box sx={{ mt: 1, p: 1, border: 1, borderColor: "divider", borderRadius: 1, bgcolor: "action.hover" }}>
@@ -662,7 +679,7 @@ function RiskFactorBreakdown({ factors, totalScore, factorSum }: RiskFactorBreak
           {factors.map((f, i) => {
             const contrib = f.contribution ?? 0;
             const isDiscount = contrib < 0;
-            const pct = maxContrib > 0 ? (Math.abs(contrib) / maxContrib) * 100 : 0;
+            const pct = factorBarPct(contrib, maxContrib);
             // Discount factors use the "little" (green) alarm color — they
             // REDUCE risk, so the severity-based alarm palette is inverted
             // for them.

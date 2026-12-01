@@ -74,15 +74,12 @@ ANALYSIS_DESCRIPTION = (
     "date; --force deletes the scoped sec_types and COPY-rebuilds)."
 )
 
-# The mandatory study scope (analysis/strategy house rule) — kept only as
-# documentation: the index side covers the FULL active classified index
-# universe (stats.sec_classification type='index', is_active) since the
-# 2026-10-31 explicit full-universe authorization; the industry side
-# covers the full composite-industry universe.
-STUDY_INDEX_CODES: tuple[str, ...] = (
-    "000001", "931743", "931160", "931071", "000015", "930708",
-    "931994", "931594", "000683", "000991",
-)
+# The run scope is NEVER a constant here: the index side covers the FULL
+# active classified index universe (stats.sec_classification type='index',
+# is_active) since the 2026-10-31 explicit full-universe authorization;
+# the industry side covers the full composite-industry universe. (The
+# 10 study indices are the repo-wide TEST scope only —
+# _common.code_scope.TEST_INDEX_CODES.)
 
 HOT_POOL_FRACTION = 0.10  # hot set = top 10% of the day's active pool ...
 MIN_HOT_N = 5             # ... floored at 5 names

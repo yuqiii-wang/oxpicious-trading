@@ -1777,7 +1777,7 @@ SHOWCASE_GOAL_MARKER = "全场景自检"
 class ShowcaseEngine:
     """The showcase main chain's decision engine: the ROUTER lanes
     scripted (route_spawn call-ordered yes→no, route_fork on the
-    sandbox-proposing turn), the REAL reads (kg_relevance / resume /
+    sandbox-proposing turn), the REAL reads (kg_rerank / resume /
     spawn breaker) delegated to the injected inner engine — the
     ``RecordingDecisionEngine`` the daemon mounts, whose ledger the
     canonical battery reads. ``inner=None`` (a JEV-disabled daemon)
@@ -1846,10 +1846,10 @@ class ShowcaseEngine:
 
     async def decide_kg_relevance(self, **kw):
         if self._inner is None:
-            return await self._scripted("kg_relevance", "reject", False,
+            return await self._scripted("kg_rerank", "reject", False,
                                         **kw)
         decision = await self._inner.decide_kg_relevance(**kw)
-        self.reads.append({"method": "kg_relevance",
+        self.reads.append({"method": "kg_rerank",
                            "action": decision.action,
                            "ok": decision.ok, "facts": kw})
         return decision
@@ -1979,19 +1979,31 @@ def dataset_coverage_check(walked: set) -> AssertCheck:
     walk's own checks already assert its required faces, this is the
     whole-dataset gate over their union. A tag outside the walked set
     AND the documented alternative faces fails the check (naming the
-    misses)."""
+    misses). The KG stage's REJECT faces (``KG_GATE_FACES``) join the
+    alternative set only while that stage is OFF (2026-11-27 — it
+    ships off: no read beat the engine's order): they cannot walk by
+    construction then; with the stage on they must walk, as before."""
     from test.dummy_llm import load_features
     from test.dummy_llm.provider import FEATURES_DIR
+    from llm_agents.deep_agents.tools.kg_tools.gate import KgJevGate
+    from .assertions import KG_GATE_FACES
 
     tags = {s.tag for f in load_features(FEATURES_DIR)
             for s in f.scenarios}
-    missing = sorted(tags - set(walked) - set(ALTERNATIVE_FACES))
+    alternatives = set(ALTERNATIVE_FACES)
+    gate_note = ""
+    if not KgJevGate.enabled():
+        alternatives |= set(KG_GATE_FACES)
+        gate_note = (f"; kg stage off — {len(set(KG_GATE_FACES) & tags)} "
+                     "reject face(s) contract-only")
+    missing = sorted(tags - set(walked) - alternatives)
     return AssertCheck(
         name="every chat-dataset scenario walked (or a documented "
              "alternative face)",
         ok=not missing,
         detail=(f"{len(tags & set(walked))}/{len(tags)} walked; "
-                f"contract-only faces: {len(set(ALTERNATIVE_FACES) & tags)}"
+                f"contract-only faces: {len(alternatives & tags)}"
+                + gate_note
                 + (f"; MISSES: {missing}" if missing else "")))
 
 

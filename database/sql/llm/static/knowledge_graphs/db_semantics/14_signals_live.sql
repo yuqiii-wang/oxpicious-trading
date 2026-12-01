@@ -63,7 +63,17 @@ WHERE NOT EXISTS (
 --  etf/stock rz_balance + the index weighted aggregate). 2026-11-22:
 --  the 'news' parent type (the migrated news_wash rules) — the
 --  history rows' news amplifiers compute from the daily news-text
---  MARKET state panel (for_news).
+--  MARKET state panel (for_news). 2026-11-29: the 'erp' parent type —
+--  the history rows' erp amplifiers compute from the broad-market
+--  equity-bond premium (for_erp, analysis.debt_equity_premium of the
+--  沪深300 source index); the same day the hedge_pairs DEBT mode
+--  (the '<flagship index>~<curve>_<tenor>' pairs — the flagships x the
+--  ChinaBond yield legs; hp_debt_wash since 2026-11-29 and, since the
+--  2026-11-30 yield-level refactor, hp_debt_yield_high) reads the
+--  treasury curve + the credit curves + the flagship premiums
+--  (for_debt_mode; the credit curves joined the leg list later the same
+--  day; the yield LEVEL gauges and the stock-bond SEE-SAW of the
+--  refactor compute in-engine off these same sources — no new read).
 INSERT INTO llm.kg_edges (namespace, relation, sub_relation, entity_ids)
 SELECT 0, e.relation, e.sub_relation, ARRAY[a.entity_id, b.entity_id]::BIGINT[]
 FROM (VALUES
@@ -78,7 +88,13 @@ FROM (VALUES
     ('analysis_signals.signal_amplification_history', 'stats.etf_liquidity_margin', 'computed_from', 'for_margin'),
     ('analysis_signals.signal_amplification_history', 'stats.stock_liquidity_margin', 'computed_from', 'for_margin'),
     ('analysis_signals.signal_amplification_history', 'analysis.margin_index_series', 'computed_from', 'for_margin'),
-    ('analysis_signals.signal_amplification_history', 'text.news_text_daily', 'computed_from', 'for_news')
+    ('analysis_signals.signal_amplification_history', 'text.news_text_daily', 'computed_from', 'for_news'),
+    ('analysis_signals.signal_amplification_history', 'analysis.debt_equity_premium', 'computed_from', 'for_erp'),
+    ('analysis_signals.portfolio_signal_rules', 'stats.debt_treasury', 'computed_from', 'for_debt_mode'),
+    ('analysis_signals.portfolio_signal_rules', 'stats.debt_credit_curve', 'computed_from', 'for_debt_mode'),
+    ('analysis_signals.portfolio_signal_rules', 'analysis.debt_equity_premium', 'computed_from', 'for_debt_mode'),
+    ('analysis_signals.portfolio_history_signals', 'stats.debt_treasury', 'computed_from', 'for_debt_mode'),
+    ('analysis_signals.portfolio_history_signals', 'stats.debt_credit_curve', 'computed_from', 'for_debt_mode')
 ) AS e(subject, object, relation, sub_relation)
 JOIN llm.kg_entities a ON a.namespace = 0 AND a.name = e.subject
 JOIN llm.kg_entities b ON b.namespace = 0 AND b.name = e.object

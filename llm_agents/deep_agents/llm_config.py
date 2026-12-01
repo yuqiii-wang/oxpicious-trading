@@ -15,11 +15,14 @@ small SELECT per run is the whole cost).
 
 Fail-soft like ``limits.py``: any problem — table missing, DB down, no
 active row, bad blob — logs a warning and returns ``None``, and the
-caller falls back to the provider class's built-in constants (model /
-CHAT_URL) and the env/registry key chain (``_core.base``). A row whose
-KEY fails to decrypt still yields its model/url (only the key falls
-back): a rotated LLM_SECRET_KEY must not silently discard an endpoint
-edit.
+caller falls back to the provider class's built-in CHAT_URL and the
+env/registry key chain (``_core.base``). The MODEL comes from this
+registry too (2026-11-27 — the hardcoded model constants are gone):
+the is_default llm row names the general chat lane's model, and a
+provider without an explicit model resolves the newest active row of
+its own provider label. A row whose KEY fails to decrypt still yields
+its model/url (only the key falls back): a rotated LLM_SECRET_KEY
+must not silently discard an endpoint edit.
 
 Secret handling: ``api_key_enc`` stores AES-256-GCM ciphertext —
 ``v1:<b64 iv>.<b64 ciphertext||tag>`` — written by the UI API
@@ -90,8 +93,9 @@ class LlmRuntimeConfig(BaseModel):
 
         One primary-pool SELECT (fresh, not cached — a UI save seconds
         before a run must apply), one row: the active ``llm`` secret
-        row, most recently updated first — ANY ext_llm_provider label
-        (zhipu, dummy, ...), the row picks the provider via
+        row — the family's IS_DEFAULT row first, then most recently
+        updated — ANY ext_llm_provider label (zhipu, tencent, dummy,
+        ...), the row picks the provider via
         :func:`build_chat_provider`. Failures degrade to None with a
         warning; a row whose key blob fails to decrypt keeps its
         model/url and only the key degrades to the caller's fallback
@@ -142,7 +146,7 @@ SELECT c.model_name, c.context_length, c.api_url, c.api_key_enc,
     ON ld.domain = 'ext_llm_provider' AND ld.code = c.provider
  WHERE c.is_active
    AND st.label = 'llm'
- ORDER BY c.updated_at DESC
+ ORDER BY c.is_default DESC, c.updated_at DESC
  LIMIT 1
 """
 
@@ -152,10 +156,14 @@ def build_chat_provider(
     api_key: Optional[str] = None,
     api_url: Optional[str] = None,
     max_output_tokens: Optional[int] = None,
+    model: Optional[str] = None,
 ):
     """Construct the chat provider a config label names — the ONE place
     the label → class mapping lives. ``zhipu`` builds the real chat
-    provider. ``dummy`` is the TEST double and has TWO faces:
+    provider, ``tencent`` the Hunyuan OpenAI-compatible one (both are
+    the shared transport — endpoint/key/model all configurable, the
+    model resolving from the secrets registry when not passed).
+    ``dummy`` is the TEST double and has TWO faces:
 
     * ``api_url`` EMPTY — the offline in-process double whose output is
       determined ENTIRELY by the ``test/dummy_llm`` gherkin
@@ -168,10 +176,13 @@ def build_chat_provider(
       along as the seeded ``lmh-dummy`` dummy value (the host checks
       the header, not the secret).
 
-    Zero PROVIDER spend either way. An unknown label logs a warning
-    and degrades to zhipu (a bad registry row must not take a run
-    down); provider classes import lazily so this module stays
-    stdlib-only at import time (the limits.py layering rule)."""
+    *model* is the CONFIG ROW's model_name (the row_applies callers
+    pass it so the instance pins the row's model even where a call
+    arrives without one). Zero PROVIDER spend on the dummy faces. An
+    unknown label logs a warning and degrades to zhipu (a bad registry
+    row must not take a run down); provider classes import lazily so
+    this module stays stdlib-only at import time (the limits.py
+    layering rule)."""
     label = (provider_label or "").strip().lower() or \
         _DEFAULT_PROVIDER_LABEL
     if label == "dummy":
@@ -185,18 +196,22 @@ def build_chat_provider(
         return ZhipuChatProvider(
             api_key=api_key or "dummy",
             api_url=api_url.strip(),
-            max_output_tokens=max_output_tokens, label=label)
-    if label != _DEFAULT_PROVIDER_LABEL:
+            max_output_tokens=max_output_tokens, model=model, label=label)
+    from llm_agents.deep_agents.core.provider import TencentChatProvider, \
+        ZhipuChatProvider
+
+    provider_cls = {
+        "tencent": TencentChatProvider,
+    }.get(label, ZhipuChatProvider)
+    if label not in (_DEFAULT_PROVIDER_LABEL, "tencent"):
         logger.warning("unknown llm provider label %r — falling back to "
                        "%s", provider_label, _DEFAULT_PROVIDER_LABEL)
-    from llm_agents.deep_agents.core.provider import ZhipuChatProvider
-
     # The label rides even on the degrade path: the audit records what
     # the secrets registry NAMED (an unknown label included), the class
     # fallback is only the serving reality.
-    return ZhipuChatProvider(
+    return provider_cls(
         api_key=api_key, api_url=api_url,
-        max_output_tokens=max_output_tokens, label=label)
+        max_output_tokens=max_output_tokens, model=model, label=label)
 
 
 async def load_llm_config() -> Optional[LlmRuntimeConfig]:

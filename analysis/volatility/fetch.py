@@ -11,6 +11,7 @@ from __future__ import annotations
 import pandas as pd
 
 from _common.build_commons import rec_cols
+from _common.code_scope import CodeScope
 from _common.df_utils import epoch_col_to_dt64
 from _common.sql_views import frag, render_sql_view
 from analysis.volatility import config
@@ -70,36 +71,15 @@ class VolatilitySources:
             cols, columns=["code", "date", "close"]
         ).sort_values(["code", "date"]).reset_index(drop=True)
 
-    async def fetch_source_dates(self) -> set:
-        """Dates the scoped codes have daily bars for, in the sec_type's
-        own basic-stats table (python-date set — the incremental
-        missing-date source side; never enters a frame)."""
-        view = render_sql_view(
-            "analysis/volatility/source_dates",
-            bars_table=frag(self.spec.bars_table),
-            codes=self.codes,
-        )
-        rows = await self.conn.fetch(view.sql, *view.params)
-        return {r["date"] for r in rows if r["date"] is not None}
-
-    async def fetch_target_dates(self, sec_code: int) -> set:
-        """Dates the target table already carries for (sec_type, codes)
-        (python-date set — the incremental missing-date have side)."""
-        view = render_sql_view(
-            "analysis/volatility/target_dates",
-            sec_type=sec_code, codes=self.codes,
-        )
-        rows = await self.conn.fetch(view.sql, *view.params)
-        return {r["date"] for r in rows if r["date"] is not None}
-
-    async def resolve_universe(self) -> list[str]:
-        """The sec_type's run universe: the config's fixed list when one
-        is set (index = STUDY_INDEX_CODES), else data-driven — every
-        code with bars in the sec_type's own basic-stats table (the
-        etf / stock path)."""
-        fixed = config.universe_for(self.sec_type)
-        if fixed is not None:
-            return list(fixed)
+    async def resolve_codes(self, scope: CodeScope) -> list[str]:
+        """The run's code scope — the PASSED ``--codes`` value
+        (``_common.code_scope.CodeScope``): the default 'all' resolves
+        the sec_type's universe at run time (every code with bars in the
+        sec_type's own basic-stats table — the universe_codes view; the
+        nightly / dev scope since 2026-11-29), 'test' and an explicit
+        list resolve through the scope itself."""
+        if not scope.is_all:
+            return list(await scope.resolve(self.conn, self.sec_type))
         view = render_sql_view(
             "analysis/volatility/universe_codes",
             bars_table=frag(self.spec.bars_table),

@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS stats.debt_repo (
     repo_cumulative           NUMERIC(18,4) NOT NULL DEFAULT 0,
 
     CONSTRAINT pk_debt_repo PRIMARY KEY (date),
-    CONSTRAINT fk_debt_repo_date FOREIGN KEY (date) REFERENCES stats.debt_identity(date)
+    CONSTRAINT fk_debt_repo_date FOREIGN KEY (date) REFERENCES stats.debt_calendar(date)
 );
 
 COMMENT ON TABLE  stats.debt_repo                    IS 'Reverse-repo lifecycle: running cumulative of all outstanding repos.';

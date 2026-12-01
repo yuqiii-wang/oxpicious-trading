@@ -570,3 +570,32 @@ def grouped_rolling_rank_pct(
         level=list(range(len(group_keys))), drop=True
     )
     return res.reindex(df.index)
+
+
+def corr_from_running_sums(
+    n: pd.Series,
+    sx: pd.Series,
+    sy: pd.Series,
+    sxx: pd.Series,
+    syy: pd.Series,
+    sxy: pd.Series,
+    min_n: int,
+) -> pd.Series:
+    """Pearson correlation of a rolling window from its running sums —
+    the cuDF-safe replacement for ``rolling().corr()`` (not implemented
+    under cudf.pandas). ``n`` / ``sx`` / ``sy`` / ``sxx`` / ``syy`` /
+    ``sxy`` are the aligned ``grouped_rolling_agg(..., agg="count"/
+    "sum")`` Series of a pairwise-complete pair (mask both legs to NaN
+    wherever either is missing BEFORE the products, so every sum counts
+    the same rows — the sums are then exact). NULL below ``min_n`` pairs
+    and where a leg has no variance in the window (a flat leg has no
+    correlation). The arithmetic is analysis.debt_analytics
+    StockBondSeesawStep._restate's (2026-11-29) — factored here for the
+    hedge_pairs DEBT mode's see-saw gauge (2026-11-30)."""
+    enough = n >= min_n
+    mx, my = sx / n, sy / n
+    cov = sxy / n - mx * my
+    vx = sxx / n - mx ** 2
+    vy = syy / n - my ** 2
+    positive = enough & (vx > 0) & (vy > 0)
+    return (cov / np.sqrt(np.maximum(vx * vy, 0.0))).where(positive)

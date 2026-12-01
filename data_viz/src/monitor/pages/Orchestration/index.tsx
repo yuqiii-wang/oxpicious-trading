@@ -466,21 +466,21 @@ export default function OrchestrationPage() {
         "Live running",
         "heartbeat-live services of the arrangement universe",
         sections.running,
-        ["Service", "Tier", "Freq", "p95 run", "PID", "Started", "Last beat"],
+        ["Service", "Tier", "Freq", "p95 run", "Last run", "PID", "Started", "Last beat"],
       )}
       {sectionPaper(
         "queue",
         "To-run queue",
         "arranged due — the next chain pass's charge, priority first (why: the data pre-check's reading, or the calendar boundary)",
         sections.queue,
-        ["Service", "Tier", "#", "Freq", "p95 run", "P", "Last success", "Why due", "Non-daily"],
+        ["Service", "Tier", "#", "Freq", "p95 run", "Last run", "P", "Last success", "Why due", "Non-daily"],
       )}
       {sectionPaper(
         "noNeed",
         "Recently no need",
         "data present / csv staged or awaited (pre-check), the freq window holds, once done, or ran since arranged",
         sections.noNeed,
-        ["Service", "Tier", "Freq", "p95 run", "Last success", "Next due", "Reason"],
+        ["Service", "Tier", "Freq", "p95 run", "Last run", "Last success", "Next due", "Reason"],
       )}
 
       <LogViewerDialog

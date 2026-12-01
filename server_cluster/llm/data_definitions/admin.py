@@ -11,14 +11,15 @@ from pydantic import BaseModel, Field
 
 class ModelStatus(BaseModel):
     """One model's lifecycle state — the admin API's answer body and the
-    ``local`` extension on GET /v1/models/{id}. ``offloaded`` = weights
-    in RAM off the GPU (tier 1), ``unloaded`` = no weights in memory,
-    next use cold-loads (tier 2)."""
+    ``local`` extension on GET /v1/models/{id}. ``loaded`` = weights on
+    the GPU; ``unloaded`` = no weights in memory (offloaded to disk
+    after ``idle_offload_s`` idle or by the admin action), the next use
+    cold-loads. There is no in-RAM state."""
 
     model_id: str
     kind: str
-    state: Literal["not_loaded", "loading", "loaded", "offloaded",
-                   "unloaded", "error"] = "not_loaded"
+    state: Literal["not_loaded", "loading", "loaded", "unloaded",
+                   "error"] = "not_loaded"
     device: Optional[str] = None
     dtype: Optional[str] = None
     idle_for_s: Optional[float] = None
@@ -32,18 +33,21 @@ class ModelStatusList(BaseModel):
 
 
 class LoadOffloadResult(BaseModel):
+    """POST /v1/models/{id}/load | offload-to-disk — the action echoes
+    back with the model's status afterwards."""
+
     model_id: str
-    action: Literal["load", "offload", "unload"]
+    action: Literal["load", "offload-to-disk"]
     status: ModelStatus
 
 
 class OffloadAllResult(BaseModel):
-    """POST /v1/models/offload-all — the manual save-memory action's
-    answer: only the models that were ``loaded`` and got offloaded now
-    (already-offloaded/unloaded ones are skipped, a failing model is
-    logged + skipped so the rest still offload)."""
+    """POST /v1/models/offload-all-to-disk — the manual save-memory
+    action's answer: only the models that had weights in memory and
+    reached ``unloaded`` now (models holding nothing are skipped, a
+    failing model is logged + skipped so the rest still go)."""
 
-    action: Literal["offload-all"] = "offload-all"
+    action: Literal["offload-all-to-disk"] = "offload-all-to-disk"
     offloaded: list[ModelStatus]
 
 

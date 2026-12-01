@@ -91,6 +91,9 @@ from ._hedge_pairs import (
     fetch_hedge_pair_inputs,
     resolve_hedge_pair_universe,
 )
+from ._hedge_pairs_debt import (
+    resolve_hedge_debt_pairs,
+)
 
 __all__ = [
     "fetch_active_codes",
@@ -123,6 +126,7 @@ __all__ = [
     "fetch_rsi_inputs",
     "fetch_volatility_inputs",
     "resolve_crowdedness_universe",
+    "resolve_hedge_debt_pairs",
     "resolve_hedge_pair_universe",
     "resolve_sec_type_universe",
     "resolve_volatility_universe",

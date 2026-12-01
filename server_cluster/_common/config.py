@@ -173,19 +173,21 @@ SERVER_RESIDENTS = [
                  "llm", "config", "maintainer")
 ]
 
-# The six infra daemons are monitor-area residents too (migrated from
+# The seven infra daemons are monitor-area residents too (migrated from
 # _common/service_heartbeat.MONITORED_SERVICES 2026-11 — the same move
 # the pollers and the seven servers made, completing the resident
-# migration): the DB samplers (db_health / db_table_audit / sql_audit)
-# and the llm_agents daemons (mcp / sandbox / deep_agents server) — all
-# under the monitor area's module prefixes, same "service name IS the
-# python -m module" spawn contract.
+# migration): the DB samplers (db_health / db_table_audit / sql_audit),
+# the computer-hardware sampler (computer_monitor — the Computer tab's
+# feed, 2026-12) and the llm_agents daemons (mcp / sandbox / deep_agents
+# server) — all under the monitor area's module prefixes, same "service
+# name IS the python -m module" spawn contract.
 INFRA_RESIDENTS = [
     ResidentSpec(service=service)
     for service in (
         "database.db_health",
         "database.db_table_audit",
         "database.sql_audit",
+        "database.computer_monitor",
         "llm_agents.mcp",
         "llm_agents.sandbox",
         "llm_agents.deep_agents.server",
@@ -213,7 +215,9 @@ DEFAULT_AREAS: dict[str, AreaConfig] = {
     "downloader": _default_area("downloader", 8769, ["downloads."],
                                 residents=STREAM_POLLERS),
     "builder": _default_area("builder", 8770, ["builds."]),
-    "analyzer": _default_area("analyzer", 8771, ["analysis."]),
+    # text.* rides the analyzer too — the news-corpus analysis pipelines
+    # (moved from analysis.* 2026-11-29 to mirror the UI Text tab).
+    "analyzer": _default_area("analyzer", 8771, ["analysis.", "text."]),
     "strategist": _default_area("strategist", 8772,
                                 ["strategy.", "live."]),
     "llm": _default_area("llm", 8767, []),

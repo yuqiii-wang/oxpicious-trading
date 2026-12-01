@@ -67,7 +67,7 @@ import type { AiAskSpec } from "@/shared/ai-ask";
 import { useDocs } from "@/shared/docs";
 import type { ECharts } from "echarts";
 import { useSecNav } from "@/shared/components/sec-nav";
-import SecClassificationNavMulti from "@/shared/components/sec-classification/SecClassificationNavMulti";
+import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
 import {
   fetchIndustryCorrOffsetBenchmarks,
   fetchIndustryCorrOffsetIndustries,
@@ -100,13 +100,16 @@ export default function OppositeIndustryCorrelationsPage() {
   // ---- Selection state ---------------------------------------------------
   // Shared nav kit (same as Market Beta): loads the sector→industry
   // (LEFT) and strategy→theme (RIGHT) trees for the index sec_type, with the
-  // exchange filter. Non-exclusive mode — both columns contribute to the
-  // same merged pair set.
+  // exchange filter. Non-exclusive selection — both columns contribute to
+  // the same merged pair set.
   const nav = useSecNav({
     themesSources: THEMES_SOURCES,
     defaultSecType: "index",
     dataLabel: "opposite-industry-correlations",
-    mutuallyExclusive: false,
+    // multi + both: the columns are NOT exclusive — both contribute to the
+    // same merged pair set (was mutuallyExclusive: false).
+    selection: "multi",
+    pick: "both",
   });
   // Composites industry list (has_rows flags — used only to seed the initial
   // selection with industries that already have materialized rows).
@@ -418,10 +421,16 @@ export default function OppositeIndustryCorrelationsPage() {
            picked industries persist), merged non-exclusively with the
            RIGHT strategy→theme column. The per-industry L3 index row is
            omitted — pair correlations are per-industry, not per-code. ---- */}
-      <SecClassificationNavMulti
+      <SecClassificationNav
+          selection="multi"
+        pick="both"
         sectors={nav.sectors}
         sectorId={nav.sectorId}
         onSectorChange={nav.handleSectorChange}
+        // Single-select L2 state is unused in multi mode — mirror the first
+        // selected slug (the Multi preset's idiom) and no-op the handler.
+        industrySlug={selectedIndustrySlugs[0] ?? null}
+        onIndustryChange={() => { /* multi mode — see onMultiIndustryChange */ }}
         selectedIndustrySlugs={selectedIndustrySlugs}
         onMultiIndustryChange={setSelectedIndustrySlugs}
         exchange={nav.exchange}

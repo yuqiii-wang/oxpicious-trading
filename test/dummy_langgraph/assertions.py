@@ -31,6 +31,7 @@ from llm_agents.deep_agents.langgraph.decision.engine import JevDecisionEngine
 from llm_agents.deep_agents.langgraph.runner import ThreadRunResult
 from llm_agents.deep_agents.planning.plan_json import REVIEW_NODE_TAGS
 from llm_agents.deep_agents.planning.store import StateRow
+from llm_agents.deep_agents.tools.kg_tools.gate import KgJevGate
 from test.dummy_llm.provider import DummyLlmProvider
 from test.dummy_langgraph.mcp import FeatureToolSeam
 
@@ -53,6 +54,14 @@ _DB_TURN_FACES: Tuple[Tuple[str, str], ...] = (
     ("step-trend-db", "step-trend-db-gate"),
     ("step-volume-db", "step-volume-db-gate"),
 )
+# The KG stage's REJECT faces (the second of each pair): the reply a
+# step's conversation gets when the kg filter/rerank stage rejects its
+# kg_search result. They walk only while the stage is ON — it ships off
+# since 2026-11-27 (the measured result) — so the dataset coverage
+# gate (router_walks.dataset_coverage_check) treats them as
+# contract-only while it is off.
+KG_GATE_FACES: Tuple[str, ...] = tuple(
+    gate_face for _, gate_face in _DB_TURN_FACES)
 
 
 class RecordingDecisionEngine:
@@ -77,7 +86,7 @@ class RecordingDecisionEngine:
 
     async def decide_kg_relevance(self, **kw: Any):
         d = await self._engine.decide_kg_relevance(**kw)
-        self.reads.append(("kg_relevance", d.action, d.confidence, d.ok))
+        self.reads.append(("kg_rerank", d.action, d.confidence, d.ok))
         return d
 
 
@@ -201,8 +210,19 @@ class SummaryChainAssert:
             checks.append(AssertCheck(
                 name="the jev repair fast path read the flake failure",
                 ok=True, skipped=True, detail="no engine mounted"))
+        elif not KgJevGate.enabled():
+            # The kg filter/rerank stage ships OFF since 2026-11-27 (the
+            # measured result) — no kg read happens even with an engine
+            # mounted; the lanes still walked (the plain db faces).
+            checks.append(AssertCheck(
+                name="the jev KG relevance gate read (real computation)",
+                ok=True, skipped=True, detail="the kg stage is off "
+                "(jev_kg_gate)"))
+            resume_reads = [r for r in self._jev_reads if r[0] == "resume"]
+            check("the jev repair fast path read the flake failure",
+                  bool(resume_reads), f"{len(resume_reads)} read(s)")
         else:
-            kg_reads = [r for r in self._jev_reads if r[0] == "kg_relevance"]
+            kg_reads = [r for r in self._jev_reads if r[0] == "kg_rerank"]
             resume_reads = [r for r in self._jev_reads if r[0] == "resume"]
             check("the jev KG relevance gate read (real computation)",
                   bool(kg_reads), f"{len(kg_reads)} read(s)")

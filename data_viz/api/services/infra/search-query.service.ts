@@ -14,12 +14,18 @@
  *
  * Contract — segmentSearchTerms(search):
  *   • whitespace-split into terms, capped at the 16-term budget;
- *   • each CJK-bearing term → its space-joined segmented token string (the
- *     websearch_to_tsquery input), or null when segmentation failed;
+ *   • each CJK-bearing term → its to_tsquery('simple') PREDICATE — the
+ *     segmented word lexemes PLUS the CJK word-join bigrams
+ *     (cjkWordJoins below), arranged so the compound is satisfied by
+ *     EITHER form: `('保险资金') | ('保险' & '资金')` — a compound the
+ *     segmenter emitted WHOLE carries the join lexeme only, a split one
+ *     the words only; null when segmentation failed;
  *   • non-CJK terms → null (the 'simple' config already handles latin text;
  *     callers keep their ILIKE clause for those);
  *   • whole-call failure (HTTP error, unparseable body, timeout) → null
  *     for every term — callers degrade to the pre-GIN substring search.
+ *   Callers MUST build the clause with to_tsquery (NOT
+ *   websearch_to_tsquery — the predicate is tsquery syntax).
  *
  * Results are cached (1 h TTL, 200 entries) so repeat searches — paging,
  * re-picking a date under an active search, the AI page's calendar+items
@@ -151,15 +157,61 @@ async function segmentViaHttp(
     );
     return null;
   }
-  // Zip back onto the full term list: CJK terms → space-joined words,
-  // non-CJK terms → null (the ILIKE clause's business).
+  // Zip back onto the full term list: CJK terms → their to_tsquery
+  // predicate (words + the CJK word-join bigrams, compound satisfied by
+  // EITHER form), non-CJK terms → null (the ILIKE clause's business).
+  // A term whose every token is a skip word → null (the ILIKE fallback).
   const byTerm = new Map<string, string>();
   cjkTerms.forEach((term, i) => {
-    byTerm.set(term, (wordLists as string[][])[i].join(" "));
+    const words = (wordLists as string[][])[i];
+    const predicate = tsqueryPredicate(words, cjkWordJoins(words));
+    if (predicate) byTerm.set(term, predicate);
   });
   const out = terms.map((t) => byTerm.get(t) ?? null);
   cachePut(trimmed, out);
   return out;
+}
+
+/** Pure word token: CJK/latin/digit ONLY — a token carrying punctuation
+ *  is unwordy and cuts the join between its neighbours. */
+const WORD_TOKEN_RE =
+  /^[0-9A-Za-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+$/;
+
+/** CJK word-join bigrams — MUST mirror SearchIndexer._cjk_word_joins
+ *  (_common/tokenization/search_indexing.py): every ADJACENT pair of
+ *  pure word tokens that EACH carry a CJK character becomes one extra
+ *  lexeme, the compound the segmenter split (保险 + 资金 -> 保险资金).
+ *  An unwordy (punctuation) token between two words cuts its two
+ *  joins; latin/digit words never take part (``ma spread`` must not
+ *  become ``maspread``). */
+function cjkWordJoins(words: string[]): string[] {
+  const joins: string[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const left = words[i - 1];
+    const right = words[i];
+    if (!WORD_TOKEN_RE.test(left) || !WORD_TOKEN_RE.test(right)) continue;
+    if (!CJK_RE.test(left) || !CJK_RE.test(right)) continue;
+    joins.push(left + right);
+  }
+  return joins;
+}
+
+/** The per-term to_tsquery('simple') predicate: the JOIN lexemes all
+ *  present OR the word lexemes all present (MUST mirror
+ *  SearchIndexer.tsquery_predicate — a compound the segmenter emitted
+ *  WHOLE carries the join lexeme only, a split one the words only).
+ *  Tokens are quoted literal lexemes; non-wordy tokens (punctuation)
+ *  never enter. Empty string when nothing survives (all skip words). */
+function tsqueryPredicate(words: string[], joins: string[]): string {
+  const quote = (t: string) => `'${t.replace(/'/g, "''")}'`;
+  const clause = (toks: string[]) =>
+    toks.filter((t) => WORD_TOKEN_RE.test(t)).map(quote).join(" & ");
+  const joinClause = clause(joins);
+  const partClause = clause(words);
+  if (joinClause && partClause) return `(${joinClause}) | (${partClause})`;
+  if (joinClause) return `(${joinClause})`;
+  if (partClause) return `(${partClause})`;
+  return "";
 }
 
 const SEGMENTER_BASE_URL = "http://127.0.0.1:8767";

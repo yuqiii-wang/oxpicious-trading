@@ -3,15 +3,19 @@
  * filtering pushed down to the database (index-driven WHERE clause).
  *
  * The view joins all debt sub-tables (debt_identity + debt_omo + debt_repo +
- * debt_outright_repo + debt_mlf + debt_shibor + debt_treasury) so each query
- * returns a single row per trading day with all metrics.
+ * debt_outright_repo + debt_mlf + debt_repo_fixing + debt_shibor +
+ * debt_treasury) so each query returns a single row per trading day with all
+ * metrics.
  */
 import { query, queryRows, toDateParam, formatDate, toNum } from "../../lib/db.js";
 import { querySqlView, renderSqlView, sqlFrag } from "../../lib/sql-views.js";
+import { labelDecodeSql, encodeLabelParam, LABEL_CODE } from "../infra/label-codes.js";
 import type { QueryResultRow } from "pg";
 import type {
   DebtDailyRow,
   DebtDailyResponse,
+  DebtCreditResponse,
+  DebtCreditRow,
   PbocOmaRow,
   PbocOmaResponse,
 } from "../../../shared/types.js";
@@ -47,10 +51,19 @@ interface DbDebtRow extends QueryResultRow {
   shibor_3m: number | null;
   shibor_6m: number | null;
   shibor_1y: number | null;
+  fr_001: number | null;
+  fr_007: number | null;
+  fr_014: number | null;
+  fdr_001: number | null;
+  fdr_007: number | null;
+  fdr_014: number | null;
   cb_1y: number | null;
   cb_5y: number | null;
   cb_10y: number | null;
   cb_30y: number | null;
+  term_spread_5y: number | null;
+  term_spread_10y: number | null;
+  term_spread_30y: number | null;
   lpr_1y: number | null;
   lpr_5y: number | null;
   omo_rate_1d: number | null;
@@ -84,10 +97,19 @@ function transformRow(r: DbDebtRow): DebtDailyRow {
     shibor_3m: toNum(r.shibor_3m),
     shibor_6m: toNum(r.shibor_6m),
     shibor_1y: toNum(r.shibor_1y),
+    fr_001: toNum(r.fr_001),
+    fr_007: toNum(r.fr_007),
+    fr_014: toNum(r.fr_014),
+    fdr_001: toNum(r.fdr_001),
+    fdr_007: toNum(r.fdr_007),
+    fdr_014: toNum(r.fdr_014),
     cb_1y: toNum(r.cb_1y),
     cb_5y: toNum(r.cb_5y),
     cb_10y: toNum(r.cb_10y),
     cb_30y: toNum(r.cb_30y),
+    term_spread_5y: toNum(r.term_spread_5y),
+    term_spread_10y: toNum(r.term_spread_10y),
+    term_spread_30y: toNum(r.term_spread_30y),
     lpr_1y: toNum(r.lpr_1y),
     lpr_5y: toNum(r.lpr_5y),
     omo_rate_1d: toNum(r.omo_rate_1d),
@@ -104,7 +126,9 @@ const SELECT_COLUMNS = `
   outright_repo_tenor_label, outright_repo_serial,
   mlf_marker, mlf_quantity, mlf_tenor_days, mlf_tenor_label, mlf_serial,
   shibor_o_n, shibor_1w, shibor_1m, shibor_3m, shibor_6m, shibor_1y,
+  fr_001, fr_007, fr_014, fdr_001, fdr_007, fdr_014,
   cb_1y, cb_5y, cb_10y, cb_30y,
+  term_spread_5y, term_spread_10y, term_spread_30y,
   lpr_1y, lpr_5y,
   omo_rate_1d, omo_quantity_1d
 `;
@@ -194,4 +218,97 @@ export async function getPbocOmaAnnouncements(): Promise<PbocOmaResponse> {
     "data_viz/api/services/debt/pboc_oma",
   );
   return { rows: rows.map(transformOmaRow) };
+}
+
+// ----------------------------------------------------------------------------
+// ChinaBond credit curves (stats.debt_credit_curve — LONG grain)
+//   ONE curve family's rating curves at ONE tenor per fetch: the Debt
+//   page credit panels' payload (~1.7k dates x 3 ratings). Curve codes
+//   come from the credit_curve label domain (the family prefix picks the
+//   3 ratings: mtn_* / lgbv_* / t2_* / ncd_*); the curve label decodes
+//   through the label index in the SELECT (never CASE).
+// ----------------------------------------------------------------------------
+export interface DebtCreditQuery {
+  /** Curve family prefix: mtn | lgbv | t2 | ncd (unknown → empty rows). */
+  curve_family?: string;
+  /** bond_tenor label (e.g. "3y"); omitted → every published tenor. */
+  tenor?: string;
+  start_date?: string;
+  end_date?: string;
+}
+
+interface DbDebtCreditRow extends QueryResultRow {
+  date: Date | string;
+  credit_curve: number;
+  curve_label: string | null;
+  yield_pct: number | null;
+  spread_pct: number | null;
+}
+
+const CREDIT_FAMILY_PREFIX: Record<string, string> = {
+  mtn: "mtn_",
+  lgbv: "lgbv_",
+  t2: "t2_",
+  ncd: "ncd_",
+};
+
+function transformCreditRow(r: DbDebtCreditRow): DebtCreditRow {
+  return {
+    date: formatDate(r.date),
+    curve: r.curve_label ?? "",
+    yield_pct: toNum(r.yield_pct),
+    spread_pct: toNum(r.spread_pct),
+  };
+}
+
+export async function getDebtCreditDaily(
+  query_in: DebtCreditQuery,
+): Promise<DebtCreditResponse> {
+  const family = query_in.curve_family ?? "mtn";
+  const prefix = CREDIT_FAMILY_PREFIX[family];
+  if (!prefix) return { rows: [] };
+
+  const curveCodes = Object.entries(LABEL_CODE.credit_curve)
+    .filter(([label]) => label.startsWith(prefix))
+    .map(([, code]) => code)
+    .sort((a, b) => a - b);
+  if (curveCodes.length === 0) return { rows: [] };
+
+  const params: unknown[] = [curveCodes];
+  const where: string[] = ["c.credit_curve = ANY($1::smallint[])"];
+
+  const tenorCode = query_in.tenor
+    ? encodeLabelParam("bond_tenor", query_in.tenor)
+    : null;
+  if (tenorCode != null) {
+    where.push(`c.tenor = $${params.length + 1}::smallint`);
+    params.push(tenorCode);
+  }
+
+  const startDate = toDateParam(query_in.start_date);
+  const endDate = toDateParam(query_in.end_date);
+  if (startDate) {
+    where.push(`c.date >= $${params.length + 1}::date`);
+    params.push(startDate);
+  }
+  if (endDate) {
+    where.push(`c.date <= $${params.length + 1}::date`);
+    params.push(endDate);
+  }
+
+  const whereClause = `WHERE ${where.join(" AND ")}`;
+  const selectColumns = [
+    "c.date",
+    "c.credit_curve",
+    `${labelDecodeSql("credit_curve", "c.credit_curve")} AS curve_label`,
+    "c.yield_pct",
+    "c.spread_pct",
+  ].join(", ");
+
+  const { sql } = renderSqlView("data_viz/api/services/debt/credit", {
+    select_columns: sqlFrag(selectColumns),
+    where_clause: sqlFrag(whereClause),
+  });
+  const rows = await queryRows<DbDebtCreditRow>(sql, params);
+  return { rows: rows.map(transformCreditRow) };
 }

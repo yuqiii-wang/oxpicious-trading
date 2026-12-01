@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS llm.kg_search_stats (
     top_nodes         JSONB       NOT NULL,  -- the head of the ranking: [{name, kind, score}, …] — bounded; scores are 0 on a replay
     latency_ms        REAL        NOT NULL,  -- wall time of the whole answered call (graph lookup → result text)
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The RERANK facts (2026-11-27 — the jev rerank round). Appended
+    -- AFTER created_at on purpose: the order ALTER TABLE ADD COLUMN
+    -- gives the live table, so a fresh install and the existing table
+    -- stay identical. Defaults keep the pre-rerank writer's 30-param
+    -- insert valid.
+    rerank_read       BOOLEAN     NOT NULL DEFAULT false,  -- the relevance judge returned relevance scores (gate_read AND a scored verdict)
+    rerank_applied    BOOLEAN     NOT NULL DEFAULT false,  -- the served order of the kept nodes differs from their engine order (the judge reordered; a pure filter stays FALSE)
+    rerank_top1_changed BOOLEAN   NOT NULL DEFAULT false,  -- the served top node is not the engine's top node
+    rerank_scores     JSONB       NOT NULL DEFAULT '[]',  -- [{name, p}, …] the judge's relevance per served node in served order (≤ 10)
 
     -- A replay always names the chain it served.
     CONSTRAINT pk_kg_search_stats PRIMARY KEY (stat_id),
@@ -169,3 +178,25 @@ COMMENT ON COLUMN llm.kg_search_stats.latency_ms IS
     'Wall time of the answered call: graph lookup (cached), the replay '
     'probe or the traversal, the chain-cache writes, the gate read and '
     'the render — not this row''s own write.';
+
+COMMENT ON COLUMN llm.kg_search_stats.rerank_read IS
+    'TRUE = the relevance judge (the jev rerank stage) answered with '
+    'relevance scores for this call''s candidates. FALSE on a replay '
+    '(never judged), on a no-match, when the judge was off or could '
+    'not read, and on every row written before 2026-11-27.';
+
+COMMENT ON COLUMN llm.kg_search_stats.rerank_applied IS
+    'TRUE = the served node order differs from the engine''s order '
+    'among the kept nodes — the judge REORDERED the result (the lean '
+    'tier renders the head, so this is what the model saw move). A '
+    'pure filter keeps it FALSE.';
+
+COMMENT ON COLUMN llm.kg_search_stats.rerank_top1_changed IS
+    'TRUE = the served top node is not the engine''s top node.';
+
+COMMENT ON COLUMN llm.kg_search_stats.rerank_scores IS
+    'The judge''s relevance per served node, in served order — a JSON '
+    'array of {name, p}, at most 10 entries (empty when no scored '
+    'verdict rode the call). Compare with top_nodes (the engine''s own '
+    'unfiltered ranking) to see what the judge kept, dropped and '
+    'moved.';

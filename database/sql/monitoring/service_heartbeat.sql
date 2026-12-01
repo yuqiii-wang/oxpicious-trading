@@ -58,7 +58,20 @@ CREATE TABLE IF NOT EXISTS monitor.service_heartbeat (
     progress_phase   smallint,
     progress_state   smallint,
     progress_payload jsonb,
-    progress_at      timestamptz
+    progress_at      timestamptz,
+    -- Resource monitor (2026-11-27): the process's LAST self-sampled
+    -- footprint (CPU / RAM / VRAM), written by the same beat thread
+    -- (_common/service_metrics.py) — NULL on a row last beaten by a
+    -- pre-column process. host_sample is filled ONLY on the host
+    -- reporter's row (service = server_cluster.monitor): the host-level
+    -- snapshot (WSL RAM, machine CPU + load, device-wide GPU memory /
+    -- utilization, the GPU's pid list). The stop write does NOT clear
+    -- these columns, so a stopped batch row keeps its last run's last
+    -- sample.
+    cpu_pct      real,
+    rss_bytes    bigint,
+    vram_bytes   bigint,
+    host_sample  jsonb
 );
 
 COMMENT ON TABLE monitor.service_heartbeat IS
@@ -143,3 +156,35 @@ COMMENT ON COLUMN monitor.service_heartbeat.progress_at IS
     'checkpoint sites; phase changes post immediately). A running child '
     'whose progress_at goes stale while beats stay fresh trips the '
     'progress-staleness caution BEFORE the 30-min hung kill (gap 5).';
+
+-- Resource monitor (2026-11-27) — the four columns below are written by
+-- _common/service_metrics.py on every beat; the per-sample HISTORY and
+-- the per-run peaks live in monitor.service_resource_audit.
+
+COMMENT ON COLUMN monitor.service_heartbeat.cpu_pct IS
+    'Process CPU over the beat window (~60s) as a percent of the WHOLE '
+    'machine (0-100: 100 = every logical core busy); the process itself '
+    'only — children are their own registered services. The first beat '
+    'of a life carries its since-start average. NULL = no sample '
+    '(pre-column process / psutil unavailable).';
+
+COMMENT ON COLUMN monitor.service_heartbeat.rss_bytes IS
+    'Resident set size of the process itself (psutil memory_info().rss — '
+    'pinned / CPU-offloaded model memory included, children excluded). '
+    'History + per-run peaks: monitor.service_resource_audit.';
+
+COMMENT ON COLUMN monitor.service_heartbeat.vram_bytes IS
+    'Allocator-REPORTED device memory held by the process: torch '
+    'reserved + RMM tracked (cudf / cudf.pandas) + CuPy pool. The ONLY '
+    'per-process VRAM source on WSL (nvidia-smi / NVML report N/A per '
+    'process there). NULL = no GPU allocator module loaded; excludes the '
+    'fixed CUDA-context baseline (~1.5 GiB) that no allocator counts.';
+
+COMMENT ON COLUMN monitor.service_heartbeat.host_sample IS
+    'Host-level snapshot, filled ONLY on the host reporter''s row '
+    '(service = server_cluster.monitor) — {mem_total_bytes, '
+    'mem_avail_bytes, cpu_pct, load_avg, gpu_used_bytes, gpu_total_bytes, '
+    'gpu_util_pct, gpu_pids}: the WSL VM memory, the machine-wide CPU '
+    'over the beat window, the load averages, and the device-wide GPU '
+    'memory / utilization plus the pids holding GPU memory (nvidia-smi, '
+    'once per minute for the whole fleet). NULL on every other row.';

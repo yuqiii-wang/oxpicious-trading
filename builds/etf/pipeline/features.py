@@ -41,7 +41,10 @@ def prepare_features(
     """
     logger.info("\n[4/7] Merging OHLCV + margin, applying corp-action adjustment + MAs …")
     if len(margin_df):
-        merged = ohlcv_df.merge(margin_df, on=["date", "code"], how="left", validate="m:1")
+        # no validate kwarg — cuDF merge lacks it (NotImplementedError
+        # fallback per call); the m:1 cardinality is guaranteed by the
+        # margin frame's (date, code) grain upstream.
+        merged = ohlcv_df.merge(margin_df, on=["date", "code"], how="left")
     else:
         merged = ohlcv_df.copy()
     for c in MARGIN_VALUE_COLS:

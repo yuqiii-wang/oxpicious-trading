@@ -82,17 +82,30 @@
  * shows up via the heartbeat table + run history like any other
  * registration (first beat ~60s).
  *
+ * Resource monitor (2026-11-27): every registered process self-samples
+ * its CPU / RAM / VRAM on each heartbeat beat (_common/service_metrics.py
+ * — per-process GPU memory is only knowable from INSIDE a process under
+ * WSL, so every number is the process's own report). Both tables carry
+ * CPU / RAM / VRAM cells — a live row's last beat, a stopped pipeline's
+ * last-run peaks (the shared ResourceCells); expanding a row mounts the
+ * per-row resource trend (the monitor-scope shared ServiceResourceTrend,
+ * GET /api/monitor/stream/resources — one point per beat), and the header
+ * shows the HOST chips (WSL RAM / machine CPU / device GPU — reported
+ * once per minute by the monitor area server, the fleet's host reporter).
+ *
  * Layout (one file per concern, this index composes them): constants.ts
  * (cadence + chip vocabularies), the monitor-scope shared fmt.ts /
- * hooks.ts / service-run-trend component (@/monitor), ServiceRow.tsx /
- * ProcessRow.tsx (the two table rows), RunServiceDialog.tsx (the run
- * confirm dialog), and this index.
+ * hooks.ts / service-run-trend + service-resource-trend components
+ * (@/monitor), ServiceRow.tsx / ProcessRow.tsx (the two table rows, over
+ * their shared ResourceCells.tsx — the CPU / RAM / VRAM cells),
+ * RunServiceDialog.tsx (the run confirm dialog), and this index.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
   Button,
+  Chip,
   CircularProgress,
   IconButton,
   InputAdornment,
@@ -129,6 +142,7 @@ import {
   startStreamAlways,
   type FleetProcessDetail,
   type HealthCheckResponse,
+  type HostResource,
   type MonitorFleetResponse,
   type MonitorStreamResponse,
   type ProcessStatus,
@@ -146,6 +160,7 @@ import {
   REFRESH_MS,
   type ProcessRunsState,
 } from "./constants";
+import { fmtBytes, fmtPct } from "@/monitor/fmt";
 import { useNowTick } from "@/monitor/hooks";
 import ProcessRow from "./ProcessRow";
 import RunServiceDialog from "./RunServiceDialog";
@@ -158,6 +173,39 @@ import ServiceRow from "./ServiceRow";
 type LogSource =
   | { kind: "run"; service: string; run: ServiceAuditEntry }
   | { kind: "live"; svc: ResidentProcessStatus };
+
+/** The header's host chips — the monitor area server's latest host-level
+ *  snapshot (the WSL VM's memory, the machine-wide CPU, the device-wide
+ *  GPU), one outlined chip per figure with the same hover note; the GPU
+ *  chip drops out on a CPU-only host (no device numbers on record). */
+function HostResourceChips({ host }: { host: HostResource }) {
+  const tip = `Host snapshot by server_cluster.monitor at ${fmtTimeShanghai(host.beatAt)} — WSL VM memory, whole-machine CPU over the last beat, device-wide GPU (Windows apps included). Load avg ${host.loadAvg.join(" / ")}`;
+  // The VM's memory in use = total − available ("—" until both are on record).
+  const memUsedBytes =
+    host.memTotalBytes != null && host.memAvailBytes != null
+      ? host.memTotalBytes - host.memAvailBytes
+      : null;
+  const hasGpu = host.gpuUsedBytes != null || host.gpuTotalBytes != null;
+  const chip = (label: string) => (
+    <Tooltip title={tip} arrow>
+      <Chip size="small" variant="outlined" label={label} />
+    </Tooltip>
+  );
+  return (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexWrap: "wrap" }}>
+      {chip(`CPU ${fmtPct(host.cpuPct)}`)}
+      {chip(
+        memUsedBytes != null
+          ? `RAM ${fmtBytes(memUsedBytes)} / ${fmtBytes(host.memTotalBytes)}`
+          : "RAM —",
+      )}
+      {hasGpu &&
+        chip(
+          `GPU ${fmtBytes(host.gpuUsedBytes)} / ${fmtBytes(host.gpuTotalBytes)} · ${fmtPct(host.gpuUtilPct)}`,
+        )}
+    </Box>
+  );
+}
 
 export default function ServiceMonitorPage() {
   const [data, setData] = useState<MonitorStreamResponse | null>(null);
@@ -579,9 +627,11 @@ export default function ServiceMonitorPage() {
           <Typography variant="caption" color="text.secondary">
             updated {fmtTimeShanghai(data.generatedAt)} · stale threshold{" "}
             {Math.round(data.staleAfterS / 60)}m · beats ~60s · ages tick 1s ·
-            data refresh 30s · progress via the fleet fold
+            data refresh 30s · progress via the fleet fold · resources
+            self-sampled per beat
           </Typography>
         )}
+        {data?.host != null && <HostResourceChips host={data.host} />}
         {error && <CircularProgress size={16} />}
         {fleetError && (
           <Typography variant="caption" color="warning.main">
@@ -756,8 +806,8 @@ export default function ServiceMonitorPage() {
           <Typography variant="subtitle2">Resident processes</Typography>
           <Typography variant="caption" color="text.secondary">
             always-on resident processes · click a row for its current log ·
-            chevron for progress + restart trail · ⋮ sends flush / pause /
-            resume down to the child
+            chevron for resources + progress + restart trail · ⋮ sends
+            flush / pause / resume down to the child
           </Typography>
         </Box>
         <Table size="small">
@@ -770,6 +820,9 @@ export default function ServiceMonitorPage() {
               <TableCell>PID</TableCell>
               <TableCell>Started</TableCell>
               <TableCell>Last beat</TableCell>
+              <TableCell align="right">CPU</TableCell>
+              <TableCell align="right">RAM</TableCell>
+              <TableCell align="right">VRAM</TableCell>
               <TableCell>Restarts 24h</TableCell>
               <TableCell>Signals</TableCell>
             </TableRow>
@@ -793,7 +846,7 @@ export default function ServiceMonitorPage() {
             ))}
             {!data && !error && (
               <TableRow>
-                <TableCell colSpan={9} align="center">
+                <TableCell colSpan={12} align="center">
                   <CircularProgress size={20} sx={{ my: 2 }} />
                 </TableCell>
               </TableRow>
@@ -882,6 +935,9 @@ export default function ServiceMonitorPage() {
                 <TableCell>PID</TableCell>
                 <TableCell>Last run started</TableCell>
                 <TableCell>Last beat</TableCell>
+                <TableCell align="right">CPU</TableCell>
+                <TableCell align="right">RAM</TableCell>
+                <TableCell align="right">VRAM</TableCell>
                 <TableCell>Last exit</TableCell>
               </TableRow>
             </TableHead>
@@ -905,7 +961,7 @@ export default function ServiceMonitorPage() {
               ))}
               {processes.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={10} align="center">
+                  <TableCell colSpan={13} align="center">
                     <Typography
                       variant="caption"
                       color="text.secondary"

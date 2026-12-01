@@ -30,8 +30,9 @@ rows in all three tables and rebuild).
 
 Universe: --codes 'all' (default) resolves the sec_type's FULL code
 universe from its base stats table (close IS NOT NULL) — the
-signals tier's daily scope convention; the 10 study indices stay
-available via --codes <list>.
+signals tier's daily scope convention; --codes 'test' is the named test
+scope (the 10 study indices — test runs only), --codes <list> an
+explicit scope (_common.code_scope.CodeScope).
 
 This module is also run INSIDE the analysis_signals daily pipeline
 (run after the families — the evidence reads their history_signals
@@ -53,6 +54,7 @@ from _common.data_pipeline import bootstrap_runtime  # noqa: E402
 
 bootstrap_runtime()
 
+from _common.code_scope import CodeScope  # noqa: E402
 from _common.log_setup import setup_logging  # noqa: E402
 
 from analysis.analysis_signals.signal_amplification.run import (  # noqa: E402
@@ -78,9 +80,10 @@ def _parse_args() -> argparse.Namespace:
                    choices=("index", "etf", "stock"),
                    help="security type scope (default: index)")
     p.add_argument("--codes", default="all",
-                   help="comma-separated codes, or 'all' (default): the "
+                   help="comma-separated codes, 'all' (default): the "
                         "sec_type's full universe resolved from its base "
-                        "stats table (close IS NOT NULL)")
+                        "stats table (close IS NOT NULL), or 'test': the "
+                        "named test scope (_common.code_scope)")
     p.add_argument("--analyze", action="store_true",
                    help="run ANALYZE on the three tables after the writes")
     return p.parse_args()
@@ -88,8 +91,9 @@ def _parse_args() -> argparse.Namespace:
 
 async def amain() -> None:
     args = _parse_args()
-    codes = [c.strip() for c in args.codes.split(",") if c.strip()]
-    all_codes = codes == ["all"]
+    scope = CodeScope.parse(args.codes)
+    all_codes = scope.is_all
+    codes = list(scope.codes)
 
     from _common.db_commons import (
         analyze_tables_async,
@@ -106,6 +110,8 @@ async def amain() -> None:
                 logger.warning(f"[universe] no {args.sec_type} codes with "
                                f"close data — nothing to do")
                 return
+        else:
+            codes = await scope.resolve(conn, args.sec_type)
         n_rules, n_history = await run_amplification(
             conn, args.sec_type, codes, force=args.force,
         )

@@ -15,6 +15,13 @@ first when its latest active run is behind the bar horizon —
 ``--skip-strategy`` opts out (the tier ordering usually made it fresh
 already).
 
+SCOPE IS AN ARGUMENT (never a constant here): ``--sec-type`` (index by
+default) x ``--codes`` — no ``--codes`` = the sec_type's FULL universe
+(every code with a close row, resolved at run time: the nightly / dev
+scope since 2026-11-29 — before, the module defaulted to the 10 study
+indices); ``--codes test`` = the named test scope; ``--codes A B`` =
+explicit codes (``_common.code_scope.CodeScope``).
+
 The :class:`ForecastNextDayPipeline` entry class (a
 :class:`StrategyPipeline` subclass) owns the runtime + connection
 lifecycle; the work lives in run(). Bootstrap-first layout: the
@@ -33,13 +40,13 @@ from _common.data_pipeline import bootstrap_runtime
 
 bootstrap_runtime()
 
+from _common.code_scope import CodeScope  # noqa: E402
 from _common.labels import SEC_TYPE_CODE  # noqa: E402
 
 from strategy._common.strategy_base import StrategyPipeline  # noqa: E402
 from strategy.forecast_next_day import (  # noqa: E402
     SCENARIO_FAMILIES,
     SKIPPED_FAMILIES,
-    STUDY_CODES,
 )
 from strategy.forecast_next_day.evaluation import (  # noqa: E402
     ForecastCellEvaluator,
@@ -74,14 +81,9 @@ class ForecastNextDayPipeline(StrategyPipeline):
         parser.add_argument(
             "--sec-type", choices=("index", "etf", "stock"),
             default="index",
-            help="The forecast's security class (the mandatory study "
-                 "scope runs index).",
+            help="The forecast's security class.",
         )
-        parser.add_argument(
-            "--codes", nargs="+", default=None,
-            help=f"Codes to forecast (default: the {len(STUDY_CODES)} "
-                 f"study indices).",
-        )
+        CodeScope.add_arg(parser)
         parser.add_argument(
             "--force", action="store_true",
             help="Purge the run's codes' rows and regenerate (default: "
@@ -96,13 +98,13 @@ class ForecastNextDayPipeline(StrategyPipeline):
         )
 
     def apply_args(self) -> None:
-        self.codes = sorted(self.args.codes or STUDY_CODES)
+        self.scope = CodeScope.parse(self.args.codes)
         self.sec_type = self.args.sec_type
 
     def header_fields(self) -> dict:
         return {
             "sec_type": self.sec_type,
-            "codes": len(self.codes),
+            "scope": self.scope.describe(),
             "families": "+".join(SCENARIO_FAMILIES),
             "skipped": "+".join(SKIPPED_FAMILIES),
         }
@@ -114,8 +116,17 @@ class ForecastNextDayPipeline(StrategyPipeline):
         sec_label = self.sec_type
         sec_code = SEC_TYPE_CODE[sec_label]
 
+        # 0. the run's scope — the PASSED code list (the sec_type's full
+        # universe by default), resolved at run time
+        codes = await self.scope.resolve(conn, sec_label)
+        logger.info("scope: %s — %d %s code(s) with a close row",
+                    self.scope.describe(), len(codes), sec_label)
+        if not codes:
+            logger.warning("empty code scope — done")
+            return
+
         # 1. the price ladders → the per-code anchors (the OHLCV horizon)
-        closes_by_code = await fetch.fetch_closes(sec_label, self.codes)
+        closes_by_code = await fetch.fetch_closes(sec_label, codes)
         anchors = {
             code: dates[-1]
             for code, (dates, closes) in closes_by_code.items()

@@ -3,6 +3,52 @@
  */
 import { fetchJson } from "./_cache";
 
+/** One service's self-sampled resource footprint (the 2026-11-27
+ *  resource monitor — _common/service_metrics.py rides every registered
+ *  process's heartbeat beat; per-process GPU memory is only knowable
+ *  from INSIDE a process under WSL, so every number is the process's
+ *  own report). */
+export interface ServiceResource {
+  /** Process CPU over the last beat window (~60s) as a percent of the
+   *  WHOLE machine (0-100 = every logical core busy); the process
+   *  itself only — children are their own registered services. */
+  cpuPct: number | null;
+  /** Resident set size in bytes (pinned / CPU-offloaded model memory
+   *  included). */
+  rssBytes: number | null;
+  /** Allocator-reported device memory in bytes (torch reserved + RMM
+   *  tracked + CuPy pool). null = the process loaded no GPU allocator
+   *  module. Excludes the fixed CUDA-context baseline. */
+  vramBytes: number | null;
+  /** Peaks of the life on the row — run-to-date while it runs, the last
+   *  run's once it stopped (monitor.service_resource_audit). */
+  peakCpuPct: number | null;
+  peakRssBytes: number | null;
+  peakVramBytes: number | null;
+  /** The row's pid held GPU memory at the host reporter's last sample
+   *  (nvidia-smi's compute-app list, ~60s old). */
+  gpuActive: boolean;
+}
+
+/** The HOST-LEVEL snapshot — reported by ONE process (the monitor area
+ *  server, _common/service_metrics.py HOST_REPORTER_SERVICE): the WSL VM
+ *  memory, the machine-wide CPU, and the device-wide GPU memory /
+ *  utilization. `beatAt` is the snapshot's age. */
+export interface HostResource {
+  beatAt: string;
+  memTotalBytes: number | null;
+  memAvailBytes: number | null;
+  /** Machine-wide busy share over the reporter's beat window (null on
+   *  its first beat). */
+  cpuPct: number | null;
+  /** 1 / 5 / 15-minute load averages. */
+  loadAvg: number[];
+  /** Device-wide GPU memory summed over the listed devices. */
+  gpuUsedBytes: number | null;
+  gpuTotalBytes: number | null;
+  gpuUtilPct: number | null;
+}
+
 /** Liveness state of one resident process (the Service Monitor page's
  * first table — the always-on services the stream watchdog supervises;
  * the category used to be called "stream services"). "paused" = the
@@ -35,6 +81,9 @@ export interface ResidentProcessStatus {
   progressState?: string | null;
   progressAt?: string | null;
   progressAgeS?: number | null;
+  /** The resource footprint (null before the process's first sampled
+   *  beat / on a never-run row). */
+  res?: ServiceResource | null;
 }
 
 /** Batch pipeline process — LAST-RUN state from the heartbeat table.
@@ -77,6 +126,9 @@ export interface ProcessStatus {
   progressState?: string | null;
   progressAt?: string | null;
   progressAgeS?: number | null;
+  /** The LAST run's resource footprint: cpuPct / rssBytes / vramBytes
+   *  are its last sample, peak* its peaks (null = never sampled). */
+  res?: ServiceResource | null;
 }
 
 /** One watchdog restart, from the trail merged into monitor.service_audit:
@@ -102,6 +154,11 @@ export interface ServiceAuditEntry {
   endedAt: string | null;
   exitReason: string | null;
   isNormalExit: boolean | null;
+  /** The run's resource peaks (monitor.service_resource_audit samples of
+   *  this life); absent on a run that predates the resource monitor. */
+  peakCpuPct?: number | null;
+  peakRssBytes?: number | null;
+  peakVramBytes?: number | null;
 }
 
 export interface MonitorStreamResponse {
@@ -115,6 +172,10 @@ export interface MonitorStreamResponse {
   services: ResidentProcessStatus[];
   processes: ProcessStatus[];
   recentRestarts: StreamRestartEntry[];
+  /** The host-level snapshot (WSL RAM / machine CPU / device-wide GPU)
+   *  from the host reporter's heartbeat row; null while the monitor
+   *  area server has not yet reported. */
+  host?: HostResource | null;
 }
 
 export interface ProcessRunsResponse {
@@ -311,6 +372,159 @@ export function fetchDayRuns(
   return fetchJson<DayRunsResponse>(
     `/api/monitor/stream/runs/day?date=${encodeURIComponent(date)}&limit=${limit}`,
   ).then((r) => r.runs);
+}
+
+/** One resource sample of a service (monitor.service_resource_audit row):
+ *  the process's self-reported footprint at one beat. `host` is present
+ *  only on the host reporter's own samples (the device-wide GPU line of
+ *  its trend). */
+export interface ResourceSample {
+  sampledAt: string;
+  pid: number;
+  cpuPct: number | null;
+  rssBytes: number | null;
+  vramBytes: number | null;
+  /** The beat window's high-water mark (sampled every 5s in memory) —
+   *  present on samples written after the peak columns landed. */
+  rssPeakBytes?: number | null;
+  vramPeakBytes?: number | null;
+  host: HostResource | null;
+}
+
+export interface ServiceResourcesResponse {
+  success: true;
+  service: string;
+  /** The trailing-window length in hours (the route echoes the EFFECTIVE
+   *  window: under a `since` query, now − since). */
+  hours: number;
+  /** The window's effective start (ISO) — the route echoes it whether the
+   *  caller sent `hours` or `since`. */
+  since?: string;
+  /** True when the window holds more samples than the route's row cap —
+   *  `samples` is then the NEWEST `limit` rows, not the whole window. */
+  truncated?: boolean;
+  /** Oldest first. */
+  samples: ResourceSample[];
+}
+
+/** The resource TREND of ONE service (GET /api/monitor/stream/resources)
+ *  — the CPU / RAM / VRAM curve the Service Monitor rows expand to. The
+ *  window is the trailing `hours` (default 24) unless `since` is given:
+ *  `since` = an explicit window start (ISO) — used for a stopped pipeline
+ *  row, whose last run may be older than any trailing window (the server
+ *  rejects one older than a year). A LIVE series (a new sample lands
+ *  every beat), so a plain fetch, NOT fetchJson: the shared cache's
+ *  10-min TTL would freeze the curve after the first expand. */
+export async function fetchServiceResources(
+  service: string,
+  hours = 24,
+  since?: string,
+): Promise<ServiceResourcesResponse> {
+  // `since` REPLACES `hours` on the wire — the two never ride together.
+  const span = since != null
+    ? `since=${encodeURIComponent(since)}`
+    : `hours=${hours}`;
+  const res = await fetch(
+    `/api/monitor/stream/resources?service=${encodeURIComponent(service)}` +
+      `&${span}`,
+  );
+  if (!res.ok) {
+    throw new Error(`service resources failed: HTTP ${res.status}`);
+  }
+  return (await res.json()) as ServiceResourcesResponse;
+}
+
+// ---------------------------------------------------------------------------
+// Computer health — GET /api/monitor/computer (the Computer tab)
+// ---------------------------------------------------------------------------
+
+/** One hardware sample of the WSL/Linux host (monitor.host_health row):
+ *  the computer's memory (incl. the page cache the root watchdog
+ *  reclaims), CPU + load, disk usage/throughput at one ~60s pass, plus
+ *  the cache-watermark watchdog's state (label-decoded by the API) and
+ *  its status payload verbatim. */
+export interface ComputerSample {
+  sampledAt: string;
+  host: string;
+  /** Sample mode: 0 intraday | 1 archive (static.label_dim
+   *  'host_health_mode'; `isArchive` is the filter twin). */
+  mode: number;
+  isArchive: boolean;
+  memTotalBytes: number;
+  memFreeBytes: number | null;
+  memAvailableBytes: number | null;
+  memCachedBytes: number | null;
+  memAnonBytes: number | null;
+  memShmemBytes: number | null;
+  memSlabReclaimableBytes: number | null;
+  swapTotalBytes: number | null;
+  swapFreeBytes: number | null;
+  nonFreePct: number | null;
+  cpuCount: number | null;
+  cpuPct: number | null;
+  cpuIowaitPct: number | null;
+  load1: number | null;
+  load5: number | null;
+  load15: number | null;
+  diskRootUsedBytes: number | null;
+  diskRootTotalBytes: number | null;
+  diskRootAvailBytes: number | null;
+  diskEUsedBytes: number | null;
+  diskETotalBytes: number | null;
+  diskEAvailBytes: number | null;
+  diskCUsedBytes: number | null;
+  diskCTotalBytes: number | null;
+  diskCAvailBytes: number | null;
+  diskReadBps: number | null;
+  diskWriteBps: number | null;
+  watchdogState: number | null;
+  watchdogStateLabel: string | null;
+  /** The root watchdog's status jsonb (scripts/wsl_cache_watchdog.sh):
+   *  its own mem snapshot, high/low pct, lifetime reclaim totals, last
+   *  error — the watchdog strip's detail source. */
+  watchdog: Record<string, unknown> | null;
+}
+
+export interface ComputerHealthResponse {
+  success: true;
+  host: string;
+  /** The queried slice: "intraday" (per-pass samples) or "archive" (the
+   *  maintainer's daily aggregates). */
+  mode: "intraday" | "archive";
+  hours: number;
+  since?: string;
+  truncated?: boolean;
+  /** Oldest first — the LAST element is the current state. */
+  samples: ComputerSample[];
+}
+
+/** The host's hardware trend (GET /api/monitor/computer). `mode` picks
+ *  the slice: "intraday" (default — a LIVE series, a new sample lands
+ *  every ~60s pass) or "archive" (the maintainer's daily aggregates — a
+ *  fixed 92d look-back, `hours`/`since` ignored). A LIVE series fetches
+ *  plain, NOT fetchJson: the shared cache's 10-min TTL would freeze the
+ *  tab. */
+export async function fetchComputerHealth(
+  host = "wsl",
+  hours = 24,
+  since?: string,
+  mode: "intraday" | "archive" = "intraday",
+): Promise<ComputerHealthResponse> {
+  const qs = new URLSearchParams({ host, mode });
+  // `since` REPLACES `hours` on the wire — the two never ride together
+  // (and the archive slice ignores both server-side).
+  if (mode === "intraday") {
+    if (since != null) {
+      qs.set("since", since);
+    } else {
+      qs.set("hours", String(hours));
+    }
+  }
+  const res = await fetch(`/api/monitor/computer?${qs.toString()}`);
+  if (!res.ok) {
+    throw new Error(`computer health failed: HTTP ${res.status}`);
+  }
+  return (await res.json()) as ComputerHealthResponse;
 }
 
 /** One run's log (GET /api/monitor/stream/runs/log): the tail of
@@ -813,15 +1027,18 @@ export function fetchExtResourceConfigs(): Promise<ExtRequestConfigsResponse> {
 // Source data audit — monitor.src_data_audit
 // ---------------------------------------------------------------------------
 
-/** One per-security source-data coverage row: how many days of raw source
- *  data the security has and its first date (the build-time audit snapshot
- *  written by the classification + ETF builds; name JOINed in from
- *  sec_classification). lastDate is NOT the snapshot — the API re-derives
- *  it per code from the stats source tables at query time, so it moves on
- *  every refresh without waiting for a build. board arrives decoded
- *  (MAIN | STAR | GEM | BSE, stock rows only). */
+/** One source-data coverage row: how many days of raw source data the
+ *  member has and its first date (the build-time audit snapshot written
+ *  by the classification + ETF builds for etf / index / stock and by
+ *  builds.text for news / ai_daily; srcType is the decoded src_type
+ *  label — WHICH dataset the row covers). lastDate is NOT the snapshot —
+ *  the API re-derives it per member from the source tables at query
+ *  time, so it moves on every refresh without waiting for a build.
+ *  board arrives decoded (MAIN | STAR | GEM | BSE, stock rows only);
+ *  exchange / board are null for the news + ai_daily rows, whose name is
+ *  the row's own (security names come from sec_classification). */
 export interface SrcDataAuditEntry {
-  secType: string;
+  srcType: string;
   code: string;
   name: string | null;
   exchange: string | null;
@@ -835,21 +1052,21 @@ export interface SrcDataAuditEntry {
 export interface SrcDataAuditResponse {
   success: true;
   generatedAt: string;
-  /** Total rows per sec_type, unfiltered — the header's counts. */
+  /** Total rows per src_type, unfiltered — the header's counts. */
   counts: Record<string, number>;
   rows: SrcDataAuditEntry[];
 }
 
-/** The source-data coverage audit, filtered server-side: secType narrows
- *  to one security type ("all" = every type), q matches code substring or
- *  display name. Ordered sec_type, code. */
+/** The source-data coverage audit, filtered server-side: srcType narrows
+ *  to one dataset ("all" = every type), q matches code substring or
+ *  display name. Ordered src_type, code. */
 export function fetchSrcDataAudit(
-  secType: string,
+  srcType: string,
   q = "",
   limit = 20000,
 ): Promise<SrcDataAuditResponse> {
   const params = new URLSearchParams({
-    sec_type: secType,
+    src_type: srcType,
     q,
     limit: String(limit),
   });
@@ -1113,6 +1330,47 @@ export interface DbAlertsResponse {
   rows: DbAlertEntry[];
 }
 
+/** One family's slice of the alert trail (the by-top-table aggregate's
+ *  row expansion): the given name resolves to its family root and the
+ *  rows are exactly the transitions that aggregate counted (dropped
+ *  partitions included), newest first over the trailing window. */
+export interface DbAlertsFamilyResponse extends DbAlertsResponse {
+  /** The requested family name (root or member), echoed. */
+  schema: string;
+  table: string;
+  /** The trailing window the rows span (0 = the full retained trail). */
+  hours: number;
+}
+
+/** The trail's per-TOP-table aggregate: every alert row (written per
+ *  table — per partition when a partitioned family trips) rolled up to
+ *  its family root over the trailing window — transition count, distinct
+ *  alerting tables, the worst severity reached, the peak tripping rate
+ *  with the strictest threshold line involved, and the latest
+ *  transition. */
+export interface DbAlertTopEntry {
+  /** The family root (the top table itself when it is not a partition). */
+  schema: string;
+  table: string;
+  /** Alert trail rows rolled into the family (raises + downgrades + clears). */
+  alertCount: number;
+  /** Distinct audited tables (partitions + the top itself) that alerted. */
+  tableCount: number;
+  /** Worst db_write_flag code reached in the window (0 ok = clears only). */
+  maxSeverity: number;
+  maxSeverityLabel: string;
+  peakRate: number;
+  peakThresholdRate: number;
+  lastRaisedAt: string;
+}
+
+export interface DbAlertsTopResponse {
+  success: true;
+  generatedAt: string;
+  hours: number;
+  rows: DbAlertTopEntry[];
+}
+
 /** The LATEST monitor.db_health row of one Postgres instance (the 60s
  *  sampler — the DB tab's instance vitals panel). */
 export interface DbInstanceVitals {
@@ -1239,6 +1497,43 @@ export async function fetchDbAlerts(limit = 50): Promise<DbAlertsResponse> {
     throw new Error(`db alerts fetch failed (HTTP ${res.status})`);
   }
   return (await res.json()) as DbAlertsResponse;
+}
+
+/** The write-heavy alerts aggregated to the TOP table (partition families
+ *  rolled into their family root) over a trailing window (hours=0 = the
+ *  trail's full retained history), worst severity first. Plain no-store
+ *  fetch: live alert trail. */
+export async function fetchDbAlertsTop(
+  hours = 24,
+  limit = 50,
+): Promise<DbAlertsTopResponse> {
+  const res = await fetch(
+    `/api/monitor/db/alerts/top?hours=${hours}&limit=${limit}`,
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    throw new Error(`db alerts top fetch failed (HTTP ${res.status})`);
+  }
+  return (await res.json()) as DbAlertsTopResponse;
+}
+
+/** ONE family's alert trail (the aggregate row's expansion — the family
+ *  may be named by its root or any member partition). Plain no-store
+ *  fetch: live alert trail. */
+export async function fetchDbAlertsFamily(
+  schema: string,
+  table: string,
+  hours = 24,
+  limit = 200,
+): Promise<DbAlertsFamilyResponse> {
+  const res = await fetch(
+    `/api/monitor/db/alerts?schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(table)}&hours=${hours}&limit=${limit}`,
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    throw new Error(`db alerts family fetch failed (HTTP ${res.status})`);
+  }
+  return (await res.json()) as DbAlertsFamilyResponse;
 }
 
 /** One DISTINCT audited SQL statement: pg_stat_statements' normalized
@@ -1382,6 +1677,9 @@ export interface OrchestrationBoardTask {
    *  last 20 completed normal-exit runs finished within (null = no
    *  completed run on record). */
   p95RunS: number | null;
+  /** The most recent completed run's duration in seconds (any exit —
+   *  null = no completed run on record). */
+  lastRunS: number | null;
   /** service_config cadence enrichment. */
   schedule: string | null;
   sourceRef: string | null;

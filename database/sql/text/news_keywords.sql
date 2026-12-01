@@ -1,17 +1,23 @@
 
+
 -- ============================================================================
---  Per-article keyword frequencies + per-keyword corpus stats. PK is
---  (keyword, news_id): one row per article per keyword. The former
---  news_keyword_index table was folded in here: doc_freq / idf are
---  keyword-level stats duplicated onto EVERY row of that keyword (keyword is
---  not unique, the stats are constant within one keyword). The Python insert
---  pipeline recalculates them for all rows of each keyword it touches — and
---  for all keywords when the total article count changed, since IDF is
---  corpus-level. No SQL functions/triggers: the pipeline owns the writes.
+--  Per-article keyword frequencies. PK is (keyword, news_id): one row per
+--  article per keyword. The keyword-level corpus stats (doc_freq / idf)
+--  are NOT stored here: they live at keyword grain in the view
+--  text.news_keyword_stats (database/sql/text/news_keyword_stats.sql),
+--  computed from these rows on read.
+--
+--  Until 2026-11-27 both stats were duplicated on EVERY row of their
+--  keyword and rewritten by builds.text. A keyword-level value at row grain
+--  means one new article rewrites every row of each keyword it mentions
+--  (271k of 436k rows for 19 new articles; the whole table on a big day),
+--  and no reader used the per-row columns. No SQL functions/triggers: the
+--  pipeline owns the writes.
 -- ============================================================================
 -- kg entity (ns0 db_semantics_tables reads the payload below):
--- description: Per-article keyword frequencies with corpus-wide document frequencies and idf — the search and audit vocabulary in action.
--- tags: keywords, 关键词, idf, search, 检索, audit, 审计
+-- description: Per-article keyword frequencies — the search and audit vocabulary in action.
+-- tags: keywords, 关键词, search, 检索, audit, 审计
+
 
 CREATE TABLE IF NOT EXISTS text.news_keywords (
     news_id               BIGINT      NOT NULL,
@@ -21,8 +27,6 @@ CREATE TABLE IF NOT EXISTS text.news_keywords (
     today_industry_change DOUBLE PRECISION,      -- industry's change on this date or next date if today is holiday
     count                 INTEGER,               -- raw count in the article
     count_pct             NUMERIC(6,4),          -- count / article_word_count
-    doc_freq              INTEGER,               -- # articles containing keyword
-    idf                   NUMERIC(12,6),         -- ln(1 + N / doc_freq)
     created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     CONSTRAINT pk_news_keywords PRIMARY KEY (keyword, news_id),
@@ -34,16 +38,13 @@ CREATE TABLE IF NOT EXISTS text.news_keywords (
 CREATE INDEX IF NOT EXISTS ix_news_keywords_news_id
     ON text.news_keywords (news_id);
 
-COMMENT ON COLUMN text.news_keywords.doc_freq IS
-  'Document frequency of the keyword: number of articles containing it. '
-  'Constant within one keyword (duplicated on each of its rows); maintained '
-  'by the Python insert pipeline.';
-
-COMMENT ON COLUMN text.news_keywords.idf IS
-  'Inverse document frequency ln(1 + N / doc_freq), N = total article count. '
-  'Constant within one keyword (duplicated on each of its rows); higher = '
-  'rarer / more significant keyword.';
-
 -- today_industry_change refresh joins (industry_id, date) per touched article.
 CREATE INDEX IF NOT EXISTS ix_news_keywords_industry_date
     ON text.news_keywords (industry_id, date);
+
+-- The keyword rows' own (denormalized) article date. Windowed reads of the
+-- keyword table (text.news_audit's audit_keywords, news_text_daily's
+-- mention_articles) filter on it so they start from the dated rows instead
+-- of every keyword row in the corpus.
+CREATE INDEX IF NOT EXISTS ix_news_keywords_date
+    ON text.news_keywords (date);

@@ -7,6 +7,7 @@
  * lifecycle); the chat/jev/tokenization request surfaces stay with
  * their in-repo Python clients.
  */
+import { HttpError } from "@api/lib/http";
 
 const LLM_HOST_BASE = "http://127.0.0.1:8767";
 
@@ -41,6 +42,19 @@ async function llmHostFetch<T>(
       } catch {
         // non-JSON error body — the status line is the message
       }
+      // An upstream 4xx (unknown model id, bad action) is a CLIENT-tier
+      // outcome: surface it as an HttpError carrying a 4xx status so the
+      // app error handler skips the caution row (the 2026-11-27
+      // no-such-model probe landed as an error caution). Upstream 5xx
+      // stays a plain Error — the host being sick IS a service error
+      // worth a caution row.
+      if (res.status >= 400 && res.status < 500) {
+        throw new HttpError(
+          res.status === 404 ? 404 : 400,
+          res.status === 404 ? "NOT_FOUND" : "INVALID_PARAM",
+          `llm-host ${path} → ${detail}`,
+        );
+      }
       throw new Error(`llm-host ${path} → ${detail}`);
     }
     return (await res.json()) as T;
@@ -64,7 +78,7 @@ async function llmHostFetch<T>(
 export interface LlmHostModelStatus {
   model_id: string;
   kind: string;
-  state: "not_loaded" | "loading" | "loaded" | "offloaded" | "unloaded" | "error";
+  state: "not_loaded" | "loading" | "loaded" | "unloaded" | "error";
   device?: string | null;
   idle_for_s?: number | null;
   error?: string | null;
@@ -79,10 +93,11 @@ export interface LlmHostModelEntry {
   local: LlmHostModelStatus;
 }
 
-/** POST /v1/models/offload-all answer — only the models that were
- *  `loaded` and got offloaded by the call. */
+/** POST /v1/models/offload-all-to-disk answer — only the models that
+ *  had weights in memory and reached `unloaded` (models holding nothing
+ *  are skipped). */
 export interface LlmHostOffloadAllResult {
-  action: "offload-all";
+  action: "offload-all-to-disk";
   offloaded: LlmHostModelStatus[];
 }
 
@@ -100,23 +115,23 @@ export async function llmHostListModels(): Promise<LlmHostModelEntry[]> {
   return doc.data ?? [];
 }
 
-/** POST /v1/models/offload-all — the manual save-memory action: every
- *  loaded model's weights move GPU → CPU now (already-offloaded ones
- *  are skipped; the next request rehydrates transparently). */
-export function llmHostOffloadAll(): Promise<LlmHostOffloadAllResult> {
+/** POST /v1/models/offload-all-to-disk — the manual save-memory action
+ *  on every model at once: the weights leave VRAM and RAM alike (there
+ *  is no CPU/RAM route) and the next request cold-loads. */
+export function llmHostOffloadAllToDisk(): Promise<LlmHostOffloadAllResult> {
   return llmHostFetch<LlmHostOffloadAllResult>(
-    "/v1/models/offload-all",
+    "/v1/models/offload-all-to-disk",
     { method: "POST" },
     120_000,
   );
 }
 
-/** POST /v1/models/{id}/lifecycle — one model's admin action
- *  (load | offload | unload; a cold big-model load takes minutes, so
- *  the load timeout is generous). */
+/** POST /v1/models/{id}/{action} — one model's admin action (load |
+ *  offload-to-disk; a cold big-model load takes tens of seconds, so the
+ *  load timeout is generous). */
 export function llmHostModelLifecycle(
   modelId: string,
-  action: "load" | "offload" | "unload",
+  action: "load" | "offload-to-disk",
 ): Promise<{ model_id: string; action: string; status: LlmHostModelStatus }> {
   const timeoutMs = action === "load" ? 600_000 : 120_000;
   return llmHostFetch(

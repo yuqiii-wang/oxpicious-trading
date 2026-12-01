@@ -59,11 +59,18 @@ open-ended until a 6+-day in-band gap (or a side switch) closes it,
 and trailing in-band days may later become a bridged gap — so a
 per-date PK coverage check cannot maintain this table. Like
 mov_ave_market_hypes episodes (margin_changes precedent), streaks are
-rebuilt WHOLESALE per sec_type on every run that processes the
-sec_type: DELETE the sec_type's rows, recompute from the parent source
-DataFrame joined against the BANDS TABLE (computed by the
-high-low-percentile step earlier in the same run — one SELECT, no
-recomputation), CSV-COPY insert, registry upsert.
+RECOMPUTED WHOLESALE per sec_type on every run that processes the
+sec_type, from the parent source DataFrame joined against the BANDS
+TABLE (computed by the high-low-percentile step earlier in the same
+run — one SELECT, no recomputation). The WRITE collapses to what moved:
+a set-based diff write (analysis._common diff_write_scope_async) upserts
+only rows new or IS DISTINCT FROM the stored row and deletes vanished
+PKs — closed streaks sit fully inside completed months whose bands are
+immutable, so they are bit-stable night to night and never rewritten;
+what moves is the open tail (the open streak, the days of the month
+that just completed). An extending open streak changes its end_date —
+its old PK vanishes, the new one lands. --force and single-code runs
+keep the scope purge + CSV-COPY insert; registry upsert either way.
 
 Vectorization: the whole episode construction per (period, pct_type)
 is column ops only — side classification, consecutive-in-band
@@ -95,7 +102,10 @@ from _common.labels import SEC_TYPE_CODE, SEC_TYPE_LABEL
 from _common.sql_views import frag, render_sql_view
 from analysis._common import upsert_analysis_identity
 from analysis.mov_ave_spread._common import StepRun, TableStep
-from analysis.mov_ave_spread._common.steps import sec_type_code
+from analysis.mov_ave_spread._common.steps import (
+    diff_write_scope_async,
+    sec_type_code,
+)
 from analysis.mov_ave_spread.config import (
     HIGH_LOW_PCT_GAP_TOLERANCE,
     HIGH_LOW_PCT_PERIODS,
@@ -455,18 +465,21 @@ class HighLowPctStreaksStep(TableStep):
     """Run the band-break streak pipeline against the source data already
     loaded by the parent mov_ave_spread.
 
-    WHOLESALE rebuild per sec_type (episodes shift with new data — see
-    the module docstring): DELETE the sec_type's streak rows, fetch the
-    bands computed by the high-low-percentile step earlier in the same
-    run, compute the excursion streaks from the parent source
-    DataFrame, CSV-COPY insert, registry upsert.
+    WHOLESALE recompute per sec_type (episodes shift with new data — see
+    the module docstring): fetch the bands computed by the
+    high-low-percentile step earlier in the same run, compute the
+    excursion streaks from the parent source DataFrame over the FULL
+    history. The incremental WRITE is a set-based diff write (only rows
+    new or IS DISTINCT FROM the stored row are upserted, vanished PKs
+    deleted) — closed streaks are never rewritten; --force and
+    single-code runs keep purge + CSV-COPY. Registry upsert.
 
     Args (now run fields / the execute sec_type argument):
       run.conn: asyncpg connection (reused from parent).
       df: source DataFrame with at least _STREAK_SRC_COLS — FULL
           per-code history of the sec_type(s).
-      run.force: accepted for API symmetry (the wholesale DELETE below
-              already covers the force semantics).
+      run.force: the parent's --force — purge + COPY instead of the
+              diff write (the parent already purged the scope).
       run.pool: accepted for API compatibility (unused — sequential
               COPY).
       run.max_concurrent: accepted for API compatibility (unused).
@@ -492,7 +505,7 @@ class HighLowPctStreaksStep(TableStep):
     ) -> bool:
         """The parent phase-0 empty-scope check: the streaks table
         stores EXCURSION EPISODES (they SHIFT with new data), so
-        per-date coverage diffing does not apply — it is rebuilt
+        per-date coverage diffing does not apply — it is recomputed
         wholesale whenever the sec_type is processed, and only a
         COMPLETELY EMPTY scope (fresh schema / wiped table) counts as
         pending work so the pipeline runs at least once. Read-only;
@@ -502,6 +515,26 @@ class HighLowPctStreaksStep(TableStep):
             + " WHERE sec_type = $1)",
             sec_type_code(sec_type),
         )
+
+    async def _purge_scope(self, run: StepRun, st: str) -> int:
+        """Delete the step's stored rows for ``st`` — the whole sec_type,
+        or ONLY the --code's rows in single-code mode (a single-code run
+        recomputes no other code, so a sec_type-wide wipe there would
+        silently drop every other code's streaks)."""
+        if run.code_filter is not None:
+            return await chunked_purge_async(
+                run.conn, HIGH_LOW_PCT_STREAKS_TABLE,
+                where_sql="sec_type = $1 AND code = $2",
+                params=(sec_type_code(st), run.code_filter),
+            )
+        n_del = await chunked_purge_async(
+            run.conn, HIGH_LOW_PCT_STREAKS_TABLE,
+            where_sql="sec_type = $1", params=(sec_type_code(st),),
+        )
+        if n_del:
+            logger.info(f"    -> {st}: deleted {n_del:,} stale streak "
+                  f"rows")
+        return n_del
 
     async def execute(
         self, run: StepRun, df: pd.DataFrame,
@@ -515,9 +548,12 @@ class HighLowPctStreaksStep(TableStep):
         if run.code_filter is not None:
             logger.info(f"    mode: SINGLE-CODE (full streak rebuild for "
                   f"{run.code_filter})")
+        elif run.force:
+            logger.info("    mode: FORCE (wholesale rebuild)")
         else:
-            logger.info("    mode: WHOLESALE per sec_type (episodes shift "
-                  "with new data; margin_changes precedent)")
+            logger.info("    mode: wholesale recompute + diff write (only "
+                  "the streak rows the new data actually moved are "
+                  "written)")
 
         if df.empty:
             logger.info("    -> no source data; skipping streaks step.")
@@ -530,6 +566,7 @@ class HighLowPctStreaksStep(TableStep):
                 SEC_TYPE_LABEL[c] for c in host_unique(df["sec_type"])
             )
 
+        incremental = run.code_filter is None and not run.force
         n_total = 0
         for st in sec_types:
             st_df = (
@@ -539,21 +576,19 @@ class HighLowPctStreaksStep(TableStep):
             if st_df.empty:
                 continue
 
-            # ---- Wholesale scope wipe (episodes shift; PK coverage
-            # diffing does not apply to this table).
-            await chunked_purge_async(
-                run.conn, HIGH_LOW_PCT_STREAKS_TABLE,
-                where_sql="sec_type = $1", params=(sec_type_code(st),),
-            )
-
             # ---- Bands for the audited scope (bands step ran earlier)
             bnd = await fetch_bands_async(run.conn, st, code=run.code_filter)
             if bnd.empty:
                 logger.info(f"    -> {st}: no bands in {HIGH_LOW_PCT_TABLE}; "
                       f"skipping streaks.")
+                # The scope derives no streaks at all now, so its stored
+                # rows are all stale: the diff write has no frame to
+                # diff against, so land on the same state explicitly.
+                if incremental:
+                    await self._purge_scope(run, st)
                 continue
 
-            # ---- Compute + insert ------------------------------------------
+            # ---- Compute ----------------------------------------------------
             streaks = compute_band_excursion_streaks(st_df, bnd)
             n_codes = (
                 streaks[["sec_type", "code"]].drop_duplicates().shape[0]
@@ -563,10 +598,32 @@ class HighLowPctStreaksStep(TableStep):
                   f"across {n_codes:,} codes "
                   f"(gap tolerance {HIGH_LOW_PCT_GAP_TOLERANCE} trading "
                   f"days)")
+            # sec_type rides as its stored SMALLINT code end-to-end
+            # (the label-code contract) — the emit frame takes the code.
+            if incremental:
+                if streaks.empty:
+                    await self._purge_scope(run, st)
+                    continue
+                # ---- Diff write (incremental default): episodes shift only
+                # near the open month / open streak, so the set-based
+                # IS DISTINCT FROM upsert + vanished-PK delete collapses the
+                # nightly rewrite to the moved rows. Closed streaks
+                # (fully inside completed months) are bit-stable and are
+                # never rewritten.
+                await diff_write_scope_async(
+                    run.conn, table=HIGH_LOW_PCT_STREAKS_TABLE,
+                    frame=streaks,
+                    columns=list(HIGH_LOW_PCT_STREAKS_COLUMNS),
+                    key_cols=("sec_type", "code", "date_year_month",
+                              "period", "pct_type", "start_date",
+                              "end_date"),
+                    sec_types=(st,), label="high_low_pct_streaks")
+                continue
+            # ---- Force / single-code: purge the scope, then the
+            # conflict-free CSV-COPY insert.
+            await self._purge_scope(run, st)
             if streaks.empty:
                 continue
-            # sec_type rides as its stored SMALLINT code end-to-end
-            # (the label-code contract) — the COPY frame takes the code.
             n = await _copy_streaks_chunked(run.conn, streaks)
             n_total += n
             logger.info(f"    -> {st}: inserted {n:,} streak rows")

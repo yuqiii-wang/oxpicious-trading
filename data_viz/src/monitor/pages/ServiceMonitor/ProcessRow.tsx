@@ -2,13 +2,20 @@
  * ProcessRow — one batch pipeline process of the Pipeline processes table:
  * the last-run state chip (hover for the stop reason / the never-run
  * note), the supposed-run freq (hover for schedule / notes / config
- * source), and the per-service Run button (opens the confirm dialog via
- * onRun — disabled while the process is running, spinner while a
- * page-spawned run is in flight). The expandable row reveals the
- * per-service run TREND (the monitor-scope shared ServiceRunTrend —
- * click a day for its run list) over the run audit history; every
- * history run is clickable (onOpenLog) and opens its service log in the
- * page-level LogViewerDialog.
+ * source), the RESOURCE cells — CPU / RAM / VRAM (the 2026-11-27 resource
+ * monitor: the process self-samples on every beat; a running run shows its
+ * last beat's figures with the run's peaks on hover, a stopped / stale row
+ * its last run's PEAKS muted, a never-run row "—" — the page's shared
+ * ResourceCells), and the per-service Run button (opens the confirm dialog
+ * via onRun — disabled while the process is running, spinner while a
+ * page-spawned run is in flight). The expandable row reveals the run's
+ * RESOURCE TREND (the monitor-scope shared ServiceResourceTrend — a
+ * running row's trailing 24h, a stopped row the window of its last run)
+ * over the per-service run TREND (the monitor-scope shared
+ * ServiceRunTrend — click a day for its run list) over the run audit
+ * history (each run with its resource peaks); every history run is
+ * clickable (onOpenLog) and opens its service log in the page-level
+ * LogViewerDialog.
  */
 import {
   Box,
@@ -28,9 +35,29 @@ import { ExpandLess, ExpandMore, PlayArrow } from "@mui/icons-material";
 import { fmtDateTimeShanghai, fmtTimeShanghai } from "@/shared/datetime";
 import type { ProcessStatus, ServiceAuditEntry, ServiceCommandLabel } from "@/lib/api-client/monitor";
 import { PROCESS_CHIP, type ProcessRunsState } from "./constants";
-import { fmtAge, fmtPeriod, liveAge } from "@/monitor/fmt";
+import { fmtAge, fmtBytes, fmtPeriod, fmtPct, liveAge } from "@/monitor/fmt";
 import ServiceRunTrend from "@/monitor/components/service-run-trend";
+import ServiceResourceTrend from "@/monitor/components/service-resource-trend";
+import ResourceCells from "./ResourceCells";
 import ServiceCommandMenu from "./ServiceCommandMenu";
+
+/** The resource trend's window start of a STOPPED / STALE row — its last
+ *  run's start less a 5-minute lead-in, so the curve shows that run (it
+ *  may sit further back than any trailing window); undefined for a
+ *  running / never-run row (the service's trailing 24h). A last run older
+ *  than the server accepts (resources.ts, a year) also falls back to the
+ *  trailing window: it predates the resource monitor anyway, so the
+ *  curve shows the honest "no samples on record" rather than a 400. */
+const SINCE_MAX_AGE_MS = 365 * 24 * 3600_000;
+
+function resourceSince(proc: ProcessStatus): string | undefined {
+  if (proc.status !== "stopped" && proc.status !== "stale") return undefined;
+  if (proc.startedAt == null) return undefined;
+  const startMs = Date.parse(proc.startedAt);
+  if (!Number.isFinite(startMs)) return undefined;
+  if (Date.now() - startMs > SINCE_MAX_AGE_MS) return undefined;
+  return new Date(startMs - 5 * 60_000).toISOString();
+}
 
 export default function ProcessRow({
   proc,
@@ -93,7 +120,10 @@ export default function ProcessRow({
   // the run last posted at a safe checkpoint (index-decoded labels from
   // /stream). Null = the service never reported (the default). A run
   // beating fresh while its report ages is the pre-hung-kill caution —
-  // the age is on the tooltip.
+  // the age is on the tooltip. The neutral "running" state is dropped
+  // from the label: it duplicates the row's status chip (a running row
+  // always says running — the bare duplicate said nothing). With no
+  // phase and no deviating state the chip is suppressed entirely.
   const progressTip = [
     proc.progressPhase != null ? `phase: ${proc.progressPhase}` : null,
     proc.progressState != null ? `state: ${proc.progressState}` : null,
@@ -105,21 +135,30 @@ export default function ProcessRow({
   ]
     .filter((s): s is string => s != null)
     .join(" · ");
+  const progressLabel = [
+    proc.progressPhase,
+    proc.progressState != null && proc.progressState !== "running"
+      ? proc.progressState
+      : null,
+  ]
+    .filter((s) => s != null)
+    .join(" / ");
   const progressChip =
-    proc.progressPhase == null && proc.progressState == null ? null : (
+    progressLabel === "" ? null : (
       <Tooltip title={progressTip} arrow>
         <Chip
           size="small"
           variant="outlined"
           color={proc.progressState === "paused" ? "warning" : "info"}
-          label={
-            [proc.progressPhase, proc.progressState]
-              .filter((s) => s != null)
-              .join(" / ")
-          }
+          label={progressLabel}
         />
       </Tooltip>
     );
+  // The resource cells: a running run shows its last beat's figures, a
+  // stopped / stale row the PEAKS of its last run (muted), a never-run row
+  // nothing. The trend's window follows the same run.
+  const resPeak = proc.status === "stopped" || proc.status === "stale";
+  const since = resourceSince(proc);
   return (
     <>
       <TableRow hover onClick={onToggle} sx={{ cursor: "pointer" }}>
@@ -228,15 +267,24 @@ export default function ProcessRow({
             fmtAge(age)
           )}
         </TableCell>
+        <ResourceCells
+          res={proc.status === "never" ? null : (proc.res ?? null)}
+          kind={resPeak ? "peak" : "current"}
+          peaksOf="this run"
+          runStartedAt={proc.startedAt}
+        />
         <TableCell>{proc.stopReason ?? "—"}</TableCell>
       </TableRow>
       <TableRow>
-        <TableCell colSpan={10} sx={{ py: 0, border: 0 }}>
+        <TableCell colSpan={13} sx={{ py: 0, border: 0 }}>
           <Collapse in={open} unmountOnExit>
             <Box sx={{ px: 5, py: 1.5 }}>
-              {/* The row's run TREND first (the monitor-scope shared
-                  curve — click a day for its run list), then the recent
-                  run rows below. */}
+              {/* The run's RESOURCE trend first (self-sampled CPU / RAM /
+                  VRAM — the window of a stopped row's last run, else the
+                  trailing 24h), then its run TREND (the monitor-scope
+                  shared curve — click a day for its run list), then the
+                  recent run rows below. */}
+              <ServiceResourceTrend service={proc.service} since={since} />
               <ServiceRunTrend service={proc.service} onOpenLog={onOpenLog} />
               {runs.loading && <CircularProgress size={16} sx={{ my: 1 }} />}
               {runs.error != null && (
@@ -256,6 +304,9 @@ export default function ProcessRow({
                       <TableCell>Started</TableCell>
                       <TableCell>Ended</TableCell>
                       <TableCell>Duration</TableCell>
+                      <TableCell>Peak CPU</TableCell>
+                      <TableCell>Peak RAM</TableCell>
+                      <TableCell>Peak VRAM</TableCell>
                       <TableCell>PID</TableCell>
                       <TableCell>Exit</TableCell>
                     </TableRow>
@@ -279,6 +330,11 @@ export default function ProcessRow({
                               )
                             : "—"}
                         </TableCell>
+                        {/* A run that predates the resource monitor carries no
+                            peaks — em dash, like any unsampled figure. */}
+                        <TableCell>{fmtPct(r.peakCpuPct ?? null)}</TableCell>
+                        <TableCell>{fmtBytes(r.peakRssBytes ?? null)}</TableCell>
+                        <TableCell>{fmtBytes(r.peakVramBytes ?? null)}</TableCell>
                         <TableCell>{r.pid}</TableCell>
                         <TableCell>
                           {r.exitReason != null

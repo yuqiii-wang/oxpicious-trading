@@ -117,7 +117,8 @@ async function buildFilterSql(
       params.push(tokens);
       const q = `$${params.length}`;
       return (
-        `(q.search_tsv @@ websearch_to_tsquery('simple', ${q})` +
+        // tokens = the per-term to_tsquery predicate (search-query.service)
+        `(q.search_tsv @@ to_tsquery('simple', ${q})` +
         ` OR q.question ILIKE ${p} OR q.answer ILIKE ${p})`
       );
     });

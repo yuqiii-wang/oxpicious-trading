@@ -6,8 +6,8 @@
   "is_resident": false,
   "freq": "daily",
   "priority": 170,
-  "schedule": "every A-share trading date, in the 16:00 nightly chain after downloads_daily, before builds_daily",
-  "notes": "ARTIFACT-ONLY (temps/ai_daily/*.json) — never touches the DB; builds.text loads the artifacts into the text.* tables.",
+  "schedule": "every A-share trading date, in the 16:00 nightly chain (downloads_daily step 12); src_host zhihu — its embedded topic-search phase queries Zhihu, so under the per-source schedule it runs beside the other hosts' steps (it held the serial slot until 2026-11-28)",
+  "notes": "ARTIFACT-ONLY (temps/ai_daily/*.json) — never touches the DB; builds.text (the news_daily tier) loads the artifacts into the text.* tables. Runs before the news crawls by chain order (downloads_daily precedes news_daily).",
   "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "updated_at": "2026-11-28T03:20:00.000000+00:00"
 }

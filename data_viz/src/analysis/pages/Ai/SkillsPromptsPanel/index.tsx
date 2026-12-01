@@ -69,7 +69,7 @@ import {
   TextSnippet,
 } from "@mui/icons-material";
 import { promptIdentity, type AiPrompt } from "@/lib/api-client/aiSummary";
-import { goalAppliesToScope } from "../constants";
+import { goalAppliesToSubjects } from "../constants";
 import { usePanelFold } from "../usePanelFold";
 import {
   SUB_TYPE_ORDER,
@@ -105,7 +105,7 @@ interface SkillsPromptsPanelProps {
    *  Drives the Plan-goal radios' reactive enable/disable: the
    *  codes-family goals need named codes, the market-family goals the
    *  empty pick. */
-  scopeHasCodes: boolean;
+  hasSubjects: boolean;
 }
 
 /** Folded strip width vs expanded panel width (px, sm+). */
@@ -121,7 +121,7 @@ export default function SkillsPromptsPanel({
   openPromptKey,
   onOpenPrompt,
   onAddLabel,
-  scopeHasCodes,
+  hasSubjects,
 }: SkillsPromptsPanelProps) {
   // Starts expanded (first visit) — the header's chevron folds it into
   // a left strip, a strip click expands it rightward; the state persists.
@@ -197,7 +197,7 @@ export default function SkillsPromptsPanel({
    *  rules out shows the same line): codes-family rows need named
    *  codes, market-family rows the empty pick — which this UI reads as
    *  all codes → the whole market. */
-  const goalDisabledNote = scopeHasCodes
+  const goalDisabledNote = hasSubjects
     ? "needs an empty pick (all codes — whole market)"
     : "needs named codes — the pick is empty (all codes)";
 
@@ -334,7 +334,7 @@ export default function SkillsPromptsPanel({
                     prompt={prompt}
                     showVersionSuffix={multiVersionTitles.has(prompt.title)}
                     exclusive={exclusive}
-                    disabled={exclusive && !goalAppliesToScope(prompt, scopeHasCodes)}
+                    disabled={exclusive && !goalAppliesToSubjects(prompt, hasSubjects)}
                     disabledNote={goalDisabledNote}
                     selected={selectedPrompts.has(prompt.prompt_key)}
                     opened={openPromptKey === promptIdentity(prompt)}
@@ -441,7 +441,7 @@ export default function SkillsPromptsPanel({
                                               Auto — by scope
                                             </Typography>
                                             <Typography variant="caption" color="text.secondary">
-                                              {scopeHasCodes
+                                              {hasSubjects
                                                 ? "none picked — codes are named, the runner defaults to the named codes"
                                                 : "none picked — empty pick = all codes, the runner defaults to the whole-market sweep"}
                                             </Typography>

@@ -30,8 +30,8 @@ For temp py and ts script for test or execution, write them in `temp_scripts`, a
 every db write operation needs to check in `_common` db funcs.
 For DB changes, always implement sql unless explcitly told not to, and bridge to python code if needed.
 
-For new feature change, if test is required, add `--sec-type index` in python execution so that only index is used; if margin is involved, use `--sec-type etf` in python execution; unless full data rebuild is required.
+For new feature change, if test is required, add `--sec-type index --codes test` in python execution so that only the 10 named test indices are used; if margin is involved, use `--sec-type etf` in python execution; the real run (and every nightly chain) is the full universe (no `--codes`).
 
-To do study in analysis and strategy, only check by industries and indices (no etf and stocks unless explicitly said), only these 10 indices (000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594, 000683, 000991), and only write the 10 indices to DB table, unless otherwise explicitly instructed then run all indices.
+MANDATORY run scope for analysis and strategy (user-directed 2026-11-29): development / nightly = ALL indices — every pipeline builds the sec_type's full universe by default; the 10 named indices (000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594, 000683, 000991) are the TEST scope only (`--codes test`, test runs only; industries and indices — etf and stocks only when explicitly said). The scope is ALWAYS a passed argument (`_common.code_scope.CodeScope`: no `--codes` = all, `--codes test`, or explicit codes) — never hardcoded to UI, py or sql.
 
 Be constrained from using for loop and if/else conds in python code and dataframe operations, but try to implement pandas native vectorization methods.

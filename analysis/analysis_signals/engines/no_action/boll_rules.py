@@ -1,15 +1,32 @@
 """bollinger's no-action rules (engines/no_action/boll_rules.py).
 
-`boll_squeeze_breakdown` (NO BUY) — MEASURED (the 2026-10-16 honest
-negative): a downside band breach after bandwidth compression
-pooled -0.15% — compression -> breakdown CONTINUES here, it does
-not revert. A -2sigma pierce out of a squeezed band is a momentum
-event wearing a mean-reversion costume.
+`boll_squeeze_breakdown` (NO BUY — SHIPPED 2026-11-27, RETIRED
+2026-11-28; the 2026-10-16 honest negative): a downside band breach
+after bandwidth compression pooled -0.15% — compression -> breakdown
+CONTINUES here, it does not revert. A -2sigma pierce out of a squeezed
+band is a momentum event wearing a mean-reversion costume. RETIRED by
+the scope audit (`_scope_audit.py`, `_scope_audit2.py`): the rule
+never passed the within-cell leg (CI [-8,+123]) and once each trigger
+date counts once it is FLAT — marked dates +0.62% vs kept dates
++0.45% (a -17bp gap [-68,+43], 3/7 years, same-date -19bp), on both
+sub types (boll20_2std -17bp, 2/7 years, hit gap 1.1pp; boll20_2p5std
++7bp). The row-level +0.76% vs +1.73% was kept rows piling into the
+crisis-rebound dates. The class stays for the vocabulary (label 2);
+re-activate only with date-level evidence.
 
-`boll_bandwalk_sell` (NO SELL) — John Bollinger's own band-walk
-warning (mirrors the mov_rsi band walk with the band's own
-observable): price riding an EXPANDING upper band with the SMA20
-slope positive is continuation, not exhaustion.
+`boll_quiet_sell` (NO SELL — SHIPPED 2026-11-27, the per-family noise
+study; quiet_market.py): a +k pierce while realized volatility is
+CONTRACTED against its trailing-year level — the band walked up on a
+drift, exit timing with nothing stretched. Measured on the fired
+population: marked -0.22% vs kept +0.95% (1.1% of fired sells),
+within-cell +93bp.
+
+`boll_bandwalk_sell` (NO SELL — RETIRED 2026-11-19, INVERTED: the
+marked sells measured BETTER, +1.98% vs kept +0.66%, 0/7 years) —
+John Bollinger's own band-walk warning (mirrors the mov_rsi band
+walk with the band's own observable): price riding an EXPANDING
+upper band with the SMA20 slope positive is continuation, not
+exhaustion.
 
 The bandwidth is re-derived independently (the family engine keeps
 sma/sigma as temporaries — only boll_z rides the frame): sigma20 /
@@ -33,6 +50,9 @@ from _common.df_utils import (
 
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.engines.no_action.base import NoActionRule
+from analysis.analysis_signals.engines.no_action.quiet_market import (
+    QuietVolSell,
+)
 
 _WINDOW = 20  # the family's own window (boll_std engine's constant)
 
@@ -129,4 +149,11 @@ class BollBandwalkSell(NoActionRule):
         }
 
 
-__all__ = ["BollBandwalkSell", "BollSqueezeBreakdown"]
+class BollQuietSell(QuietVolSell):
+    """NO SELL at an upside breach in a volatility contraction."""
+
+    REASON: ClassVar[str] = "boll_quiet_sell"
+    FAMILY: ClassVar[str] = "bollinger"
+
+
+__all__ = ["BollBandwalkSell", "BollQuietSell", "BollSqueezeBreakdown"]

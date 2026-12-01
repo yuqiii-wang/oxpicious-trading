@@ -41,6 +41,54 @@ ONE shared time window:
    `onReady={chartOnReady(i)}` into a `useRef<Array<ECharts | null>>`;
    guard every dispatch with `!inst.isDisposed()`.
 
+## In-card multi-plot parent box (BaseChart footer pattern)
+
+When a chart PANEL (one card, not a whole page) shows MORE THAN ONE
+plot over one shared time window — one business story with a main plot
+plus a derived/companion plot — use ONE parent card, not sibling cards:
+
+1. **Card = the parent box.** The main plot renders as the card's own
+   `<BaseChart variant="card">`; every additional plot is a
+   `<BaseChart variant="bare">` in the card's `footer` slot (in-card
+   controls — toggles, family chips — go in `children`, rendered in
+   every state).
+2. **The main plot carries the ONLY time slider** — its
+   `commonDataZoom()` keeps BOTH entries. Every footer plot
+   `stripZoomSlider(builder(...))` + a tighter grid (`bottom: 34`, no
+   slider space). Never two visible sliders for one shared window.
+3. **Broadcast with escapeConnect + mount re-apply**: each plot's
+   `onEvents.dataZoom` reads `params.batch?.[0] ?? params` and
+   `dispatchAction({ type: "dataZoom", start, end, escapeConnect: true })`
+   on the sibling(s) — `escapeConnect` because the window already
+   reached the page's connect group from its source (without it the
+   dispatch re-propagates through the group and echoes). Guard with a
+   `zoomSyncing` ref; keep a `windowRef` of the live window and
+   re-apply it in `chartOnReady(idx)` when a footer plot mounts (it has
+   no slider state of its own to restore). **Use the shared hook**
+   `shared/charts/useZoomBroadcast.ts` (`chartOnReady` +
+   `broadcastEvents(idx, ticks.onEvents.datazoom)`) — new boxes call it
+   instead of re-inlining the refs/flags.
+4. **Both plots still join the page's connect group** (crosshair +
+   tooltip + zoom share with the OTHER page panels). connect alone
+   cannot reach the slider-less footer plot for zoom — a slider
+   dispatches its action with the slider's component id, and the
+   stripped chart has no component with that id; the manual broadcast
+   is the zoom carrier inside the box.
+5. **ONE `useDateTickGranularity(dates, chartWidth)`** for the whole
+   box (same date axis, same measured width) — merge its
+   `ticks.onEvents.datazoom` into each plot's handler.
+6. The dense-line perf contract below applies to EVERY plot in the
+   box (`sampling: "lttb"` + `triggerLineEvent: false` via a shared
+   local `lineSeries` helper).
+
+Precedents: `dataviz/features/debt/BondYieldCurvesPanel.tsx` (yield +
+spread, family toggles), `dataviz/features/usmacro/UsMacroPage.tsx`
+`UsTreasuryCurvePanel` (yield + term spreads, abs/% toggle), and
+`dataviz/features/macro/MacroPage.tsx` `MacroSectionBox` (one box per
+asset-class section: main plot + slider-less footer plot). Debt and
+usmacro predate the hook and still inline the mechanics — fold them
+onto `useZoomBroadcast` when next touched.
+
 ## Why NOT echarts.connect for tooltips
 
 `echarts.connect(group)` syncs dataZoom AND tooltip AND legend as one

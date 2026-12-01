@@ -67,6 +67,7 @@ from _common.df_utils import (
     grouped_rolling_agg,
     grouped_rolling_quantile,
     grouped_shift,
+    host_array,
 )
 from _common.sql_views import frag, render_sql_view
 
@@ -314,8 +315,10 @@ def _attach_trio_columns(df: pd.DataFrame, comp: pd.DataFrame,
                          ) -> pd.DataFrame:
     """The trio's per-curve gauges onto the pair frame, in place, PER
     RSI WINDOW: each window's RSI + adaptive bars (the legs joined per
-    (date, leg code); the market is ONE shared series joined per
-    date), the per-curve breach bools per tail and the three-curve
+    (date, leg code) — any component is joinable as a leg, the market
+    code included: the DEBT mode's 沪深300 pair reads the same series
+    in both roles; the market is ONE shared series joined per date),
+    the per-curve breach bools per tail and the three-curve
     means (rsi_mean{suf}, the trio bar means per tail) the pair-native
     engine's candidates and the member witnesses read. The classic
     RSI(14) keeps the unsuffixed pair columns (rsi_a / bar_b5_a /
@@ -336,7 +339,11 @@ def _attach_trio_columns(df: pd.DataFrame, comp: pd.DataFrame,
         mkt = mkt[["date"] + gauges]
         df = df.merge(mkt, on="date", how="left")
         df = df.rename(columns={c: f"{c}_m" for c in gauges})
-        legs = comp_g[comp_g["_role_code"] != cfg.HP_MARKET_CODE]
+        # every component is joinable as a leg (the market code too,
+        # since 2026-11-29: the DEBT mode's 沪深300 pair reads the SAME
+        # series in both roles — its industry pairs never name the
+        # market as a leg, so their frames are unchanged)
+        legs = comp_g
         for role, key in (("a", "leg_a"), ("b", "leg_b")):
             sub = legs[["_role_code", "date"] + gauges]
             df = df.merge(sub, left_on=["date", key],
@@ -410,18 +417,51 @@ def _attach_spread(df: pd.DataFrame) -> pd.DataFrame:
 
 
 async def fetch_hedge_pair_components(
-        conn, legs: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    conn, legs: list[str],
+    extra_legs_df: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(legs_df, comp) for the resolved leg universe — see the module
     docstring. The comp frame sorted by (code, date); dates
-    datetime64[us]; numerics float64 end-to-end."""
+    datetime64[us]; numerics float64 end-to-end; ONE row per (code,
+    date) — the invariant the per-curve RSI and the trio joins rely on
+    (a duplicated key would corrupt that curve's RSI and multiply every
+    pair row through the date join). ``extra_legs_df`` (the DEBT mode's
+    flagship index closes, 2026-11-29 — the same (code, date, price)
+    contract) joins the COMPONENT frame: the debt mode's equity legs
+    take the family's RSI / bar gauges and register their standalone
+    cells like any industry leg; it does not join ``legs_df`` (the
+    industry chunk builder reads only the industry composites off that
+    frame). The market code's rows are already the market series — an
+    extra leg naming it (a flagship that IS the broad market, 沪深300)
+    is dropped here rather than carried twice."""
     legs_df = await _fetch_leg_closes(conn, legs)
     market = await _fetch_market_closes(conn)
     if legs_df.empty or market.empty:
         return (legs_df, pd.DataFrame(columns=_COMP_COLUMNS))
-    comp = pd.concat([legs_df, market], ignore_index=True)
+    parts = [legs_df, market]
+    if extra_legs_df is not None and not extra_legs_df.empty:
+        extra = extra_legs_df[["code", "date", "price"]]
+        parts.append(extra[extra["code"] != cfg.HP_MARKET_CODE])
+    comp = pd.concat(parts, ignore_index=True)
+    # the (code, date) invariant, enforced loudly: a duplicated key means
+    # a source fed the same curve twice
+    dup = comp.duplicated(["code", "date"])
+    n_dup = int(duplicated_count(dup))
+    if n_dup:
+        dup_codes = sorted(set(host_array(comp.loc[dup, "code"]).tolist()))
+        logger.warning(f"[hedge_pairs] component frame carried "
+                       f"{n_dup:,} duplicated (code, date) rows at "
+                       f"{dup_codes} — dropped")
+        comp = comp[~dup]
     comp = comp.sort_values(["code", "date"]).reset_index(drop=True)
     comp = _attach_component_rsi(comp)
     return legs_df, comp
+
+
+def duplicated_count(dup: pd.Series) -> int:
+    """The count of True flags as a plain int (one host unwrap of the
+    boolean sum — no proxy scalar arithmetic downstream)."""
+    return int(host_array(dup.to_numpy(dtype="bool")).sum())
 
 
 def build_pair_chunk(legs_df: pd.DataFrame, pairs: list[dict],

@@ -122,6 +122,7 @@ bootstrap_runtime(_gpu_mode_from_argv())
 import optuna
 import pandas as pd
 
+from _common.code_scope import CodeScope, TEST_INDEX_CODES
 from strategy._common.constants import DEFAULT_BUY_NOTIONAL
 from strategy._trading.constants import (
     DEFAULT_FAULT_TOLERANCE,
@@ -361,7 +362,13 @@ class OptmEngineStrategy(StrategyPipeline):
         parser.add_argument("--sec-type", choices=("index", "etf", "stock"),
                             default="index")
         parser.add_argument("--codes", nargs="+", required=True,
-                            help="Security code(s) to train on.")
+                            help="Security code(s) to train on — the PASSED "
+                                 "scope (_common.code_scope.CodeScope): "
+                                 "explicit codes, 'test' (the named test "
+                                 "scope, the 10 study indices), or 'all' "
+                                 "(the sec_type's full universe — the "
+                                 "study's cost is linear in the code "
+                                 "count).")
         parser.add_argument("--trials", type=int, default=50,
                             help="Step 1 TPE trial count over Set A. Default: 50.")
         parser.add_argument("--top-k", type=int, default=5,
@@ -412,9 +419,20 @@ class OptmEngineStrategy(StrategyPipeline):
 
         optuna.logging.set_verbosity(optuna.logging.WARNING)
 
-        # Dedup + validate the code list BEFORE any DB work.
-        self.codes = sorted(set(c.strip() for c in self.args.codes if c.strip()))
-        if not self.codes:
+        # The code scope is the PASSED --codes value (_common.code_scope.
+        # CodeScope) — never a constant here. Explicit codes and 'test'
+        # resolve now; 'all' needs the connection and resolves at the top
+        # of run(). Dedup + validate BEFORE any DB work.
+        self.scope = CodeScope.parse(self.args.codes)
+        if self.scope.is_test and self.args.sec_type != "index":
+            logger.error("error: --codes test is the INDEX test scope")
+            sys.exit(2)
+        self.codes = (
+            [] if self.scope.is_all
+            else sorted(TEST_INDEX_CODES) if self.scope.is_test
+            else sorted(set(self.scope.codes))
+        )
+        if not self.scope.is_all and not self.codes:
             logger.error("error: no codes provided")
             sys.exit(2)
 
@@ -442,10 +460,21 @@ class OptmEngineStrategy(StrategyPipeline):
     async def run(self) -> None:
         conn = self.conn
         args = self.args
-        codes = self.codes
         statics = self.statics
         oos_frac = self.oos_frac
         gate_frac = self.gate_frac
+
+        # --codes all: the sec_type's full universe, resolved now that
+        # the connection is open (the PASSED scope — never a constant)
+        codes = self.codes
+        if self.scope.is_all:
+            codes = await self.scope.resolve(conn, args.sec_type)
+            if not codes:
+                logger.error(f"error: no {args.sec_type} codes with a close "
+                             f"row to train on")
+                sys.exit(2)
+            logger.info(f"scope: {self.scope.describe()} — {len(codes)} "
+                        f"{args.sec_type} code(s)")
 
         # -- Mode selection: BINARY (single family) vs MIXED (portfolio) --
         # Mixed mode trains the PORTFOLIO's comb stack (Set C grid: the

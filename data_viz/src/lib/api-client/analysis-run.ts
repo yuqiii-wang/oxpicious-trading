@@ -18,7 +18,8 @@ import { fetchJson } from "./_cache";
 /** Analysis mains that support single-security recomputation (--code). */
 export type RunnableAnalysisModule =
   | "mov_ave_spread"
-  | "pe_and_dividends";
+  | "pe_and_dividends"
+  | "debt_analytics";
 
 /** Response of POST /api/analysis/run-analysis. */
 export interface AnalysisRunResponse {

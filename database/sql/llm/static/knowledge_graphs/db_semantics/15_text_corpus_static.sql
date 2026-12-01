@@ -21,7 +21,9 @@
 
 INSERT INTO llm.kg_entities (namespace, name, entity_type, tags, description) VALUES
     (0, 'text.news_keyword_audit',      'view',  ARRAY['keyword audit', '关键词审计', 'daily rollup', '按日汇总', 'category', '类别'],
-     'The daily keyword audit rollup — how many articles touched each category''s keywords each day.')
+     'The daily keyword audit rollup — how many articles touched each category''s keywords each day.'),
+    (0, 'text.news_keyword_stats',      'view',  ARRAY['keyword stats', '关键词统计', 'idf', 'document frequency', '文档频率', 'rarity', '罕见度', 'keywords', '关键词'],
+     'How common each keyword is across the news corpus — the number of articles mentioning it and its rarity weight.')
 ON CONFLICT (namespace, entity_type, name) DO UPDATE
     SET description = EXCLUDED.description,
         tags        = EXCLUDED.tags;
@@ -36,10 +38,12 @@ FROM (VALUES
     ('text.news_embeddings',   'text.news',          'anchored_by', 'for_news_id'),
     ('text.news_group_items',  'text.news_groups',   'anchored_by', 'for_group_id'),
     ('text.news_group_items',  'text.news',          'anchored_by', 'for_news_id'),
-    -- The audit matview rolls keyword counts through the category map
+    -- The audit matview rolls keyword counts through the category map; the
+    -- stats view aggregates the keyword rows per keyword
     ('text.news_keyword_audit', 'text.news_keywords',  'computed_from', 'for_keyword_counts'),
+    ('text.news_keyword_stats', 'text.news_keywords',  'computed_from', 'for_doc_frequency'),
     ('text.news_keyword_audit', 'static.keyword_maps', 'computed_from', 'for_category_map'),
-    -- The origin registry + the 5-day audit pair (analysis.news_audit)
+    -- The origin registry + the 5-day audit pair (text.news_audit)
     ('text.news_providers',       'text.news',             'computed_from', 'for_source_author_origin'),
     ('text.news_provider_audit',  'text.news',             'computed_from', 'for_item_grain'),
     ('text.news_provider_audit',  'text.news_digestions',  'computed_from', 'for_sentiment_fake'),

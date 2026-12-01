@@ -9,9 +9,11 @@ DROP TABLE IF EXISTS stats.market_regime_spans CASCADE;
 --  replaces the retired mov_ave_market_hypes EPISODE rows). One row per
 --  maximal run of consecutive trading dates holding the SAME regime:
 --  (start_date, end_date) inclusive + span_days (trading-date count).
---  MATERIALIZED by builds.market_regimes — the same run computes the
---  spans from the daily states it just wrote and replaces the scope's
---  rows wholesale alongside the registry (--force truncates both).
+--  MATERIALIZED by builds.market_regimes — the same run advances the
+--  spans with the states: an incremental run re-derives each touched
+--  code's span tail (a rebuilt code's spans whole) and --force replaces
+--  the scope's rows wholesale alongside the registry (truncates both);
+--  a post-write check requires the table to equal a fresh collapse.
 --  Formerly a per-query VIEW whose gaps-and-islands recomputed on every
 --  /api/analysis/market-regimes call; the table turns that endpoint
 --  into a pure row read.
@@ -36,7 +38,7 @@ CREATE TABLE stats.market_regime_spans (
 -- daily registry (the per-code endpoint read prunes to one partition).
 SELECT public.create_hash_partitions('stats', 'market_regime_spans', 8);
 
-COMMENT ON TABLE stats.market_regime_spans IS 'One row per CONTIGUOUS run of same-regime days over stats.market_regimes: (start_date, end_date) inclusive span + span_days (trading-date count). sec_type / regime carry their static.label_dim SMALLINT codes (sec_type: 0 etf / 1 index / 2 stock; regime: 0 calm / 1 hot / 2 panic / 3 quiet). The UI regime-shading source replacing the retired mov_ave_market_hypes episode rows — hot spans shade as the old "hyped" bands did; panic/quiet get their own colors. MATERIALIZED by builds.market_regimes (wholesale-rebuilt per scope alongside the registry; formerly a per-query view).';
+COMMENT ON TABLE stats.market_regime_spans IS 'One row per CONTIGUOUS run of same-regime days over stats.market_regimes: (start_date, end_date) inclusive span + span_days (trading-date count). sec_type / regime carry their static.label_dim SMALLINT codes (sec_type: 0 etf / 1 index / 2 stock; regime: 0 calm / 1 hot / 2 panic / 3 quiet). The UI regime-shading source replacing the retired mov_ave_market_hypes episode rows — hot spans shade as the old "hyped" bands did; panic/quiet get their own colors. MATERIALIZED by builds.market_regimes (advanced with the states by incremental runs, replaced wholesale alongside the registry by --force; formerly a per-query view).';
 COMMENT ON COLUMN stats.market_regime_spans.sec_type IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf, 1 = index, 2 = stock, 3 = industry (reserved). Part of the PK; decode to strings only at the API boundary.';
 
 UPDATE stats.market_regime_spans

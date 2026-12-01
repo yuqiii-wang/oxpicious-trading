@@ -84,6 +84,7 @@ interface BoardRow {
   attempts: number | null;
   next_check_at: Date | null;
   p95_run_s: number | null;
+  last_run_s: number | null;
   success_since_arranged: boolean;
 }
 
@@ -122,6 +123,9 @@ export interface OrchestrationBoardTask {
    *  last 20 completed normal-exit runs finished within (null when the
    *  service has no such run on record). */
   p95RunS: number | null;
+  /** The most recent completed run's duration in seconds (any exit —
+   *  null when the service has no completed run on record). */
+  lastRunS: number | null;
   /** service_config cadence enrichment. */
   schedule: string | null;
   sourceRef: string | null;
@@ -225,6 +229,7 @@ async function loadBoard(): Promise<{
       ndAttempts: r.attempts,
       ndNextCheckAt: isoOrNull(r.next_check_at),
       p95RunS: r.p95_run_s,
+      lastRunS: r.last_run_s,
       schedule: entry?.schedule ?? null,
       sourceRef: entry?.source_ref ?? null,
       reason,

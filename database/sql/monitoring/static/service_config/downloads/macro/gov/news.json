@@ -6,8 +6,8 @@
   "is_resident": false,
   "freq": "daily",
   "priority": 170,
-  "schedule": "every A-share trading date, in the 16:00 nightly chain after downloads_daily, before builds_daily",
-  "notes": null,
-  "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "schedule": "every A-share trading date, in the 16:00 nightly chain — the news_daily tier (after the builds tiers, before analysis_daily); step 2, src_host gov",
+  "notes": "Left downloads_daily (step 20) 2026-11-28: a 402-article backlog crawl ran 07:16→15:00 that day and held nine downloads plus the whole builds tier behind it. The crawl paces itself per article (sleep ~90s), so a backlog is hours — the news_daily tier cap is 12h. Bounded same day (user-directed): the 最新政策 crawl's default start is 2026-01-01 (the ZUIXINZHENGCE list is a full archive to 2020 — an unbounded fill is ~1,100 docs ≈ 29h; older documents stay title-only in text.news). 2026-11-30 (user-directed — ndrc/gov items were title-only in text.news with no content): every article crawl went UNGATED + resume-mode (the .md cache decides; the 政策解读 keyword gate and its index floor are gone — the keyword categories still ride the .md front-matter), 政策解读 joined the 2026-01-01 crawl-start floor (~1,020 titles since the floor), and a fourth crawl — ndrc 新闻发布, every title since 2026-01-01 against the NDRC host/service row — was added; content images are kept in the .md bodies as <img> tags so builds.text gates them through the jev vision read + OCR like every other source.",
+  "source_ref": "scripts/orchestration/news_daily.json",
+  "updated_at": "2026-11-30T00:00:00.000000+00:00"
 }

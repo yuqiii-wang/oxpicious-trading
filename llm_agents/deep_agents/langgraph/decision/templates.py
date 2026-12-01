@@ -29,7 +29,7 @@ from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Dict, Tuple
 
 from llm_agents.deep_agents.langgraph.decision.facts import (
-    ContentFacts, SpawnFacts, JevDecision, KgRelevanceFacts, ProbeFacts,
+    ContentFacts, SpawnFacts, JevDecision, ProbeFacts,
     ResumeFacts, RouteFacts,
 )
 
@@ -148,96 +148,6 @@ class NodeSpawnDecision(DecisionTemplate):
             },
         }
         return state, questions
-
-
-class KgRelevanceDecision(DecisionTemplate):
-    """The KG RELEVANCE gate (2026-11-12) — one ``choice`` read over a
-    kg_search / kg_expand result's ranked entities PLUS explicit
-    ``all`` and ``reject`` options: which of the found entities
-    actually answer the query — every one of them, some of them, or
-    none. The verdict is a MULTI-ANSWER: every candidate
-    whose probability clears the accept floor ships to the conversation
-    (``action`` = comma-joined accepted names), ``reject`` when the
-    reject option wins the argmax or nothing clears the floor (the tool
-    then sends only the synonym-loop nudge). POSITION-BIAS CAVEAT: the
-    2026-11-11/12 probes showed lettered multi-way reads read biased
-    for SINGLE picks — this template treats the distribution as soft
-    evidence (floored per-label accepts, a hard argmax only for
-    reject) and MUST be validated against obvious-anchor probes
-    (``temp_scripts/probe_kg_gate_live.py``) before the gate is
-    trusted in a lane; a below-floor read keeps today's full render.
-    MEASURED (2026-11-12, ``temp_scripts/probe_kg_gate_live.py``): the
-    anchor reads are decisive (a clearly-relevant dossier 0.80, an
-    obviously-noise one reject 0.91); REAL dossiers spread mass across
-    related entities (top ~0.2-0.4 with the RIGHT ranking — the two
-    RSI tables led the RSI query) — so the read carries its OWN ok
-    floor (``jev_kg_confidence``, default 0.35) instead of the
-    single-pick ``jev_min_confidence``, and per-candidate accepts are
-    floored separately (``jev_kg_accept_floor``)."""
-
-    key: ClassVar[str] = "kg_relevance"
-    action_key: ClassVar[str] = "relevant_entities"
-    REJECT = "reject"
-    ALL = "all"
-
-    def build_request(
-            self, facts: KgRelevanceFacts) -> Tuple[Dict[str, Any],
-                                                    Dict[str, Any]]:
-        criteria: Dict[str, str] = {
-            c.name: f"{c.kind}: {c.summary}".strip(": ") or c.name
-            for c in facts.candidates
-        }
-        criteria[self.ALL] = (
-            "EVERY candidate answers the query — accept all of them")
-        criteria[self.REJECT] = (
-            "NONE of the entities answer the query — the result is noise "
-            "for it")
-        state: Dict[str, Any] = {
-            "decision": "knowledge-graph result relevance",
-            "query": (facts.query or "").strip()[:400],
-            "corpus": (facts.scope_label or "").strip()[:200],
-        }
-        questions = {
-            self.action_key: {
-                "type": "choice",
-                "instructions": (
-                    "A semantic search over a trading data knowledge "
-                    "graph answered with the candidate entities below. "
-                    "Which candidates genuinely match the query's "
-                    "business meaning? Several may match; choose every "
-                    "clearly relevant one, or reject when none do. Do "
-                    "not choose an entity merely because its name "
-                    "shares a keyword with the query — its description "
-                    "must carry the queried concept."),
-                "criteria": criteria,
-            },
-        }
-        return state, questions
-
-    def interpret(self, decision: JevDecision) -> JevDecision:
-        if not decision.ok:
-            return decision
-        probabilities = decision.probabilities
-        floor = decision.accept_floor
-        # the explicit "all" option: accept EVERY candidate (the facts'
-        # option names, minus the meta options themselves)
-        if decision.action == self.ALL:
-            names = [name for name in decision.option_names
-                     if name not in (self.ALL, self.REJECT)]
-            if names:
-                return decision.model_copy(update={"action": ",".join(names)})
-            return decision.model_copy(update={"action": self.REJECT})
-        if probabilities.get(self.REJECT, 0.0) >= decision.confidence \
-                and decision.action == self.REJECT:
-            return decision.model_copy(update={"action": self.REJECT})
-        accepted = sorted(
-            (name for name, p in probabilities.items()
-             if name not in (self.REJECT, self.ALL) and p >= floor),
-            key=probabilities.get, reverse=True)
-        if not accepted:
-            return decision.model_copy(update={"action": self.REJECT})
-        return decision.model_copy(
-            update={"action": ",".join(accepted)})
 
 
 class StepRouteSpawnDecision(DecisionTemplate):
@@ -607,7 +517,7 @@ class ContentIndustryDecision(DecisionTemplate):
 # one entry here + one call site; the engine's read path is shared.
 TEMPLATES: Dict[str, DecisionTemplate] = {
     t.key: t() for t in (ResumeJudgmentDecision, NodeSpawnDecision,
-                         KgRelevanceDecision, StepRouteSpawnDecision,
+                         StepRouteSpawnDecision,
                          StepRouteForkDecision, StepRouteForkPointDecision,
                          StepRouteJoinDecision, FailureProbeDecision,
                          ContentSentimentDecision,

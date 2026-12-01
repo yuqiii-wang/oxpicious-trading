@@ -2,9 +2,10 @@
  * Volatility chart service — listVolatilityCodes + getVolatilitySeries.
  *
  * listVolatilityCodes backs the SecCodesPageShell codes fetcher: the
- * codes that HAVE vol rows for the sec_type (index for now — the
- * pipeline's 10 study indices; widening the run scope fills the other
- * security sec_types with no API change), each with its latest
+ * codes that HAVE vol rows for the sec_type (index for now — every
+ * index code with bars, the pipeline's passed --codes default since
+ * 2026-11-29; widening the run scope to other security sec_types needs
+ * no API change), each with its latest
  * identity display name.
  *
  * getVolatilitySeries returns one security's FULL daily series (the UI

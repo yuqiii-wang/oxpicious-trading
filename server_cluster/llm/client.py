@@ -15,7 +15,8 @@ can hold one cheaply). Callers:
 * harness HTTP-sim runs — ZhipuChatProvider talks the OpenAI wire
   format itself (the URL is all it needs); this client's
   :meth:`chat_completion` is the direct-call convenience,
-* operators/tests — health/stats/control and the load/offload admin.
+* operators/tests — health/stats/control and the load / offload-to-disk
+  admin.
 
 Failures raise :class:`LocalModelHostError` (status_code carried);
 callers decide the fallback — the segmenter falls back to its
@@ -213,19 +214,18 @@ class LocalModelHostClient:
             "POST", f"/v1/models/{model_id}/load",
             read_timeout_s=read_timeout_s)
 
-    def offload(self, model_id: str) -> Dict[str, Any]:
-        return self._request("POST", f"/v1/models/{model_id}/offload")
+    def offload_to_disk(self, model_id: str) -> Dict[str, Any]:
+        """Admin offload-to-disk (``POST /v1/models/{id}/offload-to-disk``):
+        the model's weights out of VRAM and RAM alike — only the disk
+        copy remains, the next request cold-loads."""
+        return self._request(
+            "POST", f"/v1/models/{model_id}/offload-to-disk")
 
-    def offload_all(self) -> Dict[str, Any]:
-        """Admin offload-all: move every loaded model's weights GPU →
-        CPU now — the manual save-memory action (already-offloaded
-        models are skipped; the answer lists what got offloaded)."""
-        return self._request("POST", "/v1/models/offload-all")
-
-    def unload(self, model_id: str) -> Dict[str, Any]:
-        """Admin unload: drop the RAM weights of an offloaded model
-        entirely (the next load cold-reads from disk)."""
-        return self._request("POST", f"/v1/models/{model_id}/unload")
+    def offload_all_to_disk(self) -> Dict[str, Any]:
+        """Admin offload-all-to-disk: every loaded model's weights out of
+        VRAM and RAM alike — neither keeps them (models holding nothing
+        are skipped; the answer lists what got offloaded)."""
+        return self._request("POST", "/v1/models/offload-all-to-disk")
 
     def segment_batch(
         self, texts: List[str], *, aggressive: bool = False,

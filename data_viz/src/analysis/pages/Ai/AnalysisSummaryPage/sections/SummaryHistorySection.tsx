@@ -9,11 +9,11 @@ import { MUTED_PALETTE } from "@/theme/chart-palette";
 import { fmtDate } from "@/shared/datetime";
 import { runLabel } from "../../ThreadGraph/runLabel";
 import type { AiSummaryRun } from "@/lib/api-client/aiSummary";
-import type { ScopeSubjectEntry } from "../../AnalysisItemsTree";
+import type { SubjectEntry } from "../../AnalysisItemsTree";
 
 export default function SummaryHistorySection({
   subjects,
-  scopeLabel,
+  subjectsLabel,
   threadSearch,
   onThreadSearchChange,
   threadSearching,
@@ -28,8 +28,8 @@ export default function SummaryHistorySection({
   liveThreadId,
   onDeleteRun,
 }: {
-  subjects: ScopeSubjectEntry[];
-  scopeLabel: string;
+  subjects: SubjectEntry[];
+  subjectsLabel: string;
   threadSearch: string;
   onThreadSearchChange: (value: string) => void;
   threadSearching: boolean;
@@ -50,7 +50,7 @@ export default function SummaryHistorySection({
         <Typography variant="caption" color="text.secondary" sx={{ minWidth: 0 }}>
           Summary History
           {subjects.length > 0
-            ? ` — scoped to ${scopeLabel} · market-wide runs included`
+            ? ` — scoped to ${subjectsLabel} · market-wide runs included`
             : " — all runs"}
         </Typography>
         <Tooltip title="Search a run by its thread id — paste the full id or a leading prefix; the lookup ignores the scope pick">

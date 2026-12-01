@@ -54,6 +54,19 @@ MAP_TABLE = "analysis.industry_member_index_map"
 
 
 # ---------------------------------------------------------------------------
+#  Warm-up staging (session temp tables)
+# ---------------------------------------------------------------------------
+
+# The non-this-industry return decomposition is staged ONCE per run
+# (sql_broad_market: warm-up CTAS, then the rolling-window CTAS over it)
+# and every date batch's INSERT reads the staged rows. Session-scoped
+# TEMP tables: they live in pg_temp, vanish with the connection, and are
+# not schema objects of record (no DDL file).
+WARMUP_TEMP_TABLE = "tmp_attr_non_industry_returns"
+COMPUTED_TEMP_TABLE = "tmp_attr_computed"
+
+
+# ---------------------------------------------------------------------------
 #  Rolling windows
 # ---------------------------------------------------------------------------
 

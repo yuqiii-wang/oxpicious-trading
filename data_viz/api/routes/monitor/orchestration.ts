@@ -1,9 +1,9 @@
 /**
  * POST /orchestration/run — manual orchestration tier run via the server
- * cluster's monitor area (the serial step runner inside
- * server_cluster/monitor/orchestration.py — the tier executor the
- * maintainer's nightly_pipeline chain also drives at 16:00 China time
- * on trading days).
+ * cluster's monitor area (the tier runner inside
+ * server_cluster/monitor/orchestration.py — the per-source schedule —
+ * the tier executor the maintainer's nightly_pipeline chain also drives
+ * at 16:00 China time on trading days).
  * Full route docs: see index.ts.
  */
 
@@ -19,16 +19,19 @@ import {
 const router = Router();
 
 // ---------------------------------------------------------------------------
-//  Orchestration tier run — the monitor area's serial runner (the
+//  Orchestration tier run — the monitor area's runner (the
 //  Orchestration config tab's title Run button)
 // ---------------------------------------------------------------------------
 
 /** POST /api/monitor/orchestration/run { file, dryRun? } — starts ONE
  *  orchestration step file's tier on the monitor area (POST
- *  /orchestration/run): the steps run one by one, in numeric key order,
- *  each submitted through the monitor area's job registry — so the
- *  tier's steps show up on the Pipeline processes table as they start,
- *  and GET /api/monitor/orchestration/runs/:tag polls their statuses.
+ *  /orchestration/run): the steps run on the monitor area's per-source
+ *  schedule — a step starts when its `after` dependencies have exited,
+ *  its `not_before` gate has passed and its src_host is free; steps
+ *  without a host run one at a time in step order — each submitted
+ *  through the monitor area's job registry, so the tier's steps show up
+ *  on the Pipeline processes table as they start, and GET
+ *  /api/monitor/orchestration/runs/:tag polls their statuses.
  *  dryRun=true runs nothing: the plan is echoed from the monitor area
  *  (the former DRY_RUN=1 knob) — verification / smoke only. A second run
  *  of the SAME tier while one is in flight is refused by the monitor
@@ -72,7 +75,7 @@ router.post("/orchestration/run", wrapAsync(async (req: Request, res: Response) 
       tier,
       tag: run.tag,
       steps: run.steps,
-      message: `monitor area is running ${tier} (${run.steps.length} step(s), one by one) — poll the tag for step statuses`,
+      message: `monitor area is running ${tier} (${run.steps.length} step(s)) on its per-source schedule — poll the tag for step statuses`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -23,8 +23,11 @@
 --     = the total P&L (realized + paper) as of the day's close.
 --
 --   is_decision_day / decision_no link to the trade_decision executed on
---   that day (NULL if no decision). ON DELETE SET NULL so removing a decision
---   just clears the link rather than cascading.
+--   that day (NULL if no decision). ON DELETE SET NULL (decision_no) so
+--   removing a decision just clears the link rather than cascading — the
+--   column-list form keeps the NOT NULL seq_id prefix of the composite key
+--   intact (plain SET NULL would null it → NotNullViolation on every
+--   unguarded decision delete).
 -- ----------------------------------------------------------------------------
 -- kg entity (ns0 db_semantics_tables reads the payload below):
 -- description: Each strategy run's daily portfolio state — remaining holdings and unrealized P&L per day.
@@ -64,7 +67,7 @@ CREATE TABLE IF NOT EXISTS strategy.strategy_daily (
     CONSTRAINT fk_strategy_daily_seq FOREIGN KEY (seq_id)
         REFERENCES strategy.strategy_identity(seq_id) ON DELETE CASCADE,
     CONSTRAINT fk_strategy_daily_decision FOREIGN KEY (seq_id, decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (decision_no)
 ) PARTITION BY HASH (seq_id);
 
 -- Native hash partitions (32) keyed by seq_id (largest strategy table, ~3.3GB)

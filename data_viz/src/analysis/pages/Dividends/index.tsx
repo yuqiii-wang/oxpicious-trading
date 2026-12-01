@@ -16,6 +16,10 @@
  * The PE page WITHOUT the Valuation Streaks (band-break) card — the
  * dividend_yield streak tables were removed 2026-09-28, so this page shows
  * only the per-security baseline plot.
+ *
+ * Bond ETFs/LOFs with dividend rows (sector 债券) are ordinary ETF items
+ * here — they moved back from the nav's debt mode 2026-11-29 (that mode
+ * now navigates ChinaBond yield curves, which pay no dividend).
  */
 import SecCodesPageShell from "@/analysis/pages/shared/SecCodesPageShell";
 import { useDocs } from "@/shared/docs";

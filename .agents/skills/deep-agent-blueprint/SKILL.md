@@ -998,6 +998,106 @@ Claude Code / DeepSeek Harness / WorkBuddy (design notes in
   a 布林带 query whose traversal returns spreads-family tables is
   the intended REJECT — the nudge teaches 布林带→带宽→乖离/spread,
   the KG synonym loop).
+  2026-11-27 — THE KG RERANK ROUND (built, measured, and shipped OFF —
+  the read that was asked for does not beat the engine): the gate's
+  read moved into the INDEPENDENT module `llm_agents/kg_rerank/`
+  (imports the kg candidate / verdict types and the jev client lazily,
+  nothing from deep_agents — the harness hands it `RerankConfig` built
+  from the `jev_kg_*` knobs; `JevDecisionEngine.decide_kg_relevance`
+  is its binding, recorded on aux lane `kg_rerank`; the
+  `KgRelevanceDecision` template and its facts left the registry).
+  The module: the candidate FACE (kind + summary + the entity NAME +
+  tags + the engine's provenance line — the serving prompt renders an
+  option as `letter. description` and DROPS the label, so the 11-12
+  gate never saw a name), three read shapes (`choice` = the
+  candidates as the options, under deterministic letter-order rotations
+  with a null-read letter prior; `noul` = one yes/no per candidate;
+  `fused`), and the verdict's filter + order policies (`ties` = only
+  candidates the engine scored identically reorder — its own tie-break
+  there is alphabetical; `full`; `none`); a candidate whose name is
+  exactly a query word is ANCHORED (never filtered, leads). The kg
+  service renders the kept nodes IN THE VERDICT'S ORDER with the
+  relevance stamped on the provenance line and RE-TIERS the packed
+  edges instead of dropping the outward join-hint tier (the old filter
+  dropped it); `llm.kg_search_stats` gained `rerank_read /
+  rerank_applied / rerank_top1_changed / rerank_scores` (appended after
+  created_at — the order ALTER gives the live table;
+  `temp_scripts/apply_kg_search_stats_rerank_ddl.py`); the five KG kit
+  sites now resolve `_kg_engine()` (injected, else
+  `JevDecisionEngine.active()`) — until this round the 11-12 gate NEVER
+  ran outside the self-test: `server.py` passes `decision_engine=None`
+  and the sites handed the raw attribute through to `gate_for(None)`.
+  MEASURED (`temp_scripts/probe_kg_rerank_live.py` — the 186-query
+  golden set at engine level, ONE read per face / language saved and
+  every debias / fusion / floor derived offline from it; re-run the
+  tables with `--report`; `probe_kg_rerank_noise.py` on real-run
+  queries): NO READ BEAT THE ENGINE'S ORDER (R@4 0.905, MRR 0.803).
+  The choice read is HARMFUL — its best (rich face, three orders
+  averaged) is 0.864 / 0.780 with 6 false rejects, and the lean /
+  named faces false-reject 29-38 results (the "none match" option wins
+  against right answers). The per-item noul read never false-rejected
+  but is neutral: it passes the bar (no group > 0.01 below the engine)
+  only where it filters ~1% (accept 0.10 / ok 0.25 → 0.910 / 0.802;
+  ns2 MRR +0.04, variant +0.014, ns0 -0.009), and filtering 18-23%
+  costs one group its MRR. The `full` reorder is the worst (MRR 0.759,
+  the top node moved in 54 results). The LETTER PRIOR measured FLAT at
+  every option count (0.07-0.15) — no "A dominates" for this question
+  — yet the read's order is unstable across letter orders (Spearman
+  ~0.70, top-1 agreement ~0.77): read noise, not a letter bias, so
+  the prior correction is moot and three-order averaging is the only
+  debias that helps. On real-run queries the noul read lands 0.10-0.28
+  for noise AND the right table alike (the `volatility` table for a
+  volatility query: 0.27) and declines on half of them; where it acts
+  the tie-break is sometimes clearly right (`macd`: the alphabetical
+  `market_crowdedness_hot_tech` leader dropped, the analysis_signals.*
+  tables first) and sometimes questionable. Cost ~0.65 s per lane
+  warm, with multi-second spikes on a contended / cold host (18 s
+  observed cold). Hence `jev_kg_gate` defaults FALSE (the knob-on shape
+  IS the measured-safe noul / named / ties / 0.10 / 0.25); the
+  self-test battery skips its kg-read check while it is off, and its
+  DATASET-COVERAGE gate (`router_walks.dataset_coverage_check`) counts
+  the two kg REJECT faces (`step-*-db-gate`, `assertions.
+  KG_GATE_FACES`) as contract-only only while it is off — they cannot
+  walk by construction then; with the stage on they must walk, as
+  before (the first in-process run after the default flipped FAILED
+  exactly there: 104/115, MISSES the two gate faces). Stub-
+  tested `temp_scripts/test_kg_rerank.py` (50 — the module),
+  `test_kg_jev_gate.py` (24 — the harness seam) and
+  `run_kg_rerank_suites.sh` (the round's eight suites).
+  `temp_scripts/selftest_inprocess.py` runs the WHOLE ``[this is
+  test]`` battery in-process (the daemon's own ``_run_chain`` over the
+  self-test's doubles, prints the failing checks, purges its chains):
+  the UI returns the report only in the generate call's HTTP response
+  (the Result view renders the thread's STORED final result — the
+  dummy answer), so the report is not readable from the page.
+  TWO OPERATIONS FACTS the same round paid for: (1) the resident
+  supervisor (`server_cluster/_common/resident_supervisor.py`)
+  recycles every resident whose fingerprinted sources — ``*.py`` under
+  its roots (`_common/service_heartbeat.FINGERPRINT_ROOTS`: ``llm_agents``
+  + ``_common`` + ``test`` for the deep-agent daemon; ``_common`` for
+  EVERY service; ``temp_scripts/`` is NOT fingerprinted) — changed
+  since start, on a debounced slow pass, so a multi-file refactor must
+  leave EVERY intermediate state importable (removing the old facts
+  before the template that imported them cost three failed daemon
+  starts on 2026-11-27), and a long daemon-side run dies whenever
+  anyone edits a fingerprinted file meanwhile (three UI self-tests
+  were killed that way — by the concurrent host refactor's ``_common``
+  edits, not by this round's); (2) an edit under ``_common`` restarts
+  the WHOLE cluster.
+  THE KG RESULT BUDGET (the same round — the defect the study found on
+  the way, and the one worth shipping): every default-lane lean result
+  measures ~7.7K chars (p50; p90 8.7K, max 9.0K) and an
+  explicit-namespace one ~4.7K — ALL over the 4000-char
+  `payload_entry_max_chars` text-envelope seam that landed 2026-11-12
+  (the "3.3-4.4K lean" above predates it): 245 of the 250 KG tool
+  messages recorded 11-13..23 reached the model as three ~266-char
+  slices (`temp_scripts/kg_rerank_state_study.py` reads the collapse
+  straight off `llm.llm_requests`). `kg_search` / `kg_expand` results
+  now skip the envelope and are guarded head+tail at
+  `kg_result_max_chars` (10,000 — every lean result rides whole; only
+  a full-tier result, 14-26K, trims) — `core/loop/tool_exec.py
+  _preview_tool_output`, stub-tested `temp_scripts/test_kg_result_
+  budget.py` (11).
 - `planning/` — the living-plan domain: plan-JSON contract with
   propose→validate→correct repair rounds (`planning/planner.py`),
   `PlanAuthority` permission model (`planning/authorities.py` — the

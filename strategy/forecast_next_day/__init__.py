@@ -28,8 +28,15 @@ Module layout (class-first; pydantic payloads at the boundaries):
   writer.py        ForecastWriter — the upsert / purge boundary with
                    the ForecastRow contract
 
-Scope (the repo's mandatory study scope): index sec_type, the 10 named
-study indices only. The SCENARIO-EVALUABLE families are the six whose
+Scope: a PASSED argument, never a constant here — ``--sec-type`` (index
+by default) x ``--codes`` (``_common.code_scope.CodeScope``): no
+``--codes`` = the sec_type's FULL universe, every code with a close row
+(the nightly / dev scope — since 2026-11-29, user-directed "next day
+forecast ... should have included all indexes"; until then the 10 study
+indices were the module default); ``--codes test`` = the named test
+scope (test runs only); ``--codes A B`` = explicit codes. A code with
+fewer closes than the σ ladder needs is skipped, never invented.
+The SCENARIO-EVALUABLE families are the six whose
 trigger values derive from closes (mov_rsi, bollinger, momentum FIXED
 anchors, volatility, ma_cross GAP variants, macd); rf_break (3-day
 persistence), rebound (episode machinery), crowdedness / options_wall /
@@ -45,13 +52,6 @@ from __future__ import annotations
 
 # the forecast's own register
 FORECAST_TABLE = "strategy.forecast_next_day"
-
-# the mandatory study scope (oxpicious-dev-conventions): the 10 named
-# indices, index sec_type only
-STUDY_CODES: tuple[str, ...] = (
-    "000001", "931743", "931160", "931071", "000015", "930708",
-    "931994", "931594", "000683", "000991",
-)
 
 # the σ ladder: ±kσ for k in SIGMA_MULTS, both directions
 SIGMA_MULTS: tuple[int, ...] = (1, 2, 3)
@@ -88,7 +88,6 @@ NIGHTLY_TIER_JSON = "scripts/orchestration/strategy_daily.json"
 
 __all__ = [
     "FORECAST_TABLE",
-    "STUDY_CODES",
     "SIGMA_MULTS",
     "DIRECTIONS",
     "RETURNS_WINDOW",

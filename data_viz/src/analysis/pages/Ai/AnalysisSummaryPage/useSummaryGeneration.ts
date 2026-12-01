@@ -40,7 +40,7 @@ export interface SummaryGenerationOptions {
    *  scope entries' name field). */
   subjectNameMap: Map<string, string>;
   subjectKey: (code: string) => string;
-  setScopeCodes: Dispatch<SetStateAction<string[]>>;
+  setSubjectCodes: Dispatch<SetStateAction<string[]>>;
   prompts: AiPrompt[];
   selectedPrompts: Set<string>;
   setSelectedPrompts: Dispatch<SetStateAction<Set<string>>>;
@@ -60,7 +60,7 @@ export function useSummaryGeneration({
   scopeSecType,
   subjectNameMap,
   subjectKey,
-  setScopeCodes,
+  setSubjectCodes,
   prompts,
   selectedPrompts,
   setSelectedPrompts,
@@ -106,8 +106,14 @@ export function useSummaryGeneration({
     setErrorMsg(null);
     setNoticeMsg(null);
     const today = new Date().toISOString().slice(0, 10);
+    // The baseline snapshot is built from the DIALOG'S codes (what this run
+    // posts), not the page's current subject list — the confirm replaces the
+    // list (state lands next render), so the stripFilters read could race
+    // the update and mislabel the just-started run as pre-existing.
     const baseline = await fetchSummaryRuns({
-      ...history.stripFilters(),
+      ...(scopeSecType !== null && codes.length > 0
+        ? { secType: scopeSecType, codes }
+        : {}),
       date: today,
     }).catch(() => [] as AiSummaryRun[]);
     history.knownThreadsRef.current = new Set(baseline.map((r) => r.thread_id));
@@ -215,7 +221,7 @@ export function useSummaryGeneration({
       if (values.goalKey !== null) next.add(values.goalKey);
       return next;
     });
-    setScopeCodes(values.codes);
+    setSubjectCodes(values.codes);
     setForcedTables(values.forcedTables);
     void generate(
       values.question,

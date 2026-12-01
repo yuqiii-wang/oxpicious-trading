@@ -8,6 +8,8 @@
 export * from "./types";
 export * from "./tooltipKit";
 export * from "./tooltipFmt";
-export * from "./pctBase";
+// pctBase lives in the shared chart helpers now (the US Macro curve panel
+// rebases against it too) — re-exported here so the barrel surface holds.
+export * from "@/shared/charts/pctBase";
 export * from "./sharedMetrics";
 export * from "./shadeOverlaySeries";

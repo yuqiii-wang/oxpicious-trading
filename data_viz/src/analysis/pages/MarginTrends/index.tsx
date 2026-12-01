@@ -36,15 +36,16 @@ import {
   Box,
   CircularProgress,
   IconButton,
-  ToggleButton,
-  ToggleButtonGroup,
   Typography,
 } from "@mui/material";
 import { ArrowBack } from "@mui/icons-material";
 import { useNavigate } from "react-router-dom";
 import RefreshButton from "@/components/RefreshButton";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
-import SecClassificationNavExchange from "@/shared/components/sec-classification/SecClassificationNavExchange";
+import type {
+  NavScopeGroup,
+  NavScopeOption,
+} from "@/shared/components/sec-classification/navScope";
 import {
   fetchMarginTrendThemes,
   fetchMarginTrendStrategyThemes,
@@ -58,6 +59,26 @@ import type {
 } from "@shared/types";
 import { MarginTrendsCharts } from "./components/MarginTrendsCharts";
 import type { MarginAttribution } from "./constants";
+
+/** The exchanges with market-wide margin summary rows — the exchange-only
+ *  Scope option's row (ex SecClassificationNavExchange's list; retired
+ *  2026-11-30). */
+const MARGIN_EXCHANGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "SS", label: "SSE 上交所" },
+  { value: "SZ", label: "SZSE 深交所" },
+];
+
+/** The attribution Scope options — Exchange loads the exchange-only tree
+ *  (the plotted entity IS the exchange's official total; no classification
+ *  tree). */
+const ATTRIBUTION_SCOPE_OPTIONS: ReadonlyArray<
+  NavScopeOption<MarginAttribution>
+> = [
+  { value: "index", label: "Index" },
+  { value: "etf", label: "ETF" },
+  { value: "industry", label: "Industry" },
+  { value: "exchange", label: "Exchange", tree: "exchange-only" },
+];
 
 export default function MarginTrendsPage() {
   const navigate = useNavigate();
@@ -232,6 +253,15 @@ export default function MarginTrendsPage() {
     setSelectedItemCode(null);
   };
 
+  // The attribution Scope group — the nav's first row (2026-11-30; was a
+  // hand-rolled ToggleButtonGroup row above two nav variants).
+  const attributionScopeGroup: NavScopeGroup<MarginAttribution> = {
+    key: "attribution",
+    options: ATTRIBUTION_SCOPE_OPTIONS,
+    value: attribution,
+    onChange: setAttribution,
+  };
+
   return (
     <Box>
       {/* ---- Header ---- */}
@@ -278,56 +308,36 @@ export default function MarginTrendsPage() {
         />
       </Box>
 
-      {/* ---- Attribution toggle (Index | ETF | Industry | Exchange) — drives nav variant + charts ---- */}
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, my: 1 }}>
-        <Typography variant="body2" sx={{ fontWeight: 600 }}>
-          Attribution:
-        </Typography>
-        <ToggleButtonGroup
-          value={attribution}
-          exclusive
-          size="small"
-          onChange={(_, v: MarginAttribution | null) => v && setAttribution(v)}
-        >
-          <ToggleButton value="index">Index</ToggleButton>
-          <ToggleButton value="etf">ETF</ToggleButton>
-          <ToggleButton value="industry">Industry</ToggleButton>
-          <ToggleButton value="exchange">Exchange</ToggleButton>
-        </ToggleButtonGroup>
-      </Box>
-
-      {/* ---- Classification nav — Exchange attribution swaps in the
-              exchange-only INHERITED VARIANT (exchanges are the plotted
-              entities; no sector/industry tree, no L3 items). ---- */}
-      {isExchangeAttribution ? (
-        <SecClassificationNavExchange
-          exchange={exchangeCode}
-          onExchangeChange={setExchangeCode}
-          loading={loading}
-        />
-      ) : (
-        <SecClassificationNav
-          sectors={sectors}
-          sectorId={sectorId}
-          industrySlug={industrySlug}
-          onSectorChange={handleSectorChange}
-          onIndustryChange={handleIndustryChange}
-          onExchangeChange={() => { /* no exchange filter for margins */ }}
-          exchange={null}
-          strategies={strategies}
-          strategyId={strategyId}
-          themeSlug={themeSlug}
-          onStrategyChange={handleStrategyChange}
-          onThemeChange={handleThemeChange}
-          itemKind={
-            attribution === "index" ? "Index" : attribution === "etf" ? "ETF" : undefined
-          }
-          selectedItemCode={selectedItemCode}
-          onItemSelected={handleItemSelected}
-          onClearItemSelection={handleClearItemSelection}
-          loading={loading}
-        />
-      )}
+      {/* ---- Classification nav — the attribution IS the nav's Scope row
+              (2026-11-30 consolidation; was a hand-rolled toggle row above
+              two nav variants). Exchange loads the exchange-only tree with
+              the two margin exchanges as its row; the other three load
+              their own classification tree. ---- */}
+      <SecClassificationNav
+        scope={[attributionScopeGroup]}
+        exchangeOptions={MARGIN_EXCHANGE_OPTIONS}
+        exchange={isExchangeAttribution ? exchangeCode : null}
+        onExchangeChange={(ex) => {
+          if (ex) setExchangeCode(ex);
+        }}
+        sectors={sectors}
+        sectorId={sectorId}
+        industrySlug={industrySlug}
+        onSectorChange={handleSectorChange}
+        onIndustryChange={handleIndustryChange}
+        strategies={strategies}
+        strategyId={strategyId}
+        themeSlug={themeSlug}
+        onStrategyChange={handleStrategyChange}
+        onThemeChange={handleThemeChange}
+        itemKind={
+          attribution === "index" ? "Index" : attribution === "etf" ? "ETF" : undefined
+        }
+        selectedItemCode={selectedItemCode}
+        onItemSelected={handleItemSelected}
+        onClearItemSelection={handleClearItemSelection}
+        loading={loading}
+      />
 
       {/* ---- Charts ---- */}
       {loading && (

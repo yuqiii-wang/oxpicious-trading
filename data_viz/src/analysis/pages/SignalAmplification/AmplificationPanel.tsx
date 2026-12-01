@@ -16,6 +16,7 @@ import {
   fetchSignalAmplificationHistory,
   fetchSignalAmplificationRules,
   type SignalAmplificationBindingResult,
+  type SignalAmplificationEvidence,
   type SignalAmplificationRecord,
   type SignalAmplificationRule,
 } from "@/lib/api-client";
@@ -97,14 +98,48 @@ export default function AmplificationPanel({
     void load();
   }, [load]);
 
-  // the RULES panel follows the two-level filter: only families whose
-  // bound amplifiers match the picked type / sub
+  // the RULES panel follows the two-level filter: a family stays only
+  // when it binds a matching amplifier, and the ROW ITSELF narrows to
+  // the matching bindings — the bound-amplifier chips, the evidence
+  // block (same nested type -> sub keys) and the valid verdict, which
+  // is re-judged from the in-scope evidence (no evidence in scope ->
+  // observational)
   const filteredRules = useMemo(() => {
     if (!typeFilter && !amplifier) return rules;
-    return rules.filter((r) =>
-      (r.rule_params?.amplifiers ?? []).some((a) =>
+    const typeCode = typeFilter
+      ? AMPLIFIER_TYPES.find((t) => t.key === typeFilter)?.code
+      : undefined;
+    const subCode = amplifier ? amplifierMeta(amplifier)?.code : undefined;
+    const keepEvidence = (
+      ev: Record<string, Record<string, SignalAmplificationEvidence>>,
+    ): Record<string, Record<string, SignalAmplificationEvidence>> => {
+      const kept: typeof ev = {};
+      for (const [t, subs] of Object.entries(ev)) {
+        if (typeCode !== undefined && t !== String(typeCode)) continue;
+        const keptSubs: typeof subs = {};
+        for (const [s, block] of Object.entries(subs)) {
+          if (subCode !== undefined && s !== String(subCode)) continue;
+          keptSubs[s] = block;
+        }
+        if (Object.keys(keptSubs).length) kept[t] = keptSubs;
+      }
+      return kept;
+    };
+    const narrowed: SignalAmplificationRule[] = [];
+    for (const r of rules) {
+      const amps = (r.rule_params?.amplifiers ?? []).filter((a) =>
         (!typeFilter || a.amplifier_label === typeFilter)
-        && (!amplifier || a.sub_label === amplifier)));
+        && (!amplifier || a.sub_label === amplifier));
+      if (!amps.length) continue;
+      const evidence = keepEvidence(r.rule_params?.evidence ?? {});
+      narrowed.push({
+        ...r,
+        rule_params: { ...r.rule_params, amplifiers: amps, evidence },
+        is_valid: Object.values(evidence).some((subs) =>
+          Object.values(subs).some((e) => e.is_valid)),
+      });
+    }
+    return narrowed;
   }, [rules, typeFilter, amplifier]);
 
   // ---- the rules table ------------------------------------------------

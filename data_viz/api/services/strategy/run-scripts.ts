@@ -27,10 +27,10 @@ export type RunStrategyResult = SubmitScriptResult;
  * internally (via `strategy._risks.compute_and_upsert_risks`), so no separate
  * risk command is needed.
  *
- * When `force` is true (default), passes `--force` to Python so existing
- * seq rows are deleted and replaced. When `force` is false, the Python
- * script will skip already-existing runs (used after the user confirms
- * they want to re-run).
+ * When `force` is true (default), passes `--force` to Python: the code's
+ * live run is rebuilt in place (a changed config starts a new run). When
+ * `force` is false, Python runs incrementally — only the missing / changed
+ * dates of the live run are written (strategy/_common/incremental.py).
  *
  * `faultTolerance` defaults to the pinned 10% (see
  * `_shared.DEFAULT_FAULT_TOLERANCE`); >0 shifts BUY fills adversely

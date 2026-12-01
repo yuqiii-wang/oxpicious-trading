@@ -44,6 +44,25 @@ CORR_WINDOWS = (20, 60, 252)
 COMPUTE_CORR: bool = False  # corr OFF by default (dedicated --corr build)
 
 # ---------------------------------------------------------------------------
+#  Incremental target-date completeness gate (runner step 1)
+# ---------------------------------------------------------------------------
+# A target date is registered on its FIRST write and never revisited. It
+# used to be written as soon as ANY broad index had a close for it — the
+# same evening, from the SSE/SZSE EOD alone, because the CSIndex EOD lands
+# only the next day — so every such date was registered with SSE-only
+# subjects and no CSI benchmark (930903 among them). A date inside the
+# last DATE_CLOSE_REF_DAYS is now HELD until the share of index codes
+# holding a close reaches DATE_CLOSE_QUORUM_PCT of the reference count
+# (the window maximum — 523 of 523 on a complete day, ~258 on the
+# evening's SSE-only state), and written best-effort with a warning once
+# it is DATE_HOLD_PATIENCE_BD trading days old, so a date whose source
+# never completes does not stay missing forever. Older dates are not
+# judged (any closes make them writable, as before).
+DATE_CLOSE_QUORUM_PCT: int = 95
+DATE_CLOSE_REF_DAYS: int = 45
+DATE_HOLD_PATIENCE_BD: int = 3
+
+# ---------------------------------------------------------------------------
 #  Industry grain (parity with the migrated broad-market attributions)
 # ---------------------------------------------------------------------------
 # Session tuning for the big industry INSERT...SELECT (hash aggregate over

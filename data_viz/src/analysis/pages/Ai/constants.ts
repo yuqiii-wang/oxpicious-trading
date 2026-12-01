@@ -10,6 +10,7 @@
 import { COMMONS_ANALYSES } from "@/analysis/pages/CommonsPage";
 import { DERIVATIVES_ANALYSES } from "@/analysis/pages/DerivativesPage";
 import { COMPOSITE_ANALYSES } from "@/analysis/pages/CompositesPage";
+import { TEXT_ANALYSES } from "@/analysis/pages/TextPage";
 import { SIGNALS_ANALYSES } from "@/analysis/pages/SignalsPage";
 import {
   fetchEtfStrategyThemes,
@@ -58,6 +59,7 @@ const CATEGORY_SOURCES: Array<{
   { slug: "commons", title: "Commons", analyses: COMMONS_ANALYSES },
   { slug: "derivatives", title: "Derivatives", analyses: DERIVATIVES_ANALYSES },
   { slug: "composites", title: "Composites", analyses: COMPOSITE_ANALYSES },
+  { slug: "text", title: "Text", analyses: TEXT_ANALYSES },
   { slug: "signals", title: "Signals", analyses: SIGNALS_ANALYSES },
 ];
 
@@ -93,8 +95,8 @@ export const ASK_INSIGHT_BY_ITEM: Record<string, InsightPageIdentity> = {
   "derivatives/futures": INSIGHT_PAGES.futuresPriceCurves,
   "derivatives/options": INSIGHT_PAGES.interestWall,
   "composites/opposite-industry-correlations": INSIGHT_PAGES.offsetCorrelations,
-  "composites/ai-market-qa": INSIGHT_PAGES.marketQa,
-  "composites/market-sentiment-news": INSIGHT_PAGES.marketNews,
+  "text/ai-market-qa": INSIGHT_PAGES.marketQa,
+  "text/market-sentiment-news": INSIGHT_PAGES.marketNews,
   "signals/recent-movements": INSIGHT_PAGES.signalCodeTrend,
   "signals/hedge-pairs": INSIGHT_PAGES.hedgePairCurves,
   "signals/options": INSIGHT_PAGES.optionsSignals,
@@ -110,13 +112,13 @@ export const ALL_ANALYSIS_ITEM_KEYS: string[] = ANALYSIS_CATEGORIES.flatMap((cat
  * the GENERIC per-sec_type trees (index / etf / stock baselines), and
  * for "industry" the industry-ENTITY trees (code = industry_id) under
  * their stats.sec_classification classification — the same two-column
- * shape the MA-Spread page's industry mode uses. The picked scope
+ * shape the MA-Spread page's industry scope uses. The picked scope
  * (sec_type + code / industry id) rides in the generation request and
  * focuses the deep agent's metric queries. "all" has no tree — the nav
  * renders the locked exchange-only row and the run goes out unscoped
- * (market-wide).
+ * (market-wide) — and the "debt" scope is not offered here.
  */
-export const SUMMARY_THEMES_SOURCES: Record<Exclude<SecNavSecType, "all">, SecNavThemesSource> = {
+export const SUMMARY_THEMES_SOURCES: Partial<Record<SecNavSecType, SecNavThemesSource>> = {
   etf: {
     themes: (exchange) => fetchThemes(exchange),
     strategyThemes: (exchange) => fetchEtfStrategyThemes(exchange),
@@ -154,18 +156,18 @@ export const SUMMARY_SEC_TYPES: SecNavSecType[] = [
 const GOAL_CODES_ONLY_KEYS = new Set(["study-codes", "study-codes-related"]);
 const GOAL_MARKET_ONLY_KEYS = new Set(["study-market-codes", "study-market-whole"]);
 
-/** Whether a prompt row is selectable under the current scope pick:
+/** Whether a prompt row is selectable under the current subject pick:
  *  the codes-family goal rows need named codes, the market-family rows
  *  need the empty pick (all codes → whole market), and every non-goal
  *  row (and any future goal key outside the two families) applies
  *  regardless. Drives the Plan-goal radios' reactive enable/disable and
- *  the page's deselect-on-scope-change fallback to Auto. */
-export function goalAppliesToScope(prompt: AiPrompt, scopeHasCodes: boolean): boolean {
+ *  the page's deselect-on-subject-change fallback to Auto. */
+export function goalAppliesToSubjects(prompt: AiPrompt, hasSubjects: boolean): boolean {
   if (prompt.prompt_type_label !== "plan" || prompt.prompt_sub_type !== "goal") {
     return true;
   }
-  if (GOAL_CODES_ONLY_KEYS.has(prompt.prompt_key)) return scopeHasCodes;
-  if (GOAL_MARKET_ONLY_KEYS.has(prompt.prompt_key)) return !scopeHasCodes;
+  if (GOAL_CODES_ONLY_KEYS.has(prompt.prompt_key)) return hasSubjects;
+  if (GOAL_MARKET_ONLY_KEYS.has(prompt.prompt_key)) return !hasSubjects;
   return true;
 }
 

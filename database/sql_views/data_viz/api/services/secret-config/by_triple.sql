@@ -11,7 +11,7 @@
 --   model_name: value text — nullable model name ('' == NULL)
 SELECT secret_id, secret_type, provider, sub_type, model_name, context_length,
        input_modality, output_modality,
-       api_url, api_key_enc, api_key_hint, is_active, notes, updated_at
+       api_url, api_key_enc, api_key_hint, is_active, is_default, notes, updated_at
   FROM static.secret_config
  WHERE secret_type = {{secret_type}}::smallint AND provider = {{provider}}::smallint
    AND COALESCE(model_name, '') = COALESCE({{model_name}}, '')

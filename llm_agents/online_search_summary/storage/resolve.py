@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from _common.build_commons import bulk_upsert_async
+from _common.sql_views import render_sql_view
 
 from llm_agents.online_search_summary.core.citations import ref_number
 from llm_agents.online_search_summary.core.models import (
@@ -277,8 +278,9 @@ class RefResolver:
         }
         await bulk_upsert_async(self._conn, NEWS_TABLE, [row],
                                 ["title_hash", "source", "date"])
-        news_id = await self._conn.fetchval(
-            f'SELECT news_id FROM {NEWS_TABLE} '
-            f'WHERE title = $1 AND source = $2 AND date = $3',
-            row["title"], row["source"], row["date"])
+        view = render_sql_view(
+            "llm_agents/online_search_summary/storage/resolve/news/id_by_natural_key",
+            title_hash=row["title_hash"], source=row["source"],
+            date=row["date"])
+        news_id = await self._conn.fetchval(view.sql, *view.params)
         return int(news_id)

@@ -174,9 +174,15 @@ def audit_portfolio_groups(label: str, groups: dict[tuple, dict],
         frag = g["frag"] or {}
         port = frag.get("portfolio") or {}
         legs = port.get("legs") or []
+        # the construction roles the witnesses list names: the market,
+        # the two legs — and, on the DEBT-mode pairs (2026-11-29), the
+        # YIELD leg (the fragment's self-describing ``yield_leg`` code:
+        # the hp_debt_wash witnesses list "yield" — the rule is the
+        # pair's index + yield legs, the market role is null there)
         role_code = {"market": port.get("market"),
                      "leg_a": legs[0] if legs else None,
-                     "leg_b": legs[1] if len(legs) > 1 else None}
+                     "leg_b": legs[1] if len(legs) > 1 else None,
+                     "yield": port.get("yield_leg")}
         for sub_name, spec in (frag.get("subs") or {}).items():
             recs = (spec or {}).get("cell_signals") or []
             if not isinstance(recs, list):

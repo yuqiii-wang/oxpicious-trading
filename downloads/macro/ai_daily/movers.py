@@ -333,6 +333,29 @@ class Movers:
         """The broad-market industry_id the general summary stores under."""
         return await conn.fetchval(BROAD_INDUSTRY_SQL)
 
+    @staticmethod
+    def _warn_no_data(plan_date: datetime.date, benchmark: str) -> None:
+        """The latest cross_stats date carries no industry offsets for the
+        benchmark — warn, and record it on the caution trail (one open row,
+        a recurrence bumps it). Flushed on purpose: this phase sits near the
+        end of a short-lived process, and the row must not die with it."""
+        logger.warning(
+            "movers: latest cross_stats date %s carries no industry-grain "
+            "offsets for benchmark %s — no industry requests this run (a "
+            "partially written cross_stats date; run `python -m "
+            "builds.cross_stats`)", plan_date, benchmark)
+        from _common import caution_log
+        caution_log.record(
+            "service", "warning",
+            f"movers no-data: cross_stats date {plan_date} has no industry "
+            f"offsets for benchmark {benchmark} — weekly industry step skipped",
+            dedupe_key="movers-no-data",
+            detail={"plan_date": plan_date.isoformat(),
+                    "benchmark": benchmark},
+            service="downloads.macro.ai_daily",
+        )
+        caution_log.flush()
+
     async def run_movers(
         self,
         conn,
@@ -346,7 +369,9 @@ class Movers:
     ) -> Dict[str, Any]:
         """Plan the movers off the latest cross_stats date, ask each survivor.
 
-        Gate order: no-data -> stale (cross_stats too old) -> weekly-skip (an
+        Gate order: no-data (the latest cross_stats date holds no industry
+        offsets for the benchmark — warned and put on the caution trail) ->
+        stale (cross_stats too old) -> weekly-skip (an
         industry ask inside the last MOVERS_WEEK_BD trading days) -> plan,
         per-pick 5d cooldown, ask. Returns the movers envelope: the plan
         (candidates + cooldown flags), the per-ask outcomes (question, answer,
@@ -356,6 +381,14 @@ class Movers:
         """
         plan_date, offsets = await self.fetch_latest_offsets(conn, benchmark)
         if plan_date is None or not offsets:
+            if plan_date is not None:
+                # The dates map holds a date but the industry grain has no
+                # offsets for the benchmark on it: stats.cross_stats wrote
+                # that date before its closes were complete. Loud on
+                # purpose — this outcome used to be silent, and from
+                # 2026-11-13 to 11-27 every run landed here, so the weekly
+                # industry step was simply never asked.
+                self._warn_no_data(plan_date, benchmark)
             return {"status": "no-data", "benchmark": benchmark,
                     "plan_date": plan_date.isoformat()
                     if plan_date else None,

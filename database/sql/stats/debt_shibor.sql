@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS stats.debt_shibor (
     shibor_1y                 NUMERIC(8,4),
 
     CONSTRAINT pk_debt_shibor PRIMARY KEY (date),
-    CONSTRAINT fk_debt_shibor_date FOREIGN KEY (date) REFERENCES stats.debt_identity(date)
+    CONSTRAINT fk_debt_shibor_date FOREIGN KEY (date) REFERENCES stats.debt_calendar(date)
 );
 
 COMMENT ON TABLE  stats.debt_shibor                  IS 'SHIBOR daily fixings (all in %).';

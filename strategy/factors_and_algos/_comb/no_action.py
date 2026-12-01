@@ -44,14 +44,18 @@ iteration, not a per-row frame compute.
 """
 from __future__ import annotations
 
+import logging
 from typing import Dict, Optional, Tuple
 
+import numpy as np
 import pandas as pd
 
 from _common.df_utils import safe_columns
 from _common.labels import ACTION_CODE
 
 from strategy.factors_and_algos._comb.config import NoActionCfg
+
+logger = logging.getLogger(__name__)
 
 #: {family: {(code, date): (na_action_code, na_confidence_bp)}}
 NaStash = Dict[str, Dict[Tuple[str, object], Tuple[float, float]]]
@@ -71,11 +75,14 @@ class NoActionOffset:
     ) -> pd.DataFrame:
         """Apply the family-local suppression to the ``sig_<family>``
         columns. A no-op when the stash is empty (the default OFF
-        state) — the frame is returned untouched, not copied."""
+        state) — the frame is returned untouched, not copied. Logs one
+        line per run with the suppressed signal count per family and
+        side (the run-log face of "no signals on the marked days")."""
         if not self.cfg.enabled or not na_stash:
             return df
         buy_code = float(ACTION_CODE["buy"])
         cols = safe_columns(df)
+        suppressed: Dict[str, int] = {}
         for fam in families:
             entries = na_stash.get(fam)
             if not entries:
@@ -86,12 +93,23 @@ class NoActionOffset:
             sig = df[col].fillna(0.0)
             for (code, day), (na_action, _bp) in entries.items():
                 side_pos = na_action == buy_code
+                # np.datetime64 scalar: the frame's date column is
+                # datetime64[us] (the cudf-native fetch contract); a
+                # python-date scalar is an invalid comparison there.
                 hit = (
-                    (df["code"] == code) & (df["date"] == day)
+                    (df["code"] == code)
+                    & (df["date"] == np.datetime64(day, "us"))
                     & (sig > 0 if side_pos else sig < 0)
                 )
                 if hit.any():
+                    n_hit = int(hit.sum())
                     df.loc[hit, col] = 0.0
+                    key = f"{fam}:{'buy' if side_pos else 'sell'}"
+                    suppressed[key] = suppressed.get(key, 0) + n_hit
+        if suppressed:
+            logger.info("[comb] no-action suppression (marked fired days "
+                        "zeroed): "
+                        + ", ".join(f"{k} {v}" for k, v in sorted(suppressed.items())))
         return df
 
 

@@ -39,6 +39,7 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from _common.build_commons import bulk_upsert_async
+from _common.sql_views import render_sql_view
 
 from llm_agents.online_search_summary.core.citations import format_references
 from llm_agents.online_search_summary.core.models import (
@@ -138,14 +139,7 @@ class OnlineSearchSummaryStore:
         rows = [{c: r.get(c) for c in self._NEWS_COLUMNS} for r in rows]
         await bulk_upsert_async(self._conn, self.NEWS_TABLE, rows,
                                 ["title_hash", "source", "date"])
-        keys = await self._conn.fetch(
-            f'SELECT news_id, title, source, date FROM {self.NEWS_TABLE} '
-            f'WHERE (title, source, date) IN ('
-            f'  SELECT * FROM unnest($1::text[], $2::text[], $3::date[]))',
-            [r["title"] for r in rows], [r["source"] for r in rows],
-            [r["date"] for r in rows])
-        id_by_key = {(r["title"], r["source"], r["date"]): r["news_id"]
-                     for r in keys}
+        id_by_key = await self._news_ids_by_key(rows)
         out = []
         for h in hits:
             key = (h.title, h.media or "web",
@@ -162,6 +156,26 @@ class OnlineSearchSummaryStore:
                                        h.link, hit_ref_time(h),
                                        via=VIA_SUMMARY))
         return out
+
+    async def _news_ids_by_key(
+        self,
+        rows: List[Dict[str, Any]],
+    ) -> Dict[Tuple[str, str, datetime.date], int]:
+        """Stored news_id per (title, source, date) natural key for *rows*
+        — PK-index probes on (title_hash, source, date). title_hash is the
+        writer-computed md5(title) (pk_news's title member since
+        2026-11-20): the raw title has no index, so the former title-keyed
+        match read the whole table per batch."""
+        if not rows:
+            return {}
+        view = render_sql_view(
+            "llm_agents/online_search_summary/storage/store/news/ids_by_natural_key",
+            title_hashes=[r["title_hash"] for r in rows],
+            sources=[r["source"] for r in rows],
+            dates=[r["date"] for r in rows])
+        found = await self._conn.fetch(view.sql, *view.params)
+        return {(r["title"], r["source"] or "", r["date"]): r["news_id"]
+                for r in found}
 
     @staticmethod
     def _sector_of(industry_id: Optional[str]) -> Optional[str]:
@@ -198,10 +212,11 @@ class OnlineSearchSummaryStore:
         row = {c: rows[0].get(c) for c in self._NEWS_COLUMNS}
         await bulk_upsert_async(self._conn, self.NEWS_TABLE, [row],
                                 ["title_hash", "source", "date"])
-        nid = await self._conn.fetchval(
-            f'SELECT news_id FROM {self.NEWS_TABLE} '
-            f'WHERE title = $1 AND source = $2 AND date = $3',
-            row["title"], row["source"], row["date"])
+        view = render_sql_view(
+            "llm_agents/online_search_summary/storage/store/news/id_by_natural_key",
+            title_hash=row["title_hash"], source=row["source"],
+            date=row["date"])
+        nid = await self._conn.fetchval(view.sql, *view.params)
         if nid is None:
             logger.error("    [DB] %s: news row re-find failed for %r",
                          type(self).__name__, hit.title[:60])

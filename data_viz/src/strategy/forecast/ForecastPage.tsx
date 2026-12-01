@@ -1,7 +1,7 @@
 /**
  * ForecastPage — the Strategy → Forecast tab (/strategy/forecast).
  *
- * The next-day ±kσ scenario register: per study index, the trailing-20d
+ * The next-day ±kσ scenario register: per index code, the trailing-20d
  * σ of daily returns projects six next-day closes (±1σ/±2σ/±3σ) and
  * each scenario shows WHICH singleton-strategy signal would trigger
  * under that close — the active analysis rule cells of the
@@ -46,7 +46,11 @@ import { ForecastSignalsTable } from "./ForecastSignalsTable";
 import { useForecastRunPoll } from "./useForecastRunPoll";
 import { fmtDateTime } from "@/shared/datetime";
 
-/** The module's scope — index, the 10 study indices (v1). */
+/** The page's sec_type — index. The module's CODE scope is never coded
+ *  here: the register carries whatever the pipeline forecast (every
+ *  index code since 2026-11-29 — the pipeline's passed --codes default;
+ *  the 10 study indices before), and the selector lists the codes the
+ *  loaded rows carry. */
 const SEC_TYPE = "index" as const;
 
 /** The σ rungs the register carries. */
@@ -171,8 +175,8 @@ export default function ForecastPage() {
             </Typography>
             <Typography variant="body2" color="text.secondary">
               ±1σ/±2σ/±3σ next-day closes from the 20d return σ · which
-              strategy signal would trigger under each close (index, the
-              study indices)
+              strategy signal would trigger under each close (every index
+              code)
             </Typography>
             <Tooltip
               title="When the forecast pipeline last wrote these rows (strategy.forecast_next_day.updated_at — the nightly run or the last Run Forecast)"

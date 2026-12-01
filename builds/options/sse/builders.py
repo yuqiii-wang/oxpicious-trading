@@ -336,7 +336,7 @@ def _load_archive_etf_close():
         code_s = df["证券代码"].astype(str).str.strip().str.replace(".SS", "", regex=False)
         close_s = safe_to_numeric(df["今收"])
         date_s = df["交易日期"].astype(str).str.strip()
-        m = (code_s.str.fullmatch(r"\d{6}") & close_s.notna()).to_numpy()
+        m = (code_s.str.match(r"^\d{6}$") & close_s.notna()).to_numpy()
         if not bool(m.any()):
             continue
         part = pd.DataFrame({"etf_code": code_s[m]})
@@ -371,7 +371,7 @@ def load_etf_close(files, verbose=True):
         date_str = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"
         code_s = df["证券代码"].astype(str).str.strip().str.replace(".SS", "", regex=False)
         close_s = safe_to_numeric(df["今收"])
-        m = (code_s.str.fullmatch(r"\d{6}") & close_s.notna()).to_numpy()
+        m = (code_s.str.match(r"^\d{6}$") & close_s.notna()).to_numpy()
         if not bool(m.any()):
             continue
         part = pd.DataFrame({"etf_code": code_s[m]})
@@ -436,7 +436,7 @@ def load_risk_indicators(files, verbose=True):
 
         date_s = df["日期"].astype(str).str.strip().str.replace("-", "", regex=False)
         code_s = df["合约编码"].astype(str).str.strip()
-        keep = code_s.str.fullmatch(r"\d+")
+        keep = code_s.str.match(r"^\d+$")
         part = pd.DataFrame({
             "date": pd.to_datetime(date_s[keep], format="%Y%m%d", errors="coerce"),
             "contract_code": code_s[keep],

@@ -15,26 +15,31 @@ bars exist. Serves the Commons "Volatility" page
 (/analysis/commons/volatility) through GET /api/analysis/volatility/*.
 
 STRUCTURED for the security sec_types (etf / index / stock — per-sec_type
-source mapping in config.SEC_TYPE_SOURCES; industry stays out — pool
-grain), but the RUN SCOPE is index-only for now
-(config.ENABLED_SEC_TYPES; index = the 10 study indices). --sec-type
-selects one enabled sec_type; widening = the config, no schema change.
+source mapping in config.SEC_TYPE_SOURCES), but the enabled sec_types are
+index only for now (config.ENABLED_SEC_TYPES). The RUN SCOPE within a
+sec_type is a PASSED argument, never a constant (``_common.code_scope.
+CodeScope``): no ``--codes`` = every code of the sec_type with bars
+(the nightly / dev scope — since 2026-11-29, user-directed "the 10
+indices are for test only, to do development, should include index of
+all"; until then the index run was the 10 study indices); ``--codes
+test`` = the named test scope; ``--codes A B`` = explicit codes.
+``--sec-type`` selects one enabled sec_type.
 
-Incremental by missing dates scoped to the run's codes (the source side
-is the sec_type's own basic-stats bars, NOT a whole identity-table
-calendar — a date covered only by out-of-scope codes would never clear
-and break the nightly no-op); --force deletes the resolved sec_types'
-rows and regenerates.
+Incremental by missing rows PER CODE (incremental.IncrementalPlanner):
+each code's newest bar vs its newest stored row — a never-built code
+lands its whole history, a late-landing bar lands with the next pass.
+(The source side is the sec_type's own basic-stats bars, never a whole
+identity-table calendar.) --force deletes the rows the run rebuilds
+(the sec_type for the universe scope, the scoped codes for a narrowed
+run) and regenerates.
 """
 from _common.data_pipeline import bootstrap_runtime
 
 bootstrap_runtime()
 
-import datetime
 import time
 
-import numpy as np
-
+from _common.code_scope import CodeScope
 from _common.labels import SEC_TYPE_CODE
 from _common.log_setup import setup_logging
 
@@ -52,6 +57,10 @@ from analysis.volatility.data_definitions import (
     OUT_NUMERIC_COLUMNS,
 )
 from analysis.volatility.fetch import VolatilitySources
+from analysis.volatility.incremental import (
+    IncrementalPlan,
+    IncrementalPlanner,
+)
 
 logger = setup_logging("volatility")
 
@@ -59,8 +68,9 @@ logger = setup_logging("volatility")
 TABLE = "analysis.volatility"
 ANALYSIS_NAME = "volatility"
 ANALYSIS_DESCRIPTION = (
-    "Per-security daily realized-volatility panel (run scope: the 10 "
-    "study indices): close-to-close historical vol across six windows, "
+    "Per-security daily realized-volatility panel (run scope: every code "
+    "of the enabled sec_types with bars — the full index universe): "
+    "close-to-close historical vol across six windows, "
     "the RiskMetrics EWMA vol (λ=0.94), the Parkinson / Garman-Klass / "
     "Rogers-Satchell / Yang-Zhang 20-day OHLC estimators, the "
     "overnight-vs-intraday split, ATR(14)/NATR(14), Bollinger band "
@@ -83,16 +93,24 @@ class VolatilityAnalysis(DataAnalysis):
         self.add_force_arg(parser)
         self.add_sec_type_arg(parser)
         self.add_code_arg(parser)
+        CodeScope.add_arg(parser)
 
     def apply_args(self) -> None:
-        pass
+        self.scope = CodeScope.parse(self.args.codes)
+        if self.args.code and self.scope.is_narrowed:
+            self.parser.error("--code and --codes are mutually exclusive: "
+                              "--code is the single-security recompute, "
+                              "--codes the run scope")
 
     def header_fields(self) -> dict:
+        scope = (f"single-code recompute {self.args.code}"
+                 if self.args.code else self.scope.describe())
         return {
             "tables": TABLE,
+            "scope": scope,
             "mode": ("FORCE (scoped delete + full recompute)"
                      if self.args.force
-                     else "incremental (missing dates only)"),
+                     else "incremental (per-code missing rows only)"),
         }
 
     async def run(self) -> None:
@@ -107,15 +125,8 @@ class VolatilityAnalysis(DataAnalysis):
         logger.info("=" * 78)
 
         # A --code run recomputes ALL of that security's rows in ONE
-        # sec_type (mutually exclusive with --force per the base help).
+        # sec_type.
         single_code = self.args.code
-        if force:
-            # Scoped force clear: DELETE only the resolved sec_types'
-            # rows (a TRUNCATE would wipe sec_types this run does not
-            # rebuild — the multi-sec_type contract).
-            await self.delete_sec_type_rows(
-                TABLE, [SEC_TYPE_CODE[st] for st in sec_types])
-
         n_total = 0
         for sec_type in sec_types:
             n_total += await self._run_sec_type(
@@ -132,31 +143,38 @@ class VolatilityAnalysis(DataAnalysis):
         self, sec_type: str, force: bool, single_code: str | None,
         t0: float,
     ) -> int:
-        """One sec_type's slice of the run: universe → missing-date
-        scope → fetch + compute → write. Returns the rows written."""
+        """One sec_type's slice of the run: the PASSED code scope → the
+        write scope (--force purge / per-code incremental plan) → fetch +
+        compute → write. Returns the rows written."""
         sec_code = SEC_TYPE_CODE[sec_type]
         sources = VolatilitySources(self.conn, sec_type, codes=[])
         codes = ([single_code] if single_code
-                 else await sources.resolve_universe())
+                 else await sources.resolve_codes(self.scope))
         sources.codes = codes
         if not codes:
             logger.info("[%s] no codes with bars — skipping.", sec_type)
             return 0
         tag = f"iv:{sec_type}"
+        planner = IncrementalPlanner(
+            self.conn, sources.spec.bars_table, codes)
 
-        # ---- [1/4] incremental scope -----------------------------------
-        lo: datetime.date | None = None
-        hi: datetime.date | None = None
-        if not force:
-            missing = await self._missing_dates(sources, sec_code)
-            if not missing:
-                logger.info("[%s] no missing dates — nothing to do.",
-                            tag)
+        # ---- [1/4] the write scope -------------------------------------
+        plan: IncrementalPlan | None = None
+        if force:
+            # Scoped force clear: the rows this run rebuilds — the whole
+            # sec_type for the universe scope, only the run's codes when
+            # --code / --codes narrowed it (a narrowed run must not wipe
+            # codes it does not rebuild).
+            n_del = await planner.purge(
+                sec_code, narrowed=bool(single_code) or self.scope.is_narrowed)
+            logger.info("[%s] force: deleted %s row(s) of the run's scope.",
+                        tag, f"{n_del:,}")
+        elif not single_code:
+            plan = await planner.plan(sec_code)
+            if plan.is_noop:
+                logger.info("[%s] every code current — nothing to do.", tag)
                 return 0
-            lo = min(missing)
-            hi = max(missing)
-            logger.info("[%s] %d missing date(s): %s .. %s",
-                        tag, len(missing), lo, hi)
+            logger.info("[%s] %s", tag, plan.summary())
 
         # ---- [2/4] fetch + compute -------------------------------------
         daily = await sources.fetch_daily_bars()
@@ -171,12 +189,12 @@ class VolatilityAnalysis(DataAnalysis):
         frame = frame[OUT_COLUMNS]
         logger.info("[%s]        -> %s vol row(s) (%.1fs)",
                     tag, f"{len(frame):,}", time.time() - t0)
-        if lo is not None:
-            lo64 = np.datetime64(lo, "us")
-            frame = frame[frame["date"] >= lo64]
-        if hi is not None:
-            hi64 = np.datetime64(hi, "us")
-            frame = frame[frame["date"] <= hi64]
+        if plan is not None:
+            frame = frame[planner.mask(frame, plan)]
+            logger.info("[%s]        -> %s row(s) in the incremental scope",
+                        tag, f"{len(frame):,}")
+        if frame.empty:
+            return 0
         frame = frame.sort_values(["date", "code"]).reset_index(drop=True)
 
         # ---- [3/4] write ------------------------------------------------
@@ -214,17 +232,6 @@ class VolatilityAnalysis(DataAnalysis):
                 tag, f"{summary['n_rows']:,}", summary["first_date"],
                 summary["last_date"])
         return n
-
-    async def _missing_dates(
-        self, sources: VolatilitySources, sec_code: int,
-    ) -> set:
-        """Dates the run's codes have daily bars for but the target
-        table does not (host-side python-date set arithmetic over the
-        two small DISTINCT-date reads; scoped to the run's codes — NOT
-        a whole identity-table calendar)."""
-        source = await sources.fetch_source_dates()
-        have = await sources.fetch_target_dates(sec_code)
-        return source - have
 
 
 def main() -> None:

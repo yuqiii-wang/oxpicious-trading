@@ -61,6 +61,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from _common.keyword_maps import load_keyword_maps
 from _common.labels import KW_CATEGORY_TYPE_CODE
 from database.sec_statics import classification_store
+from text.news_classify import (
+    BROAD_MARKET_RECAP_INDUSTRY_ID,
+    is_general_broad_recap_title,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -270,24 +274,13 @@ def get_taxonomy() -> "KeywordTaxonomy":
 # ----------------------------------------------------------------------------
 # General daily broad-market recaps → 上证 (BROAD_SSE)
 # ----------------------------------------------------------------------------
-# A recap item IS a broad-market view, but its body name-drops sectors and 15
-# of the 21 catalog sectors precede BROAD in rule order, so the earliest-match
-# rule almost never picks a BROAD industry for it. Title shape decides: a
-# broad-market term AND a market-session term in the TITLE (calibrated
-# 2026-10-03 against all 25 866 distinct text.news titles — every match is a
-# market recap/analysis/commentary piece; 查询 excludes the single-stock
-# quote-lookup posts 「…股票行情…走势查询」).
-BROAD_MARKET_RECAP_INDUSTRY_ID = "BROAD_SSE"
-_BROAD_RECAP_TERM = re.compile(r"A\s*股|股市|大盘|沪指|上证指数|股票市场")
-_BROAD_RECAP_SESSION_TERM = re.compile(r"行情|市场|走势|收盘|收评|午评|开盘|复盘")
-_BROAD_RECAP_QUOTE_LOOKUP = re.compile(r"查询")
-
-
-def is_general_broad_recap_title(title: str) -> bool:
-    """True when *title* names a general daily broad-market recap item."""
-    return bool(_BROAD_RECAP_TERM.search(title)
-                and _BROAD_RECAP_SESSION_TERM.search(title)
-                and not _BROAD_RECAP_QUOTE_LOOKUP.search(title))
+# The recap TITLE rule (broad-market term + market-session term, minus the
+# 查询 quote-lookup posts) moved to text.news_classify 2026-11-29 — it is
+# the NewsScopeClassifier's first rule, so builds.text re-imports the two
+# public names instead of owning a divergent copy. The rule order note
+# still applies here: 15 of the 21 catalog sectors precede BROAD, so
+# without this override the earliest-match rule almost never picks a
+# BROAD industry for a recap item.
 
 
 def extract_for_articles(

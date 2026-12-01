@@ -1,0 +1,13 @@
+{
+  "service": "strategy.factors_and_algos._optm_engine",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "weekly",
+  "priority": 60,
+  "schedule": "weekly tier in the 16:00 nightly chain (strategy_weekly, right after strategy_daily) — the arranger's calendar rule over THIS freq: due again 7 calendar days after the service's last normal exit in monitor.service_audit; off-cadence fires are skipped (skipped_not_due, never spawned). The freq is the SCHEDULED cadence only — the UI's Train Model button runs the same module on demand at any time",
+  "notes": "Train Model — the nested trainer (NestedTrainer): BINARY for one family (Set A TPE → Kelly → Set B grid), MIXED for a comma list (the Set C comb grid, the portfolio's weight rules). Scheduled use (strategy_weekly): re-fits the nightly portfolio's model on strategy_daily step 1's own --algo list over the 10 study indices (--sec-type index, --codes passed as tier args), so the trained algo_configs row lands under the SAME portfolio:... key the next nightly run loads; a finished training ends with its own run-once of the trained codes (the trainer spawns strategy.singleton_trading --force at the pinned default fault tolerance). CADENCE CAVEAT: the calendar clock is the SERVICE's last normal exit, so ANY Train Model exit — a manual single-code train from the UI included — re-arms the 7-day window, and a failed run never advances it (due again the next night). VRAM-heavy (a mixed study holds GPU memory for its whole runtime): it runs serially in the chain after the strategy run, never alongside it.",
+  "source_ref": "scripts/orchestration/strategy_weekly.json",
+  "updated_at": "2026-11-27T00:00:00.000000+00:00"
+}

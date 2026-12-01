@@ -23,9 +23,14 @@
  *     former page-level "workload trend" drill-down is retired — its
  *     function is replaced by this family aggregate chart.
  *
- *   • ALERTS — the write-heavy monitor log (monitor.db_table_alert via
- *     /api/monitor/db/alerts): every flag STATE TRANSITION (raise /
- *     downgrade / clear) with the tripping rate vs the threshold.
+ *   • ALERTS — the write-heavy monitor log (/api/monitor/db/alerts/top
+ *     over the page's window; hours=0 in archive mode): ONE table, one
+ *     row per TOP TABLE — every flag STATE TRANSITION (raise / downgrade
+ *     / clear) rolled up to its family root (worst severity, transition
+ *     + alerting-table counts, peak rate, latest transition, worst
+ *     first); CLICKING a row expands it in place to that family's own
+ *     transitions (lazily fetched family-filtered from
+ *     /api/monitor/db/alerts?schema=&table=).
  *
  *   • SQL AUDIT — the statement-level half (monitor.sql_audit via
  *     /api/monitor/db/sql): one row per DISTINCT statement executed on
@@ -240,7 +245,9 @@ export default function DbAuditPage() {
 
           <TableWorkloadTable rows={rows} hours={hours} source={source} />
 
-          <AlertsPanel />
+          {/* The page's window (0 in archive mode) scopes the alerts'
+              by-top-table aggregate; the trail itself stays the full log. */}
+          <AlertsPanel hours={hours} />
         </>
       )}
 

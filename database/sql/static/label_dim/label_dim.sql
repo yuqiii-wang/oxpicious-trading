@@ -20,13 +20,15 @@
 --    30_industry_aggregation  weighting / rank_side / pool_size /
 --                             attribution_type
 --    40_security_identity     sec_type / board / sec_owner_type /
---                             contract_type / macro_metal /
---                             option_type / skew_type
+--                             contract_type / macro_type / asset_class /
+--                             option_type / skew_type / credit_curve /
+--                             bond_tenor (the stats.debt_credit_curve axes)
+--                             / credit_rating (static.debt_classification)
 --    50_trading               trade_side
 --    60_monitoring_infra      ext_resource / ext_http_source /
 --                             ext_llm_provider / secret_type /
 --                             secret_sub_type / db_instance /
---                             db_replication_state
+--                             db_replication_state / src_type
 --    07_text_llm              research_logic / prompt_type /
 --                             agent_context_kind / search_table /
 --                             news_category
@@ -78,12 +80,19 @@
 --               price_vs_amt, spreads_codes) AND the analysis.pe /
 --               pe_codes / pe_pct / pe_pct_streaks / dividends /
 --               dividend_est / dividend_deliveries / margin_tech_stats /
---               margin_changes tables, and monitor.src_data_audit.
+--               margin_changes tables, and stats.sec_importance_ranks.
 --               analysis_signals.* (2026-10-10);
 --               llm.deep_agent_identities (2026-10-30 — the deep-agent
 --               thread identities' scope subject, third text.*
 --               conversion). OTHER sec_type columns (stats.*, live.*)
---               KEEP TEXT — see NOT converted below.
+--               KEEP TEXT — see NOT converted below. monitor.src_data_audit
+--               left the domain 2026-11-28 for its own src_type axis.
+--    src_type   monitor.src_data_audit (src_type): WHICH source dataset
+--               a coverage-audit row covers — 0 etf / 1 index / 2 stock
+--               (the security datasets, the numbers and labels the column
+--               carried as sec_type) / 3 news / 4 ai_daily (the text
+--               datasets — news pipeline sources and the AI daily stores,
+--               never security classes).
 --    ext_resource / ext_http_source / ext_llm_provider
 --               monitor.external_resource_audit (resource_type /
 --               sub_type): the external request audit's type columns.
@@ -142,7 +151,7 @@
 --  (strategy.trade_decision).
 --
 --  NOT converted (deliberately): sec_type OUTSIDE the converted tables
---  (the analysis schema family + monitor.src_data_audit +
+--  (the analysis schema family + stats.sec_importance_ranks +
 --  llm.deep_agent_identities; the rest are API-facing identity +
 --  filter columns across stats/live), industry_id / sector_id / exchange
 --  (API-facing identity + filter columns; exchange additionally blocked
@@ -176,7 +185,7 @@ CREATE TABLE static.label_dim (
 );
 
 COMMENT ON TABLE  static.label_dim IS 'Closed-vocabulary label <-> SMALLINT code map (the label-code contract): every SMALLINT-coded label column stores the code and decodes through this table at the API boundary. Mirrors: _common/labels.py (Python), data_viz/api/services/label-codes.ts (TS) — temp_scripts/check_label_dim.py asserts the three stay identical. Labels never ride cudf compute frames as strings (cuDF 26.08 string host-transfer fault class). Seed rows: the database/sql/static/label_dim/10..60 purpose files.';
-COMMENT ON COLUMN static.label_dim.domain     IS 'Vocabulary name = the owning column family: regime / side / action / weighting / rank_side / pool_size / pair_grain / px_speed / vol_state / board / sec_owner_type / contract_type / option_type / signal_type / sec_type (mov_ave family + analysis_signals + llm.deep_agent_identities) / ext_resource / ext_http_source / ext_llm_provider / db_instance / db_replication_state / analysis_cache_kind / prompt_type / agent_context_kind are CONVERTED (columns store the code); skew_type / attribution_type / trade_side are PENDING (vocabulary registered, columns still TEXT).';
+COMMENT ON COLUMN static.label_dim.domain     IS 'Vocabulary name = the owning column family: regime / side / action / weighting / rank_side / pool_size / pair_grain / px_speed / vol_state / board / sec_owner_type / contract_type / option_type / signal_type / sec_type (mov_ave family + analysis_signals + llm.deep_agent_identities) / macro_type / asset_class / ext_resource / ext_http_source / ext_llm_provider / db_instance / db_replication_state / analysis_cache_kind / prompt_type / agent_context_kind are CONVERTED (columns store the code); skew_type / attribution_type / trade_side are PENDING (vocabulary registered, columns still TEXT).';
 COMMENT ON COLUMN static.label_dim.code       IS 'The value stored in the owning table''s converted column (0-based, SMALLINT).';
 COMMENT ON COLUMN static.label_dim.label      IS 'The human/API string the code decodes to (calm, buy, HYPE, all, ...).';
 COMMENT ON COLUMN static.label_dim.sort_order IS 'Presentation order for listings that enumerate a domain. pool_size deliberately differs from code order: it preserves the pre-refactor alphabetical TEXT order (all, large, mid, small) the API/UI already render; code order is semantic (small, mid, large, all).';

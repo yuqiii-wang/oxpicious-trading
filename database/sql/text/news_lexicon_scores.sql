@@ -7,9 +7,9 @@
 --  negation-aware scoring — the CFSD paper's own rule, 姜富伟/孟令超/
 --  唐国豪 经济学(季刊) 2021), alongside the disagreement flag against
 --  the article's LLM digestion score (text.news_digestions.sentiment_level).
---  Written ONLY by analysis.news_lexicon (incremental by missing news_id;
+--  Written ONLY by text.news_lexicon (incremental by missing news_id;
 --  --force truncates + rescoring everything). The daily blend
---  (analysis.news_text_daily) reads lex_score and disagrees: a disagreeing
+--  (text.news_text_daily) reads lex_score and disagrees: a disagreeing
 --  article (sign mismatch AND |llm - lex| >= 2) is down-weighted 0.5x in
 --  every daily aggregate.
 --
@@ -47,7 +47,7 @@ COMMENT ON TABLE text.news_lexicon_scores IS
   'paired with the disagreement verdict against the article''s LLM '
   'digestion score. Disagreeing articles carry half weight in the '
   'daily news-text aggregates (text.news_text_daily). Source of '
-  'record: the analysis.news_lexicon pipeline — rows land only via '
+  'record: the text.news_lexicon pipeline — rows land only via '
   'its upserts (dict_version/engine_version pin the inputs; a '
   'recalibration re-scores --force, never hand-UPDATEs).';
 

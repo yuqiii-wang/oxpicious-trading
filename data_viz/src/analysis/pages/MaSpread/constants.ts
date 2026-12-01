@@ -1,7 +1,6 @@
 /**
  * Shared constants for the MA-Spread analysis page sub-modules.
  */
-import type { CSSProperties } from "react";
 import { MUTED_PALETTE } from "@/theme/chart-palette";
 import type {
   MovAveSpreadMomentumDay,
@@ -173,22 +172,7 @@ export const EMA_PAIR_GRID: readonly (readonly [
  * rows only fill the first 5 columns (their long MAs stop at 252); the
  * Roof/Floor Trendlines row spans the full width (its 60d … 1260d buttons
  * continue into the extra columns under their matching periods).
+ * Re-exported from the shared kit (@/shared/components/period-grid) —
+ * the Debt pages' control rows align on the same grid.
  */
-export const PERIOD_GRID_SX: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(8, minmax(0, 1fr))",
-  gap: 0.75,
-  alignItems: "center",
-};
-
-/**
- * Shared Chip sx for every period button (pair chips + roof/floor-window
- * buttons): fill its grid cell with a centered label, compact size.
- */
-export const PERIOD_CHIP_SX: CSSProperties = {
-  fontSize: "0.7rem",
-  height: 24,
-  width: "100%",
-  display: "flex",
-  justifyContent: "center",
-};
+export { PERIOD_GRID_SX, PERIOD_CHIP_SX } from "@/shared/components/period-grid";

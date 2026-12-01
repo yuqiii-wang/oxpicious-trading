@@ -20,6 +20,11 @@ import { renderReactElement, tooltipComponents } from "@/lib/react-tooltip-rende
 
 export type AxisColors = ReturnType<typeof axisColors>;
 
+/** The page's echarts.connect group — every debt chart (incl. both plots of
+ *  the merged yield-curve card) passes it, so the crosshair and the zoom
+ *  window stay shared across panels. */
+export const DEBT_CHART_GROUP = "debt";
+
 /** Delegate to the shared axis-color resolver (single source of truth). */
 export function getAxisColors(mode: ThemeMode): AxisColors {
   return axisColors(mode);

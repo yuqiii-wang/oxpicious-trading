@@ -1,8 +1,10 @@
-"""Endpoint access layer + parsers for the macro gold/silver downloader
-(上海黄金交易所 SGE spot bars + sina 外盘期货 COMEX daily klines).
+"""Endpoint access layer + parsers for the macro daily downloader
+(上海黄金交易所 SGE spot bars + sina 外盘期货 COMEX/NYMEX daily klines +
+Binance public-mirror crypto daily klines).
 
 Studied from the akshare source (2026-11-21 — ``spot_sge.py`` /
-``futures_foreign.py``, the same endpoints akshare wraps):
+``futures_foreign.py``, the same endpoints akshare wraps) and probed
+live (2026-11-28 — the crypto endpoint):
 
   SGE daily spot bars (FULL history per instrument, ONE POST):
     POST https://www.sge.com.cn/graph/Dailyhq
@@ -21,11 +23,26 @@ Studied from the akshare source (2026-11-21 — ``spot_sge.py`` /
     → jsonp text wrapping a JSON array of
       {"date": "2024-01-02", "open", "high", "low", "close", "volume"}
       objects (volume "" for old rows) — symbol GC = COMEX gold main
-      continuous, SI = COMEX silver main continuous
-      (https://finance.sina.com.cn/money/future/hf.html).
+      continuous, SI = COMEX silver main continuous, NG = NYMEX natural
+      gas (Henry Hub) main continuous, CL = NYMEX WTI crude oil main
+      continuous (https://finance.sina.com.cn/money/future/hf.html).
+
+  Binance public market-data mirror daily klines (FULL history per
+  symbol, paginated — ~4 pages per coin at limit=1000):
+    GET https://data-api.binance.vision/api/v3/klines
+        ?symbol=BTCUSDT&interval=1d&startTime=...&limit=1000
+    → a JSON array of arrays
+      [openTime_ms, "open", "high", "low", "close", "volume", close_ms, ...]
+      — real volume (base asset); daily bars are 00:00-UTC aligned and
+      the LAST bar is in-progress until the UTC day closes, so bars
+      with openTime >= today-UTC-midnight are dropped (the same
+      "today's bar lands with the next run" semantics as COMEX).
+      BTCUSDT/ETHUSDT — the USDT pair as the USD proxy; history starts
+      2017-08-17 (Binance's launch).
 
 Anti-bot: the fetch helpers route through the shared AntiBotProxy with
-the service's external_request_config row pacing (4 requests per run).
+the service's external_request_config row pacing (base sleep 30 s —
+~14 requests per run over the three hosts).
 """
 from __future__ import annotations
 
@@ -33,7 +50,7 @@ import json
 import logging
 import re
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -46,8 +63,10 @@ from downloads._common import (
 )
 
 # Instrument universe — code order (code, csv_stem, source):
-#   SGE  Au99.99 / Ag99.99 — onshore 人民币金价/银价 (CNY/克, CNY/kg)
-#   sina GC / SI           — COMEX gold/silver main continuous (USD/ozt)
+#   SGE    Au99.99 / Ag99.99 — onshore 人民币金价/银价 (CNY/克, CNY/kg)
+#   sina   GC / SI           — COMEX gold/silver main continuous (USD/ozt)
+#   sina   NG / CL           — NYMEX nat gas / WTI crude main continuous
+#   binance BTC / ETH        — crypto daily klines (USD, USDT pair)
 SGE_INSTRUMENTS: tuple[Dict[str, str], ...] = (
     {"code": "Au99.99", "csv_stem": "sge_au99.99", "source": "sge"},
     {"code": "Ag99.99", "csv_stem": "sge_ag99.99", "source": "sge"},
@@ -55,6 +74,14 @@ SGE_INSTRUMENTS: tuple[Dict[str, str], ...] = (
 SINA_SYMBOLS: tuple[Dict[str, str], ...] = (
     {"code": "GC", "csv_stem": "comex_gc", "source": "sina"},
     {"code": "SI", "csv_stem": "comex_si", "source": "sina"},
+    {"code": "NG", "csv_stem": "comex_ng", "source": "sina"},
+    {"code": "CL", "csv_stem": "comex_cl", "source": "sina"},
+)
+BINANCE_SYMBOLS: tuple[Dict[str, str], ...] = (
+    {"code": "BTC", "symbol": "BTCUSDT", "csv_stem": "binance_btc",
+     "source": "binance"},
+    {"code": "ETH", "symbol": "ETHUSDT", "csv_stem": "binance_eth",
+     "source": "binance"},
 )
 
 # Uniform CSV schema the builds.macro pipeline reads (volume stays empty
@@ -153,6 +180,53 @@ def sina_kline_text_to_csv_rows(text: str) -> List[Dict[str, Any]]:
     return [rows[d] for d in sorted(rows)]
 
 
+# Binance 1d klines: 1000 bars per page (the endpoint cap); openTime is
+# a ms-epoch int, 00:00-UTC aligned; one bar per UTC day (crypto trades
+# 7 days a week).
+_BINANCE_PAGE_LIMIT = 1000
+_BINANCE_DAY_MS = 86_400_000
+
+
+def _utc_date_from_ms(ms: int) -> str:
+    """Binance openTime (ms epoch, 00:00-UTC aligned) → 'YYYY-MM-DD'."""
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).date().isoformat()
+
+
+def binance_klines_to_csv_rows(
+    pages: List[Any],
+) -> List[Dict[str, Any]]:
+    """Concatenated Binance kline pages → uniform CSV rows.
+
+    Each kline is ``[openTime_ms, "open", "high", "low", "close",
+    "volume", close_ms, ...]``. Bars sort ascending by date and dedupe
+    (the later bar wins); the IN-PROGRESS bar (openTime ≥ today-UTC
+    midnight) is dropped — its close is not final until the UTC day
+    ends, so it lands with the next run.
+    """
+    cutoff_ms = int(datetime.now(tz=timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+    rows: Dict[str, Dict[str, Any]] = {}
+    for page in pages:
+        if not isinstance(page, list):
+            continue
+        for k in page:
+            if not isinstance(k, list) or len(k) < 6:
+                continue
+            open_ms = k[0]
+            if not isinstance(open_ms, int) or open_ms >= cutoff_ms:
+                continue
+            iso = _utc_date_from_ms(open_ms)
+            rows[iso] = {
+                "date": iso,
+                "open": parse_comma_number(k[1]),
+                "high": parse_comma_number(k[2]),
+                "low": parse_comma_number(k[3]),
+                "close": parse_comma_number(k[4]),
+                "volume": parse_comma_number(k[5]),
+            }
+    return [rows[d] for d in sorted(rows)]
+
+
 class GoldSilverEndpoints:
     """Endpoint access layer of the macro gold/silver downloader
     (stateless, the EFundsEndpoints pattern — ``session`` / ``proxy`` /
@@ -242,3 +316,68 @@ class GoldSilverEndpoints:
         if resp is None or resp.status_code != 200:
             return None
         return resp.text
+
+    def fetch_binance_klines(
+        self,
+        session: requests.Session,
+        proxy: AntiBotProxy,
+        symbol: str,
+        service: str,
+        logger: Any = None,
+    ) -> Optional[List[Any]]:
+        """GET the full daily kline history for one Binance symbol from
+        the public market-data mirror (paginated at 1000 bars per page —
+        ~4 pages per coin for the full 2017→ history; EVERY page request
+        rides the AntiBotProxy pacing).
+
+        Returns the list of raw kline pages (parsed by
+        :func:`binance_klines_to_csv_rows`), or None on first-page
+        failure.
+        """
+        urls = service_urls(service)
+        headers = build_headers_with_referer(
+            urls["binance_page"],
+            extra={
+                "Accept": "application/json",
+                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            },
+        )
+        pages: List[Any] = []
+        start_ms = 0
+        while True:
+            # Full anti-bot stays ON (profile rotation + pacing + host
+            # tracking); only the random cache-buster param is dropped —
+            # Binance's strict param validation answers an unknown query
+            # param with HTTP 400 (probed 2026-11-28).
+            resp = proxy.get(
+                session,
+                urls["binance_kline"],
+                params={
+                    "symbol": symbol,
+                    "interval": "1d",
+                    "startTime": start_ms,
+                    "limit": _BINANCE_PAGE_LIMIT,
+                },
+                headers=headers,
+                add_random_param=False,
+                logger=logger,
+                log_tag=f"[binance {symbol} @{start_ms}]",
+            )
+            if resp is None or resp.status_code != 200:
+                return None
+            try:
+                page = resp.json()
+            except (ValueError, json.JSONDecodeError):
+                return None
+            if not isinstance(page, list):
+                return None
+            pages.append(page)
+            if len(page) < _BINANCE_PAGE_LIMIT:
+                return pages
+            last_open_ms = page[-1][0]
+            if not isinstance(last_open_ms, int):
+                return pages
+            next_start_ms = last_open_ms + _BINANCE_DAY_MS
+            if next_start_ms <= start_ms:
+                return pages
+            start_ms = next_start_ms

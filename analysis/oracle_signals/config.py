@@ -3,17 +3,27 @@ constants, run scope and universes (single source; the DDL header under
 database/sql/analysis/oracle_signals.sql mirrors the definitions).
 
 The pipeline is STRUCTURED for the security sec_types (etf / index /
-stock — each mapped to its own stats.*_basic_stats source below), but
-only RUNS for the enabled subset — index for now, per the study-scope
-rule (the 10 study indices)."""
+stock — each mapped to its own stats.*_basic_stats source below) and,
+since 2026-11-30, the DEBT domain (sec_type 4 — the ChinaBond yield
+curves, its own fetch branch below; not a bars-table sec_type). Within
+a sec_type the universe is data-driven since 2026-11-28 (user-directed
+"for all index codes ... run for signals and oracle as well"): every
+code with close data in the sec_type's own basic-stats table (the debt
+universe: every ChinaBond curve x standard tenor with published rows,
+fetch.debt_universe view), where the index run used to be the 10 study
+indices."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from _common.labels import BOND_TENOR_CODE
+
 # ---------------------------------------------------------------------------
 #  Per-sec_type source mapping — each security sec_type's daily-bar table
 #  (the oracle reads CLOSES only; the bars table is passed as a fragment
-#  arg to the pipeline's SQL views).
+#  arg to the pipeline's SQL views). The DEBT sec_type (4) has no bars
+#  table — its series read through the pipeline's own debt_* SQL views
+#  (see DEBT_* below).
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class SecTypeSources:
@@ -29,27 +39,84 @@ SEC_TYPE_SOURCES: dict[str, SecTypeSources] = {
     "stock": SecTypeSources(bars_table="stats.stock_basic_stats"),
 }
 
-# The pipeline's run scope — index only for now (oxpicious-dev-conventions
-# study scope). Widening = adding sec_type strings here (the universe
-# resolver and per-sec_type sources are already wired).
-ENABLED_SEC_TYPES: tuple[str, ...] = ("index",)
+# The pipeline's run scope. index = the security universe; debt = the
+# ChinaBond yield curves (2026-11-30, user-directed "in oracle ... compute
+# for debt as well").
+ENABLED_SEC_TYPES: tuple[str, ...] = ("index", "debt")
+
+
+# ---------------------------------------------------------------------------
+#  THE DEBT RUN (sec_type 4) — the ChinaBond yield curves as the oracle's
+#  series. The code is the curve x tenor key ('cgb_10y', the hedge_pairs
+#  debt-leg naming); the SERIES is the yield itself; the stored ACTION is
+#  in BOND terms per the house debt axiom (user-directed 2026-11-30 "if
+#  debt yield is recently high should buy, otherwise sell" / "when local
+#  bond yield is low, should consider sell not buy"): the pipeline feeds
+#  the engine the INVERTED yield (1/y), so the engine's local-min buy /
+#  local-max sell land as buy-at-yield-high / sell-at-yield-low
+#  automatically and the v7 grammar applies unchanged. WHY 1/Y AND NOT A
+#  NEGATION: the grammar's bars are FRACTIONS OF THE SERIES LEVEL and its
+#  ratio math (1 - x/max, a*b) assumes a POSITIVE series — a negated
+#  yield makes every dd-into read negative and every genuine-extreme leg
+#  omit (the 0-row first debt run, 2026-11-30). 1/y is positive,
+#  polarity-flipped, and its fractional moves ARE the yield-level
+#  fractions with flipped sign (d(1/y)/(1/y) = -dy/y): a 5% genuine
+#  margin on 1/y is exactly a 5%-of-level (~8.5bp at 1.7%) yield move.
+#  ext_price is inverted back to the positive yield at the write
+#  boundary.
+#
+#  THE GRAMMAR'S BARS ARE KEPT AS FRACTIONS OF THE SERIES LEVEL (2%
+#  no-action floor / 10% full grade / 5% genuine-extreme margins — on a
+#  ~1.7% yield that is ~3.4bp / ~17bp / ~8.5bp over the 20-row windows:
+#  sensible against 20-session yield swings). If a debt run's event counts
+#  come out degenerate, tune DEBT-specific constants HERE (never in the
+#  engine) — not silently.
+#
+#  UNIVERSE (data-driven; the yield-streaks precedent,
+#  analysis/debt_analytics/config.py): the treasury curve ('cgb',
+#  credit_curve NULL) at the standard cb_ columns below + every ChinaBond
+#  CREDIT curve (stats.debt_credit_curve) at the standard tenors it
+#  publishes of {1y, 3y, 5y, 10y} (NCD <= 1y, so 1y only). A (curve,
+#  tenor) with no published rows produces no series. The scope is ALWAYS
+#  the passed argument (--codes) — these constants are the tenor
+#  vocabulary, never a stored code list.
+# ---------------------------------------------------------------------------
+DEBT_TREASURY_CURVE = "cgb"
+DEBT_TREASURY_TENOR_COLS: tuple[str, ...] = (
+    "cb_1y", "cb_5y", "cb_10y", "cb_30y",
+)
+DEBT_CREDIT_TENOR_CODES: tuple[int, ...] = (
+    BOND_TENOR_CODE["1y"], BOND_TENOR_CODE["3y"],
+    BOND_TENOR_CODE["5y"], BOND_TENOR_CODE["10y"],
+)
+
+# THE DEBT GRAMMAR'S WINDOW (2026-11-30, user-directed "for debt the
+# signals are too dense for debt curve is less volatile, consider update
+# 5d to 20d"): the debt curves are far less volatile than the equity
+# indices the 5-bar grammar was calibrated on, so the 5-bar pivot window
+# fired on every small wiggle (~25 kept events / series / year — dense
+# markers with little information). The debt run widens the pivot test
+# window to the 20-row horizon — [i-10, i+10] (DEBT_WINDOW_SIDES = 10
+# rows each side) — and the ONE-ACTION span PER SIDE to 20 traded rows
+# (DEBT_ONE_ACTION_SPAN; any 20-consecutive-row window holds at most one
+# buy AND at most one sell — the density cap). The genuine-extreme
+# horizons stay at their own 20-row constants (all windows 20, the
+# 2026-11-20 doctrine). The SECURITY sec_types keep WINDOW_SIDES /
+# ONE_ACTION_SPAN (5) untouched; the engine takes the window as
+# constructor params (defaults = the security grammar).
+DEBT_WINDOW_SIDES = 10         # rows each side — the [i-10, i+10] pivot window
+DEBT_ONE_ACTION_SPAN = 20      # traded rows — one action per side / 20 rows
 
 
 # ---------------------------------------------------------------------------
 #  Universes — which codes each sec_type processes.
 # ---------------------------------------------------------------------------
-# The 10 study indices (the index run scope per the study-scope rule;
-# widening = a config change — the table and code are sec_type-ready).
-STUDY_INDEX_CODES: tuple[str, ...] = (
-    "000001", "931743", "931160", "931071", "000015", "930708",
-    "931994", "931594", "000683", "000991",
-)
-
-
-def universe_for(sec_type: str) -> tuple[str, ...] | None:
-    """The sec_type's fixed run universe (None = data-driven — every
-    code with bars in the sec_type's own basic-stats table)."""
-    return STUDY_INDEX_CODES if sec_type == "index" else None
+# DATA-DRIVEN for every sec_type since 2026-11-28 (user-directed "for all
+# index codes ... run for signals and oracle as well"): every code with
+# close data in the sec_type's own basic-stats table
+# (analysis.oracle_signals.fetch.OracleSources.resolve_universe → the
+# universe_codes view). No fixed list lives in this config — a narrowed
+# run is the --code / --codes argument, never a constant.
 
 
 # ---------------------------------------------------------------------------

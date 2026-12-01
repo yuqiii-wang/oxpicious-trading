@@ -273,7 +273,7 @@ async def bulk_upsert_async(
 
     Args:
         conn: asyncpg connection
-        table_name: target table (may include schema prefix like "stats.debt_identity")
+        table_name: target table (may include schema prefix like "stats.debt_calendar")
         rows: list of dictionaries, each representing a row. The column
                     set is the ordered union of the rows' keys; a key
                     absent from a row writes NULL (heterogeneous batches
@@ -335,7 +335,7 @@ async def bulk_upsert_async(
     if update_clause:
         conflict_action = f"ON CONFLICT ({conflict_columns}) DO UPDATE SET {update_clause}"
     else:
-        # PK-only tables (e.g. debt_identity with just `date`): no columns
+        # PK-only tables (e.g. debt_calendar with just `date`): no columns
         # to update, so use DO NOTHING.
         conflict_action = f"ON CONFLICT ({conflict_columns}) DO NOTHING"
 

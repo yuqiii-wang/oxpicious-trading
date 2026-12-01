@@ -1,0 +1,27 @@
+[
+  {
+    "service": "downloads.bond.chinamoney",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 8,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 120,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "site": "https://www.chinamoney.com.cn",
+      "frr_his": "https://www.chinamoney.com.cn/ags/ms/cm-u-bk-currency/FrrHis",
+      "referer_bkfrr": "https://www.chinamoney.com.cn/chinese/bkfrr/"
+    },
+    "notes": "ChinaMoney repo fixing rates (回购定盘利率 FR/FDR) — FrrHis POST JSON, 1 year max per request, yearly chunks (2026-11-28). The dqs/rest FrrHisExcel twin 403s without the dqs session dance, so the module writes its canonical CSVs straight from the JSON records. Slow 8s base sleep: the main CFETS portal serves the whole money market.",
+    "source_ref": "downloads/bond/chinamoney/__main__.py",
+    "updated_at": "2026-11-28T00:00:00.000000+00:00"
+  }
+]

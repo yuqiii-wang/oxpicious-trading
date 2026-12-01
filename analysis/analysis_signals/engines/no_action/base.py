@@ -61,6 +61,14 @@ class NoActionCtx:
                   DISTINCT FIRED DAYS per action (the fatigue
                   filter's counting basis; distinct dates, so a
                   crisis day firing several sub types counts once)
+      fired_codes action code -> date_epoch_us -> the DISTINCT CODES
+                  that fired that action that day — the market's
+                  participation in a trigger (the LoneTrigger rules'
+                  counting basis; ``fired_code_count`` reads it)
+      n_codes     the DISTINCT CODES among the run's fired rows — the
+                  run's universe; the participation rules never mark
+                  below NO_ACTION_LONE_MIN_UNIVERSE (a narrow code
+                  scope would read every trigger as lone)
     """
 
     def __init__(self, frame: pd.DataFrame) -> None:
@@ -73,11 +81,38 @@ class NoActionCtx:
         self.fired_days: dict[int, set[tuple[str, int]]] = {a: set()
                                                             for a in
                                                             (0, 1)}
+        self.fired_codes: dict[int, dict[int, set[str]]] = {a: {}
+                                                            for a in
+                                                            (0, 1)}
+        self.n_codes: int = 0
+
+    def add_fired(self, code: str, day, action: int) -> None:
+        """Register one fired row's (code, day, action) in the day and
+        participation indexes."""
+        key = fired_day_key(code, day)
+        self.fired_days[action].add(key)
+        self.fired_codes[action].setdefault(key[1], set()).add(key[0])
+
+    def fired_code_count(self, code: str, day, action: int) -> int:
+        """How many DISTINCT codes fired ``action`` on ``day`` (the
+        row's own code included) — 0 when the day is unknown."""
+        codes = self.fired_codes.get(action, {}).get(
+            fired_day_key(code, day)[1])
+        return len(codes) if codes else 0
 
 
 def fired_day_key(code: str, day) -> tuple[str, int]:
     """The (code, date_epoch_us) key of a fired row's python date."""
     return code, int(np.datetime64(day, "us").astype("int64"))
+
+
+def fired_row_key(row: dict) -> tuple:
+    """The identity of ONE fired row — (code, sub type, action,
+    date_epoch_us); several rows share a fired DAY (other sub types,
+    the other action), so the audit digest keys its marked rows by
+    this, never by the day alone."""
+    return (row["code"], row["signal_sub_type"], row["action"],
+            fired_day_key(row["code"], row["date"])[1])
 
 
 class NoActionRule(ABC):
@@ -183,5 +218,5 @@ def positive_fired_rows(history_rows: list[dict]) -> list[dict]:
             and not r.get("is_in_portfolio", False)]
 
 
-__all__ = ["NoActionCtx", "NoActionRule", "fired_day_key",
+__all__ = ["NoActionCtx", "NoActionRule", "fired_day_key", "fired_row_key",
            "materialize", "positive_fired_rows"]

@@ -35,8 +35,10 @@ export const INSIGHT_PAGES = {
   offsetCorrelations: { tab: "composites", page: "offset-correlations" },
   pairHedgeRatio: { tab: "composites", page: "pair-hedge-ratio" },
   benchmarkPrice: { tab: "composites", page: "benchmark-price" },
-  marketQa: { tab: "composites", page: "ai-market-qa" },
-  marketNews: { tab: "composites", page: "market-sentiment-news" },
+  // text (the AI / news-corpus pages moved here from composites 2026-11-29)
+  marketQa: { tab: "text", page: "ai-market-qa" },
+  marketNews: { tab: "text", page: "market-sentiment-news" },
+  newsTextStates: { tab: "text", page: "news-text-states" },
   // signals
   signalCodeTrend: { tab: "signals", page: "code-trend" },
   signalRules: { tab: "signals", page: "signal-rules" },

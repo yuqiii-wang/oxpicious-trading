@@ -78,7 +78,11 @@ stats.options_terms, options_wall dropping the SSE ETF underlyings
 whose chain OI is an accumulated-volume estimator — and for
 hedge_pairs — the ALL-INDUSTRY-PAIRS universe resolves from the
 composites + offsets), `--analyze`, `--no-boost` (the ohlcv-boost
-A/B switch; default = each family's OHLCV_BOOST class flag).
+A/B switch; default = each family's OHLCV_BOOST class flag),
+`--no-no-action`, and `--debt-only` (2026-11-30, `hedge_pairs`
+alone — the SCOPED run of the family's DEBT mode: the
+broad-market flagship × ChinaBond yield-leg pairs only; see
+"THE DEBT-ONLY RUN" under Architecture history).
 
 `run.py` orchestrates per family:
 
@@ -118,9 +122,12 @@ A/B switch; default = each family's OHLCV_BOOST class flag).
 - **Incremental skip**: a family is skipped when every requested
   code's history already reaches the family's VALUE-SOURCE horizon
   (per-family max-date SQL in `_source_horizon_sql`) AND the rules
-  scope is non-empty (its max created_at IS the build time). NOTE:
-  the skip never detects a TREND-CLASSIFIER change — after editing
-  `analysis.trends` you must `--force` to re-stamp cells and history.
+  scope is non-empty (its max created_at IS the build time — read
+  over the REQUESTED codes since 2026-11-30, so a scoped run such as
+  `--debt-only` is never skipped on the strength of rows outside its
+  scope). NOTE: the skip never detects a TREND-CLASSIFIER change —
+  after editing `analysis.trends` you must `--force` to re-stamp
+  cells and history.
 - Post-`--analyze`: ANALYZE both tables.
 
 ## The RuleEntry architecture
@@ -594,10 +601,13 @@ never a detection, no per-family logic (the rules-era rewire of
   subclass (never free functions), and new typed carriers — prepared-bar
   params, gate/confidence constants, row contracts — cross module
   boundaries as pydantic `BaseModel`s, not loose dicts.
-- Study scope: the signals tier's DAILY scope is the FULL index
+- Run scope: the signals tier's DAILY scope is the FULL index
   universe since 2026-11-07 (--codes 'all' → the sec_type's base
-  stats-table codes; the 10 study indices remain the OTHER analysis/
-  strategy packages' scope via config.STUDY_INDEX_CODES);
+  stats-table codes). Since 2026-11-29 every analysis / strategy package
+  is on the same rule (`oxpicious-dev-conventions` "Run scope"):
+  development = all indices, the 10 study indices are the TEST scope
+  only (--codes 'test', `_common.code_scope.CodeScope` — no config
+  carries the list any more);
   the options families' universe is data-driven (stats.options_terms).
 - Testing: `--sec-type index --families <one>` first, `--force` for
   real rebuilds; verify row counts per signal_type/sub_type, the
@@ -1498,3 +1508,156 @@ never a detection, no per-family logic (the rules-era rewire of
   (2026-11-16..18) whose cells no longer exist — they age out of the
   live 20d slice, or purge via a one-time cleanup
   (temp_scripts/inspect_live_negatives.py counts them).
+- 2026-11-29 / 2026-11-30: the DEBT MODE — a SECOND pair universe
+  inside the hedge_pairs run (the broad-market flagships x the ChinaBond
+  yield legs, pair code '<index>~<curve>_<tenor>'; the debt-market
+  skill's section 10 is the authoritative map). 2026-11-30 the
+  YIELD-LEVEL refactor (user-directed "study Hedge Pairs debt,
+  2026-10-16 should have no signal … if approach to all year low,
+  should consider sell … on low yield consider sell, high yield consider
+  buy, totally refactor portfolio rules disregarding the current set
+  up"): the family's FIFTH sub type `hp_debt_yield_high` (5840 — BUY the
+  bond at the high-yield turn: the yield back below its trailing-year
+  band high after a HIGH streak; its witness label
+  `hp_debt_witness_level` 5841) joined SUB_TYPES; BOTH debt subs share
+  ONE portfolio rule row per pair (portfolio sub type `debt_wash`, name
+  "debt level" — the spread precedent); `hp_debt_wash` gained the LEVEL
+  VETO (the yield more than 10 → 5bp above its trailing-252-row low —
+  the bond at its all-year high is a sell stance, never a hedge to buy)
+  and the SEE-SAW ON (the 120-row corr of the index's return with the
+  yield's change > 0), the rally gauge became rungs 2/1.5/1σ with a
+  NONE at-least rung; the debt package restructured (`debt/mode.py` the
+  chunk build, `wash.py` / `yield_high.py` the rules, `members.py` the
+  witnesses); two LEG response axes attach per debt chunk (px_a the
+  index leg, px_b the bond leg — neither a family FORWARD_PRICE_COLS
+  member); the see-saw restates from grouped rolling sums through the
+  shared `_common.df_utils.corr_from_running_sums` (cuDF lacks
+  rolling().corr()). The run's asymmetry checks now also measure the
+  LOW-YIELD SELL both ways (a bond short at the year low: 0 cells — the
+  honest negative behind the no-buy stance). Pre-flight
+  `temp_scripts/hp_debt_level_preflight_2026-11-30.py` drives the real
+  debt chunk + the registered cells + the run's own audit functions
+  in-memory (0 violations; the 253 wash events by year 26/55/67/38/62/5
+  reproduce the study's engine-policy replay exactly; 0 events since
+  2026-09-15, none on 2026-10-16).
+- 2026-11-30 (later): the LEVEL RE-THINK of the DEBT mode's wash
+  (user-directed "when local bond yield is low, should consider sell not
+  buy, totally re-thinking the logic"): the axiom became the rule's
+  structure — the BOND leg's stance follows the yield's position in its
+  trailing-year range (`attach_yield_level`'s new `pos` column;
+  `HP_DEBT_BOND_SELL_POS = 1/3`): SOLD at or below the bottom third
+  (never bought as the hedge — BUY index / SELL bond), bought above it.
+  `debt/members.py::_bond_stance` sets the bond witness's `action` +
+  `bond_stance` / `yield_range_pos` per event; the trigger (veto +
+  see-saw ON) and the response axis (the index leg) are unchanged, so
+  the event set is bit-identical (56 cells / 253 events) and only the
+  bond leg's action splits — sell 168 / buy 85, exactly the level
+  matrix's zone split (`hp_debt_level_matrix_study_2026-11-30.py`: the
+  bond leg at the wash +0.05% in the low zone vs +0.16…+0.21% above
+  it). The audit's member invariant holds with a one-buy-one-sell event
+  (hp_debt_wash carries no `_trio` / `_spread` side rule). The stored
+  roster record keeps the hedge's default `buy` (it resolves no mapped
+  cells); the per-event record carries the stance. The API's
+  member-context passthrough gained `bond_stance` + `yield_range_pos`.
+- 2026-11-30 (afternoon): THE DEBT-ONLY RUN — `--debt-only` (user-directed
+  "add the debt only force mode", after a debt change had forced a
+  whole-family `--families hedge_pairs --force` — 12 industry chunks,
+  ~35 min — for a mode that takes ~3): the SCOPED run of the
+  hedge_pairs DEBT mode, incremental by default or with `--force`.
+  `__main__` passes the debt pair codes as the family's codes +
+  `debt_only=True`; `run_family` stashes it on the entry and (a) skips
+  the industry chunk loop (no trio / spread), (b) keeps the rules /
+  history wipes code-scoped as before, (c) scopes the portfolio group
+  wipe and the force purge of the event tier to the run's codes
+  (`_write_portfolio_tables(scope_codes=…)` — was the whole
+  portfolio_type, one writer per family), (d) skips the orphan audit
+  (it reads the other pairs' rows as orphans by design of a scoped
+  run), and (e) re-points the shared MARKET cells: 沪深300 is the
+  broad market AND a debt flagship, so its registered standalone cells
+  are re-registered under fresh surrogate ids while every industry
+  trio rule (5,504 rows) still carries the old ones — the pre-wipe
+  snapshot `_scoped_rule_ids` (cell identity → id, the
+  `run/scoped_cell_ids` view) feeds ONE ordered array rebuild
+  (`_remap_registered_ids`: unnest WITH ORDINALITY + array_agg, each
+  row rewritten once). `family_is_current` reads the rules scope over
+  the REQUESTED codes (a whole-type max let the scoped run skip on the
+  industry pairs' fresh build). Two couplings found on the way:
+  (1) the registered cells' POOLED evidence tier judges the whole
+  component population — on the 4 debt-mode curves alone the marginal
+  cells flip against the nightly (rsi10_10pct/buy at 000001 and
+  000688: 39 cells instead of 41), so the debt-only run fetches the
+  SAME component frame (110 codes, every industry leg) and only EMITS
+  the debt mode's component codes' cells (`_standalone_codes`);
+  (2) the signal-amplification tier does not run. Pre-flight
+  `temp_scripts/hp_debt_only_preflight_2026-11-30.py` (the real entry
+  path in-memory + the run's audit functions + a field-by-field
+  equality against the full run's stored rows): 0 violations, 0
+  differences over 112 debt rule cells / 353 events / 56 portfolio
+  rules / 353 portfolio events / 41 registered cells. The real runs
+  (force ~2.5 min of engine time; the incremental write path via
+  `hp_debt_only_incremental_run_2026-11-30.py`, the freshness skip
+  bypassed) both log "[audit] hedge_pairs index: all consistency
+  checks passed" + "re-pointed 5504 row(s)"; the snapshot harness
+  `hp_debt_only_snapshot_2026-11-30.py before|after|after_incr` pins
+  every industry portfolio rule to (is_valid, rule_params, the ORDERED
+  cell identities behind its ids) + md5s of the industry events /
+  rule cells / history / registered cells and the debt rows, plus a
+  whole-table dangling-reference count — 0 differences before → after
+  → after_incr, 0 dangling.
+- 2026-11-30 (evening): THE LOGIC ANCHOR on the DEBT mode + the
+  RECENT-HIGH bond stance (user-directed "add a logic anchor that set
+  one curve as anchor, then another curve as next that should be
+  anchor signal date or in any next 5d to trigger, for now just
+  implement for debt" + "if debt yield is recently high should buy,
+  otherwise sell, study how to determine recent high/low for debt …
+  not necessarily rsi" + "performance evaluation that should do
+  forecast once both signals are trigger"; the study
+  temp_scripts/hp_debt_recent_state_study_2026-11-30.py). The family's
+  FIRST cross-day coordination: `_commons/anchor.py::anchor_window_mask`
+  (the general hedge_pairs mechanism — one curve ANCHORS, its signal
+  date D opens [D, D + HP_DEBT_ANCHOR_WINDOW = 5 trading rows], the
+  NEXT curve's trigger is kept only inside it; the ma_cross cummax
+  vocabulary WITHOUT the shift — the most recent anchor AT-OR-BEFORE
+  the row, diff 0 = the same day, so the shipped same-day AND is the
+  window's diff-0 case; `anchor_lag` the per-row lag context). THE
+  DEBT WASH: the yield curve anchors (the index leg is the next), the
+  yield-side conditions became ANCHOR SIGNAL CLASSES — the rally rungs
+  2/1.5/1σ (windowed) + the recently-high RSI ENTRY + none — each
+  windowed; the EVENT (and the measured forecast behind the
+  performance snapshots) stamps on the INDEX trigger day T, the first
+  day BOTH signals have triggered (the study: the window-added events
+  +0.802% / hit 64% from T vs −1.270% / hit 23% from the anchor day —
+  measuring from D front-runs the forecast). THE DETERMINATION was
+  studied ACROSS families (trailing-range position, z, RSI on the
+  yield, ROC / MA crosses / MACD, short bands — RSI one candidate):
+  the winner = Wilder RSI ON THE YIELD LEVEL at debt windows (30, 25)
+  x top/bottom tails (2, 5)% of its own shifted 252-row history
+  (`HP_DEBT_RSI_*`; NOT the equity grid 10/14 — the default-14
+  measured weaker; the price-image RSI is the trap — it saturates and
+  flips the sign; fetch `attach_yield_rsi` + `rsi_level_columns`,
+  joined to the pair frame like the level gauges, riding
+  `DEBT_CONTEXT_COLUMNS` into the member grids). The bar_def gained
+  `signal_class` / `anchor_window` / `rsi_window` / `rsi_tail` /
+  `rsi_rank_window`; the candidates' keys renamed `veto{x}_{class}_w{w}
+  _tail{p}`; the floor re-picked the winners (rally2w 20 / rally1w 13 /
+  none 20 / rally1.5w 1 / rsi25t5 2 — 56 cells / 255 events, was 253
+  same-day-only). THE BOND STANCE left the range-position zone for the
+  determination (members.py `_recent_high` / `_bond_stance`): BUY the
+  bond iff the RSI(30) top-2% state holds within the anchor window at
+  the event, SELL otherwise — shipped split 13 buy (all
+  `recent_high: true`) / 242 sell; the witness payload gained
+  `recent_high` / `rsi_window` / `rsi_tail` / `yield_rsi` /
+  `yield_rsi_bar` / `recent_window` (`yield_range_pos` stays as
+  context; `HP_DEBT_BOND_SELL_POS` retired from the stance). The
+  portfolio rule_params coordination gained the anchor + determination
+  blocks (`bond_sell_pos` gone); the UI's debt bar decoder reworded
+  (common.ts). Rebuild `--debt-only --force`: 56/255 wash + 56/100
+  turn cells/events, "[audit] all consistency checks passed",
+  "re-pointed 5504 row(s)", zero NEW fallback signatures (122
+  sanctioned Rolling.quantile lines — fewer than the prior run); the
+  snapshot harness `hp_debt_only_snapshot_2026-11-30.py compare after
+  anchor` proves ONLY the debt sections moved (353 → 355 events; the
+  industry rows / registered cells / dangling-refs bit-identical).
+  Operational note: the resident server_cluster.llm holds ~22 GiB VRAM
+  — the run passed `ANALYZE_MIN_GPU_GB=8` (the pre-check's sanctioned
+  per-run override) for the small debt frames.

@@ -496,16 +496,136 @@ export const CHINABOND_SERIES = [
   { col: "cb_30y", label: "30Y", color: MUTED_PALETTE[6] },
 ] as const;
 
+// ChinaBond treasury TERM spreads (期限利差): each displayed tenor above 1Y
+// minus the 1Y yield — colored like its own tenor's yield line so the two
+// stacked plots of the merged yield-curve card pair visually.
+export const TREASURY_TERM_SPREAD_SERIES = [
+  { col: "term_spread_5y", label: "5Y−1Y", color: MUTED_PALETTE[2] },
+  { col: "term_spread_10y", label: "10Y−1Y", color: MUTED_PALETTE[4] },
+  { col: "term_spread_30y", label: "30Y−1Y", color: MUTED_PALETTE[6] },
+] as const;
+
 // PBoC LPR tenors (monthly announcement; 1Y + 5Y+)
 export const LPR_SERIES = [
   { col: "lpr_1y", label: "1Y LPR", color: MUTED_PALETTE[0] },
   { col: "lpr_5y", label: "5Y+ LPR", color: MUTED_PALETTE[1] },
 ] as const;
 
+// ChinaMoney repo fixing rates (回购定盘利率) — FR = 银行间 whole-market
+// fixings, FDR = 银银间 depositary-institution fixings (the DR side);
+// tenor order O/N · 1W · 2W per family, FR slots before the matching FDR.
+export const REPO_FIXING_SERIES = [
+  { col: "fr_001", label: "FR001", color: MUTED_PALETTE[0] },
+  { col: "fr_007", label: "FR007", color: MUTED_PALETTE[2] },
+  { col: "fr_014", label: "FR014", color: MUTED_PALETTE[4] },
+  { col: "fdr_001", label: "FDR001", color: MUTED_PALETTE[1] },
+  { col: "fdr_007", label: "FDR007", color: MUTED_PALETTE[3] },
+  { col: "fdr_014", label: "FDR014", color: MUTED_PALETTE[5] },
+] as const;
+
+// ----------------------------------------------------------------------------
+// Debt analytics (the Analysis app's "Debt" tab — the analysis.debt_* tables)
+// ----------------------------------------------------------------------------
+// The treasury curve's PCA factors — level / slope / curvature, one color
+// each across the scores lines, the variance-share areas and the loadings
+// bars so the three views of a factor pair visually.
+export const CURVE_PCA_FACTOR_COLORS = {
+  level: MUTED_PALETTE[0],
+  slope: MUTED_PALETTE[1],
+  curvature: MUTED_PALETTE[2],
+} as const;
+
+// The CGB tenors the carry panel plots, short → long — an ordinal hue ramp
+// (the long end takes the saturated magenta so 30Y stands out from the pack).
+export const CARRY_TENOR_SERIES = [
+  { tenor: "1y", label: "1Y", color: MUTED_PALETTE[0] },
+  { tenor: "2y", label: "2Y", color: MUTED_PALETTE[1] },
+  { tenor: "3y", label: "3Y", color: MUTED_PALETTE[2] },
+  { tenor: "5y", label: "5Y", color: MUTED_PALETTE[3] },
+  { tenor: "7y", label: "7Y", color: MUTED_PALETTE[4] },
+  { tenor: "10y", label: "10Y", color: MUTED_PALETTE[5] },
+  { tenor: "15y", label: "15Y", color: MUTED_PALETTE[6] },
+  { tenor: "20y", label: "20Y", color: MUTED_PALETTE[7] },
+  { tenor: "30y", label: "30Y", color: MA5_COLOR },
+] as const;
+
+// The CN-US treasury spread (中美利差) panel — the four matched tenors'
+// CGB−UST spread lines (10Y, the headline, thicker); the two 10Y yield
+// legs ride the right axis.
+export const CNUS_SPREAD_SERIES = [
+  { col: "spread_2y", label: "2Y", color: MUTED_PALETTE[1] },
+  { col: "spread_5y", label: "5Y", color: MUTED_PALETTE[2] },
+  { col: "spread_10y", label: "10Y", color: MUTED_PALETTE[5] },
+  { col: "spread_30y", label: "30Y", color: MUTED_PALETTE[6] },
+] as const;
+export const CNUS_CGB_COLOR = MUTED_PALETTE[0];
+export const CNUS_UST_COLOR = MUTED_PALETTE[3];
+
+// The stock-bond see-saw (股债跷跷板) panel — the four CGB tenors the index
+// return is read against, one hue each across the rolling corr / beta lines
+// and the price-vs-yield overlay (the headline 10Y keeps the CN-US spread's
+// 10Y hue so the two panels' benchmark tenor pairs).
+export const SEESAW_TENOR_SERIES = [
+  { tenor: "1y", label: "1Y", color: MUTED_PALETTE[0] },
+  { tenor: "5y", label: "5Y", color: MUTED_PALETTE[3] },
+  { tenor: "10y", label: "10Y", color: MUTED_PALETTE[5] },
+  { tenor: "30y", label: "30Y", color: MUTED_PALETTE[6] },
+] as const;
+
+// ----------------------------------------------------------------------------
+// US Macro (US Treasury curve + US equity indices — the /dataviz/usmacro page)
+// ----------------------------------------------------------------------------
+// US Treasury key tenors — colored like the ChinaBond curve's matching
+// tenor so the two curves read as siblings across the Debt/US pages.
+export const US_TREASURY_SERIES = [
+  { col: "us_2y", label: "2Y", color: MUTED_PALETTE[0] },
+  { col: "us_5y", label: "5Y", color: MUTED_PALETTE[2] },
+  { col: "us_10y", label: "10Y", color: MUTED_PALETTE[4] },
+  { col: "us_30y", label: "30Y", color: MUTED_PALETTE[6] },
+] as const;
+
+// US term spreads — long − short (10Y−2Y, 10Y−3M); the spread line pairs
+// with its shorter leg's tenor color.
+export const US_TERM_SPREAD_SERIES = [
+  { col: "term_spread_2s10s", label: "2s10s", color: MUTED_PALETTE[0] },
+  { col: "term_spread_3m10s", label: "3m10s", color: MUTED_PALETTE[3] },
+] as const;
+
+// US equity indices (stats.us_index closed code set).
+export const US_INDEX_SERIES = [
+  { col: "SPX", label: "S&P 500", color: MUTED_PALETTE[0] },
+  { col: "IXIC", label: "NASDAQ Comp", color: MUTED_PALETTE[4] },
+  { col: "DJI", label: "Dow Jones", color: MUTED_PALETTE[2] },
+] as const;
+
+// ----------------------------------------------------------------------------
+// ChinaBond credit-curve families (Debt page credit panels) — one hue per
+// family; the family's 3 rating series ramp dark→light within the hue
+// (AAA darkest — lerp toward white like the expiry gradient, reads on both
+// themes; the lightest leg renders dashed on the chart to keep contrast on
+// light mode).
+// ---------------------------------------------------------------------------
+export const CREDIT_FAMILY_HUE: Record<string, string> = {
+  mtn: MUTED_PALETTE[0],  // 中短期票据 — muted blue
+  lgbv: MUTED_PALETTE[2], // 城投债 — muted green
+  t2: MUTED_PALETTE[6],   // 二级资本债 — muted purple
+  ncd: MUTED_PALETTE[5],  // 同业存单 — muted teal
+};
+
+/** Rating-series color: ratingIdx 0/1/2 (AAA → AA) within the family hue. */
+export function creditRatingColor(family: string, ratingIdx: number): string {
+  const hue = CREDIT_FAMILY_HUE[family] ?? MUTED_PALETTE[7];
+  const t = ratingIdx <= 0 ? 0 : ratingIdx === 1 ? 0.4 : 0.72;
+  return lerpColor(hue, "#ffffff", t);
+}
+
 // Macro (gold/silver) — SGE onshore series (left axis) vs COMEX offshore
 // series (right axis); the two quote units never share a scale.
 export const MACRO_SGE_COLOR = MUTED_PALETTE[0];
 export const MACRO_COMEX_COLOR = MUTED_PALETTE[2];
+// Macro energy/crypto panels — single-series charts (one USD axis each).
+export const MACRO_ENERGY_COLOR = MUTED_PALETTE[5];
+export const MACRO_CRYPTO_COLOR = MUTED_PALETTE[6];
 
 export const MAX_PAIN_COLOR = MA60_COLOR;
 export const OI_WEIGHTED_COLOR = MA20_COLOR;

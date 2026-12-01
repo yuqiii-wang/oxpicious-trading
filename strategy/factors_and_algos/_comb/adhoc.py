@@ -50,7 +50,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from _common.df_utils import host_array
+from _common.df_utils import host_array, py_date_scalar
 
 from strategy.factors_and_algos._comb.config import AdhocActionsCfg
 from strategy.factors_and_algos._comb.data_definitions import TrimAction
@@ -175,7 +175,10 @@ class AdhocActionPlanner:
         cooldown_until = -1
 
         for i in range(n):
-            day = dates[i]
+            # py_date_scalar: `dates` holds datetime64[us] host scalars
+            # while dec_by_date / daily keys are python dates — hash
+            # families differ, bare scalars would miss silently.
+            day = py_date_scalar(dates[i])
             dec = dec_by_date.get(day)
             if dec is not None and dec.get("side") == "BUY":
                 last_buy_pos = i
@@ -257,13 +260,13 @@ def inject_trim_actions(
     conf = np.zeros(len(du), dtype=np.float64)
     payload = np.full(len(du), None, dtype=object)
     for i in range(len(du)):
-        day = dates_host[i]
-        day = day.item() if hasattr(day, "item") else day
+        day = py_date_scalar(dates_host[i])
         action = plan_map.get((str(codes_host[i]), day))
         if action is not None:
             conf[i] = action.conf
             payload[i] = json.dumps(action.payload(), ensure_ascii=False)
-    du = du.assign(adhoc_conf=conf, adhoc_payload=payload)
+    du["adhoc_conf"] = conf      # ndarray setitem: native (assign() falls back)
+    du["adhoc_payload"] = payload
     df = df.merge(du, on=["code", "date"], how="left")
     sig = df["signal_confidence"].fillna(0.0)
     fire = (df["adhoc_conf"].fillna(0.0) > 0.0) & (sig == 0.0)

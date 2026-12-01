@@ -68,7 +68,69 @@ position-aware sizing utils; ultimate goal max return).
 - **Run Strategy** — `python -m strategy.singleton_trading`
   (`strategy/singleton_trading/__main__.py`). BINARY (`--algo macd`) or
   MIXED (`--algo macd,mov_rsi`, equal blend). Writes
-  `strategy_identity` / `trade_decision` / daily rows, then risks.
+  `strategy_identity` / `trade_decision` / daily rows, then risks —
+  INCREMENTALLY by default (below).
+- **Incremental missing-date run (2026-11-28)** —
+  `strategy/_common/incremental.py`: ONE LIVE RUN per (strategy,
+  sec_type, code, config), extended in place. Before any fetch every
+  code gets a verdict: `up_to_date` (live run covers its bars AND has
+  its risk row — skipped outright), `extend`, `rebuild` (in place),
+  `new`, `no_data`. The code is always recomputed WHOLE — the engine's
+  last bar is a provisional LAST DAY SELL, bar arrival is staggered
+  (~310 of 523 index codes land a day late) and every signal source
+  revises history (`history_signals` without any bound) — then the
+  stored rows before the live run's `end_date` are compared against the
+  recompute: position path identical → only dates ≥ `end_date` are
+  rewritten (one small transaction per group of codes: typically 1
+  decision + 2 daily rows per run) and any head decision whose EVIDENCE
+  (`signal_value` / `signal_reason` — the analysis tier re-stamps them
+  without moving a position) drifted gets a two-column UPDATE; position
+  path differs → that run is rebuilt in place through the bulk helpers.
+  A live run whose recompute decides nothing (its signals no longer fire
+  for that code — e.g. only SELL events left) is deactivated, kept in
+  the history. The risk pass recomputes exactly the runs written,
+  bulk-loaded in chunks. Measured before the change (2026-11-25): 523
+  codes, 0 skipped, ~5.8M `strategy_daily` rows a night, risks over
+  every superseded seq. Measured after (2026-11-28, 523 index codes):
+  first full pass 41 min (29 min backtests + 12 min risks over 4,179
+  touched runs — the risk MATH is ~0.19 s per run, it is compute-bound,
+  not I/O-bound); the repeat pass with every run at its last bar: 45 s
+  for the signals step, 1 s for the oracle step, nothing written.
+  - **Codes with no run are recomputed every pass**: a family that fires
+    no event for a code never gets a run, so the planner cannot skip it
+    (the repeat pass still fetched + backtested ~1,500 such code×family
+    pairs — its 45 s). A "no decisions at horizon" memo would remove it.
+  - **NEW / rebuilt runs pay ~1 s per code of throttle**: the bulk
+    upsert helper's per-call chunk pause is paid twice per code (once
+    per table) on the new-run path — 522 first-time oracle runs took
+    ~9 min to write for that reason. Pre-existing helper behavior.
+  - **Config fingerprint** = sha256 of the canonical JSON of the resolved
+    params (what `strategy_identity.params` stores). Any params change
+    — a retrained `algo_configs` row, OR a code change that adds a key
+    — starts a NEW run (old one kept inactive). CAUTION: the two entry
+    paths resolve DIFFERENT params for the same family — the binary
+    `__main__` path lets the DB row's `min_holding_period` win and
+    stamps `config_source`; the portfolio's Phase 1 overrides
+    `min_holding_period` with `STRATEGY_PARAMS` and stamps nothing — so
+    a UI single-family run and the nightly Phase-1 run for that family
+    never extend each other (different fingerprints; they supersede by
+    period instead), and a run written by the binary path with
+    `--sec-type` discovery uses the algo DEFAULTS only (no DB row).
+  - **Delete order is a schema constraint**: `strategy_daily (seq_id,
+    decision_no)` and nine `strategy_risks (seq_id, …_decision_no)` FKs
+    reference `trade_decision` with ON DELETE SET NULL, and `seq_id` is
+    NOT NULL — a decision such a row references cannot be deleted
+    (NotNullViolation). Any rewrite of a run deletes its risk row, then
+    its daily rows, then its decisions (the existing `--force` CASCADE
+    path never hits this). The `up_to_date` verdict therefore also
+    requires the risk row to exist.
+  - `--force` = rebuild the live run in place when the config is
+    unchanged (same `seq_id`), else a new run. Run History shows one
+    entry per config change, not one per night.
+  - Verification bar (met 2026-11-28 on 000001 × 9 runs): the rows an
+    incremental extension leaves are byte-identical to a forced
+    in-place rebuild; the bulk risk loader's inputs and computed rows
+    are identical to the former per-seq loaders (66/66).
 - **Train Model** — `python -m strategy.factors_and_algos._optm_engine`
   (`_optm_engine/__main__.py`). **Binary-mode only** (UI
   `POST /api/strategy/singleton/train` → `runTrainingScript`). Writes
@@ -80,6 +142,46 @@ position-aware sizing utils; ultimate goal max return).
   a finished training ends with a real strategy run recorded in the run
   history, with no browser open. `--no-run` skips (study-only);
   skipped under `--no-upsert` too (the run would load stale params).
+- **Orchestration (2026-11-27)** — the nightly chain drives both
+  entries; the scope is always passed as tier ARGS, never coded.
+  `strategy_daily` step 1 = the EVERY-trading-day incremental
+  missing-date universe run (`--sec-type index`); its `--algo` list is the SINGLE SOURCE of
+  the nightly portfolio's identity — the forecast auto-link,
+  `strategy_weekly` and the morning check's `strategy_name` param mirror
+  it, and the UI's default selection is every recorded family, so a new
+  family must be added there too (the tier sat on a stale 10-family list
+  for nine days after `volatility` landed). `strategy_weekly` = the
+  trainer on the same family list with its scope as a tier ARG
+  (`--sec-type index --codes test` — the named TEST scope, the 10 study
+  indices; `--codes` goes through `_common.code_scope.CodeScope`: no
+  `--codes` / `all` = the sec_type's universe, `test`, or explicit
+  codes). It is the ONE production run not yet on all indices (open
+  decision 2026-11-29): the study's cost is linear in the code count —
+  37.6 min for the 10 codes against the 6h tier cap, ~32 h at ~523 — so
+  `--codes all` (wired and ready) needs a bigger budget or a cheaper
+  study first. Cadence by its own
+  service_config `freq: weekly` under the arranger's calendar rule (ANY
+  normal exit of the trainer — a UI Train Model included — re-arms the
+  7-day window; a failed run retries the next night), ordered AFTER the
+  daily run. Measured first run (2026-11-27): 37.6 min wall for the
+  10-code MIXED study (Set C 60 cells 22 min, Set B 5×8 grid 13 min)
+  against the 6h tier cap; the train gate rejected the winner (default
+  retained) and the post-training run was skipped. Known debt: the MIXED
+  path floods `[cudf fallback]` (~129k lines per run — caution
+  `optm-engine:mixed-cudf-fallback-flood`).
+- **Oracle in the nightly tier (2026-11-28)** — user-directed "for all
+  index codes should run incremental missing dates, run for signals and
+  oracle as well": `strategy_daily` step 3 = `--algo oracle --sec-type
+  index` (solo-only, `oracle_ft10`), the same incremental run;
+  `analysis.oracle_signals` widened the same day to EVERY index code
+  (data-driven; 846,802 closes → 132,961
+  decisions in 4.2 s — the 10 study indices before; since 2026-11-29 the
+  non-daily coverage probe is the newest action across the WHOLE
+  universe with no stored code list — a per-code probe false-alarms on
+  quiet codes). The
+  oracle's frontier pivots re-grade for ~25 bars, which the stored-head
+  comparison turns into an in-place rebuild of the affected run. Morning
+  check: `daily_data_checks/strategy/singleton_trading_oracle.json`.
 
 ### Signals are PICKED UP, never recomputed (2026-11-07, user-directed)
 
@@ -185,8 +287,9 @@ compounding → Calmar forces capital preservation.
   always load through `load_algo_config` (`_coerce_params`), never
   read the table ad hoc.
 - `strategy_name` is the join key everywhere (binary = algo name,
-  mixed = `portfolio:<families>` (+ `_ft{N}`); skip-if-already-found
-  idempotency keys on it). A trained config is per strategy_name —
+  mixed = `portfolio:<families>` (+ `_ft{N}`); the incremental planner
+  finds each code's live run by it — one live run per config, extended
+  in place). A trained config is per strategy_name —
   training a portfolio config requires training to support portfolio
   names (it is binary-only today).
 - DB changes are SQL-first (`database/sql/strategy/`); any new
@@ -255,7 +358,7 @@ compounding → Calmar forces capital preservation.
     return; if weights are tuned, constrain them (e.g. bounds + sum
     to 1) and inspect the per-algo contribution in the `__MIX__` JSON.
 - Idempotency: `portfolio:<families>` is stable-sorted and weight-free;
-  skip-if-already-found keys on it. If weights become per-config
+  the incremental planner keys the live run on it. If weights become per-config
   tunable, either encode them in the name (legacy `portfolio:macd*0.5`
   style) or accept one shared strategy_name serving different weight
   configs — and then trained-row precedence (newest start_date wins)
@@ -341,8 +444,12 @@ compounding → Calmar forces capital preservation.
 - SQL-first for schema (`database/sql/strategy/`), writes through
   `_common/db_commons` helpers (db-sql-write), one-time migrations
   from `temp_scripts/` only.
-- Run through WSL conda, `--sec-type index`, only the 10 named study
-  indices; clear `__pycache__` after edits.
+- Run through WSL conda, `--sec-type index --codes test` for the quick
+  pass (the 10 named test indices — test runs only); the scope is always
+  a passed `--codes` argument (`_common.code_scope.CodeScope`: no
+  `--codes` = every code of the sec_type, the nightly / dev scope —
+  never hardcoded to py / sql / UI; `oxpicious-dev-conventions` "Run
+  scope"); clear `__pycache__` after edits.
 - Verification is the UI path (never ad-hoc Python): Train Model from
   `data_viz` → check `GET /api/strategy/singleton/train-info`
   (default + trained rows + runs) and the run log replay
@@ -1454,7 +1561,8 @@ on the same page. The trained row is the complex nested comb JSON
 Operational notes: the auto-run after training can fail with an empty
 HTTP 500 when GPU VRAM is exhausted (the strategy pre-check needs ≥16
 GiB free; the resident `server_cluster.llm` host holding ~30 GiB is
-the usual holder — `POST /v1/models/{id}/offload` on 8767 frees it);
+the usual holder — `POST /v1/models/offload-all-to-disk` on 8767 frees
+it; the host has no RAM route, so the next request cold-loads);
 re-fetch the exact run URL or click Run Strategy again. A hard-killed
 training leaves its `training_runs` row 'running' — flip it to
 'failed' by hand (one-time temp script).
@@ -1690,11 +1798,26 @@ Standing cautions (inheriting Part 16's, plus the tier's own):
    Part-16 transfer finding applies verbatim (cross-family vetoes
    cancel the best buys), and the tier is family-local by design.
 2. Binary mode has NO no-action behavior (comb-stage feature).
-3. The mark population is ONE calibrated rule (boll_squeeze_breakdown
-   on bollinger, ~5% of that family's fired days). Re-run the engine
-   matrix when the tier's active set grows (`NO_ACTION_ACTIVE_RULES`)
-   before trusting trained na-ON winners on new rules; watch
-   `n_trades` for population collapse.
+3. The mark population was ONE calibrated rule (boll_squeeze_breakdown
+   on bollinger, ~5% of that family's fired days) until 2026-11-27,
+   when the per-family noise study grew the active set to ELEVEN rules
+   over EIGHT families (3,715 marks, every family < 2.3% of its fired
+   days — skill signals-no-action). Re-run the engine matrix when the
+   tier's active set grows (`NO_ACTION_ACTIVE_RULES`) before trusting
+   trained na-ON winners on new rules; watch `n_trades` for
+   population collapse. THE CONSUMPTION LOG LINE (2026-11-27):
+   `NoActionOffset.apply` logs one line per blend pass —
+   `[comb] no-action suppression (marked fired days zeroed):
+   <family>:<side> <n>, …` — the run-log face of "no signals on the
+   marked days" (first UI verification, 000015 · the 11-family
+   portfolio: `macd:buy 1, macd:sell 4, crowdedness:buy 19, …`; the
+   marked families' contributions on their own marked dates went 9 ->
+   0). Config facts verified the same day: the mixed DEFAULT_COMB has
+   no-action ON; a trained row can turn it OFF per code (000001's
+   2026-11-18 row does); the 2026-11-27 trainings of the 11-family
+   portfolio on the 10 study indices all selected na-ON winners that
+   the TRAIN GATE then rejected in favour of the default (no config
+   written) — retrain after the marks exist.
 4. The lowest-sub_type-wins DISTINCT tiebreak applies to the na
    mirror like the other two joins — a mark keyed at a losing
    sub_type still suppresses that (code, date, side) family cell

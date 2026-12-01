@@ -2,7 +2,7 @@
  * AnalysisSummaryPage — the AI section's body (the former "Analysis
  * Summary"/"Thread Graph" tab strip is gone; the thread graph now lives
  * in the central result panel behind the LangGraph/Result toggle):
- * the classification-nav strip on top (sec_type toggle — all / industry /
+ * the classification nav on top (its Scope row — all / industry /
  * index / etf / stock — plus the shared sector→industry + strategy→theme
  * navigator and the L3 security chips, whose L3 row is MULTI-SELECT:
  * every tick lands in the Scopes panel's SUMMARY SUBJECTS tag bar, the
@@ -138,11 +138,11 @@
  * (bound tinted / optional plain, "+n" past four) with a "+" button
  * that opens the prompt focused on the labels input.
  *
- * Split into ./useScopeSubjects (nav + subject tags), ./usePrompts,
+ * Split into ./useSummarySubjects (nav + subject tags), ./usePrompts,
  * ./usePromptLabels, ./usePromptEditor, ./usePlanTemplates,
  * ./useSummaryHistory (the strip + live tracking + the dormant event
  * channel), ./useSummaryGeneration (the run lifecycle), ./helpers and
- * ./sections (ScopeNavSection / SummaryHistorySection / ResultPanel).
+ * ./sections (SummaryNavSection / SummaryHistorySection / ResultPanel).
  */
 import { useEffect, useRef, useState } from "react";
 import { Box } from "@mui/material";
@@ -153,21 +153,22 @@ import GenerateQueryDialog from "../GenerateQueryDialog";
 import RunLimitsPanel from "../RunLimitsPanel";
 import SkillsPromptsPanel from "../SkillsPromptsPanel";
 import { isSelectablePrompt, isToolPrompt, itemKindFor } from "./helpers";
-import { useScopeSubjects } from "./useScopeSubjects";
+import { useSummarySubjects } from "./useSummarySubjects";
 import { usePlanTemplates } from "./usePlanTemplates";
 import { usePrompts } from "./usePrompts";
 import { usePromptLabels } from "./usePromptLabels";
 import { usePromptEditor } from "./usePromptEditor";
 import { useSummaryHistory } from "./useSummaryHistory";
 import { useSummaryGeneration } from "./useSummaryGeneration";
-import ScopeNavSection from "./sections/ScopeNavSection";
+import SummaryNavSection from "./sections/SummaryNavSection";
 import SummaryHistorySection from "./sections/SummaryHistorySection";
 import ResultPanel from "./sections/ResultPanel";
 
 export default function AnalysisSummaryPage() {
-  // ---- Scope layer: the classification nav + the subject tags ----
-  const scope = useScopeSubjects();
-  const { nav } = scope;
+  // ---- Subjects layer: the classification nav (Scope row inside) + the
+  //      subject tags ----
+  const subjects = useSummarySubjects();
+  const { nav } = subjects;
 
   // ---- The page-level generation state ----
   const [generating, setGenerating] = useState(false);
@@ -223,10 +224,10 @@ export default function AnalysisSummaryPage() {
   // scopes ride on. An empty pick reads all codes → the whole market,
   // and it drives the Plan-goal radios: the codes-family goals apply
   // only here, the market-family goals only on the empty pick.
-  const scopeHasCodes = scopeSecType !== null && scope.scopeCodes.length > 0;
+  const hasSubjects = scopeSecType !== null && subjects.subjectCodes.length > 0;
 
   const planTemplates = usePlanTemplates(setErrorMsg);
-  const promptsCatalog = usePrompts(scopeHasCodes);
+  const promptsCatalog = usePrompts(hasSubjects);
   const promptLabels = usePromptLabels(
     promptsCatalog.prompts,
     promptsCatalog.setPrompts,
@@ -251,7 +252,7 @@ export default function AnalysisSummaryPage() {
 
   const history = useSummaryHistory({
     secType: nav.secType,
-    scopeCodes: scope.scopeCodes,
+    subjectCodes: subjects.subjectCodes,
     generating,
     promptViewOpen: promptEditor.openPrompt !== null,
     setErrorMsg,
@@ -262,9 +263,9 @@ export default function AnalysisSummaryPage() {
     useSummaryGeneration({
       history,
       scopeSecType,
-      subjectNameMap: scope.subjectNameMap,
-      subjectKey: scope.subjectKey,
-      setScopeCodes: scope.setScopeCodes,
+      subjectNameMap: subjects.subjectNameMap,
+      subjectKey: subjects.subjectKey,
+      setSubjectCodes: subjects.setSubjectCodes,
       prompts: promptsCatalog.prompts,
       selectedPrompts: promptsCatalog.selectedPrompts,
       setSelectedPrompts: promptsCatalog.setSelectedPrompts,
@@ -285,13 +286,13 @@ export default function AnalysisSummaryPage() {
 
   return (
     <Box>
-      <ScopeNavSection scope={scope} />
+      <SummaryNavSection subjects={subjects} />
 
       {/* ---- Summary History: the date-event bar + the picked run's
            thread graph (the former Thread Graph tab, folded in) ---- */}
       <SummaryHistorySection
-        subjects={scope.subjects}
-        scopeLabel={scope.scopeLabel}
+        subjects={subjects.subjects}
+        subjectsLabel={subjects.subjectsLabel}
         threadSearch={history.threadSearch}
         onThreadSearchChange={history.setThreadSearch}
         threadSearching={history.threadSearching}
@@ -323,10 +324,10 @@ export default function AnalysisSummaryPage() {
         }}
       >
         <AnalysisItemsTree
-          subjects={scope.subjects}
-          onRemoveSubject={scope.removeScopeCode}
-          onAddSubject={scope.addScopeCode}
-          subjectSuggestions={scope.subjectSuggestions}
+          subjects={subjects.subjects}
+          onRemoveSubject={subjects.removeSubject}
+          onAddSubject={subjects.addSubject}
+          subjectSuggestions={subjects.subjectSuggestions}
           subjectKind={itemKindFor(nav.secType)}
           forcedTables={forcedTables}
           onChangeForcedTables={handleForcedTablesChange}
@@ -340,7 +341,7 @@ export default function AnalysisSummaryPage() {
           openPromptKey={promptEditor.openPromptKey}
           onOpenPrompt={promptEditor.openPromptByKey}
           onAddLabel={openPromptLabels}
-          scopeHasCodes={scopeHasCodes}
+          hasSubjects={hasSubjects}
         />
         <RunLimitsPanel />
         <ResultPanel
@@ -402,9 +403,9 @@ export default function AnalysisSummaryPage() {
         onConfirm={handleGenerateConfirm}
         goalPrompts={promptsCatalog.goalPrompts}
         selectedGoalKey={promptsCatalog.selectedGoalKey}
-        initialCodes={scope.subjects}
+        initialCodes={subjects.subjects}
         initialForcedTables={forcedTables}
-        subjectSuggestions={scope.subjectSuggestions}
+        subjectSuggestions={subjects.subjectSuggestions}
         subjectKind={itemKindFor(nav.secType)}
       />
     </Box>

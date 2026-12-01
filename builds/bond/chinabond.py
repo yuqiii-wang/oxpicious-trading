@@ -15,7 +15,7 @@ import pandas as pd
 
 from downloads._common import read_build_csv
 from builds._commons.safe_parse import safe_to_datetime
-from _common.df_utils import safe_columns
+from _common.df_utils import py_date_scalar, safe_columns
 from builds.bond.paths import CHINABOND_DIR
 
 import logging
@@ -40,6 +40,31 @@ CHINABOND_TENOR_MAP = [
     ("40y", "cb_40y"),
     ("50y", "cb_50y"),
 ]
+
+# Term spreads (期限利差): the base tenor every longer tenor is measured
+# against, and the tenors above it that get a term_spread_<tenor> column
+# (the treasury counterpart of debt_credit_curve.spread_pct — that one
+# prices credit risk, this one prices maturity).
+TERM_SPREAD_BASE_COL = "cb_1y"
+_BASE_POS = [col for _, col in CHINABOND_TENOR_MAP].index(TERM_SPREAD_BASE_COL)
+TERM_SPREAD_TENORS = [
+    (tok, f"term_spread_{tok}") for tok, _ in CHINABOND_TENOR_MAP[_BASE_POS + 1:]
+]
+
+
+def add_treasury_term_spreads(df):
+    """Attach term_spread_<tenor> = cb_<tenor> − cb_1y for every tenor above
+    the 1Y base that the frame carries (elementwise float arithmetic —
+    cuDF-native; NaN where either leg is missing)."""
+    cols = safe_columns(df)
+    if TERM_SPREAD_BASE_COL not in cols:
+        return df
+    base = df[TERM_SPREAD_BASE_COL]
+    for _tok, spread_col in TERM_SPREAD_TENORS:
+        yield_col = f"cb_{spread_col.replace('term_spread_', '')}"
+        if yield_col in cols:
+            df[spread_col] = df[yield_col] - base
+    return df
 
 
 def assert_chinabond_converted() -> None:
@@ -126,6 +151,7 @@ def build_chinabond_df(start_date=None, end_date=None, verbose=True, files=None)
     big = big.groupby("date", as_index=False).agg(agg_dict)
     # groupby(as_index=False) already sorted by date and returned a fresh
     # index — no re-sort/reset; the trailing masks yield fresh frames
+    big = add_treasury_term_spreads(big)
 
     if start_date:
         big = big[big["date"] >= np.datetime64(start_date, "ns")]
@@ -136,7 +162,7 @@ def build_chinabond_df(start_date=None, end_date=None, verbose=True, files=None)
         if len(big):
             logger.info(f"    [CHINABOND] {len(big)} daily yield-curve records "
                   f"(skipped {n_bad} bad files), "
-                  f"{big['date'].min().date()} → {big['date'].max().date()}")
+                  f"{py_date_scalar(big['date'].min())} → {py_date_scalar(big['date'].max())}")
             if "cb_1y" in safe_columns(big) and big["cb_1y"].notna().any():
                 logger.info(f"    [CHINABOND] 1Y yield range: "
                       f"{big['cb_1y'].min():.4f}% → {big['cb_1y'].max():.4f}%")

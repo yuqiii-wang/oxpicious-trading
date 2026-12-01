@@ -209,14 +209,19 @@ def compute_ohlc_gaps(df: pd.DataFrame) -> pd.DataFrame:
     gap, uw10, lw10 = df["gap_open"], df["uw_top10"], df["lw_top10"]
     green = df["intra"] > 0
     red = df["intra"] < 0
+    # Conditions unwrapped to REAL host bool arrays (host_array) BEFORE
+    # np.select: on proxy Series inputs the <U16 result ndarray dispatches
+    # its .astype(object) through cudf and logs the "Unsupported dtype <U16>
+    # / object" fallback pair (2026-11-26 probe
+    # temp_scripts/probe_scalar_date_ops2.py — real host arrays are clean).
     labels = np.select(
         [
-            uw10 == 1.0,
-            lw10 == 1.0,
-            (gap >= _GAP_DEADBAND) & green,
-            (gap >= _GAP_DEADBAND) & red,
-            (gap <= -_GAP_DEADBAND) & green,
-            (gap <= -_GAP_DEADBAND) & red,
+            host_array(uw10 == 1.0),
+            host_array(lw10 == 1.0),
+            host_array((gap >= _GAP_DEADBAND) & green),
+            host_array((gap >= _GAP_DEADBAND) & red),
+            host_array((gap <= -_GAP_DEADBAND) & green),
+            host_array((gap <= -_GAP_DEADBAND) & red),
         ],
         [
             "spike_fade", "flush_recover",

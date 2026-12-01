@@ -163,7 +163,8 @@ router.post("/singleton/run", wrapAsync(async (req: Request, res: Response) => {
   const faultTolerance = ftRaw
     ? Math.max(0, Math.min(20, Number(ftRaw) || 0))
     : DEFAULT_FAULT_TOLERANCE;
-  // force query param: default true. When false, passes --force flag.
+  // force query param: default true. When false, Python runs the code's
+  // live run incrementally (only missing / changed dates are written).
   // Frontend typically passes force=true after user confirms re-run.
   const force = req.query.force !== "false";
   // process_id_tag query param: optional dedupe tag for the py-runner

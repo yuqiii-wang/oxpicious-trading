@@ -18,13 +18,17 @@ Pipeline
      grid but NOT yet covered by a computed window end in
      analysis.industry_correlations (correlations.find_missing_corr_window_ends).
      Default (no corr): run the cross-stats producer first (it manages its
-     OWN missing-date detection), then target dates = dates present in
-     stats.cross_stats but missing from industry_attributions
+     OWN missing-date detection), then target dates = the stats.cross_stats
+     dates with (date, industry) units still missing primary-key rows in
+     industry_attributions — broad-market, member-index or equal-variant;
+     never written, or half-written by a run that died between row classes
      (attributions.find_missing_attribution_dates).
-     --force truncates attributions + hypes_and_drains first (plus
-     correlations ONLY with --with-corr; the baseline table is owned by
-     builds.industry and is NOT truncated here — use
-     ``python -m builds.industry --force`` to rebuild it).
+     --force truncates hypes_and_drains first (plus correlations ONLY
+     with --with-corr); industry_attributions is truncated INSIDE its
+     step, after its once-per-run warm-up is staged, so a run killed
+     during that pass leaves the stored table intact. (The baseline
+     table is owned by builds.industry and is NOT truncated here — use
+     ``python -m builds.industry --force`` to rebuild it.)
   1. INTERNAL STEP (--with-corr only): windowed MA-curve correlations of
      industries' mean_close series -> analysis.industry_correlations (see
      correlations.py). Reuses the same DB connection.
@@ -59,15 +63,17 @@ Pipeline
 
 Default (incremental, no-corr) mode:
   Step 2 runs first and populates any missing cross_stats pair dates; then
-  only the dates missing from industry_attributions are (re)computed in
-  steps 3/4. Step 6 self-detects its own missing dates either way.
+  only the dates with missing rows in industry_attributions are
+  (re)computed in steps 3/4. Step 6 self-detects its own missing dates
+  either way.
 
 --force mode:
-  Truncates analysis.industry_attributions + industry_hypes_and_drains +
+  Truncates analysis.industry_hypes_and_drains +
   industry_stock_change_dist (plus analysis.industry_correlations with
-  --with-corr), then recomputes all downstream rows (the baseline
-  stats.industry_basic_stats is NOT truncated — it is rebuilt by
-  ``python -m builds.industry --force``).
+  --with-corr) up front; industry_attributions is truncated inside its
+  own step once its warm-up is staged. Then all downstream rows are
+  recomputed (the baseline stats.industry_basic_stats is NOT truncated
+  — it is rebuilt by ``python -m builds.industry --force``).
 """
 from __future__ import annotations
 
@@ -91,8 +97,8 @@ from analysis.market_beta.correlations import (
 )
 from analysis.market_beta.attributions import (
     run_attributions,
-    needs_rolling_backfill,
     find_missing_attribution_dates,
+    find_rolling_backfill_dates,
     TABLE as ATTRIBUTIONS_TABLE,
 )
 from analysis.market_beta.etf_contribution import (
@@ -125,20 +131,28 @@ async def _up_to_date_checks(analysis: DataAnalysis, conn) -> None:
     """Post-detection checks for the 'no missing target dates' branch.
 
     Even when no incremental target dates are missing, the attributions
-    table might have rows with NULL rolling price columns (e.g. after
-    adding benchmark_non_this_industry_rolling_* columns via ALTER TABLE,
-    or an interrupted pre-transaction run) — detected by
-    needs_rolling_backfill and fixed with a full attributions recompute.
+    table can hold rows with NULL rolling price columns (e.g. after
+    adding benchmark_non_this_industry_rolling_* columns via ALTER
+    TABLE, or an interrupted run) — detected by
+    find_rolling_backfill_dates and repaired IN PLACE: only the affected
+    dates are re-derived, each date batch purged + re-inserted in ONE
+    transaction. The former guard force-rebuilt the WHOLE table instead —
+    a truncate followed by an 11-17 h rebuild, killed twice mid-way
+    (2026-11-20 and 2026-11-24) and each time leaving 900-1,600 dates to
+    catch up.
     The hypes_and_drains table might also be empty (first run after the
     SQL migration). Exits after the checks (prints wall time + returns).
     """
-    if await needs_rolling_backfill(conn):
-        logger.info("    -> industry_attributions has NULL rolling price "
-              "columns — running full attributions recompute...")
-        await run_attributions(conn, force=True)
-        # Recompute refreshed ALL columns (incl. rolling prices) —
-        # rebuild hypes_and_drains so rankings reflect the data.
-        await run_hypes_and_drains(conn, force=True)
+    repair = await find_rolling_backfill_dates(conn)
+    if repair:
+        logger.info(f"    -> industry_attributions has NULL rolling price "
+              f"columns on {len(repair)} date(s) "
+              f"({min(repair)} .. {max(repair)}) — re-deriving those "
+              f"dates in place (no truncate)...")
+        repaired = await run_attributions(conn, repair_dates=repair)
+        # Rankings are a function of the stored attributions rows —
+        # refresh them for the dates whose rows were just replaced.
+        await run_hypes_and_drains(conn, refresh_dates=repaired)
     else:
         n_hd = await conn.fetchval(
             "SELECT COUNT(*) FROM analysis.industry_hypes_and_drains"
@@ -213,21 +227,25 @@ class MarketBetaAnalysis(DataAnalysis):
         ran_perf = False  # step 2 already executed in step 0?
         # ---- Step 0: determine target dates -------------------------------
         if args.force:
-            tables = ("attributions + hypes_and_drains + "
-                      "stock_change_dist")
+            tables = ("hypes_and_drains + stock_change_dist")
             if args.with_corr:
                 tables = "correlations + " + tables
             logger.info(f"\n[0/6] Force mode: truncating downstream tables "
                   f"({tables})...")
             if args.with_corr:
                 await truncate_table_async(conn, CORRELATIONS_TABLE)
-            await truncate_table_async(conn, ATTRIBUTIONS_TABLE)
+            # industry_attributions is NOT truncated here: run_attributions
+            # stages its warm-up FIRST and truncates only when the cheap
+            # date-batched writes begin, so a --force run killed during
+            # the expensive pass leaves the stored table intact (it used
+            # to sit empty for the whole 11-17 h rebuild).
             await truncate_table_async(conn, HYPES_DRAINS_TABLE)
             await truncate_table_async(conn, STOCK_ATTRIBUTION_TABLE)
             target_dates: Optional[Set[datetime.date]] = None
-            logger.info("    -> truncated; will recompute all downstream rows "
-                  "(baseline table untouched — rebuild it via "
-                  "'python -m builds.industry --force')")
+            logger.info("    -> truncated (industry_attributions truncates "
+                  "inside its step, after its warm-up is staged); will "
+                  "recompute all downstream rows (baseline table untouched "
+                  "— rebuild it via 'python -m builds.industry --force')")
         elif args.with_corr:
             logger.info("\n[0/6] Detecting missing corr windows "
                   "(source: industry_basic_stats vs correlations)...")
@@ -256,14 +274,15 @@ class MarketBetaAnalysis(DataAnalysis):
                   "run 'python -m analysis.market_beta.corr' "
                   "separately, or pass --with-corr).")
             # Step 2 runs FIRST here: it manages its own missing-date
-            # detection, and the downstream target dates below are dates
-            # present in stats.cross_stats but not yet
-            # aggregated into industry_attributions.
+            # detection, and the downstream target dates below are the
+            # source dates with (date, industry) units still missing
+            # primary-key rows in industry_attributions — never written,
+            # or half-written by a run that died between row classes.
             await run_cross_stats(conn, force=False)
             ran_perf = True
             target_dates = await find_missing_attribution_dates(conn)
-            logger.info(f"    -> {len(target_dates)} dates missing from "
-                  f"{ATTRIBUTIONS_TABLE}")
+            logger.info(f"    -> {len(target_dates)} date(s) with missing "
+                  f"rows in {ATTRIBUTIONS_TABLE}")
             if not target_dates:
                 # Attributions are up to date, but the stock-attribution
                 # step follows the stock daily build's OWN calendar —
@@ -296,10 +315,12 @@ class MarketBetaAnalysis(DataAnalysis):
         # ---- Step 3: INTERNAL attributions step -------------------------
         # Aggregate stats.cross_stats (sec_type='index') shared_weight to the
         # industry level -> analysis.industry_attributions. Reuses this same
-        # connection. See attributions.py for the full pipeline. Exits
-        # gracefully if stats.cross_stats has no index rows.
-        await run_attributions(conn, target_dates=target_dates,
-                               force=args.force)
+        # connection. See attributions/ for the full pipeline. Exits
+        # gracefully if stats.cross_stats has no index rows. The warm-up
+        # chain is staged once per run; the date batches read the staged
+        # rows. Returns the dates it wrote.
+        written = await run_attributions(conn, target_dates=target_dates,
+                                         force=args.force)
 
         # ---- Step 4: INTERNAL etf_contribution step --------------------
         # Aggregate stats.index_exts.total_etf_trading_amount to the
@@ -320,7 +341,11 @@ class MarketBetaAnalysis(DataAnalysis):
         # (the former always-force recompute was the daily run's dominant
         # cost at ~18 min); force cascades from the parent — required
         # after a forced attributions rebuild changed historical values.
-        await run_hypes_and_drains(conn, force=args.force)
+        # refresh_dates: the dates attributions wrote this run, so dates
+        # whose rows were REPLACED (not only brand-new dates) are
+        # re-ranked too.
+        await run_hypes_and_drains(conn, force=args.force,
+                                   refresh_dates=written)
 
         # ---- Step 6: INTERNAL stock-attribution step -------------------
         # Per-industry daily pct-change bucket counts ->

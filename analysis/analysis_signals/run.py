@@ -81,7 +81,7 @@ from _common.db_commons import (
 )
 from _common.df_utils import host_array
 from _common.labels import PORTFOLIO_TYPE_CODE, SEC_TYPE_CODE, SIGNAL_TYPE_CODE
-from _common.sql_views import render_sql_view
+from _common.sql_views import frag, render_sql_view
 
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.audit import (
@@ -205,9 +205,12 @@ def _source_horizon_sql(label: str, sec_type: str) -> tuple[str, tuple]:
     if label == "hedge_pairs":
         # the trio's value sources: the legs' composite closes, the
         # market's closes, the offsets estimates — ANY source growth
-        # forces the rebuild (the universe itself is data-driven). One
-        # synthetic row; the codes parameter rides as a passthrough
-        # column (the shared call signature passes it positionally)
+        # forces the rebuild (the universe itself is data-driven); plus
+        # the DEBT mode's sources (2026-11-29): the treasury curve, the
+        # credit curves (the credit yield legs) and the equity-bond
+        # premium context. One synthetic row; the codes parameter rides
+        # as a passthrough column (the shared call signature passes it
+        # positionally)
         return ("SELECT 'pairs' AS code, greatest("
                 "(SELECT max(date) FROM stats.industry_basic_stats "
                 " WHERE pool_size = 3),"
@@ -215,7 +218,10 @@ def _source_horizon_sql(label: str, sec_type: str) -> tuple[str, tuple]:
                 " WHERE code = '000300' AND close IS NOT NULL),"
                 "(SELECT max(start_date) FROM "
                 " analysis_composites.industry_corr_benchmark_offsets"
-                " WHERE pool_size = 3)"
+                " WHERE pool_size = 3),"
+                "(SELECT max(date) FROM stats.debt_treasury),"
+                "(SELECT max(date) FROM stats.debt_credit_curve),"
+                "(SELECT max(date) FROM analysis.debt_equity_premium)"
                 ") AS latest, $1::text[] AS scope",
                 ())
     # bollinger: values are computed from the base OHLCV closes (the z
@@ -231,7 +237,10 @@ async def family_is_current(conn, sec_type: str, label: str,
     as the requested codes' value-source horizon. The rules scope is
     wiped and re-inserted every run, so its max(created_at) IS the last
     build time — comparing trigger dates would never skip (triggers
-    are sparse; a quiet code would look stale forever)."""
+    are sparse; a quiet code would look stale forever). The scope is
+    the REQUESTED codes (code-scoped since 2026-11-30): a whole-type
+    max let a scoped run — the hedge_pairs DEBT-ONLY mode — read the
+    industry pairs' fresh build as its own and skip."""
     sql, leading = _source_horizon_sql(label, sec_type)
     rows = await conn.fetch(sql, *leading, sorted(codes))
     horizon = max((r["latest"] for r in rows), default=None)
@@ -241,10 +250,102 @@ async def family_is_current(conn, sec_type: str, label: str,
     sig = SIGNAL_TYPE_CODE[label]
     rules_n, built = await conn.fetchrow(
         f"SELECT count(*), max(created_at::date) FROM {RULES_TABLE} "
-        f"WHERE sec_type = $1 AND signal_type = $2",
-        st, sig,
+        f"WHERE sec_type = $1 AND signal_type = $2 AND code = ANY($3)",
+        st, sig, sorted(codes),
     )
     return (rules_n or 0) > 0 and built is not None and built >= horizon
+
+
+def _cell_key(row) -> tuple:
+    """A rule row's CELL identity — the signal_rules PK minus sec_type
+    (the same cell re-registered by a later run keeps its identity and
+    takes a fresh surrogate id)."""
+    return (str(row["code"]), int(row["signal_type"]),
+            int(row["signal_sub_type"]), int(row["trend"]),
+            int(row["regime_state"]), int(row["action"]),
+            bool(row["is_in_portfolio"]), bool(row["is_valid"]))
+
+
+async def _scoped_rule_ids(conn, st: int, type_code: int,
+                           codes: list[str],
+                           tier_sql: str) -> dict[tuple, int]:
+    """A SCOPED run's pre-wipe snapshot of ONE (signal_type, codes,
+    tier) scope's existing rule rows — cell identity → surrogate id
+    (the hedge_pairs DEBT-ONLY mode: the registered standalone tier
+    holds the shared market cells every industry pair's portfolio rule
+    references; see run.py's _remap_registered_ids)."""
+    view = render_sql_view(
+        "analysis/analysis_signals/run/scoped_cell_ids",
+        sec_type=st, signal_type=type_code, tier_filter=frag(tier_sql),
+        codes=sorted(codes),
+    )
+    return {_cell_key(r): int(r["signal_rule_id"])
+            for r in await conn.fetch(view.sql, *view.params)}
+
+
+async def _remap_registered_ids(conn, st: int, portfolio_type: str,
+                                old_by_cell: dict[tuple, int],
+                                rules_rows: list[dict],
+                                keep_codes: list[str]) -> int:
+    """The SCOPED run's cross-universe repair (the hedge_pairs
+    DEBT-ONLY mode, 2026-11-30): the run re-registers the shared
+    component cells (the market 沪深300 — the broad market AND a debt
+    flagship) under fresh surrogate ids, while the portfolio rules it
+    does NOT rewrite (``keep_codes`` = the run's own pair codes are
+    excluded — they were just rewritten with the new ids) still carry
+    the OLD ids in their signal_rule_ids arrays. One UPDATE rebuilds
+    every affected array element-for-element in order (array_replace's
+    whole-array job done once per row — ~27 cells x every industry
+    trio rule would otherwise rewrite each row 27 times), replacing
+    each old id by its cell's new id. ``old_by_cell`` — the pre-wipe
+    snapshot (_scoped_rule_ids); ``rules_rows`` — this run's emitted
+    rule rows (ids stamped). A snapshot cell this run did not
+    re-emit keeps its references dangling — logged loudly (the whole
+    family's run rewrites those rows). Returns the rows re-pointed."""
+    new_by_cell = {}
+    for row in rules_rows:
+        key = _cell_key(row)
+        if key in old_by_cell:
+            new_by_cell[key] = int(row["signal_rule_id"])
+    pairs = [(old, new_by_cell[k]) for k, old in old_by_cell.items()
+             if k in new_by_cell and new_by_cell[k] != old]
+    lost = [k[:2] for k in old_by_cell if k not in new_by_cell]
+    if lost:
+        logger.warning(f"[portfolio] {portfolio_type}: {len(lost)} "
+                       f"registered cell(s) not re-emitted — their "
+                       f"references in the rows outside this run now "
+                       f"dangle (a whole-family run rewrites them): "
+                       f"{lost[:8]}")
+    if not pairs:
+        return 0
+    status = await conn.execute(
+        f"UPDATE {PORTFOLIO_TABLE} AS p "
+        f"SET signal_rule_ids = sub.ids FROM ("
+        f"SELECT q.code, q.portfolio_sub_type, "
+        f"array_agg(COALESCE(m.new_id, c.id) ORDER BY c.ord) AS ids "
+        f"FROM {PORTFOLIO_TABLE} AS q "
+        f"CROSS JOIN LATERAL unnest(q.signal_rule_ids) "
+        f"WITH ORDINALITY AS c(id, ord) "
+        f"LEFT JOIN unnest($1::bigint[], $2::bigint[]) "
+        f"AS m(old_id, new_id) ON m.old_id = c.id "
+        f"WHERE q.sec_type = $3 AND q.portfolio_type = $4 "
+        f"AND q.signal_rule_ids && $1 "
+        f"AND NOT (q.code = ANY($5)) "
+        f"GROUP BY q.code, q.portfolio_sub_type) AS sub "
+        f"WHERE p.sec_type = $3 AND p.portfolio_type = $4 "
+        f"AND p.code = sub.code "
+        f"AND p.portfolio_sub_type = sub.portfolio_sub_type",
+        [o for o, _ in pairs], [n for _, n in pairs], st,
+        PORTFOLIO_TYPE_CODE[portfolio_type], sorted(keep_codes),
+    )
+    try:
+        n = int(str(status).rsplit(" ", 1)[-1])
+    except ValueError:
+        n = -1
+    logger.info(f"[portfolio] {portfolio_type}: re-pointed {n} row(s) "
+                f"outside the run's codes ({len(pairs)} old→new cell "
+                f"ids in the mapping)")
+    return n
 
 
 async def _write_trend_days(conn, sec_type: str, frame,
@@ -326,15 +427,24 @@ async def fetch_cell_births(conn, entry) -> dict[tuple, dict[tuple, date]]:
 
 async def run_family(conn, label: str, sec_type: str, codes: list[str],
                      force: bool = False, boost: bool | None = None,
-                     no_action: bool = True) -> tuple[int, int]:
+                     no_action: bool = True,
+                     debt_only: bool = False) -> tuple[int, int]:
     """Run one family's entries over the shared prepared frame and
     write both tables. Returns (n_rules, n_history) rows written.
     ``boost`` (None = each entry's class default) forces the ohlcv
     boost off (the --no-boost A/B switch). ``no_action`` (the
     --no-no-action A/B switch) disables the NO-ACTION overlay tier —
     with it off, the positive tables must stay bit-identical (the
-    tier's isolation bar)."""
+    tier's isolation bar). ``debt_only`` (2026-11-30, the --debt-only
+    switch — hedge_pairs alone): the SCOPED run of the family's DEBT
+    mode; ``codes`` are the debt pair codes, every wipe / freshness
+    test / portfolio rewrite stays inside them, the shared market
+    cells' references in the untouched rows are remapped after the
+    write, and the orphan audit — which reads the other pairs' rows
+    as orphans by design of a scoped run — is skipped."""
     st = SEC_TYPE_CODE[sec_type]
+    if debt_only and label != "hedge_pairs":
+        raise ValueError(f"--debt-only is a hedge_pairs mode, not {label}")
     if not codes:
         logger.info(f"[{label}] no codes for sec_type={sec_type} — skip")
         return 0, 0
@@ -345,6 +455,7 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
 
     entries = SIGNAL_FAMILY_ENTRIES[label]
     entry0 = entries[0](conn, sec_type, codes, boost=boost)
+    entry0.debt_only = debt_only
     frame = await entry0.prepare_frame()
     rules_rows: list[dict] = []
     history_rows: list[dict] = []
@@ -359,6 +470,7 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
             # component frame); the later entries are stateless
             entry = entry0 if i == 0 \
                 else entry_cls(conn, sec_type, codes, boost=boost)
+            entry.debt_only = debt_only
             # the SIGNAL-CLUSTER PROBATION's births (engines/reject.py):
             # one async read per entry instance, stashed for the sync
             # run_cells (a cell born within the past
@@ -409,7 +521,18 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
     # TIER-PARTITIONED (concurrent writers of the SAME signal_type at
     # other codes — or the other tier at the same codes — never
     # collide); the family declares its scopes via rule_wipe_scopes as
-    # (signal_type, codes, tier) triples
+    # (signal_type, codes, tier) triples. A SCOPED run (the DEBT-ONLY
+    # mode) re-registers the shared component cells — the registered
+    # standalone tier — under fresh ids: their EXISTING ids are
+    # snapshotted by cell identity first, the portfolio rules OUTSIDE
+    # this run's codes reference them and are re-pointed after the
+    # write
+    old_ids: dict[tuple, int] = {}
+    if debt_only:
+        for wipe_type, wipe_codes, tier in entry0.rule_wipe_scopes():
+            if tier is True:
+                old_ids.update(await _scoped_rule_ids(
+                    conn, st, wipe_type, wipe_codes, _TIER_SQL[tier]))
     for wipe_type, wipe_codes, tier in entry0.rule_wipe_scopes():
         await conn.execute(
             f"DELETE FROM {RULES_TABLE} "
@@ -575,7 +698,15 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
             perf_by_id, portfolio_rule_by_id, portfolio_perf_by_id,
             portfolio_events, force, sourced_member_by_id,
             portfolio_sub_by_id,
+            # the DEBT-ONLY mode rewrites its own pair codes' groups
+            scope_codes=codes if debt_only else None,
         )
+        if debt_only:
+            # the rows this run left in place (the industry pairs')
+            # re-point to the re-registered shared market cells
+            await _remap_registered_ids(
+                conn, st, FAMILY_PORTFOLIO_TYPE[label], old_ids,
+                rules_rows, codes)
     # the post-write AUDIT GATE (2026-10-26, user-directed after the
     # portfolio cell-signals side-leak): re-derives the cross-tier
     # contracts — vocabulary decodability, rules<->history linkage,
@@ -584,14 +715,21 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
     # orphan rows a universe shrink leaves behind — from what this run
     # just emitted and wrote. Violations are LOUD log lines; the run
     # never aborts on them (the log is the alarm — see audit.py's
-    # docstring for the full incident-class inventory).
+    # docstring for the full incident-class inventory). The orphan
+    # check reads the rows OUTSIDE the run's scopes by design — a
+    # SCOPED run (DEBT-ONLY) keeps the other pairs' rows on purpose,
+    # so it is skipped there.
     n_bad = audit_family_rows(label, rules_rows, history_rows, perf_by_id)
     if port_groups is not None:
         n_bad += audit_portfolio_groups(label, port_groups, rules_rows,
                                         portfolio_events)
     n_bad += audit_no_action_rows(label, no_action_rows, history_rows)
-    n_bad += await audit_orphan_rows(conn, sec_type, label,
-                                     entry0.rule_wipe_scopes())
+    if debt_only:
+        logger.info(f"[audit] {label} {sec_type}: orphan check skipped — "
+                    f"a debt-only run keeps the industry pairs' rows")
+    else:
+        n_bad += await audit_orphan_rows(conn, sec_type, label,
+                                         entry0.rule_wipe_scopes())
     if n_bad:
         logger.warning(f"[audit] {label} {sec_type}: {n_bad} VIOLATION(S) "
                        f"— investigate the [audit] lines above")
@@ -623,7 +761,8 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
                 f"{len(perf_rows)} performance snapshots"
                 f"{f', {len(no_action_rows)} no-action marks' if no_action_rows else ''}"
                 f"{f', {n_port} portfolios' if n_port else ''}"
-                f" ({'force' if force else 'incremental'})"
+                f" ({'debt-only ' if debt_only else ''}"
+                f"{'force' if force else 'incremental'})"
                 )
     return len(rules_rows), len(history_rows)
 
@@ -681,6 +820,7 @@ async def _write_portfolio_tables(
     portfolio_perf_by_id: dict[int, dict], portfolio_events: list[dict],
     force: bool, sourced_member_by_id: dict[int, dict] | None = None,
     portfolio_sub_by_id: dict[int, int] | None = None,
+    scope_codes: list[str] | None = None,
 ) -> int:
     """The PORTFOLIO tier's three tables from the orchestrating rows'
     peeled fragments (ONE writer per portfolio family): the group rows
@@ -698,11 +838,22 @@ async def _write_portfolio_tables(
     the marker's ``subs`` naming the target rules): the shared market
     cells ride every pair's trio_wash rule, a leg cell its own pair's
     rules that witness the legs (2026-10-25, user-directed "rsi
-    signals ... by portfolio signal_rule_ids to map them"). Returns
-    (the portfolio count written, the built groups — the post-write
-    audit's input; None groups = nothing built)."""
+    signals ... by portfolio signal_rule_ids to map them").
+    ``scope_codes`` — the SCOPED run's pair codes (the hedge_pairs
+    DEBT-ONLY mode, 2026-11-30): the group wipe and the force purge of
+    the event tier stay inside them (the other pairs' rows are not
+    this run's); None = the whole portfolio_type, one writer per
+    family. Returns (the portfolio count written, the built groups —
+    the post-write audit's input; None groups = nothing built)."""
     st = SEC_TYPE_CODE[sec_type]
     pt = PORTFOLIO_TYPE_CODE[portfolio_label]
+    # the wipe / purge scope of the group rows and (force) the event
+    # tier: the whole portfolio_type, or a SCOPED run's own codes
+    scope_sql = "sec_type = $1 AND portfolio_type = $2"
+    scope_params: tuple = (st, pt)
+    if scope_codes:
+        scope_sql += " AND code = ANY($3)"
+        scope_params = (st, pt, sorted(scope_codes))
     # one group per (portfolio code, portfolio_sub_type) — the 2026-10-25
     # sub split (user-directed "migrate trio wash and spread to as
     # portfolio_sub_type"): the pair's TWO portfolio rules are SEPARATE
@@ -750,8 +901,8 @@ async def _write_portfolio_tables(
         # no orchestrating cell survived its gate this run — the group
         # tier still wipes (cells that stopped passing must not linger)
         await conn.execute(
-            f"DELETE FROM {PORTFOLIO_TABLE} "
-            f"WHERE sec_type = $1 AND portfolio_type = $2", st, pt)
+            f"DELETE FROM {PORTFOLIO_TABLE} WHERE {scope_sql}",
+            *scope_params)
         return 0, None
 
     # the REGISTERED STANDALONE cells join the portfolio rules'
@@ -781,6 +932,17 @@ async def _write_portfolio_tables(
             subs = marker.get("subs") or ()
             if marker.get("market"):
                 targets = [g for g in groups.values() if g["sub"] in subs]
+                # the market code that is ALSO a debt flagship (沪深300)
+                # maps into its own debt pairs' rules as the index LEG —
+                # the hedge_pairs DEBT rule witnesses the pair's two legs
+                # only (2026-11-29), never the market curve
+                leg = marker.get("leg")
+                if leg is not None:
+                    leg_subs = marker.get("leg_subs") or ()
+                    targets = targets + [
+                        g for g in leg_targets.get(leg, [])
+                        if g["sub"] in leg_subs
+                    ]
             else:
                 leg = marker.get("leg")
                 targets = [
@@ -822,8 +984,7 @@ async def _write_portfolio_tables(
             f"WHERE sec_type = $1 AND portfolio_type = $2", st, pt)
         return 0, groups
     await conn.execute(
-        f"DELETE FROM {PORTFOLIO_TABLE} "
-        f"WHERE sec_type = $1 AND portfolio_type = $2", st, pt)
+        f"DELETE FROM {PORTFOLIO_TABLE} WHERE {scope_sql}", *scope_params)
     for row in group_rows:  # JSONB rides COPY as JSON text
         row["rule_params"] = json.dumps(row["rule_params"])
     await copy_insert_async(conn, PORTFOLIO_TABLE, group_rows)
@@ -842,8 +1003,8 @@ async def _write_portfolio_tables(
         if force:
             await chunked_purge_async(
                 conn, PORTFOLIO_HISTORY_TABLE,
-                where_sql="sec_type = $1 AND portfolio_type = $2",
-                params=(st, pt), key_column="code",
+                where_sql=scope_sql, params=scope_params,
+                key_column="code",
             )
             # the all-industries event tier (hundreds of thousands of
             # rows) — the KEY-CHUNKED COPY

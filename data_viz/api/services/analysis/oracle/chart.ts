@@ -23,8 +23,12 @@
  * weighted grade means the pivot is not in the table at all), from
  * analysis.oracle_signals (built by analysis.oracle_signals;
  * DECOUPLED from the analysis_signals rule tier — its own table, its
- * own pipeline; run scope = index only for now, the 10 study
- * indices): buy at a local minimum, sell at a local maximum, each row
+ * own pipeline; run scope = the security universe (every index code
+ * since the 2026-11-28 widening) + the DEBT sec_type 4, the ChinaBond
+ * yield curves since 2026-11-30 — code = the 'cgb_10y'-shape curve x
+ * tenor key, the action in BOND terms: buy at a yield local high /
+ * sell at a yield local low; the pipeline inverts the yield 1/y
+ * into the engine): buy at a local minimum, sell at a local maximum, each row
  * carrying the next opposite PLACED action as its hindsight swing
  * target. The action decodes through the label
  * index ('oracle_action' domain) at the SQL boundary — no CASE.
@@ -35,6 +39,7 @@ import type { QueryResultRow } from "pg";
 import { codeVariants } from "@api/lib/classify-etf";
 import { HttpError } from "@api/lib/http";
 import { stripped } from "@api/services/analysis/_shared";
+import { getDebtCurveSeries } from "@api/services/analysis/debt/curves";
 import {
   LABEL_CODE,
   labelDecodeSql,
@@ -48,10 +53,11 @@ import type {
   OracleSeriesResponse,
 } from "@shared/types";
 
-/** The sec_types the endpoints accept (the pipeline covers the
- *  security sec_types; the run scope is index only for now, but the
- *  endpoints accept the full set so widening needs no API change). */
-const ORACLE_SEC_TYPES = ["etf", "index", "stock"] as const;
+/** The sec_types the endpoints accept — the security sec_types plus
+ *  "debt" (the pipeline's ChinaBond yield-curve scope: the decision
+ *  codes are curve x tenor keys and the overlay reads the debt curve
+ *  readers, not a bars table). */
+const ORACLE_SEC_TYPES = ["etf", "index", "stock", "debt"] as const;
 export type OracleSecType = (typeof ORACLE_SEC_TYPES)[number];
 
 /** Parse + validate the sec_type query param (default "index"). */
@@ -66,16 +72,21 @@ export function normalizeOracleSecType(
     "sec_type", `expected one of ${ORACLE_SEC_TYPES.join("|")}, got '${raw}'`);
 }
 
-/** Per-sec_type identity source for the display-name lookup. */
-const IDENTITY_TABLE: Record<OracleSecType, string> = {
+/** Per-sec_type identity source for the display-name lookup (the
+ *  security sec_types only — a debt code's name composes from the
+ *  curve's classification + tenor inside debt_codes.sql / the curve
+ *  reader). */
+const IDENTITY_TABLE: Record<Exclude<OracleSecType, "debt">, string> = {
   etf: "stats.etf_identity",
   index: "stats.index_identity",
   stock: "stats.stock_identity",
 };
 
 /** Per-sec_type OHLC bars source for the close overlay (the pipeline's
- *  own bars tables — read-only join, no new storage). */
-const BARS_TABLE: Record<OracleSecType, string> = {
+ *  own bars tables — read-only join, no new storage; the security
+ *  sec_types only — the debt overlay is the curve's own yield series,
+ *  served by the debt curve readers). */
+const BARS_TABLE: Record<Exclude<OracleSecType, "debt">, string> = {
   etf: "stats.etf_basic_stats",
   index: "stats.index_basic_stats",
   stock: "stats.stock_basic_stats",
@@ -88,6 +99,14 @@ const BARS_TABLE: Record<OracleSecType, string> = {
 interface DbCodeRow extends QueryResultRow {
   code: string;
   name: string | null;
+}
+
+/** The DEBT codes view's row — a curve's key + name + the tenor tokens
+ *  its decision codes carry (the panel's chip row). */
+interface DbDebtCodeRow extends QueryResultRow {
+  code: string;
+  name: string | null;
+  tenors: string[] | null;
 }
 
 type DbSeriesRow = QueryResultRow & {
@@ -109,14 +128,37 @@ export async function listOracleCodes(
   rawSecType: string | undefined | null,
 ): Promise<OracleCodesResponse> {
   const secType = normalizeOracleSecType(rawSecType);
-  const rows = await querySqlView<DbCodeRow>(
-    "data_viz/api/services/analysis/oracle/codes",
-    { sec_type: LABEL_CODE.sec_type[secType] },
-  );
+  const rows = secType === "debt"
+    ? await querySqlView<DbDebtCodeRow>(
+      "data_viz/api/services/analysis/oracle/debt_codes",
+      { sec_type: LABEL_CODE.sec_type[secType] },
+    )
+    : await querySqlView<DbCodeRow>(
+      "data_viz/api/services/analysis/oracle/codes",
+      { sec_type: LABEL_CODE.sec_type[secType] },
+    );
   const codes: OracleCodeRow[] = rows
-    .map((r) => ({ code: r.code, name: r.name ?? "" }))
+    .map((r) => ({
+      code: r.code,
+      name: r.name ?? "",
+      ...(Array.isArray((r as DbDebtCodeRow).tenors)
+        ? { tenors: (r as DbDebtCodeRow).tenors as string[] }
+        : {}),
+    }))
     .sort((a, b) => a.code.localeCompare(b.code));
   return { codes };
+}
+
+/** A debt series key split into its curve key + tenor token — split on
+ *  the LAST underscore (the curve keys carry underscores themselves:
+ *  'mtn_aa_plus_5y'). */
+function splitDebtSeriesCode(code: string): { curve: string; tenor: string } {
+  const sep = code.lastIndexOf("_");
+  if (sep <= 0 || sep === code.length - 1) {
+    throw HttpError.invalidParam(
+      "code", `a debt series key is '<curve>_<tenor>' (e.g. cgb_10y), got '${code}'`);
+  }
+  return { curve: code.slice(0, sep), tenor: code.slice(sep + 1) };
 }
 
 export async function getOracleSeries(
@@ -125,6 +167,9 @@ export async function getOracleSeries(
 ): Promise<OracleSeriesResponse> {
   const secType = normalizeOracleSecType(rawSecType);
   const target = stripped(rawCode);
+  if (secType === "debt") {
+    return getOracleDebtSeries(target);
+  }
   const codes = codeVariants(target);
   const [seriesRows, closeRows, nameRows] = await Promise.all([
     querySqlView<DbSeriesRow>(
@@ -167,4 +212,49 @@ export async function getOracleSeries(
   }));
 
   return { code: target, name, rows, closes };
+}
+
+/** One DEBT series' oracle history (sec_type 4 — the ChinaBond curve x
+ *  tenor yield series): the decision rows read the debt view (no bars
+ *  join), the overlay + name come from the debt curve readers (the
+ *  curve's own yield series at the key's tenor — the reader validates
+ *  the curve against the classification and the tenor against the
+ *  bond_tenor label index). Each decision row's `close` fills from the
+ *  overlay map (the pivot-date yield) so the response contract matches
+ *  the security sec_types' (the UI's marker y-anchor + swing table run
+ *  on it). */
+async function getOracleDebtSeries(target: string): Promise<OracleSeriesResponse> {
+  const { curve, tenor } = splitDebtSeriesCode(target);
+  const [seriesRows, curveSeries] = await Promise.all([
+    querySqlView<DbSeriesRow>(
+      "data_viz/api/services/analysis/oracle/debt_series",
+      {
+        codes: [target],
+        sec_type: LABEL_CODE.sec_type["debt"],
+        action_decode: sqlFrag(labelDecodeSql("oracle_action", "v.action")),
+      },
+    ),
+    getDebtCurveSeries({ code: curve, tenor }),
+  ]);
+  const yieldByDate = new Map<string, number | null>(
+    curveSeries.rows.map((r) => [r.date, r.yield_pct]),
+  );
+
+  const rows: OracleRow[] = seriesRows.map((r) => ({
+    date: formatDate(r.date),
+    action: r.action as OracleAction,
+    window_days: toNum(r.window_days),
+    ext_date: r.ext_date != null ? formatDate(r.ext_date) : null,
+    ext_offset: toNum(r.ext_offset),
+    ext_price: toNum(r.ext_price),
+    confidence: toNum(r.confidence),
+    close: yieldByDate.get(formatDate(r.date)) ?? null,
+  }));
+
+  const closes: OracleCloseRow[] = curveSeries.rows.map((r) => ({
+    date: r.date,
+    close: r.yield_pct,
+  }));
+
+  return { code: target, name: `${curveSeries.name} ${tenor}`, rows, closes };
 }

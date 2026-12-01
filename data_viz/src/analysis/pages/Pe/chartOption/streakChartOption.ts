@@ -40,7 +40,6 @@ import {
 import { IV_BLUE, axisColors, commonDataZoom, commonGrid, commonLegend } from "@/theme/chart-palette";
 import { baseChartOption } from "@/shared/charts/base-chart";
 import type { ThemeMode } from "@/store/filters";
-import type { PeStreak } from "@shared/types";
 
 /** One observation row of the audited metric (non-NULL values only). */
 export interface MetricObsRow {
@@ -56,9 +55,15 @@ export interface StreakChartInput {
   /** Anchor index into `obs` (null = the latest row). */
   anchorIdx: number | null;
   /** The clicked DB streak (table row) — anchors nothing itself; its side
-   *  + end date pick the DETECTED streak to emphasize with a border. */
-  selectedStreak: PeStreak | null;
+   *  + end date pick the DETECTED streak to emphasize with a border.
+   *  Structural (PeStreak satisfies it; the yield-streaks page passes its
+   *  own row type). */
+  selectedStreak: { side: "high" | "low"; endDate: string } | null;
   themeMode: ThemeMode;
+  /** The value line's legend / tooltip series name (default "PE" — the
+   *  yield-streaks page passes its own, so the AI-Ask doc series names
+   *  match what the chart plots). */
+  seriesName?: string;
 }
 
 export interface StreakChartBuild {
@@ -94,6 +99,7 @@ export function buildStreakChartOption(
   input: StreakChartInput,
 ): StreakChartBuild {
   const { obs, period, pct, anchorIdx, selectedStreak, themeMode } = input;
+  const seriesName = input.seriesName ?? "PE";
   const c = axisColors(themeMode);
   const dates = obs.map((r) => r.date);
   const values = obs.map((r) => r.value);
@@ -126,7 +132,7 @@ export function buildStreakChartOption(
   const series: EChartsOption["series"] = [
     {
       type: "line",
-      name: "PE",
+      name: seriesName,
       data: values,
       symbol: "none",
       lineStyle: { color: lineColor, width: 1.4 },

@@ -3,8 +3,11 @@
   "kind": "fetch",
   "tables": [
     {
-      "table": "stats.debt_identity"
+      "table": "stats.debt_treasury"
+    },
+    {
+      "table": "stats.debt_credit_curve"
     }
   ],
-  "notes": "ChinaBond treasury curve (one file per year, always re-downloaded). DB slice only: stats.debt_identity — the session reads present once builds.bond loaded the day's curve."
+  "notes": "ChinaBond yield curves — the treasury curve + 12 credit curves (中短票/城投/二级资本债/同业存单 × 3 grades; one file per curve-year, current year always re-downloaded). DB slice only: the downloader's OWN data tables (stats.debt_treasury + stats.debt_credit_curve — a session is present only when both hold it), not stats.debt_identity, which any other debt source can advance. ChinaBond's curves post after the 16:00 chain, so a same-day absent session is normal — the next chain's run re-downloads the current year and fills it."
 }

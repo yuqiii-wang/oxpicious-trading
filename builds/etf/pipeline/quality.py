@@ -8,7 +8,7 @@ import pandas as pd
 
 from _common.build_commons import bulk_upsert_async, rec_cols
 from _common.df_utils import safe_columns
-from _common.labels import SEC_TYPE_CODE
+from _common.labels import SRC_TYPE_CODE
 from builds._commons.row_emission import records_from_frame
 
 import logging
@@ -98,9 +98,11 @@ async def upsert_quality_metrics(conn, uni_df: pd.DataFrame, merged: pd.DataFram
     # — the per-security n_days / first_date / last_date audit for the
     # monitoring UI.  quality_rows already carry the three fields as typed
     # values; only the audit's own key + refresh stamp are added here.
+    # The type axis is the src_type label domain (etf = 0, the number and
+    # label the audit column carried as sec_type until 2026-11-28).
     audit_rows = [
         {
-            "sec_type": SEC_TYPE_CODE["etf"],
+            "src_type": SRC_TYPE_CODE["etf"],
             "code": r["code"],
             "exchange": exchange_by_code.get(r["code"]),
             "board": None,  # board is a stock_identity concept — ETFs have none
@@ -114,6 +116,6 @@ async def upsert_quality_metrics(conn, uni_df: pd.DataFrame, merged: pd.DataFram
     if audit_rows:
         inserted = await bulk_upsert_async(
             conn, "monitor.src_data_audit", audit_rows,
-            ["sec_type", "code"],
+            ["src_type", "code"],
         )
         logger.info(f"    [DB] Upserted {inserted:,} ETF audit rows into monitor.src_data_audit")

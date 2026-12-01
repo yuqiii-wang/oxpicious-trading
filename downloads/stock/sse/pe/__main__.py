@@ -45,10 +45,17 @@ the fallback still catches it). Both failing marks the date no-data; the
 next weekly sweep retries it.
 
 Weekly gate: the scheduled run no-ops while the last NORMAL exit in
-monitor.service_audit is younger than WEEKLY_GATE_DAYS calendar days (the
-nightly chain fires the downloads_weekly tier every trading day, so the
-gate is what makes off-cadence fires no-ops). ``--force`` and ``--code``
-bypass the gate; no audit history (first run) proceeds by design.
+monitor.service_audit is younger than WEEKLY_GATE_DAYS calendar days —
+EXCEPT on a Saturday, the weekend tier's own fire day (the maintainer's
+``weekend_downloads`` job drives ``scripts/orchestration/
+downloads_weekend.json`` every Saturday night, 20:00 Asia/Shanghai;
+2026-11-30, moved off the Monday-anchored ``downloads_weekly`` tier of
+the trading-day-only nightly chain): the scheduled Saturday fire runs
+whatever the clock says, so a mid-week ``--code`` probe's normal exit
+cannot postpone the weekly sweep. Every other fire (a manual UI run on
+a weekday, the chain's old slot) no-ops until the sweep is
+``WEEKLY_GATE_DAYS`` days stale. ``--force`` and ``--code`` bypass the
+gate; no audit history (first run) proceeds by design.
 
 Universe — IMPORTANT stocks only (2026-11-20): the sweep loads exactly the
 curated top ranks of the stock importance ladder, ranks 0-1 of
@@ -152,10 +159,15 @@ JUMP_WINDOW_DAYS = 21
 
 # The weekly orchestration gate: the scheduled run no-ops while the last
 # normal exit (monitor.service_audit) is younger than this many calendar
-# days — the nightly chain fires the downloads_weekly tier every trading
-# day, so the gate is what makes off-cadence fires no-ops. ``--force``
-# and ``--code`` bypass (explicit runs).
+# days — except on a SATURDAY, the weekend tier's own fire day (the
+# maintainer's weekend_downloads job drives the downloads_weekend tier
+# every Saturday night, since 2026-11-30; before that the nightly chain
+# fired the downloads_weekly tier every trading day and the day count
+# alone made the off-cadence fires no-ops): the scheduled Saturday fire
+# runs whatever the clock says. ``--force`` and ``--code`` bypass
+# (explicit runs).
 WEEKLY_GATE_DAYS = 6
+SATURDAY = 5  # date.weekday(): Monday == 0
 
 # "Important stocks" = the hand-curated top ranks of the stock importance
 # ladder: ranks 0-1 of database/sec_statics/importance_rules/
@@ -556,9 +568,12 @@ class SseStockPeDownload(DownloadJob):
                    "stocks only (curated importance rank 0-1): quarterly "
                    "snapshot dates + trailing-window big-jump dates + the "
                    "latest missing trading date per stock, appended to "
-                   "temps/sse_archive/{code}_pe.csv. Own weekly gate "
-                   "(>= 6 days since the last normal exit) no-ops "
-                   "off-cadence fires; --force/--code bypass.")
+                   "temps/sse_archive/{code}_pe.csv. Weekend tier — the "
+                   "maintainer's weekend_downloads job drives it every "
+                   "Saturday night. Own weekly gate (a Saturday fire "
+                   "always runs; otherwise >= 6 days since the last "
+                   "normal exit) no-ops off-cadence fires; "
+                   "--force/--code bypass.")
     service = SERVICE  # single-instance lock — overlapping sweeps would double-fetch the same (code, date)
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -744,9 +759,14 @@ class SseStockPeDownload(DownloadJob):
         conn = get_db_connection()
         try:
             # ---- weekly gate (the scheduled incremental path only) -----
+            # Saturday (the weekend tier's fire day) always runs — the
+            # day count alone would let a mid-week --code probe's normal
+            # exit postpone the weekly sweep past its own slot.
             if not self.args.force and not self.args.code:
                 days_idle = days_since_last_normal_exit(SERVICE)
-                if days_idle is not None and days_idle < WEEKLY_GATE_DAYS:
+                if (days_idle is not None
+                        and days_idle < WEEKLY_GATE_DAYS
+                        and date.today().weekday() != SATURDAY):
                     logger.info(
                         "weekly gate: last normal exit %.1f day(s) ago "
                         "(< %d) — nothing to do.",

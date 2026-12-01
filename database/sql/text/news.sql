@@ -18,10 +18,12 @@
 --                            QA answer). Membership lives in the junction.
 --    text.news_group_items — junction: which articles belong to which group.
 --    text.news_keywords    — per-article keyword frequency, keyed by
---                            (keyword, news_id), carrying the per-keyword
---                            corpus stats (doc_freq, idf) on every row of
---                            that keyword. Recalculated by the Python insert
---                            pipeline whenever keywords are written.
+--                            (keyword, news_id). The keyword-level corpus
+--                            stats (doc_freq, idf) are NOT on the rows —
+--                            they are the view text.news_keyword_stats
+--                            (news_keyword_stats.sql), computed on read.
+--                            Until 2026-11-27 they were duplicated on every
+--                            row and rewritten by the pipeline.
 --    text.news_embeddings  — per-article content embedding (NOT IN USE yet).
 --
 --  Embedding dims = 1536 (OpenAI text-embedding-3-small) for now; revisit
@@ -30,6 +32,34 @@
 -- kg entity (ns0 db_semantics_tables reads the payload below):
 -- description: The news corpus — one raw article per source per day, with industry tags and a full-text search vector.
 -- tags: news, 新闻, corpus, 语料, articles, 文章, sentiment, 情绪, full-text search, 全文检索
+--
+--  PARTITIONING — design of record, DEFERRED behind a measured trigger
+--  (2026-11-27 study). Do NOT hash-partition this family the way the
+--  stats/analysis tables are: Postgres requires every unique constraint to
+--  include the partition key, and text.news carries the natural-key PK
+--  (title_hash, source, date), UNIQUE (news_id) and six inbound FKs —
+--  HASH (news_id) makes the natural-key upsert (ON CONFLICT (title_hash,
+--  source, date)) impossible, HASH (title_hash) drops every news_id FK, and
+--  neither prunes a date window. The read/write trouble once attributed to
+--  the missing partitions was builds.text's per-run write pattern (whole-
+--  table rewrites, unindexed title lookups) — fixed there; at 30k rows /
+--  365 MB partitioning buys nothing.
+--  WHEN a table crosses the trigger (database/db_table_audit.py
+--  PARTITION_TRIGGER_ROWS / PARTITION_TRIGGER_BYTES — a monitor.caution_log
+--  row), apply:
+--    text.news             PARTITION BY RANGE (date), yearly; PK unchanged;
+--                          add UNIQUE (date, news_id) for composite child FKs
+--    text.news_keywords    RANGE (date); PK (date, keyword, news_id)
+--    text.news_digestions  RANGE (date); PK (date, news_id), upsert key
+--                          (date, news_id)
+--    text.news_comments    HASH (news_id); PK (news_id, source, comment_id)
+--    FKs                   keywords / digestions -> composite (date, news_id);
+--                          comments / group_items / llm.llm_qa_refs dropped
+--    registry + audit tables         stay unpartitioned
+--  Migration per table: _new parent + partitions through +2 years, chunked
+--  copy by date (one commit per partition), index + ANALYZE, name swap
+--  under SET lock_timeout = '5s' with builds.text paused, then
+--  python -m database.monitoring --wait-catchup / --schema-drift.
 
 
 CREATE TABLE IF NOT EXISTS text.news (
@@ -72,6 +102,13 @@ CREATE INDEX IF NOT EXISTS ix_news_sector_date ON text.news (sector_id, date DES
 CREATE INDEX IF NOT EXISTS ix_news_author_date ON text.news (author, date DESC);
 CREATE INDEX IF NOT EXISTS ix_news_date ON text.news (date DESC);
 
+-- The big-move flag CLEAR reads only flagged rows (builds.text.big_market_mv,
+-- flag_clear.sql): the flag set is ~10^2 rows of the ~2.2e4 industry-tagged
+-- articles, and the former single membership UPDATE restamped all of them on
+-- every run.
+CREATE INDEX IF NOT EXISTS ix_news_big_fluctuation
+    ON text.news (industry_id, date) WHERE is_big_fluctuation;
+
 -- Weighted full-text search: 'simple' config over StructBERT-segmented
 -- text, written by the pipeline at store time (set_search_tsv_async).
 -- Query SEGMENTED the same way: search_tsv @@
@@ -113,7 +150,8 @@ COMMENT ON COLUMN text.news.is_big_fluctuation IS
   'per industry survives; further qualifying days within 5 trading days '
   'of a surviving one stay false (cooldown). Maintained by the '
   'builds.text.big_market_mv full-recompute pass (re-runs are idempotent '
-  'and re-derive the whole flag). Renamed from is_big_market_mv.';
+  'and re-derive the whole flag; only the rows whose flag flips are '
+  'written). Renamed from is_big_market_mv.';
 
 COMMENT ON COLUMN text.news.search_tsv IS
   'Weighted search tsvector (simple config over StructBERT-segmented text): '

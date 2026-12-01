@@ -33,12 +33,16 @@ series, computed from ``stats.industry_basic_stats`` (``pool_size =
              articles of a suppressed day stay false and the surviving
              set is deterministic however often the pass re-runs.
 
-  apply    — full recompute, idempotent: ONE UPDATE per table sets
+  apply    — full recompute, idempotent, converging on the surviving pairs.
+             ``llm.llm_qa`` (a few hundred rows): ONE UPDATE sets
              ``is_big_fluctuation`` to the (industry_id, date) membership
-             test against the surviving pairs (false otherwise), so a
-             re-run converges and late ``llm_agents`` stores are healed
-             by the next ``builds.text`` run. ``llm.llm_qa`` rows match
-             on the Shanghai calendar date of ``qa_date`` (the same
+             test (false otherwise). ``text.news``: a SET + CLEAR pair that
+             touches only the rows whose flag flips — the single membership
+             UPDATE restamped every industry-tagged row on every run
+             (~26.8k rows to maintain a 75-row flag set, 2026-11-27); either
+             form converges, so a re-run and late ``llm_agents`` stores are
+             healed by the next ``builds.text`` run. ``llm.llm_qa`` rows
+             match on the Shanghai calendar date of ``qa_date`` (the same
              cast the movers cooldown uses).
 
 This module runs under PLAIN pandas (builds.text does not activate
@@ -53,6 +57,7 @@ from typing import Any, Dict, List, Tuple
 import pandas as pd
 
 from _common._holidays_and_weekdays import recent_trading_day_cutoff
+from _common.sql_writes import render_sql_write
 
 logger = logging.getLogger(__name__)
 
@@ -78,17 +83,14 @@ INDUSTRY_CLOSE_SQL = """
     ORDER BY industry_id, date
 """
 
-# Membership test against the surviving pairs as one UPDATE: true where
-# (industry_id, date) is a surviving pair, false otherwise (industry-tagged
-# rows only — untagged rows keep the column default). The unnest arrays are
-# empty when nothing survived, which correctly clears every flag.
-NEWS_FLAG_SQL = f"""
-    UPDATE {NEWS_TABLE} AS n
-    SET is_big_fluctuation = EXISTS (
-        SELECT 1 FROM unnest($1::text[], $2::date[]) AS t(industry_id, d)
-        WHERE t.industry_id = n.industry_id AND t.d = n.date)
-    WHERE n.industry_id IS NOT NULL
-"""
+# text.news is flagged by the SET + CLEAR action pair
+# (database/sql_writes/builds/text/big_market_mv/news/flag_set.sql,
+# flag_clear.sql): only the rows whose flag flips are written — the former
+# single membership UPDATE here restamped every industry-tagged row on every
+# run (~26.8k rows to maintain a 75-row flag set, 2026-11-27). Either form
+# converges on the surviving pairs; the unnest arrays are empty when nothing
+# survived, which correctly clears every flag. Industry-tagged rows only —
+# untagged rows keep the column default.
 
 QA_FLAG_SQL = f"""
     UPDATE {QA_TABLE} AS q
@@ -202,14 +204,23 @@ class BigMarketMv:
     async def apply(self) -> Dict[str, int]:
         """Recompute and write is_big_fluctuation on text.news + llm.llm_qa.
 
-        Full recompute (idempotent — see the module docstring). Returns the
-        surviving-day count and the per-table UPDATE row counts (rows
-        TOUCHED, i.e. every industry-tagged row, not just set-true ones).
+        Full recompute, idempotent (see the module docstring). Returns the
+        surviving-day count and the per-table UPDATE row counts: for
+        text.news the rows whose flag FLIPPED (news_set + news_cleared — the
+        former membership UPDATE counted every industry-tagged row), for
+        llm.llm_qa every row.
         """
         kept = compute_big_mv_days(await self.conn.fetch(INDUSTRY_CLOSE_SQL))
         industries = [k[0] for k in kept]
         days = [k[1] for k in kept]
-        news_status = await self.conn.execute(NEWS_FLAG_SQL, industries, days)
+        flag_set = render_sql_write(
+            "builds/text/big_market_mv/news/flag_set", industries, days)
+        flag_clear = render_sql_write(
+            "builds/text/big_market_mv/news/flag_clear", industries, days)
+        news_set = int((await self.conn.execute(
+            flag_set.sql, *flag_set.params)).split()[-1])
+        news_cleared = int((await self.conn.execute(
+            flag_clear.sql, *flag_clear.params)).split()[-1])
         qa_status = await self.conn.execute(QA_FLAG_SQL, industries, days)
         logger.info("    [DB] is_big_fluctuation: %d surviving day(s) across %d "
                     "industry(ies) (|chg| >= %g%% AND rsi3 <= %g or >= %g, "
@@ -219,6 +230,8 @@ class BigMarketMv:
         return {
             "surviving_days": len(kept),
             "industries": len(set(industries)),
-            "news_touched": int(news_status.split()[-1]),
+            "news_touched": news_set + news_cleared,
+            "news_set": news_set,
+            "news_cleared": news_cleared,
             "qa_touched": int(qa_status.split()[-1]),
         }

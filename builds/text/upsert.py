@@ -6,34 +6,37 @@ bulk helpers already wrap):
   1. text.news          — upsert on the natural key (title_hash =
                           md5(title), source, date; pk_news is hashed —
                           raw-title btree entries capped at ~2704 bytes).
-                          Before the upsert, the stored state decides which
-                          articles need keyword work: new ones, and stored
-                          ones whose word_count / industry_id changed
-                          (downloaded files are immutable per key, so equal
-                          counts ⇒ equal content; --force rewrites
-                          everything anyway).
+                          ONLY the new/changed articles are written:
+                          plan_article_writes compares each parsed row with
+                          its stored state BEFORE the upsert (downloaded
+                          files are immutable per key, so equal word_count ⇒
+                          equal content; --force rewrites everything anyway).
+                          Until 2026-11-27 the build re-upserted every
+                          in-scope article (12.9k–25.9k rows) to change
+                          21–155 of them.
   2. text.news_comments — zhihu comments (fetched by --with-comments
                           downloads): loader rows are resolved to news_id,
                           PK-checked against stored rows and in-batch
                           duplicates, then upserted.
   3. text.news_keywords — for those articles: replace all keyword rows
-                          (delete + insert).
-  4. doc_freq / idf     — corpus-level stats on every keyword row,
-                          recalculated in ONE SQL UPDATE after inserts (the
-                          pipeline owns these writes — no triggers, per the
-                          DDL comments in database/sql/text/01_news.sql).
-  5. today_industry_change — per (industry_id, date): the industry's
+                          (delete + insert). No corpus stats are written:
+                          doc_freq / idf are the view text.news_keyword_stats
+                          (computed on read) — the former per-row columns
+                          made every new article rewrite each mentioned
+                          keyword's rows. No SQL triggers: the pipeline owns
+                          the writes.
+  4. today_industry_change — per (industry_id, date): the industry's
                           mean_close move (pool_size='all' from
                           stats.industry_basic_stats) on the article date, or
                           the NEXT trading date's move when the article date
                           is a non-trading day (weekend/holiday) — computed
                           data-driven from the stored close series.
-  6. llm.llm_qa_keywords — the QA corpus's keyword audit (same vocabulary
+  5. llm.llm_qa_keywords — the QA corpus's keyword audit (same vocabulary
                           and negation rules as news): a full rewrite per
-                          run over the ACTIVE llm_qa rows (the corpus is
-                          small and answers can be rewritten/soft-deleted
-                          in place — same full-recompute rationale as
-                          step 4).
+                          changed corpus over the ACTIVE llm_qa rows (the
+                          corpus is small and answers can be rewritten /
+                          soft-deleted in place); skipped while no Q&A was
+                          written since the last rewrite.
 """
 from __future__ import annotations
 
@@ -43,11 +46,15 @@ import logging
 from typing import Any, Dict, List, Tuple
 
 from _common.build_commons import copy_insert_async
+from _common.sql_views import render_sql_view
+from _common.sql_writes import render_sql_write
 from _common.tokenization import SearchIndexer
+
+from builds.text.data_definitions import ArticleWritePlan
 
 logger = logging.getLogger(__name__)
 
-# Kept aligned with database/sql/text/01_news.sql — the build only writes
+# Kept aligned with database/sql/text/news.sql — the build only writes
 # rows; schema changes belong to the DDL files.
 NEWS_TABLE = "text.news"
 KEYWORDS_TABLE = "text.news_keywords"
@@ -55,15 +62,29 @@ COMMENTS_TABLE = "text.news_comments"
 # Aligned with database/sql/text/llm/12_llm_qa_keywords.sql.
 QA_KEYWORDS_TABLE = "llm.llm_qa_keywords"
 
+NewsKey = Tuple[str, str, datetime.date]
+
+
+def title_hash_of(title: str) -> str:
+    """md5(title) — the PK's title member (pk_news = title_hash, source, date).
+
+    Writers compute it (the raw-title PK broke at the btree index-entry cap,
+    2026-11-20); lookups by natural key pass it too — the raw title has no
+    index, so a title-keyed match read the whole table.
+    """
+    return hashlib.md5(title.encode("utf-8")).hexdigest()
+
 
 class TextUpsert:
     """Conn-scoped DB writers for the text build (one asyncpg connection).
 
-    Code motion of the former module-level conn-first functions: each keeps
-    its name, SQL, sequencing, and log lines — the ``conn`` parameter became
-    ``self.conn``. The pure row-shaping helpers (no conn) stay module-level
-    below, and the table-name constants stay module-level (``NEWS_TABLE``
-    is an external import contract — llm_agents.news_digestions.store).
+    Each writer keeps its name, SQL, sequencing and log lines — the ``conn``
+    parameter became ``self.conn``. The pure row-shaping helpers (no conn)
+    stay module-level below, and the table-name constants stay module-level
+    (``NEWS_TABLE`` is an external import contract —
+    llm_agents.news_digestions.store). SQL lives in the template trees:
+    reads ``database/sql_views/builds/text/upsert/``, writes
+    ``database/sql_writes/builds/text/upsert/``.
     """
 
     def __init__(self, conn) -> None:
@@ -74,22 +95,47 @@ class TextUpsert:
     # ----------------------------------------------------------------------------
     async def fetch_existing_news(
         self,
-    ) -> Dict[Tuple[str, str, datetime.date], Dict[str, Any]]:
-        """{(title, source, date): {news_id, word_count, industry_id, author,
-        url}} currently stored. ``author``/``url``/``news_id`` feed the zhihu
-        loader's stored-row claim (builds.text.__main__ passes it pre-parse)."""
-        rows = await self.conn.fetch(
-            f'SELECT news_id, title, source, date, word_count, industry_id, author, url '
-            f'FROM {NEWS_TABLE}')
+    ) -> Dict[NewsKey, Dict[str, Any]]:
+        """{(title, source, date): {news_id, word_count, industry_id,
+        sector_id, author, url, votes, needs_tsv}} currently stored — the
+        state plan_article_writes compares against. ``author`` / ``url`` /
+        ``news_id`` also feed the zhihu loader's stored-row claim
+        (builds.text.__main__ passes it pre-parse)."""
+        view = render_sql_view("builds/text/upsert/stored_news")
+        rows = await self.conn.fetch(view.sql, *view.params)
         return {
             (r["title"], r["source"] or "", r["date"]): {
                 "news_id": r["news_id"],
                 "word_count": r["word_count"],
                 "industry_id": r["industry_id"],
+                "sector_id": r["sector_id"],
                 "author": r["author"],
                 "url": r["url"],
+                "votes": r["votes"],
+                "needs_tsv": r["needs_tsv"],
             }
             for r in rows
+        }
+
+    async def fetch_news_ids_by_key(
+        self,
+        rows: List[Dict[str, Any]],
+    ) -> Dict[NewsKey, int]:
+        """{(title, source, date): news_id} for the stored rows among *rows*
+        — PK-index probes on the hashed natural key. Replaces the post-upsert
+        re-read of the whole table."""
+        if not rows:
+            return {}
+        view = render_sql_view(
+            "builds/text/upsert/news_ids_by_key",
+            title_hashes=[title_hash_of(r["title"]) for r in rows],
+            sources=[r["source"] for r in rows],
+            dates=[r["date"] for r in rows],
+        )
+        found = await self.conn.fetch(view.sql, *view.params)
+        return {
+            (r["title"], r["source"] or "", r["date"]): r["news_id"]
+            for r in found
         }
 
     # ----------------------------------------------------------------------------
@@ -103,9 +149,9 @@ class TextUpsert:
         if not articles:
             return 0
         news_ids = [nid for nid, _ in articles]
-        await self.conn.executemany(
-            f'DELETE FROM {KEYWORDS_TABLE} WHERE news_id = $1',
-            [(nid,) for nid in news_ids])
+        delete = render_sql_write(
+            "builds/text/upsert/news_keywords/delete_of_articles", news_ids)
+        await self.conn.execute(delete.sql, *delete.params)
         all_rows: List[Dict[str, Any]] = []
         for nid, row in articles:
             all_rows.extend(build_keyword_rows(nid, row))
@@ -120,46 +166,31 @@ class TextUpsert:
         return len(all_rows)
 
     # ----------------------------------------------------------------------------
-    # 3. doc_freq / idf  (corpus-wide, one UPDATE)
-    # ----------------------------------------------------------------------------
-    async def recompute_keyword_stats(self) -> None:
-        """doc_freq = # articles per keyword; idf = ln(1 + N / doc_freq).
-
-        Full recompute each run: the news corpus is small (10^3–10^4 articles)
-        and IDF is corpus-level — every keyword's stats change whenever the
-        total article count changes, per the DDL contract in 01_news.sql.
-        """
-        # SQL text byte-identical to the pre-refactor literal (8-space WITH).
-        await self.conn.execute("""
-        WITH doc AS (
-            SELECT keyword, COUNT(*) AS doc_freq
-            FROM text.news_keywords
-            GROUP BY keyword
-        ), tot AS (
-            SELECT COUNT(*) AS n FROM text.news
-        )
-        UPDATE text.news_keywords k
-        SET doc_freq = d.doc_freq,
-            idf = ln(1 + (t.n::double precision) / d.doc_freq)
-        FROM doc d, tot t
-        WHERE k.keyword = d.keyword
-    """)
-
-    # ----------------------------------------------------------------------------
-    # 3b. llm.llm_qa_keywords (the QA corpus's keyword audit)
+    # 3. llm.llm_qa_keywords (the QA corpus's keyword audit)
     # ----------------------------------------------------------------------------
     async def rewrite_qa_keyword_rows(self) -> int:
         """Full rewrite of llm.llm_qa_keywords over the ACTIVE llm_qa rows.
 
         The QA corpus is small (10^2–10^3 posts) and answers are rewritten in
         place (upsert_qa) or soft-deleted (is_active) — a whole-table rewrite
-        each builds.text run is cheaper than staleness tracking and drops
-        inactive rows naturally (the same full-recompute rationale as
-        :func:`recompute_keyword_stats`). ``date`` is the qa_date Shanghai day,
-        the AI page calendar's convention. Returns the row count written.
+        is cheaper than staleness tracking and drops inactive rows naturally.
+        Skipped while no Q&A was written since the last rewrite (every
+        llm_qa writer stamps updated_at, the rewrite stamps the keyword
+        rows' created_at) — the DELETE + COPY of ~12k rows on every run was
+        write churn for an unchanged audit. ``date`` is the qa_date
+        Shanghai day, the AI page calendar's convention. Returns the
+        table's row count.
         """
         from builds.text.keywords import extract_for_qa  # same package, no cycle
 
+        gate = render_sql_view(
+            "builds/text/upsert/llm_qa_keywords/qa_changed_since_rewrite")
+        if await self.conn.fetchval(gate.sql, *gate.params) is False:
+            rows_stored = await self.conn.fetchval(
+                f"SELECT count(*) FROM {QA_KEYWORDS_TABLE}")
+            logger.info("    [DB] llm_qa_keywords unchanged since the last "
+                        "rewrite — skipped (%s rows)", rows_stored)
+            return int(rows_stored or 0)
         rows = [dict(r) for r in await self.conn.fetch(
             "SELECT qa_id, question, answer, industry_id, "
             "(qa_date AT TIME ZONE 'Asia/Shanghai')::date AS date "
@@ -223,16 +254,26 @@ class TextUpsert:
     # ----------------------------------------------------------------------------
     # 5. text.news_comments (zhihu only for now)
     # ----------------------------------------------------------------------------
-    async def fetch_existing_comment_pks(self) -> set:
-        """Stored comment PKs {(source, comment_id)} — the pre-load PK check.
+    async def fetch_existing_comment_pks(
+        self,
+        comment_rows: List[Dict[str, Any]],
+    ) -> set:
+        """Stored comment PKs {(source, comment_id)} among *comment_rows* —
+        the pre-load PK check (PK-index probes).
 
         Re-loading an artifact must not re-write comments it already stored
         (duplicate load), and a batch must never carry a PK twice (bulk_upsert's
         ON CONFLICT DO UPDATE would raise "cannot affect row a second time").
         Both are filtered before any write happens.
         """
-        rows = await self.conn.fetch(
-            f'SELECT source, comment_id FROM {COMMENTS_TABLE}')
+        keyed = [r for r in comment_rows if r.get("comment_id") is not None]
+        if not keyed:
+            return set()
+        view = render_sql_view(
+            "builds/text/upsert/news_comments/stored_pks",
+            sources=[r["source"] for r in keyed],
+            comment_ids=[int(r["comment_id"]) for r in keyed])
+        rows = await self.conn.fetch(view.sql, *view.params)
         return {(r["source"], r["comment_id"]) for r in rows}
 
     async def insert_comments(self, comment_rows: List[Dict[str, Any]]) -> int:
@@ -267,7 +308,7 @@ def build_news_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     return [{
         "title": r["title"],
-        "title_hash": hashlib.md5(r["title"].encode("utf-8")).hexdigest(),
+        "title_hash": title_hash_of(r["title"]),
         "content": r.get("content"),
         "date": r["date"],
         "source": r["source"],
@@ -280,48 +321,91 @@ def build_news_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     } for r in rows]
 
 
-def select_articles_needing_keywords(
+def plan_article_writes(
     rows: List[Dict[str, Any]],
-    pre_existing: Dict[Tuple[str, str, datetime.date], Dict[str, Any]],
+    pre_existing: Dict[NewsKey, Dict[str, Any]],
     force: bool,
-) -> List[Dict[str, Any]]:
-    """Articles whose keyword rows must be refreshed (pre-upsert state).
+) -> ArticleWritePlan:
+    """What this run writes for *rows*, decided from the stored state.
 
-    *pre_existing* must be the state of text.news BEFORE the news upsert:
-    articles absent from it are NEW, present-but-changed ones need a rewrite,
-    and only matching ones are skipped (downloaded files are immutable per
-    (title, source, date), so equal word_count + industry_id ⇒ equal content).
-    Returns the parsed rows; pair with their news_id via map_news_ids after
-    the upsert.
+    *pre_existing* must be the state of text.news BEFORE the news upsert
+    (fetch_existing_news). A stored article is UNCHANGED when word_count —
+    the content proxy: downloaded files are immutable per (title, source,
+    date), so equal counts ⇒ equal content — plus industry_id, sector_id,
+    author, url and votes all match; unchanged articles are skipped
+    entirely. The keyword refresh needs the narrower test (word_count +
+    industry_id drive the extraction). A stored article whose content
+    changed is re-indexed even though its tsvector exists — the indexer's
+    IS NULL guard would otherwise keep the stale vector.
+
+    Returns the parsed rows grouped by work; pair the keyword set with its
+    news_ids via map_news_ids after the upsert.
     """
-    out: List[Dict[str, Any]] = []
+    upsert_rows: List[Dict[str, Any]] = []
+    keyword_rows: List[Dict[str, Any]] = []
+    index_rows: List[Dict[str, Any]] = []
+    reindex_rows: List[Dict[str, Any]] = []
+    unchanged = 0
     for r in rows:
-        key = (r["title"], r["source"], r["date"])
-        cur = pre_existing.get(key)
+        cur = pre_existing.get((r["title"], r["source"], r["date"]))
         if cur is None:  # new article
-            out.append(r)
+            upsert_rows.append(r)
+            keyword_rows.append(r)
+            index_rows.append(r)
             continue
-        unchanged = (
+        if r.get("word_count") is None:
+            # The derivation step never ran (--no-keywords skips
+            # extract_for_articles), so the parsed row carries no
+            # word_count / industry_id / sector_id. Carry the STORED
+            # values: otherwise every stored article compares as changed
+            # (same_words False on None) and the upsert blanks the three
+            # derived columns over the stored ones (the 2026-11-28
+            # --no-keywords incident, caution 15349). A row whose stored
+            # word_count is NULL stays "changed" — a later full run
+            # derives it.
+            r["word_count"] = cur["word_count"]
+            r["industry_id"] = cur["industry_id"]
+            r["sector_id"] = cur["sector_id"]
+        same_words = (
             cur["word_count"] is not None
             and cur["word_count"] == r.get("word_count")
-            and (cur["industry_id"] or None) == (r.get("industry_id") or None)
         )
-        if force or not unchanged:
-            out.append(r)
-    return out
+        same_industry = (
+            (cur["industry_id"] or None) == (r.get("industry_id") or None))
+        same_meta = (
+            same_industry
+            and (cur["sector_id"] or None) == (r.get("sector_id") or None)
+            and (cur["author"] or None) == (r.get("author") or None)
+            and (cur["url"] or None) == (r.get("url") or None)
+            and cur["votes"] == r.get("votes")
+        )
+        upsert_needed = force or not (same_words and same_meta)
+        keywords_needed = force or not (same_words and same_industry)
+        if upsert_needed:
+            upsert_rows.append(r)
+        if keywords_needed:
+            keyword_rows.append(r)
+        if force or not same_words:
+            reindex_rows.append(r)
+        elif cur["needs_tsv"]:
+            index_rows.append(r)
+        if not (upsert_needed or keywords_needed or cur["needs_tsv"]):
+            unchanged += 1
+    return ArticleWritePlan(
+        upsert_rows=upsert_rows, keyword_rows=keyword_rows,
+        index_rows=index_rows, reindex_rows=reindex_rows, unchanged=unchanged)
 
 
 def map_news_ids(
     rows: List[Dict[str, Any]],
-    post_existing: Dict[Tuple[str, str, datetime.date], Dict[str, Any]],
+    news_id_by_key: Dict[NewsKey, int],
 ) -> List[Tuple[int, Dict[str, Any]]]:
-    """Pair rows with their news_id (fetched AFTER the news upsert)."""
+    """Pair rows with their stored news_id (read AFTER the news upsert)."""
     pairs: List[Tuple[int, Dict[str, Any]]] = []
     for r in rows:
-        key = (r["title"], r["source"], r["date"])
-        cur = post_existing.get(key)
-        if cur is not None:
-            pairs.append((cur["news_id"], r))
+        news_id = news_id_by_key.get((r["title"], r["source"], r["date"]))
+        if news_id is not None:
+            pairs.append((news_id, r))
     return pairs
 
 
@@ -332,7 +416,7 @@ def build_keyword_rows(
     news_id: int,
     row: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
-    """keyword rows for one article (doc_freq/idf/change filled by SQL later)."""
+    """keyword rows for one article (today_industry_change filled by SQL later)."""
     word_count = row.get("word_count") or 0
     return [{
         "news_id": news_id,
@@ -356,7 +440,7 @@ def build_industry_change_map(
     Input rows must carry (industry_id, date, mean_close) for ONE pool_size.
     change(d) = close(d) / close(prev trading date) - 1 — for a non-trading
     article date d this automatically resolves to the next stored date's
-    move (see module docstring).
+    move (see the module docstring).
     """
     by_industry: Dict[str, Tuple[List[datetime.date], Dict[datetime.date, float]]] = {}
     for r in stats_rows:
@@ -382,7 +466,7 @@ def build_industry_change_map(
 # ----------------------------------------------------------------------------
 def build_comment_rows(
     comment_rows: List[Dict[str, Any]],
-    news_id_by_key: Dict[Tuple[str, str, datetime.date], int],
+    news_id_by_key: Dict[NewsKey, int],
 ) -> List[Dict[str, Any]]:
     """Resolve loader comment rows to the text.news_comments column shape.
 

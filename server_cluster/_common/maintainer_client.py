@@ -18,6 +18,11 @@ unreachable. This module carries the client side of that face:
   left (the supervisors spawn in process): kept through the
   observation window, then deleted together with the
   ``AreaConfig.restart_via_maintainer`` field.
+* :func:`pipeline_pass_in_flight` — the stale-restart deferral's
+  signal (2026-11-28): whether the maintainer is executing a nightly
+  chain pass right now. The area supervisors and the stream watchdog
+  ask it before restarting the monitor or the maintainer on drifted
+  sources — those two processes carry the pass.
 
 The request itself rides :mod:`_common.internal_request` (the repo's
 ONE internal HTTP executor — stdlib urllib under the hood, the fleet's
@@ -28,7 +33,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from _common.internal_request import InternalRequestError, post_json
+from _common.internal_request import (InternalRequestError, post_json,
+                                      request_json)
 
 from .config import ClusterConfig
 
@@ -36,6 +42,10 @@ logger = logging.getLogger(__name__)
 
 # terminate grace (the maintainer's stop_grace_s, 10s) + spawn, padded.
 _REQUEST_TIMEOUT_S = 25.0
+
+# A pass-state read is one dict off the chain lock — a short bound, so a
+# stalled maintainer never drags a supervision pass.
+_STATE_TIMEOUT_S = 5.0
 
 
 def _maintainer_base_url() -> str | None:
@@ -88,6 +98,29 @@ def restart_via_maintainer(service: str) -> int | None:
     except (InternalRequestError, ValueError) as exc:  # noqa: BLE001 —
         logger.warning("%s: maintainer restart failed (%r)", service, exc)
         return None
+
+
+def pipeline_pass_in_flight() -> bool:
+    """Whether the maintainer is executing a chain pass right now —
+    ``GET /pipeline/last-pass`` → ``running`` (the ONE chain lock: the
+    nightly fire, the 07:15 back-fill, a finish, an automatic re-drive).
+    The stale-restart deferral's signal: restarting the monitor or the
+    maintainer while a pass runs kills the pass (the run table and the
+    chain thread live in those two processes — 2026-11-27). False when
+    the maintainer cannot be asked (unreachable / bad answer): a
+    maintainer that is down holds no chain thread to protect, so the
+    caller restarts as usual. Never raises."""
+    base = _maintainer_base_url()
+    if base is None:
+        return False
+    try:
+        doc = request_json("GET", f"{base}/pipeline/last-pass",
+                           timeout_s=_STATE_TIMEOUT_S)
+    except InternalRequestError as exc:  # noqa: BLE001 — read-only probe
+        logger.info("maintainer pass state unreadable (%r) — treating "
+                    "as no chain pass in flight", exc)
+        return False
+    return isinstance(doc, dict) and doc.get("running") is True
 
 
 def _new_pid_doc(doc: Any) -> int:

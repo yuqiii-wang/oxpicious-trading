@@ -24,6 +24,11 @@ SELECT n.news_id, n.title, n.source, n.date::text AS date, n.url,
        LEFT(btrim(regexp_replace(n.content, '````ocr[^\n]*\n(?:[\s\S]*?)\n````', '', 'g')), 200) AS snippet
   FROM text.news n
   LEFT JOIN text.news_digestions d ON d.news_id = n.news_id
+  -- the curated prestige rank orders each day BEFORE votes: vote-less
+  -- official items (the gov / pboc pipelines — votes exist on zhihu only)
+  -- surface at the top of their day instead of sinking under every voted post
+  LEFT JOIN static.news_prestige p ON p.provider = n.source AND p.author = ''
   {{where_clause}}
- ORDER BY n.date DESC, n.votes DESC NULLS LAST, n.source ASC, n.news_id ASC
+ ORDER BY n.date DESC, (p.prestige->>'rank')::int NULLS LAST,
+          n.votes DESC NULLS LAST, n.source ASC, n.news_id ASC
  LIMIT {{limit}} OFFSET {{offset}}

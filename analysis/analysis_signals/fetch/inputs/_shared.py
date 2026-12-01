@@ -174,7 +174,11 @@ def finalize_input_frame(df: pd.DataFrame) -> pd.DataFrame:
     boost axes as int8 codes (strings never enter the frame — the
     label-code contract); missing store rows → AXIS_MISSING. Fetches
     that selected the amt_ratio column additionally get the bucketed
-    turnover-climax code (0 normal / 1 heavy / 2 climax)."""
+    turnover-climax code (0 normal / 1 heavy / 2 climax) and KEEP the
+    raw ratio column — the no-action tier's thin-turnover rules read
+    the continuous quantity (2026-11-28; the engines ignore the extra
+    column, and the isolation md5 bar verifies the positive tables are
+    unchanged)."""
     df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
     df["pattern"] = df["pattern"].map(PATTERN_CODE) \
         .fillna(AXIS_MISSING).astype("int8")
@@ -187,7 +191,6 @@ def finalize_input_frame(df: pd.DataFrame) -> pd.DataFrame:
             np.where(ratio >= cfg.AMT_CLIMAX_EXTREME, 2,
                      np.where(ratio >= cfg.AMT_CLIMAX_HEAVY, 1, 0)),
         ).astype("int8")
-        df = df.drop(columns=["amt_ratio"])
     return df
 
 

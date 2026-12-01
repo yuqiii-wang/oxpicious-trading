@@ -13,9 +13,11 @@
 --     03_insight_templates_derivatives.sql
 --     04_insight_templates_composites.sql
 --     05_insight_templates_signals.sql
+--     06_insight_templates_text.sql (the AI / news-corpus pages, moved
+--       from composites 2026-11-29 — the UI Text tab split)
 --   Each file is its TAB's full re-sync: it DELETEs the tab's rows and
 --   INSERTs the file's rows (removed metrics must not linger). Applying
---   all four re-syncs the registry. NEVER hand-INSERT rows here — edit
+--   all five re-syncs the registry. NEVER hand-INSERT rows here — edit
 --   the matching tab file and re-apply, so the resolvers and the UI
 --   (GET /api/analysis-insights/*) stay aligned. (Up to 2026-10-21 the
 --   registry was authored in static/analysis_items.json and seeded by
@@ -83,7 +85,7 @@
 --     insight_page_docs.keywords — the per-page BUSINESS keyword array
 --       (instrument / indicator / trade-idea terms), the human-vocabulary
 --       counterpart for keyword search (GIN-indexed).
---   The sibling 02..05 data files also seed insight_page_docs (one doc row
+--   The sibling 02..06 data files also seed insight_page_docs (one doc row
 --   per page, same DELETE+INSERT re-sync as the metrics).
 --
 --   No SMALLINT label-vocabulary column lives here (identity columns are
@@ -132,7 +134,7 @@ CREATE TABLE IF NOT EXISTS analysis_insight_metrics.insight_templates (
         CHECK (template_id = 'analysis.' || tab || '.' || page || '.' || metric)
 );
 
-COMMENT ON TABLE   analysis_insight_metrics.insight_templates IS 'One row per metric of particular interest of one analysis page; template_id = analysis.<tab>.<page>.<metric>. Written ONLY by the sibling 02..05 per-tab INSERT files (each a per-tab DELETE+INSERT re-sync; never hand-edited); values resolved per ask by the resolver / GET /api/analysis-insights/metrics.';
+COMMENT ON TABLE   analysis_insight_metrics.insight_templates IS 'One row per metric of particular interest of one analysis page; template_id = analysis.<tab>.<page>.<metric>. Written ONLY by the sibling 02..06 per-tab INSERT files (each a per-tab DELETE+INSERT re-sync; never hand-edited); values resolved per ask by the resolver / GET /api/analysis-insights/metrics.';
 
 COMMENT ON COLUMN analysis_insight_metrics.insight_templates.template_id IS 'Stable identity analysis.<tab>.<page>.<metric>, e.g. analysis.commons.ma-spread.rsi_14d — the PK every consumer (py resolver, Express service, Ask AI modal) keys on.';
 

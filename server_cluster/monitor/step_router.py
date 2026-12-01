@@ -101,7 +101,7 @@ class StepRouter:
 
 class OwningStepsClient:
     """Submit / poll / stop steps on the OWNING servers' ``/jobs``
-    surface (the three calls the runner's wave loop needs). Every
+    surface (the three calls the runner's schedule loop needs). Every
     failure raises :class:`InternalRequestError` — the callers fold it
     into their own typed failure handling (a submit failure counts a
     failed step; an unreachable area during a poll is bounded before

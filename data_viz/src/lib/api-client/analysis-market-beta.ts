@@ -4,6 +4,7 @@ import type {
   StrategyNode,
   MarketBetaChartResponse,
   IndustryCorrelationsResponse,
+  IndustryCurveResponse,
 } from "@shared/types";
 import type { AnalysisRunResponse } from "./analysis-run";
 
@@ -57,6 +58,24 @@ export function fetchMarketBetaChart(
   const qs = params.toString();
   return fetchJson<MarketBetaChartResponse>(
     `/api/analysis/market-beta/chart?${qs}`,
+  );
+}
+
+/**
+ * Fetch ONE industry's composite close curve (stats.industry_basic_stats
+ * 'all' slice: the member indices' mean close rebased to 100 at history
+ * start). The light read for a page that needs only the industry's own
+ * curve (the News page's trend card) — no member-index series and no
+ * benchmarks, unlike fetchMarketBetaChart.
+ */
+export function fetchIndustryCurve(
+  industryId: string,
+): Promise<IndustryCurveResponse> {
+  const params = new URLSearchParams();
+  if (industryId) params.set("industry_id", industryId);
+  const qs = params.toString();
+  return fetchJson<IndustryCurveResponse>(
+    `/api/analysis/market-beta/industry-curve?${qs}`,
   );
 }
 

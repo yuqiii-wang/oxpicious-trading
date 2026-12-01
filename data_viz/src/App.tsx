@@ -3,6 +3,7 @@ import { Box } from "@mui/material";
 import TopAppBar from "@/components/TopAppBar";
 import DebtPage from "@/dataviz/pages/DebtPage";
 import MacroPage from "@/dataviz/pages/MacroPage";
+import UsMacroPage from "@/dataviz/pages/UsMacroPage";
 import OptionsPage from "@/dataviz/pages/OptionsPage";
 import EtfMarginPage from "@/dataviz/pages/EtfMarginPage";
 import IndexPage from "@/dataviz/pages/IndexPage";
@@ -19,11 +20,12 @@ import LiveDataOptionsPage from "@/live/pages/LiveDataOptionsPage";
 import CommonsPage from "@/analysis/pages/CommonsPage";
 import DerivativesPage from "@/analysis/pages/DerivativesPage";
 import CompositesPage from "@/analysis/pages/CompositesPage";
+import TextPage from "@/analysis/pages/TextPage";
 import OppositeIndustryCorrelationsPage from "@/analysis/pages/Composites/OppositeIndustryCorrelations/OppositeIndustryCorrelationsPage";
-import AiMarketQaPage from "@/analysis/pages/Composites/AiMarketQa/AiMarketQaPage";
-import MarketSentimentNewsPage from "@/analysis/pages/Composites/MarketSentimentNews/MarketSentimentNewsPage";
-import NewsTextStatesPage from "@/analysis/pages/Composites/NewsTextStates/NewsTextStatesPage";
-import NewsAuditPage from "@/analysis/pages/Composites/NewsAudit/NewsAuditPage";
+import AiMarketQaPage from "@/analysis/pages/Text/AiMarketQa/AiMarketQaPage";
+import MarketSentimentNewsPage from "@/analysis/pages/Text/MarketSentimentNews/MarketSentimentNewsPage";
+import NewsTextStatesPage from "@/analysis/pages/Text/NewsTextStates/NewsTextStatesPage";
+import NewsAuditPage from "@/analysis/pages/Text/NewsAudit/NewsAuditPage";
 import SignalRulesAuditPage from "@/analysis/pages/Composites/SignalRulesAudit/SignalRulesAuditPage";
 import MaSpreadPage from "@/analysis/pages/MaSpreadPage";
 import MarketBetaPage from "@/analysis/pages/MarketBetaPage";
@@ -42,6 +44,17 @@ import HedgePairsPage from "@/analysis/pages/HedgePairs";
 import OptionsSignalsPage from "@/analysis/pages/OptionsSignals";
 import SignalAmplificationPage from "@/analysis/pages/SignalAmplification";
 import OraclePage from "@/analysis/pages/Oracle";
+import DebtSignalsPage from "@/analysis/pages/DebtSignals";
+import DebtLandingPage from "@/analysis/pages/Debt";
+import DebtYieldCurvesPage from "@/analysis/pages/Debt/YieldCurvesPage";
+import DebtEquityPremiumPage from "@/analysis/pages/Debt/EquityPremiumPage";
+import DebtStockBondSeesawPage from "@/analysis/pages/Debt/StockBondSeesawPage";
+import DebtCurvePcaPage from "@/analysis/pages/Debt/CurvePcaPage";
+import DebtCarryPage from "@/analysis/pages/Debt/CarryPage";
+import DebtNcdPolicySpreadPage from "@/analysis/pages/Debt/NcdPolicySpreadPage";
+import DebtCnUsSpreadPage from "@/analysis/pages/Debt/CnUsSpreadPage";
+import DebtYieldStreaksPage from "@/analysis/pages/Debt/YieldStreaksPage";
+import DebtShortTermMovementsPage from "@/analysis/pages/Debt/ShortTermMovementsPage";
 import SingletonStrategyPage from "@/strategy/SingletonStrategyPage";
 import ForecastPage from "@/strategy/forecast/ForecastPage";
 import ServiceMonitorPage from "@/monitor/pages/ServiceMonitor";
@@ -50,6 +63,7 @@ import AiMonitorPage from "@/monitor/pages/AiMonitor";
 import SrcDataAuditPage from "@/monitor/pages/SrcDataAuditPage";
 import OrchestrationBoardPage from "@/monitor/pages/Orchestration";
 import DbAuditPage from "@/monitor/pages/DbAudit";
+import ComputerPage from "@/monitor/pages/Computer";
 import CautionsPage from "@/monitor/pages/Cautions";
 import ServiceConfigPage from "@/config/pages/ServiceConfigPage";
 import ExtRequestConfigPage from "@/config/pages/ExtRequestConfigPage";
@@ -86,6 +100,7 @@ export default function App() {
           <Route path="/dataviz" element={<Navigate to="/dataviz/debt" replace />} />
           <Route path="/dataviz/debt" element={<DebtPage />} />
           <Route path="/dataviz/macro" element={<MacroPage />} />
+          <Route path="/dataviz/usmacro" element={<UsMacroPage />} />
           <Route path="/dataviz/szse-options" element={<OptionsPage />} />
           <Route path="/dataviz/etf-margin" element={<EtfMarginPage />} />
           <Route path="/dataviz/index" element={<IndexPage />} />
@@ -111,28 +126,58 @@ export default function App() {
             path="/analysis/composites/opposite-industry-correlations"
             element={<OppositeIndustryCorrelationsPage />}
           />
-          {/* The two split sentiments items — separate pages (dirs
-              AiMarketQa / MarketSentimentNews) sharing the composition in
-              Composites/MarketSentiments. The legacy combined slug keeps
-              deep links working via redirect to the AI Q&A page. */}
+          {/* The AI / news-corposites items moved to the Text tab
+              (2026-11-29); the old /analysis/composites/<slug> deep links
+              redirect to their new /analysis/text/<slug> homes. */}
           <Route
             path="/analysis/composites/ai-market-sentiments"
-            element={<Navigate to="/analysis/composites/ai-market-qa" replace />}
+            element={<Navigate to="/analysis/text/ai-market-qa" replace />}
           />
-          <Route path="/analysis/composites/ai-market-qa" element={<AiMarketQaPage />} />
+          <Route
+            path="/analysis/composites/ai-market-qa"
+            element={<Navigate to="/analysis/text/ai-market-qa" replace />}
+          />
           <Route
             path="/analysis/composites/market-sentiment-news"
-            element={<MarketSentimentNewsPage />}
+            element={<Navigate to="/analysis/text/market-sentiment-news" replace />}
           />
-          <Route path="/analysis/composites/news-audit" element={<NewsAuditPage />} />
+          <Route
+            path="/analysis/composites/news-audit"
+            element={<Navigate to="/analysis/text/news-audit" replace />}
+          />
+          <Route
+            path="/analysis/composites/news-text-states"
+            element={<Navigate to="/analysis/text/news-text-states" replace />}
+          />
           <Route path="/analysis/composites/signal-rules-audit" element={<SignalRulesAuditPage />} />
-          <Route path="/analysis/composites/news-text-states" element={<NewsTextStatesPage />} />
+          <Route path="/analysis/text" element={<TextPage />} />
+          {/* The two split sentiments items — separate pages (dirs
+              AiMarketQa / MarketSentimentNews) sharing the composition in
+              Text/MarketSentiments. The legacy combined slug keeps
+              deep links working via redirect to the AI Q&A page (route
+              above, under the old composites prefix). */}
+          <Route path="/analysis/text/ai-market-qa" element={<AiMarketQaPage />} />
+          <Route path="/analysis/text/market-sentiment-news" element={<MarketSentimentNewsPage />} />
+          <Route path="/analysis/text/news-audit" element={<NewsAuditPage />} />
+          <Route path="/analysis/text/news-text-states" element={<NewsTextStatesPage />} />
           <Route path="/analysis/signals" element={<SignalsPage />} />
           <Route path="/analysis/signals/recent-movements" element={<RecentMovementsPage />} />
           <Route path="/analysis/signals/hedge-pairs" element={<HedgePairsPage />} />
           <Route path="/analysis/signals/options" element={<OptionsSignalsPage />} />
           <Route path="/analysis/signals/signal-amplification" element={<SignalAmplificationPage />} />
           <Route path="/analysis/signals/oracle" element={<OraclePage />} />
+          <Route path="/analysis/signals/debt" element={<DebtSignalsPage />} />
+          {/* Debt tab — a landing page of cards, one dedicated page per analysis */}
+          <Route path="/analysis/debt" element={<DebtLandingPage />} />
+          <Route path="/analysis/debt/yield-curves" element={<DebtYieldCurvesPage />} />
+          <Route path="/analysis/debt/equity-premium" element={<DebtEquityPremiumPage />} />
+          <Route path="/analysis/debt/stock-bond-seesaw" element={<DebtStockBondSeesawPage />} />
+          <Route path="/analysis/debt/curve-pca" element={<DebtCurvePcaPage />} />
+          <Route path="/analysis/debt/carry" element={<DebtCarryPage />} />
+          <Route path="/analysis/debt/ncd-policy-spread" element={<DebtNcdPolicySpreadPage />} />
+          <Route path="/analysis/debt/cn-us-spread" element={<DebtCnUsSpreadPage />} />
+          <Route path="/analysis/debt/yield-streaks" element={<DebtYieldStreaksPage />} />
+          <Route path="/analysis/debt/short-term-movements" element={<DebtShortTermMovementsPage />} />
           <Route path="/analysis/ai" element={<AiAnalysisPage />} />
           <Route path="/strategy" element={<Navigate to="/strategy/singleton" replace />} />
           <Route path="/strategy/forecast" element={<ForecastPage />} />
@@ -142,6 +187,7 @@ export default function App() {
           <Route path="/monitor/ext-resources" element={<ExternalResourcesPage />} />
           <Route path="/monitor/ai" element={<AiMonitorPage />} />
           <Route path="/monitor/db" element={<DbAuditPage />} />
+          <Route path="/monitor/computer" element={<ComputerPage />} />
           <Route path="/monitor/src-data" element={<SrcDataAuditPage />} />
           <Route path="/monitor/orchestration" element={<OrchestrationBoardPage />} />
           <Route path="/config" element={<Navigate to="/config/service" replace />} />

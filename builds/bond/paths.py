@@ -6,6 +6,12 @@ Source data produced by the downloads side:
   - temps/pboc_oma_news/oma_combined.csv
   - temps/shibor/shibor_his_*.csv        (converted from xlsx by downloads)
   - temps/chinabond/chinabond_bzqx_treasury_bond_*.csv (same)
+  - temps/chinabond/chinabond_bzqx_<credit_curve>_*.csv (same — the 12
+    credit curves of stats.debt_credit_curve; <credit_curve> = the
+    static.label_dim 'credit_curve' labels)
+  - temps/chinamoney/frr_his_*.csv       (written directly from the
+    FrrHis JSON records by downloads — the repo fixing rates 回购定盘利率
+    of stats.debt_repo_fixing)
 """
 from __future__ import annotations
 
@@ -24,3 +30,4 @@ PBOC_OMA_CSV: str = os.path.join(
 )
 SHIBOR_DIR: str = os.path.join(PROJECT_ROOT, "temps", "shibor")
 CHINABOND_DIR: str = os.path.join(PROJECT_ROOT, "temps", "chinabond")
+CHINAMONEY_DIR: str = os.path.join(PROJECT_ROOT, "temps", "chinamoney")

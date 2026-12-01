@@ -29,10 +29,8 @@ class TokenizationBackend(ModelBackend):
     segmentation batches in, word lists out (see :meth:`segment_batch`)."""
 
     def __init__(self, spec: ModelBackendSpec,
-                 default_idle_offload_s: float,
-                 default_idle_unload_s: float) -> None:
-        super().__init__(spec, default_idle_offload_s,
-                         default_idle_unload_s)
+                 default_idle_offload_s: float) -> None:
+        super().__init__(spec, default_idle_offload_s)
         from _common.tokenization import ChineseWordSegmenter
 
         model_dir = spec.resolved_path()
@@ -46,17 +44,17 @@ class TokenizationBackend(ModelBackend):
             idle_offload_s=self.idle_offload_s,
             batch_size=spec.batch_size,
             use_host=False,   # the engine SERVES here — never self-calls
-            managed=True,     # the manager's watchdog drives offload
+            managed=True,     # the manager's watchdog drives the offload
         )
 
     # ------------------------------------------------------------ lifecycle
     def _load(self) -> None:
         self._engine.load()
 
-    def _offload(self) -> None:
-        self._engine.offload()
-
     def _unload(self) -> None:
+        # The engine's full unload — the weights leave the GPU and RAM
+        # alike (its own idle GPU→CPU offload is the standalone in-process
+        # path's; managed here, it is never called).
         self._engine.unload()
 
     def _warmup(self) -> None:

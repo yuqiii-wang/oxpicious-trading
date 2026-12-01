@@ -6,8 +6,9 @@ shape, tags each article with an industry via the integrated SEC-classification
 keyword map, and upserts everything into:
 
   * ``text.news``            — one row per (title, source, date)
-  * ``text.news_keywords``   — per-article keyword frequencies + corpus stats
-                               (doc_freq / idf maintained by this build)
+  * ``text.news_keywords``   — per-article keyword frequencies (the corpus
+                               stats doc_freq / idf are the view
+                               ``text.news_keyword_stats``, computed on read)
   * ``text.news_keywords.today_industry_change`` — industry's move on the
                                article date, from stats.industry_basic_stats
 

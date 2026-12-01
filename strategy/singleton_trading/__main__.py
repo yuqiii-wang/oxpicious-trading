@@ -15,13 +15,23 @@ MIXED (equal blend — weighting REMOVED 2026-11-07, user-directed):
 ``--algo macd,mov_rsi``. Two phases:
   1. Phase 1 — ``run_sub_algos``: each family runs INDEPENDENTLY on its
      own pooled connection (async gather), writing its own strategy_identity
-     (strategy_name = family name) with skip-if-already-found.
+     run (strategy_name = family name).
   2. Phase 2 — ``build_algo_portfolio``: the collector (mixed mode) runs
      the blended backtest under a new ``portfolio:macd+mov_rsi``
      strategy_name (equal weights — no weight suffixes).
 
-After both phases, risks are computed for every strategy_name
+After both phases, risks are computed for every run the pass wrote
 (sub-algos + portfolio).
+
+INCREMENTAL MISSING-DATE RUN (2026-11-28) — the default (no ``--force``)
+keeps ONE LIVE RUN per (strategy, sec_type, code, config) and extends it
+in place: a code whose live run already covers its bars is skipped before
+any fetch; the others are recomputed whole, the stored rows are verified
+against the recompute, and only the missing / changed dates are written.
+A changed config (a retrained algo_configs row) starts a NEW run and
+keeps the old one as inactive history; ``--force`` rebuilds the run in
+place. The contract lives in ``strategy._common.incremental``; the risk
+pass recomputes exactly the runs written.
 
 Per-(security, date-range) algo params are loaded from
 ``strategy.algo_configs`` (a default row is inserted on first run if none
@@ -284,7 +294,7 @@ class SingletonTradingStrategy(StrategyPipeline):
 
             from strategy._common.runner import StrategyRunner
 
-            await StrategyRunner(
+            outcome = await StrategyRunner(
                 conn, force=args.force, seq_no=args.seq_no,
                 dry_run=args.dry_run, t0=t0,
             ).discover_and_run(
@@ -295,12 +305,12 @@ class SingletonTradingStrategy(StrategyPipeline):
                 discovery=self.discovery,
             )
             if not args.dry_run:
+                # Risks for exactly the runs this pass wrote.
                 await RiskRunner(
                     conn, force=args.force,
                 ).compute_and_upsert_risks(
                     sec_types=list(sec_types),
-                    codes_by_st=codes_by_st,
-                    strategy_name=strategy_name,
+                    seq_ids=outcome.touched_seq_ids,
                 )
         else:
             # ---- MIXED mode: sub-algos + portfolio ----
@@ -357,20 +367,16 @@ class SingletonTradingStrategy(StrategyPipeline):
                     dry_run=args.dry_run,
                 )
 
-                if not args.dry_run:
-                    # Risks for every strategy_name (sub-algos + portfolio).
-                    all_names = [
-                        append_ft_suffix(n, ft) for n, w in selection.items() if w != 0
-                    ] + [pf_name]
-                    for sname in all_names:
-                        logger.info(f"\n  --- risks for '{sname}' [{st}] ---")
-                        await RiskRunner(
-                            conn, force=args.force,
-                        ).compute_and_upsert_risks(
-                            sec_types=[st],
-                            codes_by_st={st: codes},
-                            strategy_name=sname,
-                        )
+            if not args.dry_run:
+                # Risks for every run this pass wrote (sub-algos +
+                # portfolio, every sec_type) — one bulk-loaded pass over
+                # the touched runs, never the superseded inactive history.
+                await RiskRunner(
+                    conn, force=args.force,
+                ).compute_and_upsert_risks(
+                    sec_types=list(sec_types),
+                    seq_ids=portfolio.touched_seq_ids,
+                )
 
 
 if __name__ == "__main__":

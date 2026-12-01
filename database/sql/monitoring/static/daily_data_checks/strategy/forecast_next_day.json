@@ -1,4 +1,7 @@
 {
   "view": "server_cluster/maintainer/daily_check/strategy/forecast_next_day",
-  "notes": "strategy_daily step 2 (strategy.forecast_next_day): the forecast register's max(anchor_date) per study-10 code (the run's own scope, STUDY_CODES) vs the OHLCV close frontier (1-day slack) — the module's own incremental rule is anchor == horizon, so a lagging anchor means the nightly forecast pass stopped."
+  "params": {
+    "min_closes": 21
+  },
+  "notes": "strategy_daily step 2 (strategy.forecast_next_day): the forecast register's max(anchor_date) per index code vs that code's own OHLCV close frontier (1-day slack for the staggered bar arrival) — the module's own incremental rule is anchor == horizon, so a lagging anchor means the nightly forecast pass stopped. Scope: every index code the module itself forecasts — its passed --codes default, the full index universe since 2026-11-29 (no stored code list in the view; the 10 study indices before). params.min_closes (21) mirrors the module's sigma-ladder floor (strategy.forecast_next_day RETURNS_WINDOW + 1): a younger code is skipped by the pipeline and must not alarm — update the two together."
 }

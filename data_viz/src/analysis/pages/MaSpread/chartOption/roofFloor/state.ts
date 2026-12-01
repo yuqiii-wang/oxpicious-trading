@@ -8,8 +8,8 @@
 import type { MovAveSpreadOhlcRow } from "@shared/types";
 import type { TooltipContext } from "../_common";
 import { pickRoofFloorWinFields } from "./winFields";
-import { rollingExtremes, trendlineSegment } from "./envelope";
-import { ROOF_COLOR, FLOOR_COLOR } from "./colors";
+import { rollingExtremes, trendlineSegment } from "@/shared/charts/roofFloor/envelope";
+import { ROOF_COLOR, FLOOR_COLOR } from "@/shared/charts/roofFloor/colors";
 
 /** Per-anchor scatter items: filled marker for the top extreme, hollow for
  *  the 2nd; triangles point up for peaks and down for troughs. */

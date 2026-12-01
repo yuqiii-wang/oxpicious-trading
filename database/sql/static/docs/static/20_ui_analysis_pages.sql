@@ -1,6 +1,6 @@
 -- ============================================================================
 --  static.docs seed — analysis-page chart specs: PE, ETF holdings,
---  market beta, composites, perf-attr, composition pies.
+--  market beta, composites, text, perf-attr, composition pies.
 --  (Prefix re-sync per file: each DELETE below scopes its rows.)
 -- ============================================================================
 
@@ -8,6 +8,9 @@ DELETE FROM static.docs WHERE doc_id LIKE 'ui.pe.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.etf-holdings.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.market-beta.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.composites.%';
+-- the AI / news-corpus pages moved to the Text tab (2026-11-29) —
+-- their docs re-keyed to ui.text.*
+DELETE FROM static.docs WHERE doc_id LIKE 'ui.text.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.perf-attr.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.composition-pie.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.dividends.%';
@@ -165,7 +168,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
   0
 ),
 (
-  'ui.composites.ai-market-qa.feed',
+  'ui.text.ai-market-qa.feed',
   NULL,
   'The AI 市场情绪问答 feed (AI Market Sentiments QA), scoped to {{scope}} ({{mode}} mode{{#keyword}} · keyword “{{keyword}}”{{/keyword}}{{#date}} · day {{date}} ±120d{{/date}}). The cards are the LLM Q&A knowledge base (llm.llm_qa, written daily by llm_agents): one ask-and-answer per post — the question, the answer, and its per-ref citations; click a card to expand. The metrics table audits the corpus through the SAME keyword vocabulary as the news side: per day, how many TIMES each market-description keyword family occurs across the questions+answers (下跌, 大跌… vs 上涨, 大涨…; 放量… vs 缩量…; 利空… vs 利好… — every hit counts, negated 并未下跌 never does), each with its 10y rarity rank. What the AI layer is SAYING — read it against the news audit (the Market Sentiments News page) for tone divergence: AI echoing news = the corpus explaining the tape; AI spiking while news is flat = amplification beyond the sources, discount that framing.',
   NULL,
@@ -176,7 +179,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
   0
 ),
 (
-  'ui.composites.market-sentiment-news.feed',
+  'ui.text.market-sentiment-news.feed',
   NULL,
   'The 市场情绪新闻 feed (Market Sentiments News), scoped to {{scope}} ({{mode}} mode{{#keyword}} · keyword “{{keyword}}”{{/keyword}}{{#date}} · day {{date}} ±120d{{/date}}). The cards are the raw news corpus (text.news): zhihu market recaps, gov.cn policy releases, PBoC operations — title, snippet, and the full article with comments on click. The metrics table is the corpus AUDIT behind the chatter: per day, how many TIMES each market-description keyword family''s keywords OCCUR (下跌, 大跌… vs 上涨, 大涨…; 放量… vs 缩量…; 利空… vs 利好… — every hit counts, 大涨 twice in one article = 2; negated 并未下跌 never does), each with its 10y rarity rank (p95+ = a chatter burst). Read the PAIRS, not single gauges: 放量+上涨 = conviction, 缩量+下跌 = grind-lower risk; tone prints AFTER price — the audit is a confirmation/positioning layer, and this feed shows the actual posts behind any spike.',
   NULL,
@@ -187,9 +190,9 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
   0
 ),
 (
-  'ui.composites.news-audit.page',
+  'ui.text.news-audit.page',
   NULL,
-  'The 新闻审计 (News Audit) tables — the 5-day windows built by analysis.news_audit. PROVIDER view: one row per window per origin (a provider''s own rows carry an empty Author; zhihu/gov authors get their own), with the origin''s TYPE (news article — news portals and gov; financial report — PBoC releases; social media — zhihu, xueqiu, 股吧; AI digest — ai_daily), items published, share digested, average sentiment in [-5, +5], the fake-news share, average word count, industry spread, and the registry''s blocked flag with the origin''s seen-date span. CONTENT view: the same window metrics per industry, plus the keyword rollup — how many DIFFERENT market/industry keywords the window''s content hit, total affirmative mentions (negated readings never count), and how many articles hit any keyword at all. Read the two views against each other: a provider spiking items on flat sentiment and thin keyword breadth is chatter, not information; a rising fake share concentrated in one author is the blocklist signal (is_blocked lives in text.news_providers), and the same share read BY TYPE separates the expected social-media noise from an alarm in the financial_report origins.',
+  'The 新闻审计 (News Audit) tables — the 5-day windows built by text.news_audit. PROVIDER view: one row per window per origin (a provider''s own rows carry an empty Author; zhihu/gov authors get their own), with the origin''s TYPE (news article — news portals and gov; financial report — PBoC releases; social media — zhihu, xueqiu, 股吧; AI digest — ai_daily), items published, share digested, average sentiment in [-5, +5], the fake-news share, average word count, industry spread, and the registry''s blocked flag with the origin''s seen-date span. CONTENT view: the same window metrics per industry, plus the keyword rollup — how many DIFFERENT market/industry keywords the window''s content hit, total affirmative mentions (negated readings never count), and how many articles hit any keyword at all. Read the two views against each other: a provider spiking items on flat sentiment and thin keyword breadth is chatter, not information; a rising fake share concentrated in one author is the blocklist signal (is_blocked lives in text.news_providers), and the same share read BY TYPE separates the expected social-media noise from an alarm in the financial_report origins.',
   NULL,
   '[
     {"key": "windows", "text": "Windows are 5-calendar-day non-overlapping tiles (stride 5d); the newest window is PARTIAL (recomputed every run) — expect its numbers to move until the 5 days are past."},

@@ -172,8 +172,9 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- audit metrics (a fake share concentrated in social_media origins is
     -- the expected shape; the same share in financial_report is the
     -- alarm). Derived from text.news.source by the registry sync's
-    -- classify (analysis/news_audit/config.py — curated platform list +
-    -- substring guards; everything unmapped defaults to news_article,
+    -- classify (text/news_classify NewsOriginClassifier — curated
+    -- platform list + official-media/social substring guards; everything
+    -- unmapped defaults to news_article,
     -- the scraped-portal norm). 0 news_article = news portals and
     -- official news items (gov, ndrc, the web-scraped portals);
     -- 1 financial_report = official monetary-policy / financial data
@@ -186,6 +187,28 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('news_type',  2, 'social_media',     2),
     ('news_type',  3, 'ai_digest',        3),
     ('news_type', 99, 'other',           99);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- provider_type: text.news_providers.provider_type — the origin's
+    -- PROVIDER family (2026-11-27): who runs the outlet, the coarse
+    -- bucket the News page's provider menu groups by (provider_type →
+    -- provider → author; the sibling news_type domain is the outlet's
+    -- MEDIA type). Derived from text.news.source by the registry sync's
+    -- classify (text/news_classify NewsOriginClassifier — pipeline exact
+    -- map + the official-media/social substring guards; everything
+    -- unmapped is a scraped web
+    -- source). 0 prc_gov = the official gov-family pipelines (gov /
+    -- gov_policy / gov_yaowen / ndrc / pboc_lpr / pboc_omo / pboc_oma)
+    -- and the central official-media outlets (*.gov.cn domains, cctv.cn,
+    -- 新华网, 人民网, 光明网, 央广 …); 1 social_media = UGC platforms;
+    -- 2 ai_digest = the repo's own AI
+    -- daily; 3 web = the scraped web portals (the long-tail default);
+    -- 99 other = unrecognized.
+    ('provider_type',  0, 'prc_gov',      0),
+    ('provider_type',  1, 'social_media', 1),
+    ('provider_type',  2, 'ai_digest',    2),
+    ('provider_type',  3, 'web',          3),
+    ('provider_type', 99, 'other',       99);
 
 INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- fin_dict_polarity: static.fin_sentiment_dict.polarity — the CFSD

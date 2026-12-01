@@ -15,9 +15,12 @@ export interface ChipRowProps {
   children: ReactNode;
   /** Optional element rendered immediately after the label (e.g. expand/collapse triangle). */
   labelAdornment?: ReactNode;
+  /** Optional element rendered at the ROW END, after the children (the
+   *  Scope row's trailing spinner and hint captions sit here). */
+  endAdornment?: ReactNode;
 }
 
-export function ChipRow({ label, chipSize, children, labelAdornment }: ChipRowProps) {
+export function ChipRow({ label, chipSize, children, labelAdornment, endAdornment }: ChipRowProps) {
   return (
     <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", alignItems: "center" }}>
       <Typography
@@ -28,6 +31,7 @@ export function ChipRow({ label, chipSize, children, labelAdornment }: ChipRowPr
       </Typography>
       {labelAdornment}
       {children}
+      {endAdornment}
     </Box>
   );
 }

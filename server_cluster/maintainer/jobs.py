@@ -27,7 +27,7 @@ from _common.labels import (BACKUP_MODE_LABEL, BACKUP_STATUS_CODE,
                             BACKUP_STATUS_LABEL)
 from _common.sql_views import render_sql_view
 from _common.sql_writes import render_sql_write
-from database import db_table_audit_archive
+from database import db_table_audit_archive, host_health_archive
 from server_cluster.maintainer.backup import (BackupAudit,
                                               BackupBatchRecord,
                                               DEFAULT_MT_THREADS,
@@ -497,4 +497,35 @@ class DbTableAuditArchiveJob(MaintenanceJob):
             conn.close()
         return [], (f"rebuilt {dates} date(s), {rows} archive row(s) "
                     "(monitor.db_table_audit_archive)")
+
+
+class HostHealthArchiveJob(MaintenanceJob):
+    """Roll the computer-health samples into their archive mode.
+
+    Thin scheduler face over database/host_health_archive.refresh():
+    one row per (UTC day, host) back into ``monitor.host_health`` itself
+    (mode=1 / is_archive=true — the Computer tab's "archive" window
+    slice), rebuilt idempotently per stale date (the current partial day
+    refreshes every run; closed days are no-ops). The intraday samples
+    are the source of truth — the archive is COMPUTED and extends the
+    window past the intraday 90d retention. A DB outage raises into the
+    guarded ``run()`` → ``ok=False`` detail line, never a dead server;
+    the next day's pass self-heals.
+    """
+
+    name = "host_health_archive"
+    description = ("Aggregate monitor.host_health intraday samples into "
+                   "their archive mode — one row per (UTC day, host): "
+                   "daily averages (mem_total/cpu_count: max), the day's "
+                   "last trigger state/payload carried forward. Stale-date "
+                   "rebuild, idempotent (database/host_health_archive.py).")
+
+    def _run(self) -> tuple[list[str], str]:
+        conn = get_db_connection()
+        try:
+            dates, rows = host_health_archive.refresh(conn)
+        finally:
+            conn.close()
+        return [], (f"rebuilt {dates} date(s), {rows} archive row(s) "
+                    "(monitor.host_health archive mode)")
 

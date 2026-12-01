@@ -8,8 +8,9 @@
  * market-crowdedness page already exposes for the index sec_type (same
  * FULL classification universe, stats.sec_classification type='index')
  * — no duplicate endpoint. The CODES list is data-scoped instead:
- * fetchVolatilityCodes serves the codes that have vol rows (the
- * pipeline's 10 study indices).
+ * fetchVolatilityCodes serves the codes that have vol rows (every
+ * index code with bars — the pipeline's passed --codes default since
+ * 2026-11-29; the 10 study indices before).
  */
 import type { SecNavSecType, SecNavThemesSource } from "@/shared/components/sec-nav";
 import {

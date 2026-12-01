@@ -13,7 +13,7 @@
 --  text.news.date (the publish DAY, Asia/Shanghai) — news publishes on
 --  calendar days, weekends included.
 --
---  Incremental contract (analysis.news_audit): a COMPLETE window
+--  Incremental contract (text.news_audit): a COMPLETE window
 --  (is_complete = true, window_end <= latest news date) computes once and
 --  is never recomputed, EXCEPT within the run's grace period (recent
 --  windows recompute to absorb late LLM digestions — verdicts arrive
@@ -63,7 +63,7 @@ COMMENT ON COLUMN text.news_provider_audit.is_complete IS
   'True when window_end <= the latest text.news.date at compute time — '
   'all 5 calendar days are past. The trailing partial window (containing '
   'the latest news date) carries false and is recomputed on every '
-  'analysis.news_audit run until complete.';
+  'text.news_audit run until complete.';
 
 COMMENT ON COLUMN text.news_provider_audit.num_items IS
   'ALL articles of the origin dated within the window — the denominators '
@@ -93,5 +93,5 @@ COMMENT ON TABLE text.news_provider_audit IS
   'fake_pct / avg_sentiment / avg_word_count / num_industries. Windows '
   'are 5-calendar-day non-overlapping tiles anchored at 2000-01-03; '
   'complete windows compute once, the trailing partial window and the '
-  'grace-period recent windows recompute. Built by analysis.news_audit '
+  'grace-period recent windows recompute. Built by text.news_audit '
   'from text.news LEFT JOIN text.news_digestions.';

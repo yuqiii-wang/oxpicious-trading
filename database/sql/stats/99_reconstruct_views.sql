@@ -40,6 +40,7 @@ SELECT
     -- MLF
     m.mlf_marker,
     m.mlf_quantity,
+    m.mlf_rate,
     m.mlf_tenor_days,
     m.mlf_tenor_label,
     m.mlf_serial,
@@ -52,6 +53,13 @@ SELECT
     s.shibor_6m,
     s.shibor_9m,
     s.shibor_1y,
+    -- Repo fixing rates (回购定盘利率 FR/FDR)
+    rf.fr_001,
+    rf.fr_007,
+    rf.fr_014,
+    rf.fdr_001,
+    rf.fdr_007,
+    rf.fdr_014,
     -- Treasury yield curve
     t.cb_0d,
     t.cb_1m,
@@ -70,19 +78,31 @@ SELECT
     t.cb_30y,
     t.cb_40y,
     t.cb_50y,
+    -- Treasury term spreads (tenor − 1Y)
+    t.term_spread_2y,
+    t.term_spread_3y,
+    t.term_spread_5y,
+    t.term_spread_7y,
+    t.term_spread_10y,
+    t.term_spread_15y,
+    t.term_spread_20y,
+    t.term_spread_30y,
+    t.term_spread_40y,
+    t.term_spread_50y,
     -- LPR (monthly)
     l.lpr_1y,
     l.lpr_5y
-FROM stats.debt_identity i
+FROM stats.debt_calendar i
 LEFT JOIN stats.debt_omo o ON i.date = o.date
 LEFT JOIN stats.debt_repo r ON i.date = r.date
 LEFT JOIN stats.debt_outright_repo orp ON i.date = orp.date
 LEFT JOIN stats.debt_mlf m ON i.date = m.date
+LEFT JOIN stats.debt_repo_fixing rf ON i.date = rf.date
 LEFT JOIN stats.debt_shibor s ON i.date = s.date
 LEFT JOIN stats.debt_treasury t ON i.date = t.date
 LEFT JOIN stats.debt_lpr l ON i.date = l.date;
 
-COMMENT ON VIEW stats.v_debt_daily IS 'Reconstructed debt daily view: JOIN of debt_identity + all debt sub-tables.';
+COMMENT ON VIEW stats.v_debt_daily IS 'Reconstructed debt daily view: JOIN of debt_calendar (the session calendar) + all debt sub-tables (PBoC ops, repo fixings FR/FDR, SHIBOR, ChinaBond curves, LPR) — one row per session.';
 
 -- ----------------------------------------------------------------------------
 -- View: v_etf_margin
@@ -384,7 +404,8 @@ SELECT
     i.date,
     i.code,
     i.name,
-    i.metal_type,
+    i.macro_type,
+    i.asset_class,
     i.unit,
     i.source,
     -- Basic stats
@@ -398,7 +419,43 @@ SELECT
 FROM stats.macro_identity i
 LEFT JOIN stats.macro_basic_stats b ON i.date = b.date AND i.code = b.code;
 
-COMMENT ON VIEW stats.v_macro_daily IS 'Reconstructed macro daily view: JOIN of macro_identity + macro_basic_stats (precious metal spot/futures series: SGE Au99.99/Ag99.99, COMEX GC/SI).';
+COMMENT ON VIEW stats.v_macro_daily IS 'Reconstructed macro daily view: JOIN of macro_identity + macro_basic_stats (macro daily series by asset class — precious metals: SGE Au99.99/Ag99.99, COMEX GC/SI; energy: NYMEX NG/CL; crypto: Binance BTC/ETH).';
+
+-- ----------------------------------------------------------------------------
+-- View: v_us_treasury_daily
+--   Reconstructs the US macro family's date-grain face via JOIN on date:
+--   one row per US business day (identity) + the US Treasury curve and
+--   its market-standard term spreads. The (code, date)-grained equity
+--   face stays OUTSIDE this view — read stats.us_index directly (the
+--   stats.debt_credit_curve precedent: a satellite with its own grain
+--   is queried by its own sql_views template).
+--   DROP first (see v_etf_margin note re: column insertion).
+-- ----------------------------------------------------------------------------
+DROP VIEW IF EXISTS stats.v_us_treasury_daily;
+CREATE OR REPLACE VIEW stats.v_us_treasury_daily AS
+SELECT
+    i.date,
+    -- US Treasury curve
+    t.us_1m,
+    t.us_2m,
+    t.us_3m,
+    t.us_4m,
+    t.us_6m,
+    t.us_1y,
+    t.us_2y,
+    t.us_3y,
+    t.us_5y,
+    t.us_7y,
+    t.us_10y,
+    t.us_20y,
+    t.us_30y,
+    -- market-standard term spreads
+    t.term_spread_2s10s,
+    t.term_spread_3m10s
+FROM stats.us_macro_identity i
+LEFT JOIN stats.us_treasury t ON i.date = t.date;
+
+COMMENT ON VIEW stats.v_us_treasury_daily IS 'Reconstructed US macro daily view (date-grain face): JOIN of us_macro_identity + us_treasury (US Treasury par yield curve 1m..30y + 2s10s/3m10s term spreads, all %). US business days; equity-index bars live in stats.us_index by (code, date).';
 
 
 -- ============================================================================

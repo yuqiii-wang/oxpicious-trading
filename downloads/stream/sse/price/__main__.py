@@ -494,7 +494,7 @@ class SseStreamDaemon(DownloadJob):
                     all_complete = True
                     progress_msgs = []
                     for asset in assets:
-                        p = self.io.get_intraday_progress(conn, asset, today)
+                        p = self.io.get_intraday_progress(asset, today)
                         pct = (p["n_codes_done"] / p["n_total_codes"] * 100) if p["n_total_codes"] else 0.0
                         progress_msgs.append(
                             f"{asset.name}: {p['n_codes_done']}/{p['n_total_codes']} codes "

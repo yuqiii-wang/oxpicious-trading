@@ -27,7 +27,7 @@ from _common.df_utils import epoch_col_to_dt64, host_array, host_unique
 from _common.labels import SEC_TYPE_CODE
 from _common.sql_views import render_sql_view
 from _common.sql_writes import render_sql_write
-from analysis._common import sanitize_for_db_insert
+from analysis._common import diff_write_scope_async, sanitize_for_db_insert
 
 from analysis.market_crowdedness.compute import _compute_crowdedness
 from analysis.market_crowdedness.config import (
@@ -39,6 +39,7 @@ from analysis.market_crowdedness.config import (
     INC_LOOKBACK_DAYS,
     OUT_COLUMNS,
     OUT_FLOAT_COLUMNS,
+    PCT_WINDOW,
     PINNED_OUT_COLUMNS,
     SETS_OUT_COLUMNS,
     SETS_TABLE,
@@ -182,17 +183,20 @@ class MarketCrowdednessAnalysis(DataAnalysis):
 
         # ---- [mc1b/5] year-pinned coverage ---------------------------
         # A (pool, year) set can only be DERIVED from full history — an
-        # incremental window never covers a past year's data. When a
-        # pool is missing a frozen roster year (first run, a new pool,
-        # the year roll, a pipeline-down gap) the pinned pass widens to
-        # a FULL-window backfill; the rolling write is still guarded by
-        # its present-date safety filter.
+        # incremental window never covers a past year's data. When a pool
+        # is missing a frozen roster year (first run, a new pool, the
+        # year roll, a pipeline-down gap) the pinned pass widens to
+        # a FULL-window backfill — provided the gap pool has a member
+        # that ever traded (a structurally roster-less pool must not
+        # widen the window every night; _pinned_backfill_needed); the
+        # rolling write is still guarded by its present-date safety
+        # filter.
         frozen_sets = pd.DataFrame(
             columns=["sec_type", "pool_code", "hot_year", "hot_rank",
                      "stock_code"])
         if not force and amt_range and amt_range["lo"] is not None:
             frozen_sets = await self._load_frozen_sets(sec_type_codes)
-            if self._pinned_backfill_needed(
+            if await self._pinned_backfill_needed(
                 frozen_sets, members, amt_range["lo"], amt_range["hi"],
             ):
                 lo = min(lo, amt_range["lo"])
@@ -497,38 +501,101 @@ class MarketCrowdednessAnalysis(DataAnalysis):
         df["hot_rank"] = df["hot_rank"].astype("int64")
         return df
 
-    def _pinned_backfill_needed(
+    def _pinned_gap_pools(
+        self,
+        frozen_sets: pd.DataFrame,
+        members: pd.DataFrame,
+        amt_lo: datetime.date,
+        amt_hi: datetime.date,
+    ) -> dict[tuple[int, str], set[str]]:
+        """The (sec_type, pool) -> member-stock map of the pools lacking
+        a frozen roster for some year they should cover (all data years
+        since their first frozen one) — those sets derive only from FULL
+        history, so this is the CANDIDATE set for a full-window backfill,
+        before :meth:`_pinned_backfill_needed` verifies the pools can
+        derive a roster at all. An empty roster frame (first run) makes
+        every membership pool a candidate. Host walk over the small
+        roster/membership frames."""
+        gaps: dict[tuple[int, str], set[str]] = {}
+        if members.empty:
+            return gaps
+        data_years = list(range(amt_lo.year, amt_hi.year + 1))
+        frozen_map: dict[tuple[int, str], set[int]] = {}
+        if not frozen_sets.empty:
+            sec_h = host_array(frozen_sets["sec_type"].to_numpy()).astype(
+                "int64")
+            pool_h = host_array(frozen_sets["pool_code"].to_numpy())
+            year_h = host_array(frozen_sets["hot_year"].to_numpy()).astype(
+                "int64")
+            for s, p, y in zip(sec_h, pool_h, year_h):
+                frozen_map.setdefault((int(s), str(p)), set()).add(int(y))
+        m_sec = host_array(members["sec_type"].to_numpy()).astype("int64")
+        m_pool = host_array(members["pool_code"].to_numpy())
+        m_stock = host_array(members["stock_code"].to_numpy())
+        for s, p, c in zip(m_sec.tolist(), m_pool.tolist(),
+                           m_stock.tolist()):
+            key = (int(s), str(p))
+            if key in gaps:
+                gaps[key].add(str(c))
+                continue
+            ks = frozen_map.get(key)
+            if not ks:
+                gap = True  # a pool with no frozen roster at all
+            else:
+                first = min(ks)
+                gap = any(y >= first and y not in ks for y in data_years)
+            if gap:
+                gaps[key] = {str(c)}
+        return gaps
+
+    async def _pinned_backfill_needed(
         self,
         frozen_sets: pd.DataFrame,
         members: pd.DataFrame,
         amt_lo: datetime.date,
         amt_hi: datetime.date,
     ) -> bool:
-        """True when a pool lacks a frozen roster for some year it
-        should cover (all data years since its first frozen one) —
-        those sets derive only from FULL history, so the run widens the
-        window. Host walk over the small roster/membership frames."""
-        if frozen_sets.empty or members.empty:
-            return True
-        data_years = list(range(amt_lo.year, amt_hi.year + 1))
-        sec_h = host_array(frozen_sets["sec_type"].to_numpy()).astype(
-            "int64")
-        pool_h = host_array(frozen_sets["pool_code"].to_numpy())
-        year_h = host_array(frozen_sets["hot_year"].to_numpy()).astype(
-            "int64")
-        frozen_map: dict[tuple[int, str], set[int]] = {}
-        for s, p, y in zip(sec_h, pool_h, year_h):
-            frozen_map.setdefault((int(s), str(p)), set()).add(int(y))
-        m_sec = host_array(members["sec_type"].to_numpy()).astype("int64")
-        m_pool = host_array(members["pool_code"].to_numpy())
-        for s, p in set(zip(m_sec.tolist(), m_pool.tolist())):
-            ks = frozen_map.get((int(s), str(p)))
-            if not ks:
-                return True  # a pool with no frozen roster at all
-            first = min(ks)
-            if any(y >= first and y not in ks for y in data_years):
-                return True
-        return False
+        """True when a roster gap can actually be closed by a FULL-window
+        backfill: at least one gap pool has a member that EVER traded.
+
+        A pool none of whose members has any trading-amount row over the
+        whole history is structurally roster-less — no load window can
+        derive a set for it — so it must not widen the window (one such
+        pool kept the coverage check failing on EVERY incremental run,
+        re-fetching + recomputing the full history nightly; the
+        2026-11-26 coverage study). The verification probes the amounts
+        table over the gap pools' members only (a PK lookup per code), so
+        normal nights — no gap — pay nothing."""
+        gaps = self._pinned_gap_pools(frozen_sets, members, amt_lo, amt_hi)
+        if not gaps:
+            return False
+        stocks = sorted({c for cs in gaps.values() for c in cs})
+        # analysis/market_crowdedness/pipeline/pools_with_amounts
+        view = render_sql_view(
+            "analysis/market_crowdedness/pipeline/pools_with_amounts",
+            stock_codes=stocks,
+        )
+        traded = {
+            r["stock_code"] for r in await self.conn.fetch(
+                view.sql, *view.params)
+        }
+        real = {k for k, cs in gaps.items() if cs & traded}
+        logger.info(
+            "[mc1b/5] roster coverage: %d gap pool(s), %d structurally "
+            "roster-less (excluded: %s), %d closeable -> %s",
+            len(gaps), len(gaps) - len(real),
+            ", ".join(f"{p}(st={s})" for s, p in
+                      sorted(set(gaps) - real)[:8]) or "none",
+            len(real),
+            "full-window backfill" if real else "no backfill")
+        if len(real) < len(gaps):
+            logger.info(
+                "[mc1b/5] %d roster-gap pool(s) have NO member that ever "
+                "traded — structurally roster-less, excluded from the "
+                "coverage check: %s", len(gaps) - len(real),
+                ", ".join(f"{p}(st={s})" for s, p in
+                          sorted(set(gaps) - real)[:8]))
+        return bool(real)
 
     async def _write_pinned_incremental(
         self,
@@ -536,17 +603,37 @@ class MarketCrowdednessAnalysis(DataAnalysis):
         sec_type_codes: list,
         open_year: int | None,
     ) -> int:
-        """Year variants, split by write semantics: MISSING (hot_year,
-        date) pairs are conflict-free by construction -> the throttled
-        COPY path (the first backfill is millions of rows — an upsert
-        of that size took the server down 2026-11-14); the OPEN year's
-        PRESENT rows are true overwrites (its set re-derives under it)
-        -> the small upsert. Present rows of FROZEN years are not
-        rewritten (their stored history stays as-is)."""
+        """Year variants, split by write semantics:
+
+          - MISSING (hot_year, date) pairs are conflict-free by
+            construction -> the throttled COPY path (the first backfill
+            is millions of rows — an upsert of that size took the server
+            down 2026-11-14).
+          - PRESENT rows of CLOSED years are not rewritten (their stored
+            history stays as-is).
+          - PRESENT rows of the OPEN year are DIFF-written over the
+            frame's FULL-HISTORY tail only (analysis._common
+            diff_write_scope_async): rows IS DISTINCT FROM the stored
+            row are upserted, one statement + COMMIT per changed-row
+            chunk — only what actually moved, where the former blind
+            upsert rewrote every present open-year row (the whole
+            open-year span, ~775K rows on a full-window night).
+
+        Why the tail only: a row's percentile is its rank within its own
+        trailing PCT_WINDOW pool-date rows, NaN-padded at the head of
+        the frame it is computed in — so a WINDOWED recompute gives
+        every row less than PCT_WINDOW rows from the frame start a
+        percentile over a TRUNCATED history. Overwriting those stored
+        rows from the window would replace correct full-history values
+        with truncated ones (it was masked while the nightly full-window
+        backfill recomputed everything with full history; the 2026-11-26
+        coverage study). Present rows whose trailing window lies wholly
+        inside the frame are the only ones the window can restate
+        correctly. Nothing is deleted: an open-year row the windowed
+        frame no longer produces may simply be a warm-up artifact."""
         if pinned_out.empty:
             return 0
-        n_copy = 0
-        n_up = 0
+        n_written = 0
         for code in sec_type_codes:
             part = pinned_out[pinned_out["sec_type"] == code]
             if part.empty:
@@ -557,28 +644,29 @@ class MarketCrowdednessAnalysis(DataAnalysis):
                 sec_type=code,
             )
             rows = await self.conn.fetch(view.sql, *view.params)
+            part = part.assign(_present=np.int8(0))
             if rows:
                 c = rec_cols(rows)
                 c["date"] = epoch_col_to_dt64(c["date"])
                 present = pd.DataFrame(c, columns=["hot_year", "date"])
-                present = present.assign(_present=np.int8(1))
+                present = present.assign(_hit=np.int8(1))
                 part = part.merge(
                     present, on=["hot_year", "date"], how="left")
-                missing = part[part["_present"].isna()].drop(
-                    columns=["_present"])
-                overwrite = part[part["_present"].notna()].drop(
-                    columns=["_present"])
-                if open_year is not None:
-                    overwrite = overwrite[
-                        overwrite["hot_year"] == open_year]
-            else:
-                missing = part
-                overwrite = part.iloc[0:0]
+                part["_present"] = part["_present"].where(
+                    part["_hit"].isna(), np.int8(1))
+                part = part.drop(columns=["_hit"])
+            is_present = part["_present"] == 1
+            # Without an open year (no amounts) nothing is an overwrite.
+            is_open = (part["hot_year"] == open_year
+                       if open_year is not None
+                       else part["hot_year"].isna())
+
+            missing = part[~is_present].drop(columns=["_present"])
             if not missing.empty:
                 # COPY with no purge: the missing-pair filter guarantees
                 # the PKs are absent (the db-sql-write conflict-free rule
                 # satisfied by the filter, not a DELETE).
-                n_copy += await copy_frame_chunked_async(
+                n_written += await copy_frame_chunked_async(
                     self.conn, YEAR_TABLE, missing,
                     columns=PINNED_OUT_COLUMNS,
                     numeric_cols=OUT_FLOAT_COLUMNS,
@@ -586,18 +674,44 @@ class MarketCrowdednessAnalysis(DataAnalysis):
                     date_cols=["date"],
                     label="[mc4/5]",
                 )
-            if not overwrite.empty:
-                row_dicts = sanitize_for_db_insert(
-                    overwrite, numeric_cols=OUT_FLOAT_COLUMNS,
-                    round_to=None, date_cols=["date"],
-                )
-                if row_dicts:
-                    n_up += await bulk_upsert_async(
-                        self.conn, YEAR_TABLE, row_dicts,
-                        key_columns=["code", "sec_type", "hot_year",
-                                     "date"],
-                    )
-        return n_copy + n_up
+
+            open_rows = part[is_open]
+            if open_rows.empty:
+                continue
+            # Per-pool date position inside the frame — over EVERY
+            # open-year row the frame holds, present or not (the
+            # percentile history ran over all of them): the trailing
+            # PCT_WINDOW rows lie wholly in the frame from position
+            # PCT_WINDOW - 1 on; earlier positions = truncated history.
+            # (sec_type, code, date) is unique here, so the sort order
+            # is deterministic without a stable-sort request.
+            open_rows = open_rows.sort_values(["sec_type", "code", "date"])
+            open_rows = open_rows.assign(_pos=open_rows.groupby(
+                ["sec_type", "code"], sort=False).cumcount())
+            in_tail = open_rows["_pos"] >= PCT_WINDOW - 1
+            is_stored = open_rows["_present"] == 1
+            n_warmup = int((is_stored & ~in_tail).sum())
+            tail = open_rows[is_stored & in_tail].drop(
+                columns=["_present", "_pos"])
+            if n_warmup:
+                logger.info(
+                    "[mc4/5] %s open-year row(s) inside the window's "
+                    "warm-up region left as stored (truncated trailing "
+                    "history — not rewritable from the window)",
+                    f"{n_warmup:,}")
+            if tail.empty:
+                continue
+            n_up, _ = await diff_write_scope_async(
+                self.conn, table=YEAR_TABLE, frame=tail,
+                columns=PINNED_OUT_COLUMNS,
+                key_cols=("code", "sec_type", "hot_year", "date"),
+                scope_where_sql="s.sec_type = $1 AND s.hot_year = $2",
+                scope_params=[int(code), int(open_year)],
+                label=f"crowdedness_year[open {open_year}]",
+                delete_vanished=False,
+            )
+            n_written += n_up
+        return n_written
 
     async def _write_sets_incremental(self, sets_out: pd.DataFrame) -> int:
         """Replace the DERIVED rosters: per (sec_type, year) delete

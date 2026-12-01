@@ -14,8 +14,11 @@ lifetime (SIGPIPE on server death).
 Own ``Popen`` handles are kept to REAP exits (no zombies — the
 registry's sweep polls them); adopted children (running processes found
 at startup via ``monitor.service_audit``) have no handle, so their exit
-is detected by ``/proc`` liveness and their exit code stays unknown —
-the child's own heartbeat audit row is the durable record in that case.
+is detected by ``/proc`` liveness and their exit CODE is read off the
+exit-code marker the child's startup hook wrote on its way out
+(``child_exit_hook/sitecustomize.py``, armed by ``spawn(exit_marker=True)``
+for registry jobs) — falling back to the heartbeat audit row's normal /
+abnormal fact, and "unknown" when neither is there.
 """
 from __future__ import annotations
 
@@ -37,6 +40,13 @@ _LOG_ROOT = _REPO_ROOT / "logs"
 
 _UNKNOWN_EXIT_CODE = -1
 
+# The child-startup hook's directory (its ``sitecustomize.py`` records a
+# job child's true exit code) and the flag that arms it — see
+# :meth:`ProcessManager.spawn`.
+_CHILD_HOOK_DIR = (_REPO_ROOT / "server_cluster" / "_common"
+                   / "child_exit_hook")
+_EXIT_MARKER_FLAG_ENV = "OXPICIOUS_EXIT_MARKER"
+
 
 class ProcessManager:
     """The area's child-process table: spawn, stop, liveness, log tails.
@@ -55,10 +65,15 @@ class ProcessManager:
     # spawn / stop
     # ------------------------------------------------------------------
 
-    def spawn(self, module: str, args: list[str]) -> tuple[int, Path]:
+    def spawn(self, module: str, args: list[str], *,
+              exit_marker: bool = False) -> tuple[int, Path]:
         """Start ``python -u -m <module> <args...>`` detached; return
         (pid, log_path). Output appends to the day's service log — the
-        ``stream_watchdog._spawn`` contract verbatim."""
+        ``stream_watchdog._spawn`` contract verbatim. ``exit_marker``
+        (the run registry's jobs) arms the child-startup hook that has
+        the child record its true exit code for whoever re-attaches it
+        after this server's restart (``child_exit_hook/sitecustomize.py``);
+        residents and daemons are spawned without it."""
         log_path = _log_path_for(module)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_f = open(log_path, "ab")
@@ -70,6 +85,7 @@ class ProcessManager:
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
                 cwd=_REPO_ROOT,
+                env=self._child_env(exit_marker),
             )
         finally:
             log_f.close()
@@ -77,6 +93,22 @@ class ProcessManager:
         logger.info("spawned %s %s as pid %d (log %s)",
                     module, " ".join(args), proc.pid, log_path)
         return proc.pid, log_path
+
+    @staticmethod
+    def _child_env(exit_marker: bool) -> dict[str, str] | None:
+        """The child's environment: this server's own, plus — for a
+        registry job — the exit-marker startup hook (its directory first
+        on ``PYTHONPATH`` and the flag that arms it). None = inherit
+        the environment unchanged."""
+        if not exit_marker:
+            return None
+        env = dict(os.environ)
+        hook_dir = str(_CHILD_HOOK_DIR)
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (f"{hook_dir}{os.pathsep}{existing}"
+                             if existing else hook_dir)
+        env[_EXIT_MARKER_FLAG_ENV] = "1"
+        return env
 
     def poll(self, pid: int) -> int | None:
         """The exit code of a FINISHED own spawn (reaping its handle),

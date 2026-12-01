@@ -231,6 +231,46 @@ def to_dt64(x, unit: str = "us", index=None):
     return np.asarray(arr, dtype=target)
 
 
+def py_date_array(x) -> np.ndarray:
+    """Series / raw host ndarray of datetime64 -> object ndarray of
+    python ``datetime.date`` (ONE host pass).
+
+    The array companion of :func:`to_py_dates` (frame columns) and
+    :func:`py_date_scalar` (single scalars): per-bar/per-row scalar
+    consumers unwrap the datetime64 column ONCE and iterate python
+    dates — the engine's exec_date arithmetic, dict keys and the
+    asyncpg write boundary all speak ``datetime.date``. Non-datetime
+    input passes through unchanged.
+    """
+    arr = x if isinstance(x, np.ndarray) else host_array(x.to_numpy())
+    if arr.dtype.kind == "M":
+        return arr.astype("datetime64[D]").astype(object)
+    return arr
+
+
+def py_date_scalar(v):
+    """python ``datetime.date`` from one frame date scalar (host-pure).
+
+    The scalar companion of :func:`to_py_dates` for dict keys and
+    per-bar reads: datetime.datetime (incl. pd.Timestamp) → ``.date()``;
+    python date passthrough; np.datetime64 (any unit) → day-resolution
+    cast + ``.item()``. Canonicalizes frame-derived datetime64 scalars
+    and DB-sourced python dates onto ONE hashable type so dict lookups
+    between the two provenances always hit (mixed types hash
+    differently and miss silently).
+
+    Runs entirely on the host — never call ``.date()`` on a proxied
+    Timestamp (that is the "scalar Timestamp.date() in log lines"
+    fallback class).
+    """
+    import datetime as _dt
+    if isinstance(v, _dt.datetime):
+        return v.date()
+    if isinstance(v, _dt.date):
+        return v
+    return np.datetime64(v).astype("datetime64[D]").item()
+
+
 def to_py_dates(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     """Convert datetime64 columns to python ``datetime.date`` object
     columns (ONE host numpy pass per column).

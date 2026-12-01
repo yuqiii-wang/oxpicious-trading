@@ -83,12 +83,17 @@ class IndexExtsBuilder:
         are refreshed via the upsert path) and no truncation happens.
         """
         # ---- Step 1: detect missing dates or truncate ----------------
+        # ``target_dates`` scopes the index-grain table (stats.index_exts,
+        # steps 2-3); ``industry_dates`` scopes its industry-grain
+        # companion (stats.etf_trading_amt, step 5). None = every date.
+        industry_dates: Optional[Set[datetime.date]]
         if force:
             logger.info(f"\n[INDEX_EXTS] Force mode: truncating {TABLE_INDEX} and "
                   f"{TABLE_INDUSTRY}...")
             await truncate_table_async(self.conn, TABLE_INDEX)
             await truncate_table_async(self.conn, TABLE_INDUSTRY)
             target_dates: Optional[Set[datetime.date]] = None
+            industry_dates = None
         else:
             logger.info(f"\n[INDEX_EXTS] Detecting missing dates...")
             source_rows = await self.conn.fetch(
@@ -103,6 +108,7 @@ class IndexExtsBuilder:
                     source_dates, forced_date,
                     source_label="stats.etf_liquidity_margin dates",
                 )
+                industry_dates = target_dates
                 logger.info(f"    -> [DATE MODE] forcing recompute of {forced_date} "
                       f"(missing-date skip bypassed)")
             else:
@@ -111,7 +117,22 @@ class IndexExtsBuilder:
                 )
                 logger.info(f"    -> {len(target_dates)} dates missing from "
                       f"{TABLE_INDEX} (out of {len(source_dates)} source dates)")
-                if not target_dates:
+                # The companion owns its OWN coverage: the two tables are
+                # written by successive steps of one run, so a run that
+                # died between them leaves the date present in index_exts
+                # and absent here — and the index-only probe would then
+                # call the DB up to date on every later run. Its upsert
+                # path makes a re-target idempotent.
+                industry_dates = target_dates | await find_missing_dates(
+                    self.conn, TABLE_INDUSTRY, source_dates
+                )
+                n_companion_only = len(industry_dates) - len(target_dates)
+                if n_companion_only:
+                    logger.info(f"    -> {n_companion_only} date(s) present in "
+                          f"{TABLE_INDEX} but missing from {TABLE_INDUSTRY} "
+                          f"(a run interrupted between the two writes) — "
+                          f"industry rows will be backfilled")
+                if not industry_dates:
                     logger.info("    -> DB is up to date; nothing to do.")
                     return
 
@@ -256,7 +277,7 @@ class IndexExtsBuilder:
               "(date, industry_id)...")
         date_filter_ind = (
             "WHERE eim.date = ANY($1::date[])"
-            if target_dates is not None else ""
+            if industry_dates is not None else ""
         )
         sql_ind = f"""
         WITH etf_ind_agg AS (
@@ -290,8 +311,8 @@ class IndexExtsBuilder:
         {date_filter_ind}
         ORDER BY eim.code, eim.date
     """
-        if target_dates is not None:
-            ind_rows = await self.conn.fetch(sql_ind, sorted(target_dates))
+        if industry_dates is not None:
+            ind_rows = await self.conn.fetch(sql_ind, sorted(industry_dates))
         else:
             ind_rows = await self.conn.fetch(sql_ind)
         logger.info(f"    -> {len(ind_rows):,} rows across "

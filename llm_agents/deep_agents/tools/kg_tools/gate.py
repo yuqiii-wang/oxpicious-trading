@@ -1,25 +1,27 @@
 """llm_agents.deep_agents.tools.kg_tools.gate — the KG RELEVANCE GATE
-(2026-11-12): a kg_search / kg_expand result is judged by the resident
-jev model (System One, one ``choice`` read over the ranked entities +
-an explicit ``reject`` option) BEFORE its render enters the
-conversation.
+(2026-11-12; the FILTER + RERANK read since 2026-11-27): a kg_search /
+kg_expand result is judged by the resident jev model (System One)
+BEFORE its render enters the conversation.
 
-* ``accepted`` — every candidate whose probability clears
-  ``jev_kg_accept_floor`` ships (multi-answer); the service re-renders
-  only the accepted entities.
+* ``accepted`` — the kept candidates ship IN RANK ORDER (best first —
+  the read itself ranks them; ``jev_kg_rerank`` off keeps the engine's
+  order and the stage is a pure filter); the service re-renders only
+  the accepted entities.
 * ``reject`` — the result answered the query with noise: the LLM
   receives ONLY the short synonym-loop nudge (the token saving the
   gate exists for), never the full dossier.
 * FAIL-SOFT — a disabled knob, ``JEV_KG_GATE=0``, no injected engine,
-  an unavailable host, or a below-``jev_min_confidence`` read ships
-  the UNGATED full render unchanged (the caller's existing behavior
-  judges; the gate can never blank a result it could not read).
+  an unavailable host, or a below-``jev_kg_confidence`` read ships
+  the UNGATED render unchanged (the caller's existing behavior judges;
+  the gate can never blank or shuffle a result it could not read).
 
 Layering: this class adapts the duck-typed injected decision engine
 (``decide_kg_relevance`` primitive kwargs — the same injection pattern
 as ``core.loop``'s spawn gate) onto the kg service's ``judge``
 callback signature, so ``llm_agents.kg`` stays independent of the
-deep-agent package. The reject nudges reuse the agent-flow synonym
+deep-agent package. The read itself lives in the INDEPENDENT module
+``llm_agents/kg_rerank`` — the engine's ``decide_kg_relevance`` is its
+harness binding. The reject nudges reuse the agent-flow synonym
 vocabulary the tool layer owns.
 """
 from __future__ import annotations
@@ -62,26 +64,40 @@ class KgJevGate:
     # ------------------------------------------------------------ judge
     async def judge(self, query: str, scope_label: str,
                     candidates: List[KgGateCandidate]) -> KgGateVerdict:
-        """The service-facing callback: one engine read mapped onto the
-        tri-state verdict. Any failure lands as ``unavailable`` — the
-        UNGATED render ships."""
+        """The service-facing callback: the engine's read mapped onto
+        the tri-state verdict — ``names`` in the read's RANK ORDER
+        (``JevDecision.names``; a stub engine's legacy comma-joined
+        ``action`` still reads), ``scores`` = the relevance per
+        candidate. Any failure lands as ``unavailable`` — the UNGATED
+        render ships."""
         if self._engine is None:
-            return KgGateVerdict(status="unavailable")
+            return KgGateVerdict(status="unavailable", note="no engine")
         try:
             decision = await self._engine.decide_kg_relevance(
                 query=query, scope_label=scope_label,
                 candidates=[c.model_dump() for c in candidates],
                 accept_floor=self._accept_floor)
         except Exception as exc:  # noqa: BLE001 — the fail-soft contract
-            logger.info("kg relevance gate unavailable (%s)",
-                        f"{type(exc).__name__}: {exc}"[:200])
-            return KgGateVerdict(status="unavailable")
+            note = f"{type(exc).__name__}: {exc}"[:200]
+            logger.info("kg relevance gate unavailable (%s)", note)
+            return KgGateVerdict(status="unavailable", note=note,
+                                 error=note)
         if not decision.ok:
-            return KgGateVerdict(status="unavailable")
-        if decision.action == "reject":
-            return KgGateVerdict(status="rejected")
-        names = [name for name in decision.action.split(",") if name]
-        return (KgGateVerdict(status="accepted", names=names)
+            return KgGateVerdict(status="unavailable",
+                                 scores=dict(decision.probabilities),
+                                 note=decision.note,
+                                 read=decision.template)
+        status = decision.action.split(" ", 1)[0]
+        if status == "rejected" or decision.action == "reject":
+            return KgGateVerdict(status="rejected",
+                                 scores=dict(decision.probabilities),
+                                 note=decision.note,
+                                 read=decision.template)
+        names = list(decision.names) or [
+            name for name in decision.action.split(",") if name]
+        return (KgGateVerdict(status="accepted", names=names,
+                              scores=dict(decision.probabilities),
+                              note=decision.note, read=decision.template)
                 if names else KgGateVerdict(status="rejected"))
 
     # ----------------------------------------------------------- nudges

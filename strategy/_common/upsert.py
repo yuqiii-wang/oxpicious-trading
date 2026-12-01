@@ -4,11 +4,16 @@ Writes three targets:
   1. strategy.strategy_identity — one IDENTITY row per (strategy, code, period)
      run. PURE IDENTITY table (run results live on strategy_results). The
      NATURAL business key is (strategy_name, sec_type, code, start_date,
-     end_date, scenario); ``upsert_strategy_seq`` is the skip/force-aware entry:
-     existing+no-force → return None (SKIP, reused by the async multi-algo
-     runner); existing+--force → CASCADE-delete + re-insert; new → insert.
-     ``find_seq_id`` is the pure skip-check probe. seq_no is a display counter
-     only (compute_next_seq_no).
+     end_date, scenario); ``upsert_strategy_seq`` inserts on it:
+     existing+no-force → return None (SKIP — a run of another config
+     already holds the identical period), existing+--force → CASCADE-delete
+     + re-insert, new → insert. ``find_seq_id`` is the pure skip-check
+     probe. seq_no is a display counter only (compute_next_seq_no).
+
+     SINCE 2026-11-28 this is the NEW-RUN path only: the runner keeps one
+     live run per (strategy, sec_type, code, config) and extends it in
+     place — the verdicts, the stored-head verification and the tail
+     writer live in ``strategy._common.incremental``.
   2. strategy.strategy_results  — 1:1 with strategy_identity (seq_id is PK + FK).
      Holds run RESULTS: start/end_date, total_buy_cost, the first-buy
      normalization anchor (first_buy_date / first_buy_fill_price), and the

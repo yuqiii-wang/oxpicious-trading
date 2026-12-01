@@ -10,16 +10,24 @@ materializes the derived stats.market_regime_spans shading table
 endpoint's row-read source). REPLACES ``builds.market_hypes`` (the
 boolean episode detector).
 
-Rebuild semantics (margin_changes precedent): trailing-window stats
-never change past rows, but ETF adj_close back-adjustments DO rewrite
-history, so every run recomputes each requested sec_type's rows
-wholesale from the FULL per-code history. --force additionally
-truncates both tables upfront (full-universe force only).
+Rebuild semantics. The DEFAULT run is INCREMENTAL (incremental.py): each
+code's rows are recomputed from a warm-start window of its own history
+(the detector is causal, so rows from the window's INC_HIST_ROWS-th row
+on are bit-identical to a full recompute) and only the missing rows are
+written. The stored rows of that exact region are audited against the
+recompute every run — a code whose rows no longer reproduce (ETF
+adj_close back-adjustments DO rewrite history, as do source corrections
+and calibration changes) is rebuilt WHOLE from its FULL history; codes
+outside the active universe are purged. So a history rewrite costs the
+affected codes, never the table. --force (and --code) takes the WHOLESALE
+path instead: every requested sec_type's rows recomputed from the FULL
+per-code history, --force additionally truncating both tables upfront
+(full-universe force only).
 
 Usage:
-  python -m builds.market_regimes                   rebuild all sec_types
-  python -m builds.market_regimes --sec-type index  rebuild one sec_type
-  python -m builds.market_regimes --code 159673.SZ  rebuild one security
+  python -m builds.market_regimes                   incremental, all sec_types
+  python -m builds.market_regimes --sec-type index  incremental, one sec_type
+  python -m builds.market_regimes --code 159673.SZ  wholesale rebuild one security
   python -m builds.market_regimes --force           truncate + full recompute
 
 Prerequisite: stats.{etf,index,stock}_{identity,basic_stats} +
@@ -82,10 +90,10 @@ class MarketRegimesBuild(DataBuild):
             "derived": SPANS_TABLE,
             "sec_types": ", ".join(sec_types),
             "mode": (
-                f"SINGLE-CODE {self.args.code} (full recompute for this security)"
+                f"SINGLE-CODE {self.args.code} (wholesale rebuild of this security)"
                 if self.args.code else
                 "FORCE (truncate + full recompute)" if self.args.force
-                else "wholesale per-sec_type recompute"
+                else "incremental (warm-start + per-code drift audit)"
             ),
         }
 

@@ -24,7 +24,7 @@
  *   plan/goal prompt rows), defaulting to the Prompts panel's current
  *   pick. The radios REACT to the dialog's own code pick — the
  *   codes-family rows need named codes, the market-family rows the
- *   empty pick (goalAppliesToScope, the same contract the panel drives
+ *   empty pick (goalAppliesToSubjects, the same contract the panel drives
  *   from the page-level scope) — and a selection the edited codes rule
  *   out falls back to Auto.
  *
@@ -56,8 +56,8 @@ import {
 import { PlayArrow } from "@mui/icons-material";
 import type { AiPrompt } from "@/lib/api-client/aiSummary";
 import KgTableScopeSelect from "@/shared/components/kg-table-scope";
-import { goalAppliesToScope } from "./constants";
-import type { ScopeSubjectEntry } from "./AnalysisItemsTree";
+import { goalAppliesToSubjects } from "./constants";
+import type { SubjectEntry } from "./AnalysisItemsTree";
 
 /** The confirm payload — the run's focus instruction, the scope codes
  *  (bare codes / industry ids, in tag order), the forced-table scope
@@ -82,7 +82,7 @@ interface GenerateQueryDialogProps {
    *  the dialog radio's default (null = Auto). */
   selectedGoalKey: string | null;
   /** The page's current scope subjects — the codes editor's seed. */
-  initialCodes: ScopeSubjectEntry[];
+  initialCodes: SubjectEntry[];
   /** The page's current forced-table scope — the editor's seed. */
   initialForcedTables: string[];
   /** The codes editor's suggestion list (the loaded trees' items). */
@@ -111,7 +111,7 @@ const subjectKey = (code: string): string =>
 /** The untouched query text's default — the codes/market under scope:
  *  the picked subjects joined by " + " (code + resolved name), or the
  *  whole-market sentence on an empty pick. */
-function defaultQueryText(codes: ScopeSubjectEntry[]): string {
+function defaultQueryText(codes: SubjectEntry[]): string {
   if (codes.length === 0) return "Study the whole market";
   return (
     "Study " +
@@ -132,7 +132,7 @@ export default function GenerateQueryDialog({
   subjectSuggestions,
   subjectKind,
 }: GenerateQueryDialogProps) {
-  const [codes, setCodes] = useState<ScopeSubjectEntry[]>([]);
+  const [codes, setCodes] = useState<SubjectEntry[]>([]);
   const [forcedTables, setForcedTables] = useState<string[]>([]);
   const [question, setQuestion] = useState("");
   const [questionTouched, setQuestionTouched] = useState(false);
@@ -160,13 +160,13 @@ export default function GenerateQueryDialog({
    *  pick, and the goal selection the new pick rules out falls back to
    *  Auto (the runner re-defaults by scope) — the dialog's plan-goal
    *  radios react to the dialog's own codes, not the page's. */
-  const handleCodesChange = (next: ScopeSubjectEntry[]) => {
+  const handleCodesChange = (next: SubjectEntry[]) => {
     setCodes(next);
     if (!questionTouched) setQuestion(defaultQueryText(next));
     setGoalKey((current) => {
       if (current === null) return current;
       const row = goalPrompts.find((p) => p.prompt_key === current);
-      if (row === undefined || goalAppliesToScope(row, next.length > 0)) {
+      if (row === undefined || goalAppliesToSubjects(row, next.length > 0)) {
         return current;
       }
       return null;
@@ -227,7 +227,7 @@ export default function GenerateQueryDialog({
           {codesEditable && (
             <Box>
               <Typography variant="caption" color="text.secondary">
-                Scope subjects · {subjectKind} — empty = market-wide
+                Subjects · {subjectKind} — empty = market-wide
               </Typography>
               <Box
                 sx={{
@@ -342,7 +342,7 @@ export default function GenerateQueryDialog({
                   }
                 />
                 {goalPrompts.map((p) => {
-                  const applies = goalAppliesToScope(p, hasCodes);
+                  const applies = goalAppliesToSubjects(p, hasCodes);
                   return (
                     <FormControlLabel
                       key={p.prompt_key}

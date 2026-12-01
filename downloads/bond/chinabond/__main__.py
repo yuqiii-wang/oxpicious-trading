@@ -51,12 +51,88 @@ API_DOWN_YEAR_BZQX = URLS["down_year_bzqx"]
 
 YC_TREASURY_BOND = "treasury_bond"
 
+# Credit curves (2026-11-28) — three iconic grades per family, the ones
+# daily credit-spread commentary quotes:
+#   中短期票据 AAA / AA＋ / AA          (the generic credit benchmark)
+#   城投债       AAA / AA＋ / AA(2)     (AA(2) = ChinaBond's second layer
+#                                         INSIDE the AA grade — the weaker half of AA)
+#   二级资本债   AAA- / AA＋ / AA       (AAA- 大行, AA＋ 股份行/头部城农商,
+#                                         AA 中小行 — where 不赎回 risk starts)
+#   同业存单     AAA / AA＋ / AA        (the cash-management 理财 holding)
+# curve_key == the static.label_dim 'credit_curve' label (its SMALLINT code
+# lives in _common.labels.CREDIT_CURVE_CODE); `label` is the queryTree node
+# name VERBATIM — the full-width ＋ (U+FF0B) in AA＋ is the site's own
+# character, so label fallback matching must not normalize it.
+YC_CREDIT_CURVES: Dict[str, Dict[str, str]] = {
+    "mtn_aaa": {
+        "label": "中债中短期票据收益率曲线(AAA)",
+        "ycDefId": "2c9081880fa9d507010fb8505b393fe7",
+        "parent_name": "中债中短期票据曲线",
+    },
+    "mtn_aa_plus": {
+        "label": "中债中短期票据收益率曲线(AA＋)",
+        "ycDefId": "2c90818811d3f4ae0111e8b341f560e0",
+        "parent_name": "中债中短期票据曲线",
+    },
+    "mtn_aa": {
+        "label": "中债中短期票据收益率曲线(AA)",
+        "ycDefId": "2c9081e50a2f9606010a30acdae40176",
+        "parent_name": "中债中短期票据曲线",
+    },
+    "lgbv_aaa": {
+        "label": "中债城投债收益率曲线(AAA)",
+        "ycDefId": "2c9081e91b55cc84011be3c53b710598",
+        "parent_name": "中债城投债曲线",
+    },
+    "lgbv_aa_plus": {
+        "label": "中债城投债收益率曲线(AA＋)",
+        "ycDefId": "2c9081e91b55cc84011bd98af3dc1533",
+        "parent_name": "中债城投债曲线",
+    },
+    "lgbv_aa_2": {
+        "label": "中债城投债收益率曲线(AA(2))",
+        "ycDefId": "2c9081e916d362e1011752fa2d822f6b",
+        "parent_name": "中债城投债曲线",
+    },
+    "t2_aaa_minus": {
+        "label": "中债商业银行二级资本债收益率曲线(AAA-)",
+        "ycDefId": "8a8b2cee67a9cd3a0167ac48fc234850",
+        "parent_name": "中债商业银行债曲线",
+    },
+    "t2_aa_plus": {
+        "label": "中债商业银行二级资本债收益率曲线(AA＋)",
+        "ycDefId": "8a8b2cee67a9cd3a0167ac533bc03f4f",
+        "parent_name": "中债商业银行债曲线",
+    },
+    "t2_aa": {
+        "label": "中债商业银行二级资本债收益率曲线(AA)",
+        "ycDefId": "8a8b2cee67a9cd3a0167ac53aa463f51",
+        "parent_name": "中债商业银行债曲线",
+    },
+    "ncd_aaa": {
+        "label": "中债商业银行同业存单收益率曲线(AAA)",
+        "ycDefId": "8308218D1D030E0DE0540010E03EE6DA",
+        "parent_name": "中债商业银行同业存单曲线",
+    },
+    "ncd_aa_plus": {
+        "label": "中债商业银行同业存单收益率曲线(AA＋)",
+        "ycDefId": "8308218DB7D90E0DE0540010E03EE6DA",
+        "parent_name": "中债商业银行同业存单曲线",
+    },
+    "ncd_aa": {
+        "label": "中债商业银行同业存单收益率曲线(AA)",
+        "ycDefId": "8308218E52AF0E0DE0540010E03EE6DA",
+        "parent_name": "中债商业银行同业存单曲线",
+    },
+}
+
 YC_CFG_BUILTIN: Dict[str, Dict[str, str]] = {
     YC_TREASURY_BOND: {
         "label": "中债国债收益率曲线",
         "ycDefId": "2c9081e50a2f9606010a3068cae70001",
         "parent_name": "中债国债曲线",
     },
+    **YC_CREDIT_CURVES,
 }
 
 # Anti-bot sleep between requests — resolved from the service's
@@ -263,7 +339,7 @@ class ChinabondDownload(DownloadJob):
         lookback_years: int = 3,
         curve_keys: Optional[List[str]] = None,
         sleep_sec: Optional[float] = None,
-        db_table: str = "stats.debt_identity",
+        db_table: str = "stats.debt_calendar",
     ) -> dict:
         """Former module-level orchestrator — moved verbatim into the job
         class; ``run()`` calls it and logs the returned summary dict."""
@@ -273,7 +349,7 @@ class ChinabondDownload(DownloadJob):
             raise ValueError(f"mode must be 'year' or 'day', got: {mode}")
 
         if curve_keys is None:
-            curve_keys = [YC_TREASURY_BOND]
+            curve_keys = list(YC_CFG_BUILTIN)
         for k in curve_keys:
             if k not in YC_CFG_BUILTIN:
                 raise ValueError(

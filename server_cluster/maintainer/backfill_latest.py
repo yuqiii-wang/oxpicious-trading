@@ -77,9 +77,16 @@ _CAUTION_SERVICE = "server_cluster.maintainer"
 # coverage is partial (the daily_data_checks views' convention).
 COVERAGE_RATIO = 0.9
 
-# The tiers the backfill chain runs, in chain order (strategy tiers stay
-# on their normal 16:00 schedule — the analysis outputs they read are
-# fresh after this pass, and the nightly fire re-derives them anyway).
+# The tiers the backfill chain runs, in chain order. Deliberately NOT
+# the news tier: the back-fill is the daily-bar repair and must be over
+# before the open, while a news crawl is minutes on a normal night and
+# hours on a backlog (a 402-article gov crawl ran 07:16->15:00 on
+# 2026-11-28) — and the scheduler is one thread, so a long morning pass
+# would skip the day's later fires. The analysis steps below still have
+# text.news (last night's load); the crawls' own cadence catches up.
+# Strategy tiers stay on their normal 16:00 schedule — the analysis
+# outputs they read are fresh after this pass, and the nightly fire
+# re-derives them anyway.
 BACKFILL_TIERS = ["downloads_daily", "builds_daily", "analysis_daily"]
 
 

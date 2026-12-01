@@ -1,4 +1,4 @@
 {
   "view": "server_cluster/maintainer/daily_check/analysis/futures",
-  "notes": "analysis_daily step 5 (analysis.futures): analysis.futures_ext table-wide max(date) vs stats.futures_identity (the module's own frontier source). A gap means the nightly basis/correlation pass stopped writing."
+  "notes": "analysis_daily step 5 (analysis.futures): analysis.futures_ext table-wide max(date) vs the ANALYZABLE stats.futures_identity frontier (the module's own admission — an underlying close/treasury row must exist; the offshore CN/MCA pairs whose underlying never downloads stay out). A gap means the nightly basis/correlation pass stopped writing."
 }

@@ -5,5 +5,5 @@
     "view": "server_cluster/monitor/non_daily/oracle_signals_coverage"
   },
   "rerun_args": [],
-  "notes": "Oracle pivot coverage vs the bars frontier (20-day tolerance: the trail ends 2 bars before the frontier and the newest bars have no placeable pivots yet): a code whose newest pivot row lags the frontier is stale. DAILY incremental since 2026-11-21 (the former weekly tier + gate retired) keeps the built trail within a few bars — a gap beyond the tolerance means the nightly fire stopped writing (check the arrangement board / service_audit)."
+  "notes": "Oracle pivot coverage vs the bars frontier (20-day tolerance: the trail ends 2 bars before the frontier and the newest bars have no placeable pivots yet): the newest pivot row across the WHOLE oracle universe lagging the frontier is stale (one row — a per-code probe would false-alarm on quiet codes; no stored code list, the universe is the pipeline's own: every index code with a close row since the 2026-11-28 widening). DAILY incremental since 2026-11-21 (the former weekly tier + gate retired) keeps the built trail within a few bars — a gap beyond the tolerance means the nightly fire stopped writing (check the arrangement board / service_audit)."
 }

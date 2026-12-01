@@ -424,4 +424,5 @@ class RsiStep(TableStep):
 
         await rebuild_trend_episode_days(
             run.conn, sec_type=sec_type or "index", code_filter=run.code_filter,
+            force=run.force,
         )

@@ -1,7 +1,7 @@
 """builds.bond.pboc_oma — PBoC Open Market Announcements (公开市场业务公告) builder.
 
 Reads temps/pboc_oma_news/oma_combined.csv (produced by download_pboc_oma.py)
-→ stats.pboc_oma (composite PK date+title, no FK to debt_identity;
+→ stats.pboc_oma (composite PK date+title, no FK to debt_calendar;
 always truncate+reload since announcements may occur on non-trading
 days and the dataset is small).
 """
@@ -11,6 +11,8 @@ import os
 
 import numpy as np
 import pandas as pd
+
+from _common.df_utils import py_date_scalar
 
 from builds._commons.safe_parse import safe_to_datetime
 from builds.bond.paths import PBOC_OMA_CSV
@@ -31,7 +33,7 @@ def build_oma_df(start_date=None, end_date=None, verbose=True):
     database load as it's not relevant to the OMO analysis.
 
     Unlike the other debt_* tables, pboc_oma has NO foreign key to
-    debt_identity (announcements may occur on non-trading days) and uses a
+    the debt calendar (announcements may occur on non-trading days) and uses a
     composite PK (date, title).
 
     Returns DataFrame columns:
@@ -82,7 +84,7 @@ def build_oma_df(start_date=None, end_date=None, verbose=True):
             type_counts = df["type"].value_counts().to_dict()
             type_summary = ", ".join(f"{t}={n}" for t, n in type_counts.items())
             logger.info(f"    [PBOC-OMA] {len(df)} announcements, "
-                  f"{df['date'].min().date()} → {df['date'].max().date()} "
+                  f"{py_date_scalar(df['date'].min())} → {py_date_scalar(df['date'].max())} "
                   f"[{type_summary}]")
         else:
             logger.info(f"    [PBOC-OMA] no records in range")

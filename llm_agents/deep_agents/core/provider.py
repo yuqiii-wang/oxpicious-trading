@@ -15,6 +15,7 @@ import uuid
 from typing import Any, Dict, Optional, Sequence
 
 from llm_agents._core.base import BaseLlmProvider
+from llm_agents._core.errors import LlmProviderError
 from llm_agents.deep_agents.limits import run_limits
 
 
@@ -34,6 +35,15 @@ class ZhipuChatProvider(BaseLlmProvider):
     ``max_output_tokens`` applies (limits.run_limits() — config edits
     take effect without restarting the daemon; the class constant is
     the fail-soft default).
+
+    The MODEL is never hardcoded (2026-11-27 — the DEFAULT_MODEL class
+    constants are gone): an explicit ctor ``model`` (the active
+    secret_config row's model_name, injected at agent start) pins it;
+    otherwise the secrets registry resolves the newest active llm row
+    OF THIS PROVIDER'S label at construction
+    (``_core.secret_config.get_default_model`` — the is_default row
+    first). No model anywhere → the FIRST request raises (set the
+    credential on the Config → Secrets tab, or pass a model).
     """
 
     name = "zhipu"
@@ -41,9 +51,6 @@ class ZhipuChatProvider(BaseLlmProvider):
                         "BIGMODEL_API_KEY")
 
     CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
-    # glm-5.3-flash is the project default (same family the other
-    # llm_agents providers use); override per call/CLI when needed.
-    DEFAULT_MODEL = "glm-5.3-flash"
     # ONE attempt's HTTP read timeout — 2026-11-08 live probe: the plan
     # proposal's first batch (big system + data block, reasoning
     # generation) regularly exceeds 120s at provider peak latency and
@@ -59,6 +66,7 @@ class ZhipuChatProvider(BaseLlmProvider):
                  max_attempts: int = 3,
                  max_output_tokens: Optional[int] = None,
                  api_url: Optional[str] = None,
+                 model: Optional[str] = None,
                  label: Optional[str] = None) -> None:
         # ``label`` = the configured provider type (the static.secret_config
         # row's ext_llm_provider label resolved at agent start) — the audit
@@ -76,6 +84,17 @@ class ZhipuChatProvider(BaseLlmProvider):
         # default; blank/None keeps CHAT_URL.
         self.chat_url = (api_url if api_url and api_url.strip()
                          else self.CHAT_URL)
+        # The chat model: explicit wins, else the secrets registry's
+        # newest active llm row for the CONFIGURED label (the class's
+        # own name when unlabeled). None = no row names a model — the
+        # first request raises (chat_complete).
+        self.default_model = (model if model and str(model).strip()
+                              else self._resolve_default_model(label))
+
+    def _resolve_default_model(self, label: Optional[str]) -> Optional[str]:
+        from llm_agents._core.secret_config import get_default_model
+
+        return get_default_model((label or "").strip().lower() or self.name)
 
     async def chat_complete(
         self, messages: Sequence[Dict[str, Any]], *,
@@ -89,7 +108,9 @@ class ZhipuChatProvider(BaseLlmProvider):
         Args:
             messages: the running conversation (system / user /
                 assistant / tool messages, OpenAI roles).
-            model: model id (DEFAULT_MODEL when None).
+            model: model id (the ctor-resolved default when None —
+                explicit ctor model, else the secrets registry's row
+                for this provider).
             tools: chat-completion tool declarations (the McpToolClient
                 schemas); None sends no ``tools`` key.
             temperature: sampling temperature within [0, 1].
@@ -100,8 +121,14 @@ class ZhipuChatProvider(BaseLlmProvider):
             ``choices[0].message`` — ``{"role": "assistant",
             ``content": str | None, "tool_calls": [...] | None}``.
         """
+        resolved_model = model or self.default_model
+        if not resolved_model:
+            raise LlmProviderError(
+                f"{self.name}: no chat model resolved — pass a model "
+                f"explicitly, or set an active llm row for this provider "
+                f"in static.secret_config (Config → Secrets tab).")
         payload: Dict[str, Any] = {
-            "model": model or self.DEFAULT_MODEL,
+            "model": resolved_model,
             "messages": list(messages),
             "stream": False,
             "request_id": str(uuid.uuid4()),
@@ -143,3 +170,23 @@ class ZhipuChatProvider(BaseLlmProvider):
         if finish:
             message["finish_reason"] = str(finish)
         return message
+
+
+class TencentChatProvider(ZhipuChatProvider):
+    """Tencent chat provider — the SAME OpenAI-compatible
+    transport (Bearer auth, ``model`` / ``messages`` / optional
+    ``tools``), pointed at the Tencent TokenHub unified MaaS gateway
+    (hunyuan models served alongside the other TokenHub families, one
+    key and one bill). Everything — key resolution, the retry ladder,
+    the per-request output ceiling, the model resolution from the
+    secrets registry — is inherited; only the identity (audit label +
+    env chain) and the built-in endpoint differ. The seeded DEFAULT
+    llm secret_config row (is_default) is this provider's: hy4-flash
+    is the general chat lane's model until a credential edit says
+    otherwise."""
+
+    name = "tencent"
+    API_KEY_ENV_VARS = ("HUNYUAN_API_KEY", "TENCENT_HUNYUAN_API_KEY",
+                        "TOKENHUB_API_KEY")
+
+    CHAT_URL = "https://tokenhub.tencentmaas.com/v1/chat/completions"

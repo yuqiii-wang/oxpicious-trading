@@ -20,14 +20,24 @@
  * as BaseChart children; the picked code's close series comes from
  * /api/analysis/industry-attribution/benchmark-price. A failed benchmark
  * fetch is non-fatal — the pair curves render without the overlay.
+ * INDUSTRY mode only — the DEBT mode draws the pair's TWO curves only
+ * (2026-11-29, user-directed "only keep two curve, one Benchmark one
+ * debt, remove others"): the picked flagship index + the yield leg; the
+ * benchmark overlay is not fetched or drawn and its dropdown is hidden.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Autocomplete, Box, TextField, Typography } from "@mui/material";
+import {
+  Autocomplete,
+  Box,
+  TextField,
+  Typography,
+} from "@mui/material";
 import type { ECharts } from "echarts";
 import { BaseChart, useChartThemeMode } from "@/shared/charts/base-chart";
 import type { BaseChartProps } from "@/shared/charts/base-chart";
 import {
   fetchBenchmarkPriceChart,
+  fetchDebtCurveSeries,
   fetchIndustryAttributionBenchmarks,
   fetchMarketBetaChart,
 } from "@/lib/api-client";
@@ -35,11 +45,36 @@ import type { IndustryAttributionBenchmarkEntry } from "@shared/types";
 import { INSIGHT_PAGES, useAiAskAddon, type AiAskSpec } from "@/shared/ai-ask";
 import { useDocs } from "@/shared/docs";
 import {
+  debtYieldLeg,
+  type HpDebtYieldLeg,
+} from "./debtScope";
+import {
   buildPairCurvesOption,
   NO_PAIR_SIGNAL_EVENTS,
   type PairCurveSeries,
   type PairSignalEvent,
 } from "./pairCurvesOption";
+
+/** The chart's scope: "industry" (default) — both legs' composite closes
+ *  rebased to 100 on the shared LEFT axis plus the broad-market benchmark
+ *  overlay (dashed) with its dropdown; "debt" (2026-11-29) — the pair's
+ *  TWO curves only (user-directed "only keep two curve, one Benchmark one
+ *  debt, remove others"): leg A is an INDEX close (rebased to 100, LEFT)
+ *  and leg B the YIELD leg's LEVEL (%, its own RIGHT axis — the ChinaBond
+ *  curve at a tenor or a credit curve, picked in the nav's Yield-leg
+ *  row); no benchmark overlay (not fetched, not drawn, dropdown hidden).
+ *  The signal markers are unchanged. (2026-11-30 rename: was `mode` /
+ *  PairCurvesMode.) */
+export type PairCurvesScope = "industry" | "debt";
+
+/** The debt-mode chart's layout options — the yield leg on its own right
+ *  axis (a level in %, not a rebased close), its tenor + curve word on
+ *  the axis name and the title. */
+const debtCurvesOptions = (leg: HpDebtYieldLeg) => ({
+  bAxis: "right" as const,
+  bAxisName: `${leg.tenor.toUpperCase()} ${leg.word} yield (%)`,
+  title: `Debt Pair — index curve × ${leg.word} ${leg.tenor.toUpperCase()}`,
+});
 
 export interface PairIndustryRef {
   code: string;
@@ -51,6 +86,13 @@ interface Props extends BaseChartProps {
   industryA: PairIndustryRef | null;
   /** The benchmark industry (right axis) — null until the pair has two picks. */
   industryB: PairIndustryRef | null;
+  /** The chart scope (see PairCurvesScope). Default "industry". */
+  scope?: PairCurvesScope;
+  /** The DEBT scope's picked YIELD leg (debt scope only) — the curve +
+   *  tenor the right-axis level fetches (GET /api/analysis/debt/
+   *  yield-curve); the page owns it — picked in the nav's Yield-leg row
+   *  (the pair id follows the pick). */
+  debtLeg?: HpDebtYieldLeg;
   /** The pair portfolio's signal-history events (the replayed
    *  hedge_pairs record) drawn as action markers on both legs; default
    *  = none (the identity-stable module constant). */
@@ -107,9 +149,24 @@ const toBenchmarkSeries = (
   };
 };
 
+/** The debt mode's yield-curve series: the treasury curve's LEVEL at
+ *  the benchmark tenor (GET /api/analysis/debt/yield-curve) carried on
+ *  the PairCurveSeries shape — NOT rebased (it rides its own axis). */
+const toYieldSeries = (
+  code: string,
+  label: string,
+  resp: Awaited<ReturnType<typeof fetchDebtCurveSeries>>,
+): PairCurveSeries => ({
+  code,
+  label,
+  rows: resp.rows.map((r) => ({ date: r.date, close: r.yield_pct })),
+});
+
 export default function PairCurvesChart({
   industryA,
   industryB,
+  scope = "industry",
+  debtLeg,
   signalEvents = NO_PAIR_SIGNAL_EVENTS,
   selectedEventKey = null,
   ...base
@@ -127,6 +184,11 @@ export default function PairCurvesChart({
 
   const codeA = industryA?.code ?? "";
   const codeB = industryB?.code ?? "";
+  const yieldLabel = industryB?.label ?? codeB;
+  // the DEBT mode's yield leg (the benchmark leg when the page passes
+  // none) — the curve + tenor the right-axis level fetches
+  const leg = debtLeg ?? debtYieldLeg(codeB);
+  const legCode = scope === "debt" ? leg.code : "";
 
   // The broad-market benchmark list, once — same source as the Benchmark
   // Attribution + Hypes & Drains dropdowns. Non-fatal: on failure the
@@ -148,8 +210,15 @@ export default function PairCurvesChart({
   // The picked benchmark's close series, refetched per code. Non-fatal —
   // a failure just drops the overlay, never blanks the pair curves. The
   // fetch rides the chart's `loading` prop so a refresh shows the corner
-  // spinner instead of silently swapping the curve.
+  // spinner instead of silently swapping the curve. The DEBT mode draws
+  // the pair's two curves only — no overlay fetch, the stale series (if
+  // any survives a mode switch) dropped.
   useEffect(() => {
+    if (scope === "debt") {
+      setBenchSeries(null);
+      setBenchLoading(false);
+      return;
+    }
     if (!benchmarkCode) {
       setBenchSeries(null);
       setBenchLoading(false);
@@ -172,7 +241,7 @@ export default function PairCurvesChart({
     return () => {
       cancelled = true;
     };
-  }, [benchmarkCode]);
+  }, [benchmarkCode, scope]);
 
   useEffect(() => {
     if (!codeA || !codeB) {
@@ -182,16 +251,31 @@ export default function PairCurvesChart({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    Promise.all([
-      fetchMarketBetaChart(codeA),
-      fetchMarketBetaChart(codeB),
-    ])
-      .then(([ra, rb]) => {
-        if (cancelled) return;
-        setSeries([
+    // the yield leg's display label (a string dep — the pair objects are
+    // re-created on every browse click and must not refetch the curves)
+    const yieldLabel = industryB?.label ?? codeB;
+    // the mode decides the two legs' sources: the industry composites
+    // (pool "all" mean_close, rebased by the component) or — the DEBT
+    // mode — the index close (rebased) + the picked yield leg's level
+    const fetchPair: Promise<[PairCurveSeries, PairCurveSeries]> = scope === "debt"
+      ? Promise.all([
+          fetchBenchmarkPriceChart(codeA),
+          fetchDebtCurveSeries(leg.curve, leg.tenor),
+        ]).then(([ra, ry]) => [
+          toBenchmarkSeries(ra),
+          toYieldSeries(codeB, yieldLabel, ry),
+        ])
+      : Promise.all([
+          fetchMarketBetaChart(codeA),
+          fetchMarketBetaChart(codeB),
+        ]).then(([ra, rb]) => [
           { code: ra.industry_id, label: ra.industry_label, rows: toSeriesRows(ra) },
           { code: rb.industry_id, label: rb.industry_label, rows: toSeriesRows(rb) },
         ]);
+    fetchPair
+      .then(([a, b]) => {
+        if (cancelled) return;
+        setSeries([a, b]);
         setLoading(false);
       })
       .catch((e: Error) => {
@@ -202,7 +286,11 @@ export default function PairCurvesChart({
     return () => {
       cancelled = true;
     };
-  }, [codeA, codeB]);
+    // yieldLabel IS industryB's label and legCode the picked leg's code as
+    // string deps (the pair objects are re-created on every browse click
+    // and must not refetch)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codeA, codeB, scope, yieldLabel, legCode]);
 
   const option = useMemo(
     () =>
@@ -211,13 +299,18 @@ export default function PairCurvesChart({
             { code: industryA.code, label: industryA.label, rows: series[0].rows },
             { code: industryB.code, label: industryB.label, rows: series[1].rows },
             themeMode,
-            benchSeries,
+            // the DEBT mode draws the pair's two curves only — no overlay
+            scope === "debt" ? null : benchSeries,
             signalEvents,
             selectedEventKey,
+            scope === "debt" ? debtCurvesOptions(leg) : undefined,
           )
         : null,
+    // legCode (not the leg object) keys the memo: the page re-creates the
+    // object per render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [series, industryA, industryB, benchSeries, signalEvents, themeMode,
-      selectedEventKey],
+      selectedEventKey, scope, legCode],
   );
 
   // The Autocomplete's value entry (matched from the list by code; while the
@@ -248,11 +341,12 @@ export default function PairCurvesChart({
           industryA && industryB
             ? `${industryA.code} × ${industryB.code}`
             : "—",
-        benchmark: benchmarkCode || "none",
+        // the DEBT mode has no benchmark overlay (the pair's two curves only)
+        benchmark: scope === "debt" ? "none" : (benchmarkCode || "none"),
       },
       notes: docs.notes("ui.hedge-pairs.curves"),
     }),
-    [docs, industryA, industryB, benchmarkCode],
+    [docs, industryA, industryB, benchmarkCode, scope],
   );
   const aiAskAddon = useAiAskAddon({
     title: "Hedge pair curves",
@@ -265,9 +359,11 @@ export default function PairCurvesChart({
     <BaseChart
       variant="bare"
       loading={loading || benchLoading}
-      error={error ? `Failed to load industry curves: ${error}` : null}
+      error={error ? `Failed to load ${scope === "debt" ? "index / yield" : "industry"} curves: ${error}` : null}
       option={option}
-      emptyText="Pick two industries in the nav to draw their composite curves"
+      emptyText={scope === "debt"
+        ? "Pick a broad-market flagship index in the nav to draw its curve against the yield leg"
+        : "Pick two industries in the nav to draw their composite curves"}
       height={400}
       onReady={(inst) => {
         chartRef.current = inst;
@@ -275,7 +371,10 @@ export default function PairCurvesChart({
       {...base}
     >
       {/* Benchmark overlay dropdown — above the plot (BaseChart renders
-          children in every state, so the pick survives loading refreshes). */}
+          children in every state, so the pick survives loading refreshes).
+          INDUSTRY scope only — the DEBT scope draws the pair's two curves
+          only (index + the yield leg picked in the nav's Yield-leg row),
+          so the overlay and its dropdown are hidden there. */}
       <Box
         sx={{
           display: "flex",
@@ -286,32 +385,36 @@ export default function PairCurvesChart({
         }}
       >
         {aiAskAddon}
-        <Typography variant="caption" sx={{ fontSize: "0.72rem", fontWeight: 600 }}>
-          Benchmark
-        </Typography>
-        <Autocomplete
-          size="small"
-          sx={{ minWidth: 240, maxWidth: 360 }}
-          options={benchmarks}
-          loading={benchmarks.length === 0}
-          loadingText="Loading benchmarks…"
-          getOptionLabel={(b) =>
-            `${b.benchmark_name} (${b.benchmark_code})${b.is_broad_market === true ? " ★" : ""}`
-          }
-          isOptionEqualToValue={(a, b) => a.benchmark_code === b.benchmark_code}
-          value={selectedBenchmark}
-          onChange={(_, newValue) => {
-            setBenchmarkCode(newValue?.benchmark_code ?? "");
-          }}
-          renderInput={(params) => (
-            <TextField
-              {...params}
+        {scope !== "debt" && (
+          <>
+            <Typography variant="caption" sx={{ fontSize: "0.72rem", fontWeight: 600 }}>
+              Benchmark
+            </Typography>
+            <Autocomplete
               size="small"
-              placeholder="Select benchmark"
-              sx={{ "& .MuiOutlinedInput-input": { fontSize: "0.75rem", py: 0.5 } }}
+              sx={{ minWidth: 240, maxWidth: 360 }}
+              options={benchmarks}
+              loading={benchmarks.length === 0}
+              loadingText="Loading benchmarks…"
+              getOptionLabel={(b) =>
+                `${b.benchmark_name} (${b.benchmark_code})${b.is_broad_market === true ? " ★" : ""}`
+              }
+              isOptionEqualToValue={(a, b) => a.benchmark_code === b.benchmark_code}
+              value={selectedBenchmark}
+              onChange={(_, newValue) => {
+                setBenchmarkCode(newValue?.benchmark_code ?? "");
+              }}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  size="small"
+                  placeholder="Select benchmark"
+                  sx={{ "& .MuiOutlinedInput-input": { fontSize: "0.75rem", py: 0.5 } }}
+                />
+              )}
             />
-          )}
-        />
+          </>
+        )}
       </Box>
     </BaseChart>
   );

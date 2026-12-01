@@ -1,0 +1,8 @@
+{
+ "1": {
+  "script": "downloads.stock.sse.pe",
+  "src_host": "sse",
+  "can_be_parallel": false,
+  "note": "weekly PE anchor crawl for the IMPORTANT SSE stocks only (curated importance rank 0-1 of the importance_rules stock JSONs, via the _common.importance rank map — the archive module's former PE half, its own downloads.stock.sse.pe service since 2026-11-23): per stock the still-missing quarterly snapshot dates + trailing-window (>21d) big-jump dates + the latest missing trading date, appended to temps/sse_archive/{code}_pe.csv. WEEKEND tier (2026-11-30, moved out of the Monday-anchored downloads_weekly): the maintainer's weekend_downloads job drives this file every SATURDAY night (20:00 Asia/Shanghai, MAINTAINER_WEEKEND_DOWNLOADS_AT), posting arrange+force — the job IS the cadence, so the arrangement's calendar boundary never re-anchors the sweep to a weekday — and the task's own weekly gate (today-Saturday, else >= 6 days since its last normal exit in monitor.service_audit) no-ops every other fire (--force/--code bypass). pe_latest (downloads_daily step 29) keeps the daily tail over the same important universe"
+ }
+}

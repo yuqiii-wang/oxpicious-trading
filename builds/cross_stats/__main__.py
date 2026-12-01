@@ -18,6 +18,13 @@ Usage:
                                           grid dates (base cols untouched)
   python -m builds.cross_stats --backfill-offsets   one-off backfill
 
+Incremental writes a missing date only once its closes are complete
+(runner._gate_target_dates), so the same evening's run holds that day
+back — the CSIndex EOD lands the day after the SSE one — and writes it on
+the next run. To rebuild a written date (e.g. its source completed late),
+delete its row from stats.cross_stats_dates: the next run rewrites the
+date in both grains.
+
 Prerequisite (preflight gate exits(1) otherwise): stats.sec_composition
 index holdings — run ``python -m builds.index`` first.
 

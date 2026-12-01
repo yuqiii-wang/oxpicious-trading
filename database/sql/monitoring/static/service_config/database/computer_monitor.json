@@ -1,0 +1,14 @@
+{
+  "service": "database.computer_monitor",
+  "max_parallel": 1,
+  "max_parallel_runs": null,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": true,
+  "freq": null,
+  "priority": 80,
+  "schedule": "always-on sampler, a monitor-area resident like db_health; the resident supervisor restarts it when its beat goes stale",
+  "notes": "Computer-hardware sampler AND the cache-watermark CONDITION TRIGGER (memory incl. page cache, CPU, load, disk usage/throughput; at >= 75% it POSTs /cache-drop to the maintainer's executor — the root helper runs under the scoped sudoers entry) appending to monitor.host_health; grouped under the monitoring sub-scope (the always-on services).",
+  "source_ref": "database/computer_monitor.py;server_cluster/maintainer/cache_drop.py;scripts/cache_drop_helper.sh",
+  "updated_at": "2026-12-01T00:00:00.000000+00:00"
+}

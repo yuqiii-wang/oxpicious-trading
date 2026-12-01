@@ -16,22 +16,31 @@ Pipeline (all steps reuse one DB connection):
      removed, the URL + transcription appended as a ````ocr fenced block).
   4. Tag industries + extract keywords (builds.text.keywords — integrated
      static.keyword_maps seed + sec_classification catalog metadata).
-  5. Upsert text.news, refresh text.news_keywords for new/changed articles,
-     recompute doc_freq/idf corpus-wide, fill today_industry_change from
+  5. Upsert text.news (only the new/changed articles — the stored state
+     decides), refresh text.news_keywords for those articles (the corpus
+     stats doc_freq / idf are the view text.news_keyword_stats — nothing
+     to maintain), fill today_industry_change from
      stats.industry_basic_stats, recompute the is_big_fluctuation flag
-     on text.news + llm.llm_qa (builds.text.big_market_mv), and rewrite
+     on text.news + llm.llm_qa (builds.text.big_market_mv — on text.news
+     only the rows whose flag flips), and rewrite
      llm.llm_qa_keywords — the QA corpus's keyword audit (same vocabulary
-     and negation rules), full-recompute over the ACTIVE llm_qa rows.
+     and negation rules), full-recompute over the ACTIVE llm_qa rows when
+     a Q&A changed since the last rewrite.
   6. ai_daily source: store the downloaded Q&A envelopes into
      llm.llm_qa (+ llm.llm_qa_refs / news-group provenance) via
      builds.text.ai_daily_qa — idempotent per (question, qa_date), the
      DB half of downloads.macro.ai_daily since its --store removal.
+  7. Source Data Audit: refresh monitor.src_data_audit's news + ai_daily
+     rows (builds.text.src_data_audit — coverage per news pipeline source
+     and per AI daily store, aggregated over the stored tables).  Runs on
+     every build, the no-rows-in-scope path included.
 
 Incremental semantics: text.news upserts are idempotent (also across runs —
-stored titles are claimed back by their records); keyword rows are
-rewritten only for articles whose stored word_count/industry_id changed
-(downloaded files are immutable per (title, source, date)). --force rewrites
-keyword rows for every article in the selected window.
+stored titles are claimed back by their records) and touch only the
+new/changed articles (word_count is the content proxy — downloaded files
+are immutable per (title, source, date)); keyword rows are rewritten only
+for articles whose stored word_count/industry_id changed. --force rewrites
+every article in the selected window.
 
 The schema is owned by database/sql/text/*.sql — run those first on a fresh
 database; this build exits with a hint when the tables are missing.
@@ -62,6 +71,7 @@ from builds.text import big_market_mv, upsert
 from builds.text.ai_daily_qa import AiDailyQaSync
 from builds.text.keywords import extract_for_articles
 from builds.text.loaders import ALL_SOURCES, load_news, load_zhihu_comments
+from builds.text.src_data_audit import TextSourceDataAudit
 
 logger = setup_logging("text")
 
@@ -151,6 +161,7 @@ class TextBuild(DataBuild):
         upserter = upsert.TextUpsert(conn)
         qa = AiDailyQaSync(conn)
         big_mv = big_market_mv.BigMarketMv(conn)
+        src_audit = TextSourceDataAudit(conn)
         try:
             tables = ["text.news", "text.news_keywords"]
             if self.sources is None or "ai_daily" in self.sources:
@@ -178,7 +189,10 @@ class TextBuild(DataBuild):
             if self.end:
                 rows = [r for r in rows if r["date"] <= self.end]
             if not rows:
-                logger.info("    no rows in scope — nothing to do")
+                logger.info("    no rows in scope — nothing to load")
+                # The audit aggregates the STORED tables, so it refreshes
+                # even when this run loads nothing.
+                await src_audit.upsert()
                 return
             logger.info("    %d articles in scope (%s → %s)",
                         len(rows), min(r["date"] for r in rows),
@@ -232,27 +246,43 @@ class TextBuild(DataBuild):
                 logger.info("\n[3/5] Keyword extraction skipped (--no-keywords)")
 
             # --- 4. Upsert text.news ----------------------------------------
-            # Pre-upsert state decides which articles need keyword work.
-            needing = upsert.select_articles_needing_keywords(
+            # The pre-upsert state decides what this run writes: only new /
+            # changed articles are upserted (and tokenized + indexed);
+            # unchanged ones are skipped — until 2026-11-27 every in-scope
+            # article was re-upserted on every run.
+            plan = upsert.plan_article_writes(
                 rows, pre_existing, force=self.args.force)
             logger.info("\n[4/5] Upserting %d articles into text.news "
-                        "(%d new/changed) …", len(rows), len(needing))
+                        "(%d in scope, %d unchanged, %d to re-keyword) …",
+                        len(plan.upsert_rows), len(rows), plan.unchanged,
+                        len(plan.keyword_rows))
             # KEEP UPSERT (not COPY): rows include EXISTING articles whose
-            # word_count / industry_id changed — real PK conflicts by design.
+            # columns changed — real PK conflicts by design.
             # Conflict key uses title_hash (WRITER-computed md5(title), see
             # build_news_rows — not a GENERATED column, which can't ride in
             # writer rows); the raw-title PK broke at the btree index-entry
             # cap on multi-KB titles (2026-11-20).
-            news_rows = upsert.build_news_rows(rows)
-            await bulk_upsert_async(conn, upsert.NEWS_TABLE, news_rows,
-                                    ["title_hash", "source", "date"])
-            # search_tsv (TSV_SPECS): index rows now; the
-            # IS NULL guard keeps re-upserts of unchanged articles cheap.
+            news_rows = upsert.build_news_rows(plan.upsert_rows)
+            if news_rows:
+                await bulk_upsert_async(conn, upsert.NEWS_TABLE, news_rows,
+                                        ["title_hash", "source", "date"])
+            # search_tsv (TSV_SPECS): new rows and rows still without a
+            # vector are indexed (the IS NULL guard skips the rest); a
+            # stored row whose content changed is re-indexed unconditionally
+            # — the guard would keep its stale vector.
             from _common.tokenization import SearchIndexer
-            await SearchIndexer.get().set_search_tsv_async(
-                conn, upsert.NEWS_TABLE, news_rows, only_missing=True)
-            post_existing = await upserter.fetch_existing_news()
-            articles = upsert.map_news_ids(needing, post_existing)
+            indexer = SearchIndexer.get()
+            await indexer.set_search_tsv_async(
+                conn, upsert.NEWS_TABLE, upsert.build_news_rows(plan.index_rows),
+                only_missing=True)
+            await indexer.set_search_tsv_async(
+                conn, upsert.NEWS_TABLE, upsert.build_news_rows(plan.reindex_rows),
+                only_missing=False)
+            # news_ids: the stored rows among the just-written / re-keyword
+            # articles (PK probes — not a second read of the whole table).
+            written_ids = await upserter.fetch_news_ids_by_key(
+                plan.upsert_rows + plan.keyword_rows)
+            articles = upsert.map_news_ids(plan.keyword_rows, written_ids)
 
             # --- text.news_comments (zhihu only for now) ---------------------
             # Loader rows are PK-deduped in-batch; fetch_existing_comment_pks +
@@ -260,10 +290,13 @@ class TextBuild(DataBuild):
             # re-run is idempotent and the upsert never conflicts twice.
             if self.sources is None or "zhihu" in self.sources:
                 comment_rows = load_zhihu_comments(zhihu_stored_rows)
+                # Every stored article's id (the pre-upsert state) plus the
+                # ones this run just wrote.
                 news_id_by_key = {
-                    key: entry["news_id"] for key, entry in post_existing.items()}
+                    key: entry["news_id"] for key, entry in pre_existing.items()}
+                news_id_by_key.update(written_ids)
                 comments = upsert.build_comment_rows(comment_rows, news_id_by_key)
-                existing_pks = await upserter.fetch_existing_comment_pks()
+                existing_pks = await upserter.fetch_existing_comment_pks(comments)
                 new_comments = upsert.filter_new_comments(comments, existing_pks)
                 logger.info("    [DB] comments: %d parsed, %d resolved to news, "
                             "%d new", len(comment_rows), len(comments), len(new_comments))
@@ -308,6 +341,13 @@ class TextBuild(DataBuild):
                 n_qa, n_skip = await qa.sync()
                 logger.info("    [DB] ai_daily Q&A: %d stored, %d already "
                             "present", n_qa, n_skip)
+
+            # --- monitor.src_data_audit (news + ai_daily rows) ----------
+            # The Source Data Audit's text half: coverage per news
+            # pipeline source + per AI daily store over what is now
+            # stored (this run's upserts included). Whole-corpus, so it
+            # runs whatever the --sources subset was.
+            await src_audit.upsert()
 
             # --- is_big_fluctuation (text.news + llm.llm_qa) -----------------
             # Full-recompute flag pass: big-move trigger days from the
@@ -367,23 +407,25 @@ class TextBuild(DataBuild):
                 logger.info("\n[5/5] text.news_keywords skipped (--no-keywords)")
                 return
             logger.info("\n[5/5] Writing text.news_keywords …")
-            await upserter.refresh_keyword_rows(articles)
-            await upserter.recompute_keyword_stats()
+            kw_rows = await upserter.refresh_keyword_rows(articles)
             # The keyword-audit rollup (text.news_keyword_audit — the
             # Market Sentiments page's Ask AI insight metrics read it)
-            # only changes when keyword rows change: refresh it in step.
+            # only changes when keyword rows change: refresh it when the
+            # rewrite wrote rows (the whole-table CONCURRENTLY refresh on a
+            # run that changed no keyword row was ~2 s of reads for nothing).
             # information_schema misses matviews, so the fresh-install
             # case (13_news_keyword_audit.sql not applied yet) warns
             # instead of failing the build.
-            try:
-                await conn.execute(
-                    "REFRESH MATERIALIZED VIEW CONCURRENTLY "
-                    "text.news_keyword_audit")
-            except Exception as exc:
-                logger.warning(
-                    "    [DB] news_keyword_audit refresh skipped "
-                    "(run database/sql/text/13_news_keyword_audit.sql): %s",
-                    exc)
+            if kw_rows:
+                try:
+                    await conn.execute(
+                        "REFRESH MATERIALIZED VIEW CONCURRENTLY "
+                        "text.news_keyword_audit")
+                except Exception as exc:
+                    logger.warning(
+                        "    [DB] news_keyword_audit refresh skipped "
+                        "(run database/sql/text/13_news_keyword_audit.sql): %s",
+                        exc)
             # --- 4b. llm.llm_qa_keywords — the QA corpus's keyword audit
             #     (the ai-market-qa insight metrics read its rollup view;
             #     missing-table fresh installs warn like the matview above).

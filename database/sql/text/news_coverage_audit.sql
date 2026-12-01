@@ -18,10 +18,10 @@
 --  (sentiment present or NULL verdict included); n_fake counts rows
 --  whose digestion flagged is_fake_news.
 --
---  Writer: analysis.news_audit's CoverageAuditStep (the --coverage
+--  Writer: text.news_audit's CoverageAuditStep (the --coverage
 --  toggle; incremental by missing article-bearing trading day with the
 --  audit's grace tail; --force truncates + full rebuild). The daily
---  panel (analysis.news_text_daily) READS this table for its
+--  panel (text.news_text_daily) READS this table for its
 --  n_articles/flow basis — the 2026-11-22 coverage migration moved the
 --  corpus scan out of the panel into the audit.
 -- ============================================================================
@@ -46,12 +46,12 @@ CREATE INDEX IF NOT EXISTS idx_news_coverage_audit_industry
 COMMENT ON TABLE text.news_coverage_audit IS
   'The daily news-coverage audit — per (trading day, industry): raw '
   'article counts, digested counts and fake-verdict counts, written by '
-  'analysis.news_audit''s CoverageAuditStep (--coverage toggle). The '
+  'text.news_audit''s CoverageAuditStep (--coverage toggle). The '
   '''000001'' industry_id is the whole-market rollup row (the SSE '
   'Composite code, matching text.news_text_daily''s market '
   'scope_code); '''' is the untagged bucket. Weekend articles roll '
   'forward to the next trading day (the shared calendar-roll '
-  'convention). The daily panel (analysis.news_text_daily) reads this '
+  'convention). The daily panel (text.news_text_daily) reads this '
   'table as its coverage/flow basis — the corpus scan lives HERE, not '
   'in the panel (the 2026-11-22 coverage migration).';
 

@@ -536,14 +536,22 @@ class DbReadonlyServer:
         # Query-side segmentation (same StructBERT segmenter the document
         # vectors were built with) — lazy like the web tools: the segmenter
         # import is cheap, the model loads on the first call and offloads
-        # when idle.
+        # when idle.  Per whitespace TERM: word lexemes + the CJK word-join
+        # bigrams (search_indexing module docstring); the tsquery is the
+        # built PREDICATE through to_tsquery — per term the join lexemes
+        # all present OR the word lexemes all present (websearch syntax
+        # cannot express that OR-of-AND-groups).
         try:
             from _common.tokenization import SearchIndexer
-            tokens = SearchIndexer.get().tokenize_for_search(query)
+            term_pairs = SearchIndexer.get().tokenize_query_terms(
+                query.split())
         except Exception as exc:
             return {"error": f"query segmentation failed: {exc}"}
+        # the flat lexeme face — the response field + the DF lookup below
+        tokens = " ".join(w + j for w, j in term_pairs)
         if not tokens.strip():
             return {"error": "query produced no search tokens"}
+        tsquery_text = SearchIndexer.tsquery_predicate(term_pairs)
 
         # Rank strategy: DF-aware (text.search_lexicon_df — the >= 25%-DF
         # lexemes per table, refreshed after each tsv write pass): when
@@ -631,7 +639,7 @@ class DbReadonlyServer:
             extra_select = f", {tbl_ref}.votes"
 
         where = ["search_tsv @@ tsq"]  # tsq = the CROSS JOINed query below
-        params: list[Any] = [tokens]
+        params: list[Any] = [tsquery_text]
         scalar_filters = {
             "industry_id": industry_id, "sector_id": sector_id,
             "source": source, "author": author, "code": code,
@@ -672,7 +680,7 @@ class DbReadonlyServer:
             f"ROUND(ts_rank(search_tsv, tsq)::numeric, 4)::float AS rank "
             f"FROM {spec['table']} "
             + (f"{join_sql} " if join_sql else "")
-            + f"CROSS JOIN websearch_to_tsquery('simple', %s) tsq "
+            + f"CROSS JOIN to_tsquery('simple', %s) tsq "
             f"WHERE {' AND '.join(where)} "
             f"ORDER BY {order_clause} LIMIT %s"
         )

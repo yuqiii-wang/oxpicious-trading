@@ -47,7 +47,7 @@
 --  Forward returns and regime flags are deliberately NOT stored —
 --  derive them by joining stats.v_index_daily on (scope_code, date).
 --
---  Writer: analysis.news_text_daily (incremental by missing date with a
+--  Writer: text.news_text_daily (incremental by missing date with a
 --  15-day grace tail; --force truncates + full rebuild). ALL INSERTs
 --  are in Python — no INSERT SQL in this file.
 -- ============================================================================
@@ -95,7 +95,7 @@ COMMENT ON TABLE text.news_text_daily IS
   'validated the panel on the repo''s own corpus: sentiment levels '
   'are STATE not direction, sent_ema10 is contrarian at the monthly '
   'tail, flow_af is the consistent negative-forward-IC risk flag. '
-  'Source of record: the analysis.news_text_daily pipeline — rows '
+  'Source of record: the text.news_text_daily pipeline — rows '
   'land only via its upserts.';
 
 COMMENT ON COLUMN text.news_text_daily.date IS

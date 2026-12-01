@@ -14,7 +14,7 @@
 --     · 中期借贷便利 (MLF) tool policy changes
 --   Multiple announcements can share a pub_date (e.g. [2026]第2号 + [2026]第3号
 --   both on 2026-06-17), so the PK is (date, title) and there is NO foreign
---   key to debt_identity (announcements may also occur on non-trading days).
+--   key to debt_calendar (announcements may also occur on non-trading days).
 --   Loaded by builds/bond (pboc_oma.py) from temps/pboc_oma_news/oma_combined.csv
 --   produced by download_pboc_oma.py.
 -- ----------------------------------------------------------------------------

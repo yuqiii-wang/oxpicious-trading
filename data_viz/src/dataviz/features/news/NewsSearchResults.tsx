@@ -2,9 +2,11 @@
  * NewsSearchResults — live question-search results for the News page.
  *
  * Rendered in place of NewsList while a question search result is shown.
- * Rows are the RAW zhihu items returned by POST /api/news/search (not
- * text.news rows — the artifact only joins the corpus after the next
- * builds.text run, so this panel is the only immediate view of the search).
+ * Rows are the pooled RAW zhihu items returned by POST /api/news/search
+ * (segmented query variants merged, future-dated items dropped, deduped by
+ * ContentID — not text.news rows): the search API submits the zhihu
+ * builds.text ingestion right after a successful search, so the corpus
+ * feed catches up a few minutes later instead of at the next nightly run.
  */
 import { Alert, Box, Chip, Typography } from "@mui/material";
 import { OpenInNew } from "@mui/icons-material";
@@ -30,6 +32,10 @@ export default function NewsSearchResults({ result, error, onDismiss }: Props) {
   const scopeBits = [
     result.author ? `作者 ${result.author}` : null,
     `${result.total.toLocaleString()} 条`,
+    (result.queries?.length ?? 0) > 1 ? `${result.queries!.length} 次查询` : null,
+    (result.dropped_future ?? 0) > 0
+      ? `已剔除未来日期 ${result.dropped_future} 条`
+      : null,
   ].filter(Boolean).join(" · ");
 
   return (
@@ -56,6 +62,13 @@ export default function NewsSearchResults({ result, error, onDismiss }: Props) {
       {!error && result.already_running && (
         <Alert severity="info" sx={{ mb: 1.5 }}>
           相同来源的提问搜索正在进行中 — 显示的是最近一次结果。
+        </Alert>
+      )}
+      {!error && result.build_submitted && result.items.length > 0 && (
+        <Alert severity="info" sx={{ mb: 1.5 }}>
+          {result.build_already_running
+            ? "入库进程已在运行中 — 这批结果由下一轮入库（或夜间构建）带入语料流。"
+            : "结果已提交入库（builds.text 后台运行中）— 稍后清除本搜索即可在语料流中看到这批内容。"}
         </Alert>
       )}
       {!error && result.success && result.items.length === 0 && (

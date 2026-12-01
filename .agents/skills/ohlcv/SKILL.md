@@ -117,8 +117,11 @@ confirms the down-move, exhaustion-prone".
 
 ## 5. Guardrails
 
-- Study scope: default to the 10 named indices only, per
-  `oxpicious-dev-conventions` — widen only when explicitly instructed.
+- Run scope (per `oxpicious-dev-conventions`, user-directed 2026-11-29):
+  a daily-OHLCV study runs on the codes the ask names — every index code
+  is in the data; the 10 named indices are the TEST scope only
+  (`--codes test` on a pipeline — quick verification, never a study's
+  default limitation), and no study script hardcodes a code list.
 - New dataframe compute follows `cudf-dtypes`; new tables/columns follow
   `db-smallint-type-codes` + `db-sql-write`; these route via
   `oxpicious-dev-conventions`.

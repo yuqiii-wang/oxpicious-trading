@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS llm.deep_agent_aux_steps (
                      -- (the context-tags lane does; chain-join covers the rest)
     llm_context_id   TEXT,                  -- the ambient request chain (uuid hex) the op ran under — the UI steps view's JOIN KEY (= llm_requests.chain_id)
     step_type        SMALLINT    NOT NULL,  -- agent_step_type: 2 decision | 3 tokenization (static.label_dim)
-    lane             TEXT        NOT NULL,  -- which aux op: decision = the template key (resume_judgment | node_spawn | route_spawn | route_join | failure_probe | kg_relevance | content_sentiment | content_domain | content_industry); tokenization = search_tsv | context_tags | query_segment
+    lane             TEXT        NOT NULL,  -- which aux op: decision = the read's key (resume_judgment | node_spawn | route_spawn | route_join | failure_probe | kg_rerank (kg_relevance before 2026-11-27) | content_sentiment | content_domain | content_industry); tokenization = search_tsv | context_tags | query_segment
     title            TEXT        NOT NULL,  -- one human line (the steps row's headline)
     input_text       TEXT,                  -- compact input face (the facts summary / the raw char counts) for the UI's content view
     output_text      TEXT,                  -- compact output face (the verdict line / the token count)

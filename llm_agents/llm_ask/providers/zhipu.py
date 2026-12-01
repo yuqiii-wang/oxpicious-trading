@@ -28,9 +28,10 @@ class ZhipuLlmAskProvider(BaseLlmAskProvider):
                         "BIGMODEL_API_KEY")
 
     CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
-    # glm-5.3-flash is the project default (same model the online-search
-    # agent summarizes with). Override per call/CLI when needed.
-    DEFAULT_MODEL = "glm-5.3-flash"
+    # No DEFAULT_MODEL constant (2026-11-27): the model resolves from
+    # the secrets registry — the newest active llm row of THIS
+    # provider's label (is_default first); an explicit --model / opts
+    # model still wins.
 
     async def _chat_complete(
         self, messages: Sequence[Dict[str, Any]], *, model: str,

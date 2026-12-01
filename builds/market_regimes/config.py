@@ -9,6 +9,8 @@ dropped).
 """
 from __future__ import annotations
 
+import datetime
+
 from _common.labels import REGIME_CODE
 
 # ---------------------------------------------------------------------------
@@ -62,6 +64,69 @@ AMT_Z_MIN_PERIODS = 60
 VOL_BAR = 1.0
 AMT_BAR = 1.0
 
+# The calibration every state row records (the registry's parameter
+# columns, in table order) — ONE source of truth for what
+# compute.attach_build_parameters writes and what the incremental
+# build's drift audit compares the stored rows against.
+BUILD_PARAMETERS = {
+    "vol_span": VOL_SPAN,
+    "vol_min_periods": VOL_MIN_PERIODS,
+    "vol_z_window": VOL_Z_WINDOW,
+    "vol_z_min_periods": VOL_Z_MIN_PERIODS,
+    "amt_z_window": AMT_Z_WINDOW,
+    "amt_z_min_periods": AMT_Z_MIN_PERIODS,
+    "vol_bar": VOL_BAR,
+    "amt_bar": AMT_BAR,
+}
+
+# ---------------------------------------------------------------------------
+#  Incremental (warm-start) build — the default run mode
+# ---------------------------------------------------------------------------
+# The detector is causal (trailing EWMA + trailing z windows, both
+# shifted), so a code's rows are reproducible from a TAIL of its history:
+# a recompute fed the last INC_WINDOW_DAYS calendar days writes rows
+# bit-for-bit equal to the full-history recompute from the
+# INC_HIST_ROWS-th row of the window on. Measured 2026-11-26 on all four
+# sec_types (temp_scripts/study_regime_incremental_exactness.py): the
+# EWMA vol leg settles to the last bit after 440 rows (the window start's
+# (1-alpha)^440 residue drops below float64 resolution); vol_z then needs
+# its full VOL_Z_WINDOW on top. Rows at position >= INC_HIST_ROWS in a
+# windowed frame are therefore exact — 0.0 max diff on index / ETF /
+# industry, one single-ulp (1.1e-16) row in 313K on stock — and the same
+# study showed the full recompute reproduces every stored row exactly
+# (the cuDF path is bit-stable run to run).
+INC_EWMA_SETTLE_ROWS = 440
+INC_HIST_ROWS = INC_EWMA_SETTLE_ROWS + VOL_Z_WINDOW   # 692
+# ~835 trading rows: the INC_HIST_ROWS of warm-up plus a ~140-row audit
+# band of STORED rows the drift audit re-derives every run (the horizon
+# within which a source rewrite is detected).
+INC_WINDOW_DAYS = 1250
+
+# Drift audit tolerance per evidence column — stored vs recomputed on the
+# audit rows. Far above the windowed recompute's noise (<= 1.2e-16) and
+# far below the smallest real rewrite (a back-adjustment or source
+# correction moves the evidence by >= 1e-8); regime labels and the
+# parameter columns are compared exactly.
+INC_DRIFT_ATOL = {"vol": 1e-12, "vol_z": 1e-9, "amt_z": 1e-9}
+INC_DRIFT_RTOL = 1e-9
+
+# Guards against a bad read wiping or churning the registry: an EMPTY
+# active universe skips the sec_type untouched, and a stale-code set
+# larger than BOTH this many codes AND this share of the registry is
+# reported, not purged (the wholesale build's scope purge had no such
+# failure mode — an empty universe simply wrote nothing). The absolute
+# floor keeps one or two real delistings purgeable on a small universe.
+INC_STALE_PURGE_MAX_SHARE = 0.10
+INC_STALE_PURGE_MIN = 20
+
+# A drift share above this is reported at WARNING: whole-universe drift
+# means a global source rewrite or a calibration change (every drifted
+# code is still rebuilt correctly — the run just costs a full rebuild).
+INC_MASS_DRIFT_SHARE = 0.30
+
+# The `lo` slot of a full-history source read (sql_views source_*).
+FULL_HISTORY_FROM = datetime.date(1, 1, 1)
+
 # All output column names of stats.market_regimes in the order they
 # appear in the table (must stay in sync with the CREATE TABLE in
 # 18_market_regimes.sql — COPY inserts with this explicit column order).
@@ -101,10 +166,16 @@ MARKET_REGIMES_DESCRIPTION = (
     "calibration. Phase-A study: docs/market_regimes_study.md — the "
     "regime split carries materially different forward behavior "
     "(mov_rsi/mov_std reversal means 5-9x stronger in hot/panic than "
-    "calm on the index universe). Built by builds.market_regimes, "
-    "wholesale-rebuilt per scope on every run (margin_changes "
-    "precedent). Derived shading table: stats.market_regime_spans "
-    "(materialized by this build). "
+    "calm on the index universe). Built by builds.market_regimes — "
+    "INCREMENTAL by default: each code is recomputed from a warm-start "
+    "window of its own history and only its missing rows are written; "
+    "the stored rows are audited against the recompute every run, and a "
+    "code whose rows no longer reproduce (ETF adj_close "
+    "back-adjustments, source corrections, a calibration change) is "
+    "rebuilt whole from its full history (margin_changes precedent); "
+    "--force keeps the wholesale scope rebuild. Derived shading table: "
+    "stats.market_regime_spans (advanced with the states, materialized "
+    "by this build). "
     "The sec_type column stores its static.label_dim ('sec_type' domain) "
     "SMALLINT code (0 etf / 1 index / 2 stock / 3 industry — the "
     "label-code contract; this build's scopes are etf/index/stock/"
@@ -142,10 +213,15 @@ SEC_TYPE_IDENTITY_CODE_COLUMN = {
     "industry": "industry_id",
 }
 
-# Per-sec_type source SQL: code, date (epoch float — the fetch.py
-# convention), price and trading_amount. The regime legs need NOTHING
-# else (no std columns — the vol leg is computed from returns). Same
-# JOIN structure / price semantics as the forecast engines'
+# Per-sec_type source READS: code, date (epoch float — the fetch.py
+# convention), price and trading_amount — one sql_views template per
+# sec_type (database/sql_views/builds/market_regimes/fetch/
+# source_<sec_type>.sql, rendered by fetch.py through
+# _common.sql_views.render_sql_view with a `codes` array slot and a `lo`
+# date-floor slot: FULL_HISTORY_FROM for a whole-history read, the
+# warm-start window's floor for an incremental one). The regime legs need
+# NOTHING else (no std columns — the vol leg is computed from returns).
+# Same JOIN structure / price semantics as the forecast engines'
 # fetch_analysis_inputs (etf uses adjustment-adjusted close; index /
 # stock close from basic_stats; close-less rows excluded — a NULL close
 # would zero ret_1d and poison the vol leg).
@@ -156,60 +232,9 @@ SEC_TYPE_IDENTITY_CODE_COLUMN = {
 # equal-weighted member-mean composite — a membership change can bump
 # the vol leg for a few days; accepted, it is the only industry price
 # series and the regime is a coarse 4-state label).
-SEC_TYPE_SOURCE_SQL = {
-    "etf": """
-        SELECT
-            i.code,
-            extract(epoch from i.date)::float8 AS date,
-            COALESCE(a.adj_close, b.close)::float8 AS price,
-            m.trading_amount::float8
-        FROM stats.etf_identity i
-        JOIN stats.etf_basic_stats b ON b.date = i.date AND b.code = i.code
-        LEFT JOIN stats.etf_adjustment a ON a.date = i.date AND a.code = i.code
-        JOIN stats.etf_liquidity_margin m ON m.date = i.date AND m.code = i.code
-        WHERE i.code = ANY($1::text[])
-          AND b.close IS NOT NULL
-          AND m.trading_amount IS NOT NULL AND m.trading_amount > 0
-        ORDER BY i.code, i.date ASC
-    """,
-    "index": """
-        SELECT
-            i.code,
-            extract(epoch from i.date)::float8 AS date,
-            b.close::float8 AS price,
-            b.trading_amount::float8
-        FROM stats.index_identity i
-        JOIN stats.index_basic_stats b ON b.date = i.date AND b.code = i.code
-        WHERE i.code = ANY($1::text[])
-          AND b.close IS NOT NULL
-          AND b.trading_amount IS NOT NULL AND b.trading_amount > 0
-        ORDER BY i.code, i.date ASC
-    """,
-    "stock": """
-        SELECT
-            i.code,
-            extract(epoch from i.date)::float8 AS date,
-            b.close::float8 AS price,
-            m.trading_amount::float8
-        FROM stats.stock_identity i
-        JOIN stats.stock_basic_stats b ON b.date = i.date AND b.code = i.code
-        JOIN stats.stock_liquidity_margin m ON m.date = i.date AND m.code = i.code
-        WHERE i.code = ANY($1::text[])
-          AND b.close IS NOT NULL
-          AND m.trading_amount IS NOT NULL AND m.trading_amount > 0
-        ORDER BY i.code, i.date ASC
-    """,
-    "industry": """
-        SELECT
-            b.industry_id AS code,
-            extract(epoch from b.date)::float8 AS date,
-            b.mean_close::float8 AS price,
-            b.total_trading_amount::float8
-        FROM stats.industry_basic_stats b
-        WHERE b.industry_id = ANY($1::text[])
-          AND b.pool_size = 3
-          AND b.mean_close IS NOT NULL AND b.mean_close > 0
-          AND b.total_trading_amount IS NOT NULL AND b.total_trading_amount > 0
-        ORDER BY b.industry_id, b.date ASC
-    """,
+SEC_TYPE_SOURCE_VIEW = {
+    "etf": "builds/market_regimes/fetch/source_etf",
+    "index": "builds/market_regimes/fetch/source_index",
+    "stock": "builds/market_regimes/fetch/source_stock",
+    "industry": "builds/market_regimes/fetch/source_industry",
 }

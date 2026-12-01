@@ -241,13 +241,19 @@ export function buildMyTrendOption(
 }
 ```
 
-## Analysis/strategy study scope (MANDATORY)
+## Run scope — all indices for development, the 10 named indices for TEST only (MANDATORY)
 
-To do study in analysis and strategy, only check by industries and
-indices (no etf and stocks unless explicitly said), only these 10 indices
-(000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594, 000683,
-000991), and only write the 10 indices to DB table, unless otherwise
-explicitly instructed then run all indices.
+Short form of the "Run scope" section in `oxpicious-dev-conventions`
+(that skill is authoritative; user-directed 2026-11-29). Development /
+nightly = ALL indices (and industries; etf and stocks only when
+explicitly said): every pipeline builds the sec_type's full universe by
+default. The 10 named indices (000001, 931743, 931160, 931071, 000015,
+930708, 931994, 931594, 000683, 000991) are the TEST scope only —
+`--codes test`, test runs only, never a nightly / orchestrated scope.
+The scope is ALWAYS a passed argument (`_common.code_scope.CodeScope`:
+no `--codes` = all, `--codes test`, or explicit codes) — never hardcoded
+to UI, py or sql (no code list in a pipeline / config / SQL view /
+check / tier file / page).
 
 ## Verify
 

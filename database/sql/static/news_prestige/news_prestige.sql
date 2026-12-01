@@ -10,7 +10,7 @@
 --  source of record for the News page's provider/author chip rows
 --  (/api/news/providers + /api/news/authors): origins without a row
 --  order AFTER the ranked ones, by article count. Curated by hand —
---  never touched by the analysis.news_audit registry sync; re-apply =
+--  never touched by the text.news_audit registry sync; re-apply =
 --  DELETE all + INSERT (01_seed_prestige.sql). provider mirrors the
 --  audit registry's "provider" concept (= text.news.source — the news
 --  vocabulary calls the column source, the UI calls it Provider).

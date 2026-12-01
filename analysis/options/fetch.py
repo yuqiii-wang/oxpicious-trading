@@ -25,6 +25,7 @@ B-A4 / B-A2 conventions:
 """
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from _common.build_commons import rec_cols
@@ -114,6 +115,12 @@ async def fetch_options_skewness_rows(conn, sec_type: str | None = None) -> pd.D
     df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
     df["expiry_date"] = epoch_col_to_dt64(
         df["expiry_date"], index=df.index)
+    # Numeric columns: the rec_cols object arrays hold python floats +
+    # None (open_interest is nullable) — an object-dtype column trips
+    # cudf's "Cannot convert a floating of object type" on every later
+    # groupby/getitem/notna. One native to_numeric per column.
+    for c in ("strike_price", "underlying_close", "open_interest"):
+        df[c] = pd.to_numeric(df[c], errors="coerce")
     return df
 
 
@@ -147,12 +154,14 @@ def _missing_pk_tuples(
             existing[c] = epoch_col_to_dt64(existing[c],
                                             index=existing.index)
         merged = collapsed.merge(
-            existing[pk_columns].drop_duplicates(),
-            on=pk_columns, how="left", indicator=True,
+            # marker-column anti-join (not indicator=True — cuDF lacks
+            # the indicator kwarg and logs a NotImplementedError per
+            # call): a 1-marker on the right side; left rows with no
+            # match carry NaN.
+            existing[pk_columns].drop_duplicates().assign(_hit=np.int8(1)),
+            on=pk_columns, how="left",
         )
-        missing = merged.loc[
-            merged["_merge"] == "left_only", pk_columns
-        ].copy()
+        missing = merged.loc[merged["_hit"].isna(), pk_columns].copy()
     else:
         missing = collapsed[pk_columns].copy()
 

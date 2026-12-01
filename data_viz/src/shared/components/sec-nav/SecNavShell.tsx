@@ -3,10 +3,17 @@
  *
  * Provides the common page structure every analysis item needs:
  *   1. Header — back button + title + subtitle (active sector/industry label)
- *      + controls row (sec_type toggle · CodeSearchBar · Refresh · extras)
- *   2. SecClassificationNav — two-level cascade (L1 sector → L2 industry) +
- *      parallel strategy column + exchange filter row + L3 security chips,
- *      fully wired from the SecNavState returned by useSecNav
+ *      + controls row (CodeSearchBar · Refresh · extras — the sec_type
+ *      toggle moved INTO the nav's Scope row, 2026-11-30)
+ *   2. SecClassificationNav — opening with its Scope row (sec type + page
+ *      scope groups) and Selection row (the selection grain), then the
+ *      two-level cascade (L1 sector → L2 industry) + parallel strategy
+ *      column + exchange filter row + L3 security chips, fully wired from
+ *      the SecNavState returned by useSecNav (the "all" sec_type renders it
+ *      as the locked exchange row, the "debt" sec_type as the yield-curve
+ *      tree without an exchange row; a page code scope — useSecNav's
+ *      isCodeAllowed — disables the out-of-scope L3 chips and its search
+ *      refusals surface as a warning alert)
  *   3. Loading spinner + load/search error alert
  *   4. Content area — the page-specific panels/charts
  *
@@ -26,7 +33,12 @@ import { useNavigate } from "react-router-dom";
 import CodeSearchBar from "@/components/CodeSearchBar";
 import RefreshButton from "@/components/RefreshButton";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
-import SecTypeToggle from "./SecTypeToggle";
+import {
+  SEC_TYPE_LABELS,
+  SEC_TYPE_SHAPE,
+  itemKindFor,
+  type NavScopeGroup,
+} from "@/shared/components/sec-classification/navScope";
 import type { SecNavSecType, SecNavState } from "./types";
 
 interface SecNavShellProps {
@@ -37,9 +49,12 @@ interface SecNavShellProps {
   backPath: string;
   /** aria-label for the back IconButton. Default: "back". */
   backLabel?: string;
-  /** Sec types shown in the toggle. Omit for single-sec-type pages (no toggle). */
+  /** Sec types shown in the nav's Scope row. Omit for single-sec-type
+   *  pages (the row hides — one option — but the tree shape still derives
+   *  from the active sec type). */
   secTypes?: SecNavSecType[];
-  /** Disable the toggle (pages locked to one sec_type). Default false. */
+  /** Disable the Scope row's sec-type buttons (pages locked to one
+   *  sec_type). Default false. */
   disableToggle?: boolean;
   /** Show the CodeSearchBar. Default true. */
   showSearch?: boolean;
@@ -50,12 +65,12 @@ interface SecNavShellProps {
   /** Show the RefreshButton. Default true. */
   showRefresh?: boolean;
   refreshTooltip?: string;
-  /** Page-specific controls inserted right AFTER the sec_type toggle (before
-   *  CodeSearchBar + Refresh) — e.g. a view-mode switch that conceptually
-   *  scopes the whole page like the sec_type does. */
-  headerAfterSecType?: ReactNode;
   /** Page-specific controls appended to the header controls row. */
   headerExtra?: ReactNode;
+  /** Page rows rendered INSIDE the classification nav, after the L3 row
+   *  (SecClassificationNav's navRows — e.g. the debt scope's Tenor
+   *  next-level filter). Undefined = no extra rows. */
+  navRows?: ReactNode;
   /** Replace the default single-select SecClassificationNav with a custom
    *  navigator (e.g. SecClassificationNavMulti for multi-select pages). The
    *  custom node receives no props — wire it from the page's own state. */
@@ -75,8 +90,10 @@ function searchPlaceholderFor(secType: SecNavSecType): string {
       : secType === "industry"
         ? "Industry code (e.g. BANKS)"
         : secType === "all"
-          ? "No search in All mode"
-          : "Stock code (e.g. 600000)";
+          ? "No search in the All scope"
+          : secType === "debt"
+            ? "Curve code (e.g. cgb / mtn_aaa)"
+            : "Stock code (e.g. 600000)";
 }
 
 export default function SecNavShell({
@@ -92,14 +109,35 @@ export default function SecNavShell({
   searchPlaceholder,
   showRefresh = true,
   refreshTooltip,
-  headerAfterSecType,
   headerExtra,
+  navRows,
   navSlot,
   errorPrefix = "data",
   hideContentWhileLoading = true,
   children,
 }: SecNavShellProps) {
   const navigate = useNavigate();
+
+  // The sec-type Scope group — group #1 of the nav's Scope row (2026-11-30
+  // consolidation: the sec-type toggle moved OUT of the header INTO the
+  // nav). Always built, even for single-sec-type pages: the row hides when
+  // it lists one option, but its active option still decides the tree
+  // shape + exchange visibility (the locked "all" row, the debt curve tree
+  // without an exchange row …).
+  const secTypeScopeGroup: NavScopeGroup = {
+    key: "secType",
+    options: (secTypes && secTypes.length > 0 ? secTypes : [nav.secType]).map(
+      (t) => ({
+        value: t,
+        label: SEC_TYPE_LABELS[t],
+        tree: SEC_TYPE_SHAPE[t].tree,
+        hideExchange: SEC_TYPE_SHAPE[t].hideExchange,
+      }),
+    ),
+    value: nav.secType,
+    onChange: nav.setSecType,
+    disabled: disableToggle,
+  };
 
   return (
     <Box>
@@ -127,15 +165,6 @@ export default function SecNavShell({
           </Typography>
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-          {secTypes && secTypes.length > 0 && (
-            <SecTypeToggle
-              value={nav.secType}
-              onChange={nav.setSecType}
-              options={secTypes}
-              disabled={disableToggle}
-            />
-          )}
-          {headerAfterSecType}
           {showSearch && nav.secType !== "all" && (
             <CodeSearchBar
               activeCode={nav.searchCode}
@@ -158,10 +187,13 @@ export default function SecNavShell({
       </Box>
 
       {/* ---- Classification Nav (or a page-provided custom navigator).
-           "All" sec_type: the locked exchange-only nav (no tree/L3). ---- */}
+           The sec-type Scope group rides inside the nav (its first row);
+           "all" renders the locked exchange-only nav (no tree/L3), "debt"
+           the yield-curve tree without an exchange row, "text" the corpus
+           tree. ---- */}
       {navSlot ?? (
         <SecClassificationNav
-          allMode={nav.secType === "all"}
+          scope={[secTypeScopeGroup]}
           sectors={nav.sectors}
           sectorId={nav.sectorId}
           industrySlug={nav.industrySlug}
@@ -174,10 +206,13 @@ export default function SecNavShell({
           themeSlug={nav.themeSlug}
           onStrategyChange={nav.handleStrategyChange}
           onThemeChange={nav.handleThemeChange}
-          itemKind={nav.secType === "etf" ? "ETF" : nav.secType === "index" ? "Index" : nav.secType === "industry" ? "Industry" : nav.secType === "stock" ? "Stock" : undefined}
+          itemKind={itemKindFor(nav.secType)}
           selectedItemCode={nav.searchCode}
           onItemSelected={nav.onItemSelected}
           onClearItemSelection={nav.onClearItemSelection}
+          isItemAllowed={nav.isCodeAllowed}
+          itemDisabledReason={nav.codeRefusedMessage}
+          navRows={navRows}
           loading={nav.loading}
         />
       )}
@@ -191,6 +226,13 @@ export default function SecNavShell({
       {nav.error && (
         <Alert severity="error" variant="filled" sx={{ mb: 2 }}>
           Failed to load {errorPrefix}: {nav.error}
+        </Alert>
+      )}
+      {/* A search / jump the page's code scope refused — unlike a load
+          error, the current pick and the page content stand. */}
+      {nav.refusal && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          {nav.refusal}
         </Alert>
       )}
 

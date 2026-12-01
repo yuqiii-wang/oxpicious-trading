@@ -13,12 +13,17 @@ Aggregates daily-frequency data sources into the 8 debt_* tables:
   8. PBoC Open Market Announcements policy notices  → stats.pboc_oma
 
 Usage:
-  python -m builds.bond
+  python -m builds.bond                          (incremental — missing rows only)
   python -m builds.bond --start-date 2024-01-01 --end-date 2026-07-14
   python -m builds.bond --date 2026-07-14          (force single-date rebuild)
   python -m builds.bond --force
 
-See builds/bond/pipeline.py for the full missing-data detection flow.
+See builds/bond/pipeline.py for the missing-data flow and
+builds/bond/incremental.py for the per-table scope: the incremental unit
+is ONE LEAF TABLE's own dates (a session another source already rode into
+stats.debt_calendar is still written where it is missing), and the two
+path-dependent leaves (the repo cumulative, the overnight rate) restate
+forward from an interior backfill.
 
 The entry class delegates to builds.bond.pipeline; the runtime lifecycle
 (resource pre-check, cudf.pandas activation, UTF-8 stdout, post-check

@@ -58,7 +58,9 @@ export interface RunScriptResult {
   /** The same service-log tail — one log file, both streams. */
   stderr: string;
   /** Exit code of the process (0 on success, -1 on spawn error or an
-   *  unknowable exit — a run adopted after a cluster restart). */
+   *  unknowable exit — a run adopted after a cluster restart whose child
+   *  left no exit marker; the child's startup hook records one for every
+   *  registry job, so this is the rare case). */
   exitCode: number;
   /** True when NO process was spawned because one with the SAME
    *  process-id-tag is still running (dedupe path). */
@@ -97,6 +99,7 @@ const CLUSTER_ROUTES: ReadonlyArray<{ prefix: string; baseUrl: string }> = [
   { prefix: "downloads.", baseUrl: "http://127.0.0.1:8769" },
   { prefix: "builds.", baseUrl: "http://127.0.0.1:8770" },
   { prefix: "analysis.", baseUrl: "http://127.0.0.1:8771" },
+  { prefix: "text.", baseUrl: "http://127.0.0.1:8771" },
   { prefix: "strategy.", baseUrl: "http://127.0.0.1:8772" },
   { prefix: "live.", baseUrl: "http://127.0.0.1:8772" },
   { prefix: "database.", baseUrl: "http://127.0.0.1:8773" },
@@ -382,8 +385,7 @@ export async function getPythonProcessStatus(
 
 /** One tag's enriched registry entry — the snake_case passthrough of
  *  the cluster RunRegistry.status_many payload (GET /jobs/status).
- *  started_at/ended_at are epoch seconds; exit_code null = unfinished
- *  or unknowable (a run adopted after a cluster restart). */
+ *  started_at/ended_at are epoch seconds; exit_code null = unfinished. */
 export interface PythonProcessDetails {
   running: boolean;
   known: boolean;

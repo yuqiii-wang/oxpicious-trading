@@ -180,11 +180,30 @@ class OracleDecisionEngine:
     The frame is the fetch's (code, date, close) output sorted by
     (code, date); ``build()`` returns the OUT_COLUMNS frame of action
     rows (cudf-clean, ready for the write boundary).
+
+    The grammar's window is per-run: ``window_sides`` (the pivot test's
+    rows each side — the [i-sides, i+sides] window) and
+    ``one_action_span`` (the per-side one-action span; any span-row
+    window holds at most one buy AND at most one sell; window_days
+    stores it). Defaults are the SECURITY grammar (config.WINDOW_SIDES /
+    ONE_ACTION_SPAN, the 5-bar window); the DEBT run passes its own
+    wider pair (config.DEBT_WINDOW_SIDES / DEBT_ONE_ACTION_SPAN, the
+    20-row horizon — the low-vol curves' density cap, user-directed
+    2026-11-30 "the signals are too dense for debt ... update 5d to
+    20d").
     """
 
-    def __init__(self, closes: pd.DataFrame, sec_code: int) -> None:
+    def __init__(
+        self, closes: pd.DataFrame, sec_code: int,
+        window_sides: int | None = None,
+        one_action_span: int | None = None,
+    ) -> None:
         self.closes = closes
         self.sec_code = sec_code
+        self.window_sides = (config.WINDOW_SIDES if window_sides is None
+                             else window_sides)
+        self.span = (config.ONE_ACTION_SPAN if one_action_span is None
+                     else one_action_span)
 
     # -- public ----------------------------------------------------------
 
@@ -229,11 +248,11 @@ class OracleDecisionEngine:
         leg). `dates`/`closes` are RAW host arrays (the
         boundary unwrapped once); everything below is plain numpy —
         no proxy dispatch. Returns the kept rows."""
-        k = config.WINDOW_SIDES
-        span = config.ONE_ACTION_SPAN
+        k = self.window_sides
+        span = self.span
         n = closes.shape[0]
         if n < 2 * k + 1:
-            return [], None  # not even one full pivot window
+            return []  # not even one full pivot window
 
         w = np.lib.stride_tricks.sliding_window_view(closes, 2 * k + 1)
         center = w[:, k]                       # close[i] for window i-k

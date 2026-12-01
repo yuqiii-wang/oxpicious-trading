@@ -86,9 +86,10 @@ class OrchestrationStep(BaseModel):
     script: str
     args: list[str] = Field(default_factory=list)
     src_host: str | None = Field(default=None, description=(
-        "Query-destination host group (downloads tiers' diff-src-"
-        "parallel): consecutive steps with DISTINCT hosts share one "
-        "concurrent wave; None runs the step alone, fully serial.")
+        "Query-destination host group (the per-source schedule): no two "
+        "in-flight steps of a run share one, so a step starts as soon "
+        "as its host is free; None takes the SERIAL slot — the step runs "
+        "alone and nothing runs beside it.")
     )
     can_be_parallel: bool = False
     note: str | None = None
@@ -97,6 +98,18 @@ class OrchestrationStep(BaseModel):
         "entry (downloads domain +100 over the freq rank; higher = "
         "wins conflicts — a strictly lower-priority step holds back / "
         "stops while this one runs)."))
+    after: list[str] = Field(default_factory=list, description=(
+        "Explicit ordering — the scripts of steps of the SAME tier file "
+        "that must exit before this one starts, whatever their exit "
+        "code. File position delays nothing: a step without `after` "
+        "starts as soon as its host is free."))
+    not_before: str | None = Field(default=None, description=(
+        "Publish gate 'HH:MM' Asia/Shanghai — the step holds until the "
+        "clock passes it. Honored only while the gate is within "
+        "ORCHESTRATION_NOT_BEFORE_REACH_S (default 3h) ahead of now: the "
+        "16:00 nightly fire waits out a gate 30-60 min ahead; a run far "
+        "from it (the 07:15 back-fill, a midday manual run) starts at "
+        "once."))
 
 
 class OrchestrationPlan(BaseModel):
@@ -134,17 +147,26 @@ class OrchestrationStepStatus(BaseModel):
     num: str
     script: str
     state: str = Field(description="pending | waiting_priority | running "
-                        "| done | failed | skipped_not_due "
+                        "| queued_resource | done | failed | skipped_not_due "
                         "(waiting_priority = the step held back while a "
                         "STRICTLY higher-priority run is in flight — the "
                         "service_config priority give-way; it resumes "
-                        "when the blocker clears. skipped_not_due = the "
-                        "arrangement's verdict: the service's data is "
-                        "present / its source csv is not staged yet (its "
-                        "data pre-check), or its freq window holds — the "
-                        "arranged run never spawned it.)")
+                        "when the blocker clears. queued_resource = the "
+                        "step's resource pre-check failed (child exit 11 "
+                        "VRAM short / 12 RAM short) and it is PARKED for a "
+                        "timed retry, not failed: RAM short is tried again "
+                        "after the retry delay, a first VRAM-short at once "
+                        "after the model-host reclaim; it resolves to done, "
+                        "or to failed once its retries are used up. "
+                        "skipped_not_due = the arrangement's verdict: the "
+                        "service's data is present / its source csv is not "
+                        "staged yet (its data pre-check), or its freq window "
+                        "holds — the arranged run never spawned it.)")
     tag: str | None = None
     exit_code: int | None = None
+    retry_at: float | None = Field(default=None, description=(
+        "Epoch seconds of a queued_resource step's next try; null when "
+        "the step is not queued."))
     priority: int = Field(default=0, description="The step's give-way "
                           "rank (see OrchestrationStep.priority).")
 

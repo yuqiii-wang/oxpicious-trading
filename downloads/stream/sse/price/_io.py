@@ -19,6 +19,7 @@ directly).
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 from datetime import datetime, time
 from pathlib import Path
@@ -42,9 +43,12 @@ class StreamIo:
     """Conn-scoped IO scope for the SSE stream — the former module-level
     conn-first helpers of ``_io.py`` (connection recovery, identity+bar
     upserts, intraday completeness / progress reads, finished-codes
-    prepopulation) grouped as one object. Stateless: every method takes the
-    live ``conn`` explicitly so the daemon's reconnect-and-rebind flow is
-    preserved verbatim.
+    prepopulation) grouped as one object. Stateless: every WRITER method
+    takes the live ``conn`` explicitly so the daemon's
+    reconnect-and-rebind flow is preserved verbatim. The progress reads
+    are the exception: they render the shared sql_view template (asyncpg
+    ``$n`` placeholders) and therefore run on their own asyncpg primary
+    connection — see ``_fetch_progress_row_async``.
     """
 
     @staticmethod
@@ -130,13 +134,21 @@ class StreamIo:
             bulk_upsert(conn, asset.intraday_table, bar_rows, ["date", "code", "time"])
 
     @staticmethod
-    def _fetch_progress_row(conn, asset, trade_date) -> dict:
+    async def _fetch_progress_row_async(asset, trade_date) -> dict:
         """One render of the shared intraday-progress sql_view template
-        (``database/sql_views/downloads/stream/sse/price/_io/
-        intraday_progress.sql`` — the poller's completeness counts in
-        ONE round trip; moved here 2026-11-21 from inline SQL so the
-        area server's process-detail endpoint renders the SAME query,
-        table names riding the args per the SQL-first rule).
+        on the asyncpg PRIMARY connection (``database/sql_views/downloads/
+        stream/sse/price/_io/intraday_progress.sql`` — the poller's
+        completeness counts in ONE round trip; moved here 2026-11-21 from
+        inline SQL so every caller renders the SAME query, table names
+        riding the args per the SQL-first rule).
+
+        asyncpg, not the poller's psycopg session: rendered views carry
+        asyncpg-style ``$n`` placeholders, which psycopg's client-side
+        binder rejects ('0 placeholders but 3 parameters were passed' —
+        the 2026-11-21..26 is_intraday_complete failures, caution
+        15213). The PRIMARY, not the read replica: the read checks the
+        process's OWN just-written bars, so replica lag would flip
+        completeness to False.
 
         The code column is 'code' on stock/etf/index tables but
         'contract_code' on the options tables (OptionsStream.code_column);
@@ -144,6 +156,7 @@ class StreamIo:
         it rides as a fragment reference (literal NULL otherwise) with
         the value still bound.
         """
+        from _common.db_commons import get_db_connection_async
         from _common.sql_views import frag, render_sql_view
 
         code_col = getattr(asset, "code_column", "code")
@@ -166,16 +179,26 @@ class StreamIo:
             "n_codes_done": 0,
             "close_reached": False,
         }
-        with conn.cursor() as cur:
-            cur.execute(rendered.sql, rendered.params)
-            row = cur.fetchone()
+        conn = await get_db_connection_async()
+        try:
+            row = await conn.fetchrow(rendered.sql, *rendered.params)
+        finally:
+            await conn.close()
         if row is None:
             return result
         keys = ("trade_date", "n_identity", "n_total_codes", "max_time",
                 "n_codes_done", "close_reached")
-        return dict(zip(keys, row))
+        return {k: row[k] for k in keys}
 
-    def is_intraday_complete(self, conn, asset: AssetStream, trade_date, threshold: float = 0.95,
+    @classmethod
+    def _fetch_progress_row(cls, asset, trade_date) -> dict:
+        """:meth:`_fetch_progress_row_async` behind the poller's
+        synchronous flow (the ``big_moves.BigMoveObserver.observe``
+        pattern — ``asyncio.run`` per call; the check fires a handful of
+        times per trading day, so a fresh event loop per call is fine)."""
+        return asyncio.run(cls._fetch_progress_row_async(asset, trade_date))
+
+    def is_intraday_complete(self, asset: AssetStream, trade_date, threshold: float = 0.95,
                              last_window: Optional[time] = None) -> bool:
         """Check if the intraday table already has sufficient bars up to CLOSE_TIME
         for the given trade_date. Returns True if the ratio of distinct codes
@@ -193,7 +216,7 @@ class StreamIo:
         cover far more codes than the stream tracks).
         """
         try:
-            row = self._fetch_progress_row(conn, asset, trade_date)
+            row = self._fetch_progress_row(asset, trade_date)
             n_total = row["n_total_codes"]
             if n_total == 0:
                 return False
@@ -212,7 +235,7 @@ class StreamIo:
             logger.warning("is_intraday_complete(%s) failed: %s", asset.name, e)
             return False
 
-    def get_intraday_progress(self, conn, asset: AssetStream, trade_date) -> dict:
+    def get_intraday_progress(self, asset: AssetStream, trade_date) -> dict:
         """Get progress stats for an asset's intraday data for a given date.
 
         One render of the shared sql_view template (see
@@ -234,7 +257,7 @@ class StreamIo:
             "complete": False,
         }
         try:
-            row = self._fetch_progress_row(conn, asset, trade_date)
+            row = self._fetch_progress_row(asset, trade_date)
             result["n_identity"] = row["n_identity"]
             if result["n_identity"] == 0:
                 return result

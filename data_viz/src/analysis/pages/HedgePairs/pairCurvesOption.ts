@@ -57,6 +57,20 @@ export interface PairCurveSeries {
   rows: ReadonlyArray<{ date: string; close: number | null }>;
 }
 
+/** The chart's layout options (2026-11-29 — the DEBT mode): the default
+ *  is the industry pair's shared rebased-close LEFT axis. ``bAxis:
+ *  "right"`` puts the SECOND curve on its OWN right value axis — the
+ *  debt pair's yield curve is a LEVEL in % (the 10Y CGB yield), not a
+ *  rebased close, so it cannot share the index's 100-base scale. */
+export interface PairCurvesOptions {
+  /** The second curve's axis. Default "left" (shared, rebased). */
+  bAxis?: "left" | "right";
+  /** The right axis's name (required with ``bAxis: "right"``). */
+  bAxisName?: string;
+  /** The in-chart title. Default "Pair Portfolio". */
+  title?: string;
+}
+
 /** One portfolio signal-history event for the marker layer (the
  *  vol-index VolIndexSignalEvent shape): wait/rejection events draw
  *  the grey diamond INSTEAD of a triangle. ``members`` carries the
@@ -136,6 +150,7 @@ function pairSignalMarkerSeries(
   dateIdx: Map<string, number>,
   legCodes: [string, string],
   selectedKey: string | null,
+  bAxisIndex = 0,
 ): SeriesOption[] {
   // the legs' date → close lookups (union-aligned value arrays)
   const closeByDate = (data: ReadonlyArray<number | null>) => {
@@ -169,6 +184,7 @@ function pairSignalMarkerSeries(
     }),
     ...signalEventScatterSeries(legEvents(legCodes[1]), bByDate, {
       names, z: 6, selectedKey,
+      axisIndices: { yAxisIndex: bAxisIndex },
     }),
   ];
 }
@@ -180,10 +196,14 @@ export function buildPairCurvesOption(
   benchmark?: PairCurveSeries | null,
   signalEvents?: readonly PairSignalEvent[],
   selectedEventKey?: string | null,
+  opts?: PairCurvesOptions,
 ): EChartsOption | null {
   if (a.rows.length === 0 && b.rows.length === 0) return null;
   const c = axisColors(mode);
   const events = signalEvents ?? NO_PAIR_SIGNAL_EVENTS;
+  // the second curve's axis (the DEBT mode's yield curve rides its own)
+  const bOnRight = opts?.bAxis === "right";
+  const bAxisIndex = bOnRight ? 1 : 0;
 
   // Sorted union of all curves' calendars.
   const dateSet = new Set<string>();
@@ -238,11 +258,24 @@ export function buildPairCurvesOption(
   const seriesColors = benchName
     ? [SPOT_COLOR, MA120_COLOR, PALETTE_HI]
     : [SPOT_COLOR, MA120_COLOR];
+  const leftAxis = {
+    type: "value" as const,
+    scale: true,
+    name: "Rebased close (start = 100)",
+    nameTextStyle: { color: c.textColor, fontSize: 9 },
+    axisLine: { lineStyle: { color: c.axisLineColor } },
+    axisLabel: {
+      color: c.textColor,
+      fontSize: 9,
+      formatter: (v: number) => fmtNum(v, 1),
+    },
+    splitLine: { lineStyle: { color: c.splitLineColor, type: "dashed", opacity: 0.4 } },
+  };
 
   return baseChartOption(mode, {
     color: seriesColors,
     title: {
-      text: "Pair Portfolio",
+      text: opts?.title ?? "Pair Portfolio",
       left: 4,
       top: 0,
       textStyle: { color: c.textColor, fontSize: 11, fontWeight: 600 },
@@ -251,8 +284,9 @@ export function buildPairCurvesOption(
     // top-right legend row (the marker classes may append a second
     // legend line), the y-axis name (nameLocation "end" renders ~26px
     // above the grid), and the plot itself. right: default (no second
-    // axis since the 2026-10-18 rebase — all curves share the LEFT).
-    grid: commonGrid({ left: 60, bottom: 50, top: 72 }),
+    // axis since the 2026-10-18 rebase — all curves share the LEFT);
+    // the DEBT mode's right-axis yield curve keeps the default right margin.
+    grid: commonGrid({ left: 60, bottom: 50, top: 72, right: 56 }),
     dataZoom: commonDataZoom(),
     tooltip: commonTooltip(mode, {
       axisPointer: { type: "line", snap: true },
@@ -279,20 +313,22 @@ export function buildPairCurvesOption(
     // their own first close (by the component), so they compare
     // directly on the same scale — the former left/right industry
     // split existed only because the raw composites diverged on
-    // different bases
-    yAxis: {
-      type: "value",
-      scale: true,
-      name: "Rebased close (start = 100)",
-      nameTextStyle: { color: c.textColor, fontSize: 9 },
-      axisLine: { lineStyle: { color: c.axisLineColor } },
-      axisLabel: {
-        color: c.textColor,
-        fontSize: 9,
-        formatter: (v: number) => fmtNum(v, 1),
-      },
-      splitLine: { lineStyle: { color: c.splitLineColor, type: "dashed", opacity: 0.4 } },
-    },
+    // different bases. The DEBT mode (``bAxis: "right"``) adds the
+    // second curve's own right axis: the yield curve is a level in %.
+    yAxis: bOnRight
+      ? [
+          leftAxis,
+          {
+            type: "value" as const,
+            scale: true,
+            name: opts?.bAxisName ?? "",
+            nameTextStyle: { color: c.textColor, fontSize: 9 },
+            axisLine: { lineStyle: { color: c.axisLineColor } },
+            axisLabel: { color: c.textColor, fontSize: 9 },
+            splitLine: { show: false },
+          },
+        ]
+      : leftAxis,
     series: [
       {
         type: "line",
@@ -310,6 +346,7 @@ export function buildPairCurvesOption(
         symbol: "none",
         connectNulls: true,
         lineStyle: { color: MA120_COLOR, width: 1.4 },
+        yAxisIndex: bAxisIndex,
         z: 5,
       },
       // Benchmark overlay — dashed rebased-close blue on the LEFT axis
@@ -331,7 +368,7 @@ export function buildPairCurvesOption(
       // The portfolio's signal-history markers (see the module doc).
       ...pairSignalMarkerSeries(
         events, aData, bData, dateIdx, legCodes,
-        selectedEventKey ?? null,
+        selectedEventKey ?? null, bAxisIndex,
       ),
     ],
   });

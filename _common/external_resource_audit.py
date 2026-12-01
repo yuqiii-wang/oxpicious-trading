@@ -95,6 +95,13 @@ _HOST_SUFFIXES: tuple[tuple[str, str], ...] = (
     ("sina.cn", "sina"),
     ("sina.com.cn", "sina"),
     ("sge.com.cn", "sge"),
+    # Binance public market-data mirror (downloads.macro.gold_silver
+    # BTC/ETH daily klines backend, 2026-11-28).
+    ("binance.vision", "binance"),
+    # ChinaMoney 中国货币网 (downloads.bond.chinamoney FrrHis repo-fixing
+    # backend, 2026-11-28). The shibor.sh.cn white-label site is
+    # chinamoney-built but matches its own suffix above.
+    ("chinamoney.com.cn", "chinamoney"),
 )
 
 _queue: "queue.Queue[tuple]" = queue.Queue(maxsize=_QUEUE_MAX)

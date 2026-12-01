@@ -1,14 +1,34 @@
-"""rebound's no-action rule (engines/no_action/rebound_rules.py).
+"""rebound's no-action rules (engines/no_action/rebound_rules.py).
 
-`rebound_pe_deadzone` (NO BUY) — MEASURED (the 2026-10-26 barbell
-study): the capitulation bounce is cheap20 +6.64% fwd20 (the
-valuation floor) and rich20 +2.18% but +6.46% fwd60 (the knife
-takes a month to stop, the snapback real) — while MIDDLE PE has NO
-60d edge at all. A capit trigger at middle PE is the dead zone:
-not cheap enough to be the floor, not rich enough for the violent
-snapback. The pe-boost PK axis that productized this was UNLINKED
-2026-11-01 (the variant rows are gone) — the MEASUREMENT stands,
-unencoded; this rule re-expresses it as overlay advice.
+`rebound_squeeze_buy` (NO BUY — SHIPPED 2026-11-27, the per-family
+noise study; quiet_market.py) — a capitulation / reclaim trigger out
+of a COMPRESSED 20-row close range: the drop->rebound machine fired
+on a market that is sitting still.
+
+`rebound_volcontr_buy` (NO BUY — SHIPPED 2026-11-27, second batch; the
+rebound family study; quiet_market.py) — a CAPITULATION trough break
+inside a VOLATILITY LULL: the 20-row realized vol contracted against
+its own 60-row level. Measured in production form on the capitulation
+buys: -1.06% / 29% hit vs kept +1.17% / 61% (1.3% of fired buys;
+pooled CI [+109,+306], within-cell +201bp [+49,+279], 12/14 codes;
+harm monotone across horizons 3d -0.45% -> 20d -2.43%). It separates
+in 5/7 years — NOT in 2021 (10 marks, +1.44%) and 2025 (13 marks,
++1.73%), both thin. The same lull on RECLAIM buys measures fine
+(+0.53% / 70%), so the rule is scoped to the capitulation sub types;
+its overlap with `rebound_squeeze_buy` is near zero (0.1% both).
+
+`rebound_pe_deadzone` (NO BUY — RETIRED 2026-11-19: the marked buys
+measured BETTER, +1.57% vs kept +1.27%, 4/6 years — the variant-era
+fwd60 evidence does not transfer to the gate-passing plain
+population) — MEASURED (the 2026-10-26 barbell study): the
+capitulation bounce is cheap20 +6.64% fwd20 (the valuation floor)
+and rich20 +2.18% but +6.46% fwd60 (the knife takes a month to
+stop, the snapback real) — while MIDDLE PE has NO 60d edge at all.
+A capit trigger at middle PE is the dead zone: not cheap enough to
+be the floor, not rich enough for the violent snapback. The pe-boost
+PK axis that productized this was UNLINKED 2026-11-01 (the variant
+rows are gone) — the MEASUREMENT stands, unencoded; this rule
+re-expresses it as overlay advice.
 
 The PE percentile is re-derived independently: today's PE among
 the code's own PRIOR PE readings (>= NO_ACTION_PE_MIN_PERIODS
@@ -32,6 +52,10 @@ from _common.df_utils import host_array, safe_columns
 
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.engines.no_action.base import NoActionRule
+from analysis.analysis_signals.engines.no_action.quiet_market import (
+    QuietRangeBuy,
+    VolLullBuy,
+)
 
 
 def pe_percentile(codes: np.ndarray, dates_us: np.ndarray,
@@ -99,4 +123,30 @@ class ReboundPeDeadzone(NoActionRule):
         }
 
 
-__all__ = ["ReboundPeDeadzone", "pe_percentile"]
+class ReboundSqueezeBuy(QuietRangeBuy):
+    """NO BUY at a rebound trigger out of a compressed close range —
+    a quiet-market rebound (measured 2026-11-27: marked -0.01% vs
+    kept +1.31%, 1.7% of fired buys, within-cell +73bp, 6/6 years):
+    the capitulation / reclaim fired on a market that is sitting
+    still."""
+
+    REASON: ClassVar[str] = "rebound_squeeze_buy"
+    FAMILY: ClassVar[str] = "rebound"
+
+
+class ReboundVolLullBuy(VolLullBuy):
+    """NO BUY at a CAPITULATION trigger inside a volatility lull — the
+    20-row realized vol contracted against its own 60-row level: a
+    capitulation is a volatility event, so a quiet trough break is a
+    drift wearing a capitulation costume (measured 2026-11-27: -1.06%
+    / 29% hit vs kept +1.17% / 61%, 1.3% of fired buys). Scoped to the
+    capitulation sub types — the lull on reclaim buys measures fine."""
+
+    REASON: ClassVar[str] = "rebound_volcontr_buy"
+    FAMILY: ClassVar[str] = "rebound"
+    SUB_TYPES: ClassVar[tuple[str, ...]] = ("rebound_capit_60",
+                                            "rebound_capit_252")
+
+
+__all__ = ["ReboundPeDeadzone", "ReboundSqueezeBuy", "ReboundVolLullBuy",
+           "pe_percentile"]

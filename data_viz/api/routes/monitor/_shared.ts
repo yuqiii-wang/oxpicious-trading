@@ -1,7 +1,8 @@
 /**
  * Symbols shared by two or more monitor route subfiles: the always-on
- * service catalog + staleness constant, the freq auto-skip windows, and
- * the repo-root module-existence check.
+ * service catalog + staleness constant, the freq auto-skip windows, the
+ * host-level resource snapshot parser (the 2026-11-27 resource monitor),
+ * and the repo-root module-existence check.
  * Full route docs: see index.ts.
  */
 
@@ -75,6 +76,12 @@ export const SERVICE_CATALOG: ReadonlyArray<{
   // statements deltas -> monitor.sql_audit, keyed by sha256 of the
   // normalized statement text). Same stream contract.
   { service: "database.sql_audit", scope: "database", subScope: "stream", supervisedBy: "server_cluster.monitor" },
+  // Computer-hardware sampler — the Computer tab's feed (monitor.host_
+  // health: memory incl. page cache, CPU, load, disk usage/throughput)
+  // AND the cache-watermark CONDITION TRIGGER (fires the maintainer's
+  // POST /cache-drop executor at the high watermark). Monitor-area
+  // resident (2026-12); monitoring sub-scope like the watchdog.
+  { service: "database.computer_monitor", scope: "database", subScope: "monitoring", supervisedBy: "server_cluster.monitor" },
   // The llm_agents daemons — monitor-area residents (2026-11 migration;
   // see _common/service_heartbeat.py's resident-table comments for each
   // one's role); the service name IS the module name (spawn contract).
@@ -89,6 +96,70 @@ export const SERVICE_CATALOG: ReadonlyArray<{
   // instance and revives it when it dies).
   { service: WATCHDOG_SERVICE, scope: "database", subScope: "monitoring", supervisedBy: "server_cluster.monitor" },
 ];
+
+// ---------------------------------------------------------------------------
+// Resource monitor (2026-11-27) — the host-level snapshot
+// ---------------------------------------------------------------------------
+// Mirror of _common/service_metrics.py HOST_REPORTER_SERVICE; keep in
+// sync. The ONE process that reports host-level numbers (WSL VM memory,
+// the machine-wide CPU, the device-wide GPU memory / utilization + the
+// pids holding GPU memory): the monitor area server — the fleet's ops
+// area, a resident the stream watchdog revives. It writes the snapshot
+// onto its own heartbeat row (host_sample jsonb) and its own audit rows;
+// every other process reports only its OWN cpu / rss / vram (per-process
+// GPU memory is not observable from outside under WSL).
+export const HOST_REPORTER_SERVICE = "server_cluster.monitor";
+
+/** The host-level snapshot, decoded (the wire shape of a `host_sample`
+ *  jsonb — _common/service_metrics.py HostResourceSample). */
+export interface HostResource {
+  /** The snapshot's own timestamp (the reporter's beat / the sample). */
+  beatAt: string;
+  memTotalBytes: number | null;
+  memAvailBytes: number | null;
+  /** Machine-wide busy share over the reporter's beat window (null on
+   *  its first beat). */
+  cpuPct: number | null;
+  /** 1 / 5 / 15-minute load averages. */
+  loadAvg: number[];
+  /** Device-wide GPU memory, summed over the listed devices. */
+  gpuUsedBytes: number | null;
+  gpuTotalBytes: number | null;
+  gpuUtilPct: number | null;
+}
+
+function finiteNumber(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/** Decode one `host_sample` jsonb as the API serves it, plus the guest
+ *  pids that held GPU memory at that sample (the per-row `gpuActive`
+ *  flag). A missing / malformed sample decodes to null — the resource
+ *  columns must degrade to "—", never 500. */
+export function parseHostSample(
+  sample: unknown,
+  at: Date,
+): { host: HostResource; gpuPids: ReadonlySet<number> } | null {
+  if (sample == null || typeof sample !== "object") {
+    return null;
+  }
+  const s = sample as Record<string, unknown>;
+  const pids = Array.isArray(s.gpu_pids) ? s.gpu_pids : [];
+  const loadAvg = Array.isArray(s.load_avg) ? s.load_avg : [];
+  return {
+    host: {
+      beatAt: at.toISOString(),
+      memTotalBytes: finiteNumber(s.mem_total_bytes),
+      memAvailBytes: finiteNumber(s.mem_avail_bytes),
+      cpuPct: finiteNumber(s.cpu_pct),
+      loadAvg: loadAvg.filter((v): v is number => typeof v === "number"),
+      gpuUsedBytes: finiteNumber(s.gpu_used_bytes),
+      gpuTotalBytes: finiteNumber(s.gpu_total_bytes),
+      gpuUtilPct: finiteNumber(s.gpu_util_pct),
+    },
+    gpuPids: new Set(pids.filter((p): p is number => typeof p === "number")),
+  };
+}
 
 /** Freq → auto-skip window in ms (NON-RESIDENT tasks — a resident
  *  carries freq null and never auto-skips). `null` = never auto-skip

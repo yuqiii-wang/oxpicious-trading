@@ -42,6 +42,9 @@ from builds.market_regimes.config import (
     AMT_BAR,
     AMT_Z_MIN_PERIODS,
     AMT_Z_WINDOW,
+    BUILD_PARAMETERS,
+    MARKET_REGIMES_COLUMNS,
+    MARKET_REGIME_SPANS_COLUMNS,
     REGIMES,
     VOL_BAR,
     VOL_MIN_PERIODS,
@@ -129,8 +132,11 @@ def compute_market_regimes(df: pd.DataFrame) -> pd.DataFrame:
     ], inplace=True)
 
     # ---- classify (host numpy — the classify_price_vs_amt precedent) -
-    vz = df["vol_z"].to_numpy(dtype="float64", copy=True)
-    az = df["amt_z"].to_numpy(dtype="float64", copy=True)
+    # na_value: the z columns carry warm-up NaNs — a bare float64
+    # request raises "cannot convert ... with missing values" (one
+    # logged fallback per column per sec_type).
+    vz = df["vol_z"].to_numpy(dtype="float64", na_value=np.nan, copy=True)
+    az = df["amt_z"].to_numpy(dtype="float64", na_value=np.nan, copy=True)
     high_vol = vz > VOL_BAR
     high_amt = az > AMT_BAR
     ordinals = np.select(
@@ -198,3 +204,34 @@ def compute_regime_spans(states: pd.DataFrame) -> pd.DataFrame:
         .reset_index(drop=True)
     )
     return spans.reindex(columns=list(SPANS_FRAME_COLUMNS))
+
+
+def attach_build_parameters(states: pd.DataFrame) -> pd.DataFrame:
+    """Record the build's calibration on every state row — the registry's
+    parameter columns (``BUILD_PARAMETERS``; the two bars are NUMERIC(6,4),
+    so they are rounded at the write boundary). Both run modes write
+    through here, and the incremental build's drift audit reads the stored
+    copy back as each row's calibration fingerprint: a changed parameter
+    shows up as drift and rebuilds the affected rows (every stored row).
+    """
+    for name, value in BUILD_PARAMETERS.items():
+        states[name] = value
+    for name in ("vol_bar", "amt_bar"):
+        states[name] = states[name].round(4)
+    return states
+
+
+def states_write_frame(states: pd.DataFrame) -> pd.DataFrame:
+    """Write boundary (the registry): the sec_type column stores its
+    static.label_dim SMALLINT code (the label-code contract) — the frame's
+    sec_type_id code column IS the stored value, so it rides through
+    under the table's column name; every other frame passenger (positions,
+    source flags, moment scratch columns) drops out of the reindex."""
+    states["sec_type"] = states["sec_type_id"]
+    return states.reindex(columns=list(MARKET_REGIMES_COLUMNS))
+
+
+def spans_write_frame(spans: pd.DataFrame) -> pd.DataFrame:
+    """:func:`states_write_frame` for the derived shading table."""
+    spans["sec_type"] = spans["sec_type_id"]
+    return spans.reindex(columns=list(MARKET_REGIME_SPANS_COLUMNS))

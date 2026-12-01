@@ -246,6 +246,61 @@ _INCOMPLETE_DATES_SQL = """
     WHERE a.n_actual < e.n_expected
 """
 
+# Dates whose 'all'-pool rows hold NULL mean_pe while the member indices'
+# pe HAS since landed in stats.index_valuation — the same
+# present-but-unfinished shape as _INCOMPLETE_DATES_SQL: the build writes a
+# date before the weekly CSIndex PE merge (downloads.index.csindex.pe) folds
+# pe into the member rows, and the date-grain missing-date skip never
+# retries it (2026-11-20..26: every date's mean_pe NULL, found 2026-11-27 —
+# analysis.pe's industry leg starved).
+#
+# ``fed`` must admit a member EXACTLY as the Step-1 load does (close row,
+# sec_composition EXISTS, dummy-exclusion — mirroring
+# _LOAD_INDEX_DATA_SQL_TEMPLATE's WHERE): a pe carrier outside the
+# aggregation pool (e.g. REGION_HK_LINK's composition-less cross-border
+# indices) aggregates to a legitimately-NULL mean_pe forever, and flagging
+# it would churn the date on every run. Once a date's recompute writes its
+# mean_pe values (or no admissible member ever gains pe), the date leaves
+# the set.
+_NULL_PE_DATES_SQL = """
+    WITH stored AS (
+        SELECT date, industry_id
+        FROM stats.industry_basic_stats
+        WHERE pool_size = 3
+          AND mean_pe IS NULL
+    ),
+    fed AS (
+        SELECT ib.date, sc.industry_id
+        FROM stats.index_basic_stats ib
+        JOIN stats.sec_classification sc
+            ON sc.code = ib.code AND sc.type = 'index'
+        JOIN stats.index_valuation iv
+            ON iv.code = ib.code AND iv.date = ib.date
+            AND iv.pe IS NOT NULL
+        WHERE sc.industry_id IS NOT NULL
+          AND sc.industry_id <> ''
+          AND sc.is_active = TRUE
+          AND ib.close IS NOT NULL
+          AND NOT (
+              sc.is_dummy = TRUE
+              AND NOT EXISTS (
+                  SELECT 1 FROM stats.index_basic_stats ibx
+                  WHERE ibx.code = sc.code
+                    AND ibx.close IS NOT NULL
+              )
+          )
+          AND EXISTS (
+              SELECT 1 FROM stats.sec_composition sc3
+              WHERE sc3.code = ib.code
+                AND sc3.source_type = 'index'
+          )
+        GROUP BY ib.date, sc.industry_id
+    )
+    SELECT DISTINCT s.date
+    FROM stored s
+    JOIN fed f ON f.date = s.date AND f.industry_id = s.industry_id
+"""
+
 # Step 5a — materialize the per-pool union of stocks (latest snapshot per
 # index code, no temporal filter) into a temp table. Each (industry, pool,
 # stock) appears once.
@@ -405,7 +460,19 @@ class IndustryBuild(DataBuild):
                           f"(industry count below member-data count; "
                           f"recomputing): "
                           f"{', '.join(str(d) for d in sorted(incomplete))}")
-                    target_dates |= incomplete
+                # NULL-mean_pe dates (member pe landed after the date was
+                # built — see _NULL_PE_DATES_SQL): same refresh-by-upsert
+                # treatment as the incomplete dates.
+                nullpe_rows = await conn.fetch(_NULL_PE_DATES_SQL)
+                nullpe = {r["date"] for r in nullpe_rows
+                          if is_trading_day(r["date"])}
+                if nullpe:
+                    logger.info(f"    -> {len(nullpe)} NULL-mean_pe dates "
+                          f"(member pe landed after the date was built; "
+                          f"recomputing): "
+                          f"{', '.join(str(d) for d in sorted(nullpe))}")
+                    incomplete |= nullpe
+                target_dates |= incomplete
                 if not target_dates:
                     logger.info("    -> DB is up to date; nothing to do.")
                     return

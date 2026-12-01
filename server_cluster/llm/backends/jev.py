@@ -34,14 +34,18 @@ load/dtype/CUDA-fallback/streaming machinery (unchanged from this
 file's ``chat_transformers.py`` predecessor): ``AutoTokenizer`` +
 ``AutoModelForImageTextToText`` first, ``AutoModelForCausalLM``
 fallback; bf16 on CUDA (the repo's studied default) with a CUDA→CPU
-fallback; ``apply_chat_template`` → ``model.generate`` under the model
-lock (greedy at ``temperature == 0``, the model's generation_config
-defaults when sampling is omitted); ``stop`` strings via
-``StopStringCriteria``; ``TextIteratorStreamer`` in a worker thread
-with the lock held for the whole stream. Requires transformers new
-enough for the model's ``model_type`` (the OneJev weights need >= 5.x;
-a too-old install surfaces as this backend's error state with an
-actionable message, never taking the host down).
+fallback; the weights load STRAIGHT onto the GPU (``device_map``, see
+``.direct_loader``) with the disk → CPU RAM → GPU route as the
+fallback, and an idle model leaves VRAM and RAM outright after
+``idle_offload_s`` (offload to disk — there is no RAM tier);
+``apply_chat_template`` → ``model.generate`` under the model lock
+(greedy at ``temperature == 0``, the model's generation_config defaults
+when sampling is omitted); ``stop`` strings via ``StopStringCriteria``;
+``TextIteratorStreamer`` in a worker thread with the lock held for the
+whole stream. Requires transformers new enough for the model's
+``model_type`` (the OneJev weights need >= 5.x; a too-old install
+surfaces as this backend's error state with an actionable message,
+never taking the host down).
 """
 from __future__ import annotations
 
@@ -54,6 +58,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ..config import ModelBackendSpec
 from .base import DTYPE_MAP, ModelBackend
+from .direct_loader import DirectWeightLoader
 
 logger = logging.getLogger(__name__)
 
@@ -116,10 +121,8 @@ class JevBackend(ModelBackend):
     """One Jev decision model (kind ``jev``) — see module docstring."""
 
     def __init__(self, spec: ModelBackendSpec,
-                 default_idle_offload_s: float,
-                 default_idle_unload_s: float) -> None:
-        super().__init__(spec, default_idle_offload_s,
-                         default_idle_unload_s)
+                 default_idle_offload_s: float) -> None:
+        super().__init__(spec, default_idle_offload_s)
         model_dir = spec.resolved_path()
         if model_dir is None or not Path(model_dir).is_dir():
             raise ValueError(
@@ -132,18 +135,14 @@ class JevBackend(ModelBackend):
         self._model = None
         self._resolved_device = "cpu"
         self._resolved_dtype = spec.dtype
+        self._loader = DirectWeightLoader(self.model_id)
 
     # ------------------------------------------------------------ lifecycle
     def _load(self) -> None:
         import torch
         from transformers import AutoTokenizer
 
-        device = self.spec.device
-        if device.startswith("cuda") and not torch.cuda.is_available():
-            logger.warning(
-                "local model host: %s — cuda unavailable, falling back "
-                "to cpu", self.model_id)
-            device = "cpu"
+        device = self._resolve_device()
         self._resolved_device = device
         dtype_name = DTYPE_MAP.get(self.spec.dtype.lower(), "torch.bfloat16")
         dtype = getattr(torch, dtype_name.split(".", 1)[1])
@@ -151,19 +150,34 @@ class JevBackend(ModelBackend):
         t0 = time.perf_counter()
         self._tokenizer = AutoTokenizer.from_pretrained(self._model_dir)
         self._processor = self._load_image_processor()
-        model = self._load_model_class()
+        # The serving dtype goes INTO the loader on purpose. Left
+        # unspecified the loader resolves "auto" — the model config's
+        # dtype first, the weights' second — and OneJev's config says
+        # float32 although its weights are bf16: every weight was
+        # upcast to fp32 (16.9 GiB for the 8.5 GiB model — the cold
+        # load's 21-27 GiB RSS peak, profiled 2026-11-27) only for the
+        # cast on the next line to undo it. bf16 -> fp32 -> bf16 is
+        # exact, so the weights are unchanged either way.
+        # The route is the loader's: straight onto the GPU, the CPU
+        # route as the fallback (DirectWeightLoader).
+        model = self._loader.load(self._model_dir, device, dtype,
+                                  self._load_model_class)
         model = model.to(dtype).to(device).eval()
         self._model = model
         self._resolved_dtype = dtype_name
         logger.info(
-            "local model host: %s weights on %s (%s) in %.1fs",
-            self.model_id, device, dtype_name, time.perf_counter() - t0)
+            "local model host: %s weights on %s (%s) via %s in %.1fs",
+            self.model_id, device, dtype_name, self._loader.last_path,
+            time.perf_counter() - t0)
 
-    def _load_model_class(self):
+    def _load_model_class(self, model_dir: Path, dtype, **loader_kwargs):
         """``AutoModelForImageTextToText`` first (conditional-generation
         multimodal architectures), then ``AutoModelForCausalLM`` — with
         an actionable error when the installed transformers knows neither
-        (the config's ``model_type`` is named in the message)."""
+        (the config's ``model_type`` is named in the message). The
+        serving ``dtype`` and the loader route's kwargs (``device_map``
+        on the straight-to-GPU route) go to the loader — see
+        :meth:`_load` and :mod:`.direct_loader`."""
         import json
 
         from transformers import AutoModelForCausalLM
@@ -172,26 +186,27 @@ class JevBackend(ModelBackend):
             from transformers import AutoModelForImageTextToText
 
             return AutoModelForImageTextToText.from_pretrained(
-                self._model_dir)
+                model_dir, dtype=dtype, **loader_kwargs)
         except Exception as exc:  # noqa: BLE001 — try the causal-lm mapping
             logger.info(
                 "local model host: %s — AutoModelForImageTextToText "
                 "unusable (%s); trying AutoModelForCausalLM",
                 self.model_id, exc)
         try:
-            return AutoModelForCausalLM.from_pretrained(self._model_dir)
+            return AutoModelForCausalLM.from_pretrained(
+                model_dir, dtype=dtype, **loader_kwargs)
         except Exception as exc:  # noqa: BLE001
             model_type = "unknown"
             try:
                 cfg = json.loads(
-                    (self._model_dir / "config.json").read_text(
+                    (model_dir / "config.json").read_text(
                         encoding="utf-8"))
                 model_type = str(cfg.get("model_type", "unknown"))
             except Exception:  # noqa: BLE001 — the original error matters more
                 pass
             raise RuntimeError(
                 f"{self.model_id}: the installed transformers cannot load "
-                f"model_type={model_type!r} from {self._model_dir} ({exc!r})"
+                f"model_type={model_type!r} from {model_dir} ({exc!r})"
                 " — upgrade transformers or disable this model in "
                 "host_config.json") from exc
 
@@ -237,16 +252,8 @@ class JevBackend(ModelBackend):
         dispatch and 400s media against a text-only backend."""
         return self._processor is not None
 
-    def _offload(self) -> None:
-        import torch
-
-        assert self._model is not None
-        self._model.to("cpu")
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
     def _unload(self) -> None:
-        """Drop the weights from RAM entirely — the next load() re-reads
+        """Drop every reference to the weights — the next load() re-reads
         them from disk."""
         import gc
 
@@ -667,6 +674,7 @@ class JevBackend(ModelBackend):
             "path": str(self._model_dir),
             "resolved_device": self._resolved_device,
             "resolved_dtype": self._resolved_dtype,
+            "load_path": self._loader.last_path,
             "loaded": self._model is not None,
             "vision_ready": self._processor is not None,
         })

@@ -153,6 +153,14 @@ class RunLimits(BaseModel):
     payload_preview_chars: int = 800
     payload_preview_items: int = 3
     tool_result_max_chars: int = 20000
+    # The KG RESULT BUDGET (2026-11-27, core/loop/tool_exec.py
+    # _preview_tool_output): kg_search / kg_expand results never take
+    # the text envelope (their result IS the payload, already tiered
+    # lean / full); one over the entry cap is guarded head+tail here
+    # instead. 10,000 rides every lean result whole — the default lane
+    # measures ~7.7K chars (p90 8.7K, max 9.0K); only a full-tier
+    # result (14-26K) is trimmed.
+    kg_result_max_chars: int = 10000
 
     # The PREVIEW ENVELOPE knobs (_core/preview.py via payload_guard.py,
     # 2026-11-12): preview_batch_rows — the head/mid/tail ROW batches
@@ -218,14 +226,39 @@ class RunLimits(BaseModel):
     jev_decisions: bool = True
     jev_min_confidence: float = 0.6
     jev_model: Optional[str] = None
-    # The KG RELEVANCE GATE (2026-11-12): kg_search / kg_expand results
-    # judged by one jev choice read (candidates + reject) before the
-    # render enters the conversation — rejected results send only the
-    # synonym-loop nudge; a disabled gate / unavailable host /
-    # below-floor read ships the full render unchanged.
-    jev_kg_gate: bool = True
-    jev_kg_accept_floor: float = 0.15
-    jev_kg_confidence: float = 0.35
+    # The KG SEARCH FILTER + RERANK stage (2026-11-12 as the relevance
+    # gate; the rerank round 2026-11-27 moved the read into the
+    # independent llm_agents/kg_rerank): kg_search / kg_expand results
+    # are read by jev before the render enters the conversation —
+    # rejected results send only the synonym-loop nudge; a disabled
+    # stage / unavailable host / below-floor read ships the full
+    # render in the engine's order unchanged.
+    # OFF BY DEFAULT since 2026-11-27 — the golden-set measurement
+    # (temp_scripts/probe_kg_rerank_live.py, 186 grounded queries, and
+    # probe_kg_rerank_noise.py on real-run queries): no read beat the
+    # engine's order. The choice read (the candidates as the options)
+    # false-rejected correct results (R@4 0.86 vs the engine's 0.90 at
+    # its best); the per-item noul read never false-rejected but was
+    # neutral — it passes the bar only where it filters ~1% — and on
+    # real-run queries reads 0.10-0.28 for noise AND for the right
+    # table alike (it declines on half of them), at ~0.65 s per lane
+    # (multi-second spikes on a contended host). The defaults below
+    # are that measured-safe shape, so turning jev_kg_gate on runs it.
+    jev_kg_gate: bool = False
+    jev_kg_accept_floor: float = 0.10
+    jev_kg_confidence: float = 0.25
+    # jev_kg_order — how the kept candidates are ordered: ties = only
+    # candidates the engine scored identically (its own tie-break there
+    # is alphabetical) are reordered by the read — the engine orders
+    # grounded hits better than the read does; full = purely by the
+    # read's relevance (measured: MRR 0.76 vs the engine's 0.80); none
+    # = filter only. jev_kg_read — the read shape: noul = one yes/no
+    # read per candidate (the safe one) | choice | fused.
+    # jev_kg_timeout_s bounds the whole read — it rides a tool call
+    # inside an agent loop.
+    jev_kg_order: str = "ties"
+    jev_kg_read: str = "noul"
+    jev_kg_timeout_s: float = 6.0
     # THE SYSTEM ONE ROUTER (2026-11-12, core/loop.py): after every LLM
     # response the injected jev engine routes the NEXT work — inference
     # (continue) / spawn (a fresh scripting sub node takes over the
@@ -322,6 +355,8 @@ class RunLimits(BaseModel):
             payload_preview_items=int(
                 num("payload_preview_items", 3, 1, 50)),
             tool_result_max_chars=int(num("tool_result_max_chars", 20000, 500)),
+            kg_result_max_chars=int(
+                num("kg_result_max_chars", 10000, 1000)),
             preview_batch_rows=int(num("preview_batch_rows", 5, 1, 50)),
             preview_stats_sample_rows=int(
                 num("preview_stats_sample_rows", 1000, 10, 100000)),
@@ -350,11 +385,21 @@ class RunLimits(BaseModel):
                 "jev_min_confidence", 0.6, 0.0, 1.0),
             jev_model=(str(doc["jev_model"]).strip() or None
                        if isinstance(doc.get("jev_model"), str) else None),
-            jev_kg_gate=bool(doc.get("jev_kg_gate", True)),
+            jev_kg_gate=bool(doc.get("jev_kg_gate", False)),
             jev_kg_accept_floor=num(
-                "jev_kg_accept_floor", 0.15, 0.0, 1.0),
+                "jev_kg_accept_floor", 0.10, 0.0, 1.0),
             jev_kg_confidence=num(
-                "jev_kg_confidence", 0.35, 0.0, 1.0),
+                "jev_kg_confidence", 0.25, 0.0, 1.0),
+            jev_kg_order=(str(doc["jev_kg_order"]).strip().lower()
+                          if isinstance(doc.get("jev_kg_order"), str)
+                          and str(doc["jev_kg_order"]).strip().lower()
+                          in ("none", "ties", "full") else "ties"),
+            jev_kg_read=(str(doc["jev_kg_read"]).strip().lower()
+                         if isinstance(doc.get("jev_kg_read"), str)
+                         and str(doc["jev_kg_read"]).strip().lower()
+                         in ("choice", "noul", "fused") else "noul"),
+            jev_kg_timeout_s=float(
+                num("jev_kg_timeout_s", 6.0, 0.5, 60.0)),
             jev_route=bool(doc.get("jev_route", True)),
             jev_route_max_spawns=int(
                 num("jev_route_max_spawns", 3, 0, 10)),

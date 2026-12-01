@@ -20,14 +20,17 @@ import {
   Box,
   CircularProgress,
   IconButton,
-  ToggleButton,
-  ToggleButtonGroup,
   Typography,
 } from "@mui/material";
 import { ArrowBack } from "@mui/icons-material";
 import { useNavigate } from "react-router-dom";
 import CodeSearchBar from "@/components/CodeSearchBar";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
+import {
+  SEC_TYPE_LABELS,
+  SEC_TYPE_SHAPE,
+  type NavScopeGroup,
+} from "@/shared/components/sec-classification/navScope";
 import type { MaSpreadSecType } from "@shared/types";
 import type { StrategyNavState } from "./useStrategyNav";
 
@@ -57,6 +60,20 @@ export default function StrategyPageShell({
       : nav.secType === "index"
         ? "Index code (e.g. 000300)"
         : "Stock code (e.g. 600000)";
+
+  // The sec-type Scope group — inside the nav (2026-11-30; was a header
+  // ToggleButtonGroup beside the search bar).
+  const secTypeScopeGroup: NavScopeGroup<MaSpreadSecType> = {
+    key: "secType",
+    options: (["index", "etf", "stock"] as const).map((t) => ({
+      value: t,
+      label: SEC_TYPE_LABELS[t],
+      tree: SEC_TYPE_SHAPE[t].tree,
+      hideExchange: SEC_TYPE_SHAPE[t].hideExchange,
+    })),
+    value: nav.secType,
+    onChange: (t) => nav.setSecType(t),
+  };
 
   return (
     <Box>
@@ -88,18 +105,6 @@ export default function StrategyPageShell({
           </Typography>
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-          <ToggleButtonGroup
-            value={nav.secType}
-            exclusive
-            size="small"
-            onChange={(_, v) => {
-              if (v) nav.setSecType(v as MaSpreadSecType);
-            }}
-          >
-            <ToggleButton value="index">Index</ToggleButton>
-            <ToggleButton value="etf">ETF</ToggleButton>
-            <ToggleButton value="stock">Stock</ToggleButton>
-          </ToggleButtonGroup>
           <CodeSearchBar
             activeCode={nav.searchCode}
             onSearch={nav.handleSearch}
@@ -109,8 +114,9 @@ export default function StrategyPageShell({
         </Box>
       </Box>
 
-      {/* Classification Nav */}
+      {/* Classification Nav — opens with its Scope row (the sec-type group). */}
       <SecClassificationNav
+        scope={[secTypeScopeGroup]}
         sectors={nav.sectors}
         sectorId={nav.sectorId}
         industrySlug={nav.industrySlug}

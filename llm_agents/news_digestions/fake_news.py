@@ -16,8 +16,11 @@ the jev skill; source + title + content head ride the state):
   * CLASSIFY — the discourse category (``category``, label_dim domain
     ``news_category``): one request, four noul reads (discussion /
     analysis / opinion / statement) + one asks-tomorrow read. The
-    category is the ARGMAX of the four; a low-confidence read lands 99
-    other. What kind of text an item is decides what "fake" can even
+    category is the ARGMAX of the four; a low-confidence read falls to
+    the deterministic category hint (text.news_classify
+    NewsCategoryHintClassifier — announcements stay 99 other, ai_daily
+    pins analysis, zhihu asking-titles pin discussion). What kind of
+    text an item is decides what "fake" can even
     mean — most zhihu items are discussions (questions soliciting
     views), while some are personal statements (an explicit 涨/跌 call).
   * THE DISINGENUOUS TOMORROW-QUESTION — the fake verdict
@@ -53,6 +56,7 @@ from _common.labels import NEWS_CATEGORY_CODE
 
 from llm_agents.news_digestions.agent import truncate_content
 from llm_agents.news_digestions.store import fetch_prior_articles
+from text.news_classify import NewsCategoryHintClassifier
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +95,8 @@ class FakeNewsConfig(BaseModel):
     category_min_confidence: float = Field(
         default=0.45,
         description="Argmax gate for the category read; below it the "
-                    "article lands 99 other.")
+                    "article falls to the deterministic category hint "
+                    "(text.news_classify) instead of the jev argmax.")
     max_state_chars: int = Field(
         default=2000, ge=200,
         description="Content head the prior/classify states may carry.")
@@ -123,6 +128,9 @@ class FakeNewsDetector:
 
     def __init__(self, config: Optional[FakeNewsConfig] = None):
         self.config = config or FakeNewsConfig()
+        # The deterministic category fallback for gated-out reads (rule
+        # tables live in text.news_classify — never a jev read of its own).
+        self._hints = NewsCategoryHintClassifier()
         # Serializes the caller's DB connection around the detector's own
         # conn reads (the prior hunt): the digestion call sites share ONE
         # asyncpg connection across the semaphore's concurrent tasks, and
@@ -210,7 +218,13 @@ class FakeNewsDetector:
             if p > best:
                 category, best = code, p
         if best < self.config.category_min_confidence:
-            category = NEWS_CATEGORY_CODE["other"]
+            # Gated out — the deterministic hint (rule tables in
+            # text.news_classify) instead of a blanket 99: announcements
+            # stay 99 other, ai_daily pins analysis, zhihu asking-titles
+            # pin discussion. A confident jev read still always wins.
+            category = self._hints.classify(
+                str(article.get("source") or ""),
+                str(article.get("title") or ""))
         asks_tomorrow = (float(answers["asks_tomorrow"]["noul"])
                          >= self.config.min_confidence)
 
@@ -262,6 +276,10 @@ class FakeNewsDetector:
         except Exception as exc:  # one bad detector call never kills a row
             logger.warning("    [fake-news] news_id=%s failed: %s: %s",
                            article.get("news_id"), type(exc).__name__, exc)
-            row["category"] = NEWS_CATEGORY_CODE["other"]
+            # The hint is deterministic (no jev call) — safe on the
+            # failure path too; it only ever refines the 99 default.
+            row["category"] = self._hints.classify(
+                str(article.get("source") or ""),
+                str(article.get("title") or ""))
             row["is_fake_news"] = False
         return row

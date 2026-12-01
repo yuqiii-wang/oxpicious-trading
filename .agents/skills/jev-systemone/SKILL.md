@@ -165,6 +165,27 @@ inside the harness ("code filters first, the model judges only what passes"):
 - The question vocabulary (`decision/templates.py`) is part of the
   serving contract — changing the texts changes every verdict; keep
   them stable and re-probe when you must edit.
+- The KG search read is NOT a template since 2026-11-27: it lives in
+  the independent module `llm_agents/kg_rerank/` (a search result's
+  candidates → a filtered, reordered list; `JevDecisionEngine.
+  decide_kg_relevance` is its harness binding, aux lane `kg_rerank`).
+  MEASURED on the 186-query golden set (`temp_scripts/
+  probe_kg_rerank_live.py`): no read beat the engine's order — the
+  choice read (the candidates as the options) FALSE-REJECTS correct
+  results (its best R@4 0.86 vs the engine's 0.90; the "none match"
+  option wins against right answers it cannot see the names of — the
+  prompt drops the option LABEL, so a name must ride the description
+  text), and the per-item noul read never false-rejected but is
+  neutral (it clears the no-regression bar only where it filters ~1%)
+  and on real-run queries lands 0.10-0.28 for noise and the right
+  table alike. The stage ships OFF (`jev_kg_gate`). One nuance on rule
+  1 from the same measurement: for this question the LETTER PRIOR is
+  flat (a null read — the same question with identical placeholder
+  options — gives 0.07-0.15 per option at 3..11 options, both
+  languages), so the position bias is NOT a simple letter prior; the
+  read's order is nonetheless unstable across letter orders (Spearman
+  ~0.70, top-1 agreement ~0.77). noul remains the safe read. Details
+  in `deep-agent-blueprint`.
 - Thresholds live in `database/sql/monitoring/static/
   deep_agent_config.json` (the Run Limits panel edits it).
 

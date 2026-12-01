@@ -130,26 +130,31 @@ CREATE TABLE IF NOT EXISTS strategy.strategy_risks (
     CONSTRAINT fk_strategy_risks_seq FOREIGN KEY (seq_id)
         REFERENCES strategy.strategy_identity(seq_id) ON DELETE CASCADE,
     -- FK: top-3 gain/loss trades → trade_decision(seq_id, decision_no).
-    -- ON DELETE SET NULL: if a decision is removed, the ref just goes NULL
-    -- rather than cascading the delete into the risk row.
+    -- ON DELETE SET NULL (<ref column>): if a decision is removed, the ref
+    -- just goes NULL rather than cascading the delete into the risk row.
+    -- The COLUMN-LIST form is load-bearing: the plain SET NULL would null
+    -- the composite key's seq_id prefix too, violating NOT NULL — any
+    -- unguarded trade_decision delete then died with NotNullViolation
+    -- (delete_period_twins' cascade, 2026-11-25..28 caution). Nulling only
+    -- the decision_no keeps the risk row addressable.
     CONSTRAINT fk_risks_pnl_gain_1st FOREIGN KEY (seq_id, pnl_gain_1st_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (pnl_gain_1st_decision_no),
     CONSTRAINT fk_risks_pnl_gain_2nd FOREIGN KEY (seq_id, pnl_gain_2nd_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (pnl_gain_2nd_decision_no),
     CONSTRAINT fk_risks_pnl_gain_3rd FOREIGN KEY (seq_id, pnl_gain_3rd_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (pnl_gain_3rd_decision_no),
     CONSTRAINT fk_risks_pnl_loss_1st FOREIGN KEY (seq_id, pnl_loss_1st_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (pnl_loss_1st_decision_no),
     CONSTRAINT fk_risks_pnl_loss_2nd FOREIGN KEY (seq_id, pnl_loss_2nd_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (pnl_loss_2nd_decision_no),
     CONSTRAINT fk_risks_pnl_loss_3rd FOREIGN KEY (seq_id, pnl_loss_3rd_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (pnl_loss_3rd_decision_no),
     CONSTRAINT fk_risks_confidence_buy_1st FOREIGN KEY (seq_id, confidence_buy_1st_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (confidence_buy_1st_decision_no),
     CONSTRAINT fk_risks_confidence_buy_2nd FOREIGN KEY (seq_id, confidence_buy_2nd_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (confidence_buy_2nd_decision_no),
     CONSTRAINT fk_risks_confidence_buy_3rd FOREIGN KEY (seq_id, confidence_buy_3rd_decision_no)
-        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL,
+        REFERENCES strategy.trade_decision(seq_id, decision_no) ON DELETE SET NULL (confidence_buy_3rd_decision_no),
     CONSTRAINT chk_risk_concentration CHECK (
         concentration_ratio IS NULL OR
         (concentration_ratio >= 0 AND concentration_ratio <= 1)

@@ -25,7 +25,7 @@
 import { fmtNum } from "@/lib/series";
 import type { AxisColors, SeriesList } from "../_common";
 import type { RoofFloorState } from "./state";
-import { ROOF_COLOR, FLOOR_COLOR } from "./colors";
+import { ROOF_COLOR, FLOOR_COLOR } from "@/shared/charts/roofFloor/colors";
 
 /** Legend names of the two change lines — the Δ marks "change since the
  *  LAST anchor of the side" (the later-dated of the side's two roof/floor

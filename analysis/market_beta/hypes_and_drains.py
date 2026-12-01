@@ -83,6 +83,12 @@ INCREMENTAL MODE (2026-11-25 — the daily run's dominant cost)
       per-date ranking in the table, floored at the table's own
       MIN(date) (pre-first-window dates legitimately emit nothing; an
       empty table falls back to a full build);
+    - refresh dates: the dates whose industry_attributions rows the
+      attributions step REWROTE this run are re-ranked as well (the
+      caller passes run_attributions' return value), widened forward
+      over the trailing windows they reach — the missing-date scan
+      alone only sees dates with NO ranking, so a replaced date would
+      keep rankings derived from its old rows;
     - warm-up-scoped fetch: the frames are fetched from the
       LOOKBACK_TRADING_DAYS (510td, covering the 504-day window) +
       45d-margin date before the earliest missing date — reuses the
@@ -143,6 +149,8 @@ from __future__ import annotations
 import datetime
 import gc
 import time
+from bisect import bisect_right
+from collections.abc import Collection
 
 import numpy as np
 import pandas as pd
@@ -611,10 +619,32 @@ def _compute_seasonal(hd_df: pd.DataFrame) -> pd.DataFrame:
 #  Pipeline
 # ---------------------------------------------------------------------------
 
+def _extend_refresh_forward(
+    refresh: set[datetime.date], axis: list[datetime.date],
+) -> set[datetime.date]:
+    """Widen a refresh set over the trailing windows it reaches.
+
+    A ranking at date D is a function of the daily rows in the longest
+    window (max(PERIODS) trading days) ending at D, so a row rewritten at
+    date E also invalidates the rankings of every source date from E up
+    to max(PERIODS) trading days after E. ``axis`` is the sorted source
+    date axis (view .../hypes_and_drains/source_dates); refresh dates off
+    the axis (rows that emit no ranking) are kept and extend nothing.
+    """
+    if not axis:
+        return set(refresh)
+    lo, hi = min(refresh), max(refresh)
+    j = bisect_right(axis, hi) - 1  # last axis date <= hi
+    if j >= 0:
+        hi = max(hi, axis[min(j + max(PERIODS), len(axis) - 1)])
+    return set(refresh) | {d for d in axis if lo <= d <= hi}
+
+
 async def run_hypes_and_drains(
     conn,
     *,
     force: bool = False,
+    refresh_dates: Collection[datetime.date] = (),
 ) -> None:
     """Run the industry hypes & drains ranking pipeline.
 
@@ -626,6 +656,23 @@ async def run_hypes_and_drains(
     rebuild (required after an attributions FORCE run changed historical
     values, or on an empty table).
 
+    Args:
+        force: when True, truncate + full recompute. Default incremental.
+        refresh_dates: dates whose industry_attributions rows the caller
+            (run_attributions) REWROTE this run. Their rankings are
+            re-derived even though the table already holds rows for them
+            — rankings are a function of the stored attributions rows,
+            so a date whose rows were replaced (an in-place repair, or a
+            catch-up that re-created them after a truncated rebuild)
+            would otherwise keep rankings derived from the old rows
+            forever: the missing-date detection only ever sees dates
+            with NO ranking. The set is widened forward over the
+            trailing windows it reaches (_extend_refresh_forward), then
+            unioned with the missing dates; the incremental write already
+            purges its target dates first, so no extra machinery is
+            needed. A set that ends up covering the whole source axis
+            takes the full-rebuild write (truncate + one COPY).
+
     Pipeline
       1. Guard: bail out if industry_attributions has no broad-market rows
          with daily non-industry price data.
@@ -633,16 +680,13 @@ async def run_hypes_and_drains(
       3. Mode: incremental detects missing dates (empty result + populated
          table = up to date, early exit; empty table = full build).
       4. Fetch + compute the per-date HYPE/DRAIN rankings (pandas);
-         incremental filters the frame to the missing dates.
+         incremental filters the frame to the target dates.
       5. Write: force truncates + CSV-COPY; incremental purges the target
          dates' rows + CSV-COPY.
       6. Upsert analysis.analysis_identity.
       7. Sanity summary by (benchmark_code, period, weighting).
       8. Seasonal (monthly) aggregation — all months (force) or the
          affected months only (incremental).
-
-    Args:
-      force: when True, truncate + full recompute. Default incremental.
     """
     t0 = time.time()
     logger.info("\n" + "=" * 78)
@@ -698,8 +742,22 @@ async def run_hypes_and_drains(
             view_missing = render_sql_view(
                 "analysis/market_beta/hypes_and_drains/find_missing_dates",
             )
-            target_dates = [r["date"] for r in await conn.fetch(
-                view_missing.sql)]
+            missing = [r["date"] for r in await conn.fetch(view_missing.sql)]
+            refresh = set(refresh_dates)
+            if refresh:
+                # Trailing windows: a changed daily row at date E also
+                # changes every ranking up to the longest period (504
+                # trading days) AFTER E, so the refresh set is extended
+                # forward over the source axis (view .../source_dates).
+                view_axis = render_sql_view(
+                    "analysis/market_beta/hypes_and_drains/source_dates",
+                )
+                axis = sorted(r["date"] for r in await conn.fetch(
+                    view_axis.sql, *view_axis.params))
+                refresh = _extend_refresh_forward(refresh, axis)
+            # Never-ranked dates ∪ the dates whose attributions rows were
+            # rewritten this run (refresh_dates — see the docstring).
+            target_dates = sorted(set(missing) | refresh)
             if not target_dates:
                 logger.info(f"\n[hd3/6] Per-date rankings cover all "
                       f"{cov['n_rows']:,} rows' source dates "
@@ -708,9 +766,27 @@ async def run_hypes_and_drains(
                 logger.info(f"\n  hypes_and_drains wall time: "
                             f"{time.time() - t0:.1f}s")
                 return
+            n_refreshed = len(target_dates) - len(missing)
             logger.info(f"\n[hd3/6] Incremental mode — {len(target_dates)} "
-                  f"missing date(s) "
-                  f"({target_dates[0]} .. {target_dates[-1]})")
+                  f"date(s) to rank "
+                  f"({target_dates[0]} .. {target_dates[-1]})"
+                  + (f": {len(missing)} never ranked, {n_refreshed} whose "
+                     f"attributions rows were rewritten this run or fall "
+                     f"in their trailing windows"
+                     if n_refreshed else " (missing)"))
+            # Whole-axis shortcut: a table-wide rebuild arriving through
+            # the in-place path (every date re-derived) is the force
+            # rebuild's own rows — truncate + ONE COPY, no multi-million
+            # row purge. The axis is floored at the table's MIN(date)
+            # exactly like find_missing_dates (earlier source dates
+            # legitimately emit no ranking).
+            axis_floored = [d for d in axis if d >= cov["min_date"]] \
+                if refresh else []
+            if axis_floored and set(target_dates) >= set(axis_floored):
+                logger.info("    -> targets cover the whole source axis "
+                            f"({len(axis_floored):,} dates) — full rebuild "
+                            "(truncate + one COPY, no purge).")
+                force = True
 
     # ---- Step 4: fetch raw frames + vectorized compute --------------
     if force:
@@ -749,9 +825,9 @@ async def run_hypes_and_drains(
     else:
         # Purge-then-COPY on the target dates: idempotence insurance for
         # a racing writer (a stopped-but-still-committing previous run
-        # could hold target-date rows; the COPY has no ON CONFLICT).
-        # The dates were pruned to genuinely missing ones, so the purge
-        # normally deletes 0 rows.
+        # could hold target-date rows; the COPY has no ON CONFLICT) — and
+        # the replace side for refresh_dates, whose stored rankings are
+        # stale by definition. The never-ranked dates normally delete 0.
         logger.info(f"\n[hd5/6] Incremental write — purging target "
                     f"dates' rows in {TABLE}, then COPY-inserting the "
                     f"slice...")

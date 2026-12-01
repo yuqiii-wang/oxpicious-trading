@@ -146,9 +146,12 @@ class AdHocLlmRequest:
             cfg.provider if cfg else "zhipu",
             api_key=cfg.api_key if cfg else None,
             api_url=cfg.api_url if cfg else None,
-            max_output_tokens=max_output_tokens)
+            max_output_tokens=max_output_tokens,
+            model=cfg.model_name if cfg else None)
         return cls(
             provider.chat_complete,
+            # No hardcoded fallback: None rides to chat_complete and the
+            # provider resolves its registry default per request.
             model=model or (cfg.model_name if cfg else None),
             temperature=temperature,
             system_prompt=system_prompt,

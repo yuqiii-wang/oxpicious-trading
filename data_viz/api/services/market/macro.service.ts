@@ -3,9 +3,11 @@
  * pushed down to the database (index-driven WHERE clause).
  *
  * The view joins macro_identity + macro_basic_stats so each query returns
- * one row per (code, date) — currently the precious-metal family: SGE
- * Au99.99/Ag99.99 spot (CNY) + COMEX GC/SI main continuous (USD), loaded
- * by builds.macro. Units ride macro_identity.unit (never converted).
+ * one row per (code, date) — the macro daily family by asset class:
+ * precious metals (SGE Au99.99/Ag99.99 spot CNY + COMEX GC/SI main
+ * continuous USD), energy (NYMEX NG nat gas / CL WTI crude) and crypto
+ * (Binance-mirror BTC/ETH), loaded by builds.macro. Units ride
+ * macro_identity.unit (never converted).
  */
 import { query, queryRows, toDateParam, formatDate, toNum } from "../../lib/db.js";
 import { renderSqlView, sqlFrag } from "../../lib/sql-views.js";
@@ -25,8 +27,10 @@ interface DbMacroRow extends QueryResultRow {
   date: Date | string;
   code: string;
   name: string;
-  metal_type: number | null;
-  metal_label: string | null;
+  macro_type: number | null;
+  type_label: string | null;
+  asset_class: number | null;
+  class_label: string | null;
   unit: string | null;
   source: string | null;
   open: number | null;
@@ -43,7 +47,8 @@ function transformRow(r: DbMacroRow): MacroDailyRow {
     date: formatDate(r.date),
     code: r.code ?? "",
     name: r.name ?? "",
-    metal_label: r.metal_label ?? "",
+    type_label: r.type_label ?? "",
+    class_label: r.class_label ?? "",
     unit: r.unit ?? "",
     source: r.source ?? "",
     open: toNum(r.open),
@@ -57,14 +62,17 @@ function transformRow(r: DbMacroRow): MacroDailyRow {
 }
 
 // Columns selected from v_macro_daily — kept in sync with transformRow.
-// metal_type decodes through the label index (macro_metal domain) — the
-// code column rides along for the UI's per-metal grouping.
+// macro_type + asset_class decode through the label index (macro_type /
+// asset_class domains) — the code columns ride along for the UI's
+// per-instrument / per-group grouping.
 const SELECT_COLUMNS = `
   date,
   code,
   name,
-  metal_type,
-  ${labelDecodeSql("macro_metal", "metal_type")} AS metal_label,
+  macro_type,
+  ${labelDecodeSql("macro_type", "macro_type")} AS type_label,
+  asset_class,
+  ${labelDecodeSql("asset_class", "asset_class")} AS class_label,
   unit,
   source,
   open, high, low, close,

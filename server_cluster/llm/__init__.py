@@ -32,21 +32,24 @@ own management endpoints:
   POST /v1/ocr                         (OCR: image files → the
                                         extracted text)
   GET  /v1/models  |  GET /v1/models/{id}
-  POST /v1/models/{id}/load | /offload | /unload
-                                        (admin: lifecycle API)
-  POST /v1/models/offload-all           (admin: manual save-memory —
-                                        every loaded model's weights
-                                        GPU -> CPU in one call)
+  POST /v1/models/{id}/load | /offload-to-disk
+                                        (admin: lifecycle API — offload
+                                        is always TO DISK: out of VRAM
+                                        and RAM, a cold load next use)
+  POST /v1/models/offload-all-to-disk   (admin: manual save-memory —
+                                        every loaded model in one call)
   POST /v1/tokenization/segment        (word segmentation batches)
   GET  /health | /stats  |  POST /control (dummy rate-limit knobs)
 
 Model management lives in :mod:`.manager`: one registry, per-model
 lifecycle actions serialized on a lock, ONE idle-policy watchdog driving
-the TWO-tier policy (default 600 s idle → weights move GPU to CPU, RAM
-keeps them; a further 1200 s idle → the RAM weights drop entirely and
-the next request cold-loads from disk; either tier rehydrates
-transparently) and a warm-up pass at startup. The
-weights live under this package's gitignored ``local_models/`` subdir.
+ONE policy (default 600 s idle → the weights are offloaded to disk,
+neither RAM nor VRAM keeping them; the next request cold-loads) and a
+warm-up pass at startup. There is no RAM tier (removed 2026-11-27). The
+jev and ocr backends load STRAIGHT onto the GPU with ``device_map``
+(``backends.direct_loader`` pages the file in first; the disk → CPU RAM
+→ GPU route stays as the fallback). The weights live under this
+package's gitignored ``local_models/`` subdir.
 
 Layout (the official FastAPI structure, right-sized): ``app.py`` is the
 composition root (``create_app``); ``routers/`` splits the HTTP layer by
@@ -60,7 +63,7 @@ in-process torch fallback keeps pipelines alive when the host is down);
 ``SearchIndexer`` callers need no change at all.
 
 Run: ``python -m server_cluster.llm`` (--host --port --config
---idle-offload-s --idle-unload-s --no-warmup). ALWAYS-ON: registered in
+--idle-offload-s --no-warmup). ALWAYS-ON: registered in
 ``_common/service_heartbeat.py`` ``MONITORED_SERVICES`` — the stream
 watchdog starts/restarts it like the other daemons; ``main()``
 registers the heartbeat (the app-factory form stays heartbeat-free).

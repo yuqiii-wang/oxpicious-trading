@@ -47,7 +47,7 @@ def create_app(config: Optional[HostConfig] = None,
         title="local-model-host",
         description="Resident host for the repo's local AI models "
                     "(OpenAI chat-completions surface + tokenization + "
-                    "load/offload/unload management).",
+                    "load / offload-to-disk management).",
         version="1.0.0",
         lifespan=lifespan,
     )

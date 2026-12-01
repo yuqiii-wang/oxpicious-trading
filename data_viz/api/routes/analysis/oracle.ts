@@ -16,8 +16,13 @@ const router = Router();
 // ---- Oracle (analysis.oracle_signals)
 //   Per-(sec_type, code, date) hindsight oracle pivot actions, built
 //   by analysis.oracle_signals (DECOUPLED from the analysis_signals
-//   rule tier; structured for all security sec_types, RUN SCOPE index
-//   only for now — the 10 study indices): v3 grammar — local extremes
+//   rule tier; the enabled sec_types run the security universe (every
+//   index code since the 2026-11-28 widening) + the DEBT sec_type 4 —
+//   the ChinaBond yield curves since 2026-11-30, code = the
+//   'cgb_10y'-shape curve x tenor key, the action in BOND terms: buy
+//   at a yield local high / sell at a yield local low; the pipeline
+//   inverts the yield 1/y into the engine): v3 grammar —
+//   local extremes
 //   of the 5-bar window [date-2, date+2] scanned with a 1-day stride,
 //   ONE action per 5-consecutive-row window (the first candidate
 //   claims the unit; a more extreme same-side candidate within it
@@ -28,14 +33,16 @@ const router = Router();
 //
 //   GET /api/analysis/oracle/codes[?sec_type=index]
 //     Returns OracleCodesResponse: the codes with decisions for the
-//     sec_type with their latest identity display names — the
-//     SecCodesPageShell codes fetcher.
+//     sec_type with their display names (identity name; debt: the
+//     curve's classification name + tenor) — the SecCodesPageShell
+//     codes fetcher.
 //   GET /api/analysis/oracle/series?code=000001[&sec_type=index]
-//     Returns OracleSeriesResponse: one security's FULL action history
-//     (the UI slices via dataZoom), each row carrying the action + the
-//     5d window + the swing-target legs (the next opposite action's
-//     date / offset / price) + the action date's raw close (the UI's
-//     price overlay + marker anchor).
+//     Returns OracleSeriesResponse: one security's (or debt series')
+//     FULL action history (the UI slices via dataZoom), each row
+//     carrying the action + the 5d window + the swing-target legs (the
+//     next opposite action's date / offset / price) + the action
+//     date's raw close (the UI's price overlay + marker anchor; debt:
+//     the pivot-date yield).
 router.get("/oracle/codes", wrapAsync(async (req: Request, res: Response) => {
   res.json(await listOracleCodes(parseSecType(req)));
 }));

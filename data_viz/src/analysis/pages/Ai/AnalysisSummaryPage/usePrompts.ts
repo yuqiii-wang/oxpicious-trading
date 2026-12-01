@@ -2,10 +2,10 @@
  *  and the Plan-goal radio set. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchAiPrompts, type AiPrompt } from "@/lib/api-client/aiSummary";
-import { goalAppliesToScope } from "../constants";
+import { goalAppliesToSubjects } from "../constants";
 import { isSelectablePrompt } from "./helpers";
 
-export function usePrompts(scopeHasCodes: boolean): {
+export function usePrompts(hasSubjects: boolean): {
   prompts: AiPrompt[];
   setPrompts: React.Dispatch<React.SetStateAction<AiPrompt[]>>;
   promptsLoading: boolean;
@@ -89,14 +89,14 @@ export function usePrompts(scopeHasCodes: boolean): {
   useEffect(() => {
     setSelectedPrompts((prev) => {
       const stale = prompts.filter(
-        (p) => prev.has(p.prompt_key) && !goalAppliesToScope(p, scopeHasCodes),
+        (p) => prev.has(p.prompt_key) && !goalAppliesToSubjects(p, hasSubjects),
       );
       if (stale.length === 0) return prev;
       const next = new Set(prev);
       for (const p of stale) next.delete(p.prompt_key);
       return next;
     });
-  }, [prompts, scopeHasCodes]);
+  }, [prompts, hasSubjects]);
 
   // The plan-goal radio set (the Plan section's study-scope directives)
   // — the Generate dialog's radio options and the exclusive-selection

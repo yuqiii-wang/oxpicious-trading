@@ -361,3 +361,45 @@ async def fetch_industry_member_yields(conn) -> pd.DataFrame:
     cols = rec_cols(rows)
     cols["date"] = epoch_col_to_dt64(cols["date"])
     return pd.DataFrame(cols, columns=["code", "date", "dividend_yield"])
+
+
+# ---------------------------------------------------------------------------
+#  pe-stage weekly gate (index + industry)
+# ---------------------------------------------------------------------------
+# The two weekly-sourced sec_types: their only pe source is the CSIndex
+# peg series, merged weekly by downloads.index.csindex.pe and folded into
+# the DB by the nightly builds (stats.index_valuation, then
+# stats.industry_basic_stats.mean_pe via builds.industry). Between merges
+# the nightly pe stage's missing-date detection finds dates whose source
+# pe is still NULL — the full fetch + compute would write nothing.
+# pe_stage_due() is the cheap probe that skips the stage until NEW source
+# pe exists beyond analysis.pe's own frontier (the downloads_weekly
+# self-gate pattern, data-driven instead of day-count-driven: this
+# service still exits nightly for the daily-sourced stages).
+_PE_WEEKLY_SEC_TYPES = ("index", "industry")
+_PE_GATE_VIEWS = {
+    "index": "analysis/pe_and_dividends/_common/fetch/pe_source_due_index",
+    "industry": "analysis/pe_and_dividends/_common/fetch/pe_source_due_industry",
+}
+
+
+async def pe_stage_due(conn, sec_type: str) -> bool:
+    """Whether the pe stage has NEW source pe to process for ``sec_type``.
+
+    True whenever the sec_type is NOT weekly-gated (etf / stock are
+    daily-sourced and always due), on any probe error (fail-open — a
+    broken probe must not silently starve the stage), and when the probe
+    finds source pe beyond analysis.pe's frontier.
+    """
+    view_path = _PE_GATE_VIEWS.get(sec_type)
+    if view_path is None:
+        return True
+    try:
+        view = render_sql_view(view_path)
+        row = await conn.fetchrow(view.sql, *view.params)
+    except Exception as exc:  # noqa: BLE001 — probe must not sink the run
+        logger.warning(
+            "  [%s] pe-stage gate probe failed (%s: %s) — treating the "
+            "stage as due", sec_type, type(exc).__name__, exc)
+        return True
+    return bool(row["due"])

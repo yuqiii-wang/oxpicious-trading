@@ -5,9 +5,10 @@ Ported from analysis.sec_alloc_perf_attribution.compute._orchestrator
 
   - INSERT mode (``with_corr=False``, default — the main pipeline):
     per-subject merge pipeline (shared weights) writing FULL rows with
-    corr=NULL via chunked COPY. Target dates pre-filtered to
-    dates MISSING from the table → rows can never conflict; pure COPY
-    (5-10x faster than upsert).
+    corr=NULL via chunked COPY. Target dates are dates MISSING from the
+    dates map; one that already holds pair rows is a run interrupted
+    mid-loop, and filter_target_dates purges its partial rows first →
+    rows can never conflict; pure COPY (5-10x faster than upsert).
   - CORR-ONLY mode (``with_corr=True`` — the dedicated ``--corr``
     sub-command): upserts corr_20d/60d/252d DIRECTLY from the GPU corr
     tensor frame; the payload carries only the 4 PK cols + 3 corr cols,
@@ -27,6 +28,7 @@ from typing import Optional, Set
 import pandas as pd
 
 from _common.db_commons import batched_copy_by_key_async, bulk_upsert_async
+from _common.df_utils import host_unique
 
 from builds.cross_stats._perf import timed
 from builds.cross_stats.config import COMPUTE_CORR, TABLE
@@ -119,10 +121,10 @@ async def build_and_insert(conn, subject_closes: pd.DataFrame,
                         (code_wt, bench_wt)}.
         sec_type: 'index' (self-pairs excluded) or 'etf'.
         target_dates: when non-empty, only rows whose date is in this set
-            are written. Insert mode: dates MISSING from the table (the
-            filter_target_dates DB check enforces this, making COPY
-            conflict-free). Corr-only mode: EXISTING grid dates to
-            refresh.
+            are written. Insert mode: dates MISSING from the dates map
+            (the filter_target_dates DB check purges the partial rows of
+            any that already has some, making COPY conflict-free).
+            Corr-only mode: EXISTING grid dates to refresh.
         with_corr: corr-only mode. Default False.
 
     Returns:
@@ -145,8 +147,10 @@ async def build_and_insert(conn, subject_closes: pd.DataFrame,
         target_dates if target_dates is not None else set(),
     )
 
+    # host_unique: Series.unique() on a string column logs the
+    # ExtensionArrays fallback + an Arrow tolist fallback per call.
     broad_market_codes = await _fetch_broad_market_codes(
-        conn, index_closes["benchmark_code"].unique()
+        conn, host_unique(index_closes["benchmark_code"])
     )
     subject_related = _related_benchmarks(shared_weights, broad_market_codes)
 
@@ -177,7 +181,7 @@ async def _corr_only_update(conn, subject_closes: pd.DataFrame,
 
     benchmark_close_wide = prepare_pivots(index_closes)
     grid_dates = await fetch_corr_grid_dates(conn)
-    subject_codes = sorted(subject_closes["code"].unique())
+    subject_codes = host_unique(subject_closes["code"])
     n_pairs = sum(len(v) for v in subject_related.values())
     block = _corr_block_size(len(subject_codes), n_pairs, len(grid_dates))
     logger.info(f"    -> {len(subject_codes)} subjects in blocks of {block} "
@@ -233,10 +237,12 @@ async def _insert_rows(conn, subject_closes: pd.DataFrame,
                        target_dates: Optional[Set[datetime.date]],
                        n_subjects: int) -> int:
     """Per-subject merge pipeline writing FULL rows via chunked COPY."""
-    # DB-side skip for already-present target dates (safety net).
+    # DB-side partial-write repair: a target date that already holds
+    # pair rows (a run interrupted mid-loop) has them purged here, so
+    # the whole date is rewritten conflict-free.
     target_dates = await filter_target_dates(conn, target_dates)
     if target_dates is not None and len(target_dates) == 0:
-        logger.info("    -> all target dates already present; nothing to do.")
+        logger.info("    -> no target dates; nothing to do.")
         return 0
 
     # No wide pivot here — the insert path merges per-subject from the
@@ -246,7 +252,7 @@ async def _insert_rows(conn, subject_closes: pd.DataFrame,
     total = 0
     done = 0
     with timed("pair-grain"):
-        for subject_code in sorted(subject_closes["code"].unique()):
+        for subject_code in host_unique(subject_closes["code"]):
             done += 1
             related = subject_related.get(subject_code, set())
             if not related:

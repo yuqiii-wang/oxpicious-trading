@@ -5,14 +5,17 @@
  * database/sql_audit.py), keyed by sha256 of the normalized text (literals
  * -> $n) with delta-accumulated call/time/row totals. Sort selector (by
  * total time / calls / recency / avg) + debounced search over the
- * statement text or the hash prefix.
+ * statement text or the hash prefix. A row CLICK expands it in place
+ * (the alerts panel's expand-row pattern) to the full statement, shown
+ * through the shared CodeView (highlighted, copyable).
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Box,
   Chip,
   CircularProgress,
+  IconButton,
   InputAdornment,
   Paper,
   Table,
@@ -28,8 +31,13 @@ import {
   Typography,
 } from "@mui/material";
 import { Search } from "@mui/icons-material";
+import {
+  KeyboardArrowDown as ExpandedIcon,
+  KeyboardArrowRight as CollapsedIcon,
+} from "@mui/icons-material";
 import { useChartData } from "@/shared/charts/base-chart";
 import { fetchDbSql } from "@/lib/api-client/monitor";
+import CodeView from "@/shared/components/CodeView";
 import { fmtStamp } from "@/shared/datetime/display";
 import { fmtCount, fmtMs } from "./fmt";
 
@@ -60,6 +68,21 @@ export default function SqlAuditPanel() {
   );
   const rows = data?.rows ?? [];
 
+  // Per-row expansion state (multi-open, keyed by the statement hash):
+  // an open row renders the full SQL beneath it through CodeView.
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
+  const toggleExpand = useCallback((hash: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(hash)) {
+        next.delete(hash);
+      } else {
+        next.add(hash);
+      }
+      return next;
+    });
+  }, []);
+
   return (
     <Paper variant="outlined" sx={{ p: 2 }}>
       <Typography variant="subtitle2" gutterBottom>
@@ -68,7 +91,8 @@ export default function SqlAuditPanel() {
       <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: "block" }}>
         monitor.sql_audit · one row per DISTINCT statement (sha256 of the normalized
         text, literals → $n) · calls / time / rows cumulative since first seen ·
-        sampled on both instances from pg_stat_statements
+        sampled on both instances from pg_stat_statements · click a row to
+        expand the full statement
       </Typography>
       <TextField
         size="small"
@@ -130,33 +154,61 @@ export default function SqlAuditPanel() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map((r) => (
-                  <TableRow key={r.sqlHash}>
-                    <Tooltip
-                      title={
-                        <>
-                          <Typography variant="caption" sx={{ fontFamily: "monospace" }}>
-                            {r.sqlHash.slice(0, 16)}…
-                          </Typography>
-                          <Typography variant="caption" component="pre" sx={{ fontFamily: "monospace", whiteSpace: "pre-wrap", maxWidth: 640, maxHeight: 320, overflow: "auto", m: 0 }}>
-                            {r.sqlText}
-                          </Typography>
-                        </>
-                      }
+                {rows.map((r) => {
+                  const expanded = expandedKeys.has(r.sqlHash);
+                  return (
+                  [
+                    <TableRow
+                      key={r.sqlHash}
+                      hover
+                      onClick={() => toggleExpand(r.sqlHash)}
+                      sx={{ cursor: "pointer" }}
                     >
-                      <TableCell
-                        sx={{
-                          fontFamily: "monospace",
-                          fontSize: 11,
-                          maxWidth: 460,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
+                      <Tooltip
+                        title={
+                          <>
+                            <Typography variant="caption" sx={{ fontFamily: "monospace" }}>
+                              {r.sqlHash.slice(0, 16)}…
+                            </Typography>
+                            <Typography variant="caption" component="pre" sx={{ fontFamily: "monospace", whiteSpace: "pre-wrap", maxWidth: 640, maxHeight: 320, overflow: "auto", m: 0 }}>
+                              {r.sqlText}
+                            </Typography>
+                          </>
+                        }
                       >
-                        {r.sqlText.replace(/\s+/g, " ").slice(0, 90)}
-                      </TableCell>
-                    </Tooltip>
+                        <TableCell
+                          sx={{
+                            maxWidth: 460,
+                          }}
+                        >
+                          <Box sx={{ display: "flex", alignItems: "center", minWidth: 0 }}>
+                            <IconButton
+                              size="small"
+                              edge="start"
+                              aria-label={expanded ? "collapse statement" : "expand statement"}
+                              tabIndex={-1}
+                              sx={{ ml: -0.75, p: 0.25, flexShrink: 0 }}
+                            >
+                              {expanded
+                                ? <ExpandedIcon sx={{ fontSize: 18 }} />
+                                : <CollapsedIcon sx={{ fontSize: 18 }} />}
+                            </IconButton>
+                            <Box
+                              component="span"
+                              sx={{
+                                minWidth: 0,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                fontFamily: "monospace",
+                                fontSize: 11,
+                              }}
+                            >
+                              {r.sqlText.replace(/\s+/g, " ").slice(0, 90)}
+                            </Box>
+                          </Box>
+                        </TableCell>
+                      </Tooltip>
                     <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums" }}>
                       {fmtCount(r.callCount)}
                     </TableCell>
@@ -184,8 +236,29 @@ export default function SqlAuditPanel() {
                     <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                       {shortTime(r.lastActiveAt)}
                     </TableCell>
-                  </TableRow>
-                ))}
+                    </TableRow>,
+                    expanded && (
+                      // The full-width expansion row — the normalized
+                      // statement text through the shared CodeView
+                      // (highlighted, scroll viewport, copyable).
+                      <TableRow key={`${r.sqlHash}:sql`}>
+                        <TableCell colSpan={8} sx={{ p: 0, border: 0, bgcolor: "action.hover" }}>
+                          <Box sx={{ px: 2, py: 1 }}>
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                              sx={{ fontFamily: "monospace", display: "block", mb: 0.5 }}
+                            >
+                              {r.sqlHash}
+                            </Typography>
+                            <CodeView code={r.sqlText} language="sql" maxHeight={360} />
+                          </Box>
+                        </TableCell>
+                      </TableRow>
+                    ),
+                  ]
+                  );
+                })}
               </TableBody>
             </Table>
           </TableContainer>

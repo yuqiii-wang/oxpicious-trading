@@ -62,7 +62,6 @@ import {
   Stack,
   TextField,
   ToggleButton,
-  ToggleButtonGroup,
   Tooltip,
   Typography,
 } from "@mui/material";
@@ -75,6 +74,12 @@ import {
 import { SecNavShell, useSecNav } from "@/shared/components/sec-nav";
 import type { SecNavThemesSource } from "@/shared/components/sec-nav";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
+import {
+  SEC_TYPE_LABELS,
+  SEC_TYPE_SHAPE,
+  type NavScopeGroup,
+} from "@/shared/components/sec-classification/navScope";
+import type { SecNavSecType } from "@/shared/components/sec-nav/types";
 import DateEventStrip, { type DateEvent } from "@/shared/components/date-events/DateEventStrip";
 import { fmtDate } from "@/shared/datetime";
 import PostFeed from "@/shared/components/post-feed/PostFeed";
@@ -437,6 +442,33 @@ export default function AiPage() {
     nav.industrySlug, nav.sectorId, nav.headerLabel, codeToIndustry, nav.findItemName,
   ]);
 
+  // ---- The nav's Scope row groups (2026-11-30 consolidation; was the
+  //      hand-rolled "Source" row above the nav + the shell header's
+  //      sec-type toggle) ----
+  const secTypeScopeGroup: NavScopeGroup<SecNavSecType> = {
+    key: "secType",
+    options: (["index", "stock"] as const).map((t) => ({
+      value: t,
+      label: SEC_TYPE_LABELS[t],
+      tree: SEC_TYPE_SHAPE[t].tree,
+      hideExchange: SEC_TYPE_SHAPE[t].hideExchange,
+    })),
+    value: nav.secType,
+    onChange: nav.setSecType,
+  };
+  // The corpus read — which QA feed the strip + list query (the security
+  // tree itself stays; the corpus-count tree is a later round).
+  const sourceScopeGroup: NavScopeGroup<"kb" | "ask" | "research"> = {
+    key: "source",
+    options: [
+      { value: "kb", label: "LLM QA" },
+      { value: "ask", label: "QA by Ask" },
+      { value: "research", label: "Research" },
+    ],
+    value: source,
+    onChange: setSource,
+  };
+
   return (
     <SecNavShell
       nav={nav}
@@ -450,39 +482,15 @@ export default function AiPage() {
             ? "研究逻辑问答（llm.llm_qa_by_research）· 四维度研究 + 摘要与逻辑标签 · 点选日期圆点筛选当日研究"
             : "交互问答历史（llm.llm_qa_by_ask）· 图表上点 “?” 提问的记录 · 点选日期圆点筛选当日提问")
       }
-      secTypes={["index", "stock"]}
       refreshTooltip="Refresh the classification trees (bypass cache)"
       errorPrefix="classification data"
       navSlot={
         <Box sx={{ mb: 1.5 }}>
-          {/* ---- Source row — the feed-source toggle (knowledge base vs
-                  persisted interactive asks); everything below shares the
-                  nav scope + search + strip. ---- */}
-          <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mb: 0.75 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 56, fontSize: "0.75rem" }}>
-              Source
-            </Typography>
-            <ToggleButtonGroup
-              size="small"
-              exclusive
-              value={source}
-              onChange={(_, v: "kb" | "ask" | "research" | null) => { if (v) setSource(v); }}
-            >
-              <ToggleButton value="kb" sx={{ px: 1, py: 0.25, fontSize: "0.7rem" }}>
-                LLM QA
-              </ToggleButton>
-              <ToggleButton value="ask" sx={{ px: 1, py: 0.25, fontSize: "0.7rem" }}>
-                QA by Ask
-              </ToggleButton>
-              <ToggleButton value="research" sx={{ px: 1, py: 0.25, fontSize: "0.7rem" }}>
-                Research
-              </ToggleButton>
-            </ToggleButtonGroup>
-          </Stack>
-          {/* Big-move filter — single toggle chip, KB mode only (the
+          {/* Big-move filter — single toggle chip, KB source only (the
               ask-history table has no is_big_fluctuation column). ON keeps
               only Q&A rows whose mapped industry had a big market move
-              that day; co-filters the date strip AND the feed. */}
+              that day; co-filters the date strip AND the feed. The SOURCE
+              toggle itself moved into the nav's Scope row (2026-11-30). */}
           {source === "kb" && (
             <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mb: 0.75 }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 56, fontSize: "0.75rem" }}>
@@ -499,6 +507,7 @@ export default function AiPage() {
             </Stack>
           )}
           <SecClassificationNav
+            scope={[secTypeScopeGroup, sourceScopeGroup]}
             sectors={nav.sectors}
             sectorId={nav.sectorId}
             industrySlug={nav.industrySlug}

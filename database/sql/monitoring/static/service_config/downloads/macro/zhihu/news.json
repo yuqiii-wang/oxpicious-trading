@@ -6,8 +6,8 @@
   "is_resident": false,
   "freq": "daily",
   "priority": 170,
-  "schedule": "every A-share trading date, in the 16:00 nightly chain after downloads_daily, before builds_daily",
-  "notes": null,
-  "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "schedule": "every A-share trading date, in the 16:00 nightly chain — the news_daily tier (after the builds tiers, before analysis_daily); step 1, src_host zhihu",
+  "notes": "Left downloads_daily (step 19) 2026-11-28: a slow crawl must not hold the builds tier — nothing in builds_daily reads it; chain order keeps downloads.macro.ai_daily (downloads_daily step 12, whose topic-search phase shares the zhihu host) ahead of this tier.",
+  "source_ref": "scripts/orchestration/news_daily.json",
+  "updated_at": "2026-11-28T03:20:00.000000+00:00"
 }

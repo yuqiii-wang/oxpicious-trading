@@ -7,6 +7,7 @@ download-plan builders in ``plans.py``.
 """
 from __future__ import annotations
 
+import csv
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -80,7 +81,11 @@ def is_error_html(
 
 RE_DATEKEY_YYYYMMDD = re.compile(r"_(\d{8})\.(xlsx|xls|csv|md|json)$")
 RE_YEARKEY_YYYY = re.compile(r"_(\d{4})\.(xlsx|xls|csv|md|json)$")
-RE_CHUNKKEY_RANGE = re.compile(r"_(\d{8})_(\d{8})\.(xlsx|xls|csv)$")
+# json included: the ChinaMoney repo-fixing chunks are stored as raw JSON
+# (with a CSV sibling), and without it the chunk plan read all of them as
+# missing on every run — harmless (the loop's own file check skipped
+# them) but the plan's cached count was always 0.
+RE_CHUNKKEY_RANGE = re.compile(r"_(\d{8})_(\d{8})\.(xlsx|xls|csv|json)$")
 
 RE_DATEKEY_YYYYMMDD_DASH = re.compile(r"_(\d{4}-\d{2}-\d{2})_")
 
@@ -108,9 +113,14 @@ def scan_valid_files(
 
 # Pattern A: {prefix}_{YYYYMMDD}.{ext}
 def _extract_datekey(name: str, prefix: str) -> Optional[date]:
-    if not name.startswith(prefix + "_"):
+    # EXACT-token match: the remainder after `prefix` must be exactly
+    # `_<YYYYMMDD>.{ext}` — a plain startswith would let a LONGER prefix's
+    # file ({prefix}_plus_20201102.xlsx) count for this prefix (the
+    # 2026-11-28 chinabond mtn_aa / mtn_aa_plus cache collision)
+    rest = name[len(prefix):] if name.startswith(prefix) else None
+    if not rest or not rest.startswith("_"):
         return None
-    m = RE_DATEKEY_YYYYMMDD.search(name)
+    m = RE_DATEKEY_YYYYMMDD.fullmatch(rest)
     if not m:
         return None
     try:
@@ -139,9 +149,12 @@ def scan_present_day_keys(
 
 # Pattern B: {prefix}_{YYYY}.{ext}
 def _extract_yearkey(name: str, prefix: str) -> Optional[int]:
-    if not name.startswith(prefix + "_"):
+    # EXACT-token match (see _extract_datekey) — a longer sibling prefix's
+    # file ({prefix}_plus_2020.xlsx) must not count for this prefix
+    rest = name[len(prefix):] if name.startswith(prefix) else None
+    if not rest or not rest.startswith("_"):
         return None
-    m = RE_YEARKEY_YYYY.search(name)
+    m = RE_YEARKEY_YYYY.fullmatch(rest)
     if not m:
         return None
     try:
@@ -170,9 +183,11 @@ def scan_present_year_keys(
 
 # Pattern C: {prefix}_{YYYYMMDD}_{YYYYMMDD}.{ext}
 def _extract_chunkkey(name: str, prefix: str) -> Optional[Tuple[date, date]]:
-    if not name.startswith(prefix + "_"):
+    # EXACT-token match (see _extract_datekey)
+    rest = name[len(prefix):] if name.startswith(prefix) else None
+    if not rest or not rest.startswith("_"):
         return None
-    m = RE_CHUNKKEY_RANGE.search(name)
+    m = RE_CHUNKKEY_RANGE.fullmatch(rest)
     if not m:
         return None
     try:
@@ -199,6 +214,52 @@ def scan_present_chunk_keys(
                 present[prefix].add(key)
                 break
     return present
+
+
+# Pattern C content: the DATES INSIDE a prefix's {prefix}_{YYYYMMDD}_{YYYYMMDD}.csv
+def scan_present_chunk_dates(
+    out_dir: Path,
+    *,
+    prefix: str,
+    date_column: str,
+    min_bytes: int = MIN_VALID_BYTES,
+    date_format: str = "%Y-%m-%d",
+) -> Set[date]:
+    """The dates a prefix's chunk CSVs actually HOLD — content, not file
+    presence (is_fresh_within's rule: a file on disk says nothing about
+    whether the source published newer records since it was written).
+
+    Reads one column of every valid ``{prefix}_<YYYYMMDD>_<YYYYMMDD>.csv``
+    (the canonical CSVs the builds read). Dates are ISO or slash
+    ``YYYY/MM/DD`` (the xlsx conversion writes both); junk rows — the
+    SHIBOR export's trailing ``,,,,,,,`` — simply add nothing.
+    """
+    held: Set[date] = set()
+    for path in sorted(scan_valid_files(
+            out_dir, glob_pattern=f"{prefix}_*.csv", min_bytes=min_bytes)):
+        if _extract_chunkkey(path.name, prefix) is None:
+            continue
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as fh:
+                reader = csv.reader(fh)
+                header = next(reader, None)
+                if header is None or date_column not in header:
+                    continue
+                col = header.index(date_column)
+                for row in reader:
+                    if len(row) <= col:
+                        continue
+                    value = row[col].strip()
+                    if len(value) < 10:
+                        continue
+                    try:
+                        held.add(datetime.strptime(
+                            value[:10].replace("/", "-"), date_format).date())
+                    except ValueError:
+                        continue
+        except (OSError, UnicodeDecodeError, csv.Error):
+            continue
+    return held
 
 
 # Pattern D: arbitrary by filename (returns set of valid filenames)

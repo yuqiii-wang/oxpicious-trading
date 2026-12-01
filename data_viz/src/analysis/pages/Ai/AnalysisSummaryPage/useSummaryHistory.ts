@@ -25,7 +25,7 @@ export interface SummaryHistoryOptions {
    *  nothing). */
   secType: SecNavSecType;
   /** The picked subject codes — the strip filters' narrowing. */
-  scopeCodes: string[];
+  subjectCodes: string[];
   /** A generation is in flight (drives the strip re-read poll, the
    *  auto-open effect and the Result view's expectLive). */
   generating: boolean;
@@ -47,7 +47,7 @@ export interface FinalResultPayload {
 
 export function useSummaryHistory({
   secType,
-  scopeCodes,
+  subjectCodes,
   generating,
   promptViewOpen,
   setErrorMsg,
@@ -157,10 +157,10 @@ export function useSummaryHistory({
   // no UI meaning and "all" is not a label_dim sec_type.
   const stripFilters = useCallback(
     (): AiSummaryRunFilters =>
-      secType !== "all" && scopeCodes.length > 0
-        ? { secType, codes: scopeCodes }
+      secType !== "all" && subjectCodes.length > 0
+        ? { secType, codes: subjectCodes }
         : {},
-    [secType, scopeCodes],
+    [secType, subjectCodes],
   );
 
   // Phase 1 — the date buckets (the whole strip's source; light enough
@@ -440,11 +440,11 @@ export function useSummaryHistory({
   // may not be in the narrowed list) — collapse bar + graph. No-op on
   // mount (nothing open yet). Keyed on the flattened pick so the effect
   // does not re-run per render.
-  const scopePickKey = scopeCodes.join("|");
+  const subjectsKey = subjectCodes.join("|");
   useEffect(() => {
     setSelectedRunDate(null);
     setSelectedThreadId(null);
-  }, [secType, scopePickKey]);
+  }, [secType, subjectsKey]);
 
   // ---- Date-event bar: one dot per day that has planned runs ----
   // The buckets ARE the phase-1 read — the server aggregates per day and

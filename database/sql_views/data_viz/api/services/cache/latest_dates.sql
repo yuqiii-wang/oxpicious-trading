@@ -6,7 +6,7 @@
 -- Serves GET /api/cache/latest-dates.
 -- args: none
     SELECT
-      (SELECT MAX(date)          FROM stats.debt_identity)    AS debt,
+      (SELECT MAX(date)          FROM stats.debt_calendar)    AS debt,
       (SELECT MAX(date)          FROM stats.etf_identity)     AS etf_margin,
       (SELECT MAX(date)          FROM stats.index_identity)   AS index_daily,
       (SELECT MAX(date)          FROM stats.options_identity) AS options,

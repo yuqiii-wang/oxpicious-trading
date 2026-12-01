@@ -298,8 +298,9 @@ class StepLane:
                     tool_prompts=dict(state.get("tool_prompts") or {}),
                     extra_builtin_tools=load_tools,
                     preplanned_steps=preplanned,
-                    decision_engine=getattr(
-                        self, "_decision_engine", None),
+                    # The kg filter/rerank engine — the spawn's KgToolSet
+                    # reads it (a child's kg tools judge like the parent's).
+                    decision_engine=self._kg_engine(),
                     # The thread scope the child inherits (or unions its
                     # study focus onto — core/authorization).
                     authorization=getattr(

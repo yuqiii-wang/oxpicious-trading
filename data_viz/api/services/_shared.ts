@@ -53,7 +53,7 @@ function buildTreeFromRows(
 
   for (const r of rows) {
     if (r.is_industry_not_strategy !== industrySide) continue;
-    const item = { code: r.code, name: r.name ?? "" };
+    const item: ThemeNode["items"][number] = { code: r.code, name: r.name ?? "" };
     if (!sectorMap.has(r.sector_id)) {
       sectorMap.set(r.sector_id, { sector_label: r.sector_label, industries: new Map() });
     }

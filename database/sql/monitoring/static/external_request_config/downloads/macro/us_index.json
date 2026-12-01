@@ -1,0 +1,26 @@
+[
+  {
+    "service": "downloads.macro.us_index",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 5,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 60,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": 600,
+    "settle_sleep_sec": null,
+    "urls": {
+      "eastmoney_kline": "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+      "eastmoney_quote_page": "https://quote.eastmoney.com/globalindex/"
+    },
+    "notes": "US equity index daily klines (stats.us_index): eastmoney push2his kline GET per index-year window — 100.SPX (标普500/S&P 500), 100.NDX (纳斯达克/NASDAQ COMPOSITE, not the NDX 100), 100.DJIA (道琼斯/Dow Jones); OHLC + composite volume as published. Russell 2000 is NOT on the eastmoney global board (fs=m:100 list probed 2026-11-28) — deferred, not fetched from another src. Base sleep 5 s, ~21 year-requests per run (2026-11-28).",
+    "source_ref": "downloads/macro/us_index/__main__.py; downloads/macro/us_index/_endpoints.py",
+    "updated_at": "2026-11-28T00:00:00.000000+00:00"
+  }
+]

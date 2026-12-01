@@ -62,32 +62,26 @@ HYBRID AGGREGATION RATIONALE
 IMPLEMENTATION
   The aggregation is pure SQL, so the whole transform runs server-side as
   INSERT ... SELECT statements (one for broad-market benchmarks, one for
-  member-index benchmarks).
+  member-index benchmarks) per DATE BATCH.
 
-  BOTH modes use the MERGED broad-market INSERT — a single INSERT...SELECT
-  that computes the weights AND the non_this_industry_* columns in one
-  CTE pass (no separate UPDATE step, no per-industry loop):
-    Force mode:       TRUNCATE + plain INSERT (full history), inside a
-                      transaction so an interrupted run rolls back whole.
-    Incremental mode: date-filtered INSERT (``sa.date = ANY($1::date[])``),
-                      plain INSERT (no ON CONFLICT — target dates are
-                      pruned to dates genuinely absent from the table, and
-                      the whole step runs in one transaction), with the
-                      stock/benchmark history scans capped at
-                      LOOKBACK_TRADING_DAYS (510) broad-benchmark trading
-                      days before the earliest target date (504 window
-                      rows + LAG row + grid margin, plus a 45-calendar-day
-                      per-stock LAG suspension margin), the heavy chain
-                      pruned to the (industry, benchmark) pairs that
-                      actually occur at the target dates (needed_pairs),
-                      and the liquidity join split out of the warm-up
-                      path (trading_amount has no rolling window — target
-                      dates only). See sql_broad_market.py.
+  The broad-market write is STAGED (2026-11-26): the non-this-industry
+  return decomposition (stock returns, the shared-portfolio GROUP BY, the
+  rolling_Xdays_price windows) is computed ONCE per run into session
+  temp tables over [lookback, last target date] — LOOKBACK_TRADING_DAYS
+  (510) broad-benchmark trading days before the earliest target date
+  (504 window rows + LAG row + grid margin) shifted back 45 calendar
+  days of per-stock LAG suspension slack — pruned to the (industry,
+  benchmark) pairs that occur at the target dates (needed_pairs). Each
+  date batch then INSERTs from the staged rows. The former per-batch
+  INSERT re-derived that whole chain per batch over a range open up to
+  the latest source date (a 1,670-date rebuild: 11-17 h). See
+  sql_broad_market.py and warmup.py.
 
-  Target-date pruning: incremental target dates are intersected with
-  find_missing_attribution_dates inside run_attributions, so already
-  covered dates (e.g. --with-corr window-end dates that the table already
-  has) are skipped instead of conflicting.
+  Modes (run_attributions): force = TRUNCATE first, then every source
+  date; incremental = target dates pruned to the ones genuinely absent
+  from the table (find_missing_attribution_dates); repair = given dates
+  re-derived in place, each batch purged + re-inserted in ONE
+  transaction. Every INSERT carries ON CONFLICT DO NOTHING on the PK.
 
 DEPENDENCY
   The broad-market INSERT reads the stats.cross_stats INDUSTRY grain, which
@@ -104,18 +98,22 @@ reusing the same DB connection. It is NOT a standalone runnable.
 Module layout
   config            — table names, identity metadata, rolling windows,
                       incremental lookback cap, index DDL, session tuning.
-  sql_broad_market  — shared composition CTEs + merged broad-market INSERT.
+  sql_broad_market  — shared composition CTEs + the staged broad-market
+                      statements (warm-up, rolling windows, per-batch
+                      INSERT).
+  warmup            — AttributionWarmup: the once-per-run staging.
   sql_member_index  — member-index map populate + per-date expansion SQL.
   sql_equal         — equal-variant copy INSERT.
-  queries           — guard/preview counts, rolling-backfill detection,
-                      missing-date detection, incremental lookback
-                      resolution.
+  queries           — guard/preview counts, rolling-column repair
+                      detection, missing-date detection, incremental
+                      lookback resolution.
   runner            — run_attributions orchestration.
 """
 from analysis.market_beta.attributions.config import (
     ANALYSIS_DESCRIPTION,
     ANALYSIS_NAME,
     ANALYZE_TABLE_SQL,
+    COMPUTED_TEMP_TABLE,
     LOOKBACK_EXTRA_CALENDAR_DAYS,
     LOOKBACK_TRADING_DAYS,
     MAP_TABLE,
@@ -123,23 +121,24 @@ from analysis.market_beta.attributions.config import (
     SET_MAINTENANCE_WORK_MEM_SQL,
     SET_WORK_MEM_SQL,
     TABLE,
+    WARMUP_TEMP_TABLE,
     _CREATE_SECONDARY_INDEX_DDL,
     _SECONDARY_INDEXES,
 )
 from analysis.market_beta.attributions.queries import (
     fetch_incremental_lookback_date,
     find_missing_attribution_dates,
-    needs_rolling_backfill,
+    find_rolling_backfill_dates,
 )
 from analysis.market_beta.attributions.runner import (
     run_attributions,
 )
 from analysis.market_beta.attributions.sql_broad_market import (
-    MERGED_BROAD_MARKET_INSERT_SQL_FULL,
-    MERGED_BROAD_MARKET_INSERT_SQL_INCREMENTAL,
-    _build_merged_broad_market_insert_sql,
+    MERGED_BROAD_MARKET_INSERT_SQL,
     _format_composition_ctes,
     _rolling_price_expr,
+    build_computed_ctas_sql,
+    build_warmup_ctas_sql,
 )
 from analysis.market_beta.attributions.sql_equal import (
     EQUAL_INSERT_SQL_FULL,
@@ -153,6 +152,7 @@ from analysis.market_beta.attributions.sql_member_index import (
     _build_member_index_insert_sql,
     _build_member_index_map_sql,
 )
+from analysis.market_beta.attributions.warmup import AttributionWarmup
 
 __all__ = [
     # config
@@ -166,16 +166,19 @@ __all__ = [
     "SET_WORK_MEM_SQL",
     "SET_MAINTENANCE_WORK_MEM_SQL",
     "ANALYZE_TABLE_SQL",
+    "WARMUP_TEMP_TABLE",
+    "COMPUTED_TEMP_TABLE",
     # queries
-    "needs_rolling_backfill",
+    "find_rolling_backfill_dates",
     "find_missing_attribution_dates",
     "fetch_incremental_lookback_date",
     # runner
     "run_attributions",
-    # broad-market SQL
-    "MERGED_BROAD_MARKET_INSERT_SQL_FULL",
-    "MERGED_BROAD_MARKET_INSERT_SQL_INCREMENTAL",
-    "_build_merged_broad_market_insert_sql",
+    # broad-market SQL + warm-up staging
+    "MERGED_BROAD_MARKET_INSERT_SQL",
+    "build_warmup_ctas_sql",
+    "build_computed_ctas_sql",
+    "AttributionWarmup",
     "_format_composition_ctes",
     "_rolling_price_expr",
     # member-index SQL

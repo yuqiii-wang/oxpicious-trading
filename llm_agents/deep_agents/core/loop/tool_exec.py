@@ -27,8 +27,14 @@ from llm_agents.deep_agents.core.delegation import (
     SUBAGENT_TOOL_NAME,
 )
 from llm_agents.deep_agents.limits import run_limits
+from llm_agents.deep_agents.payload_guard import guard_text
 
 logger = logging.getLogger(__name__)
+
+# The tools whose result is guarded at its OWN budget (kg_result_max_chars)
+# instead of collapsing into the text envelope — they already carry
+# their gradual-load tiers (see _preview_tool_output, 2026-11-27).
+KG_RESULT_TOOLS = frozenset({"kg_search", "kg_expand"})
 
 
 class _ToolExecutor:
@@ -167,10 +173,23 @@ class _ToolExecutor:
         kill-switch) riding the envelope when it made a read.
         how_to_read names the fetch path so the model decides what to
         read. Under the entry cap nothing changes; any envelope
-        failure falls back to guard_text (the caller also catches)."""
+        failure falls back to guard_text (the caller also catches).
+
+        THE KG RESULT BUDGET (2026-11-27): the two KG tools never take
+        the envelope. Their result IS the payload the model needs and
+        already carries its own gradual-load tiers (lean / full), but
+        a default kg_search result measures ~7.7K chars (p90 8.7K,
+        max 9.0K over the most-searched queries) — over the 4,000-char
+        entry cap since that landed, so 245 of the 250 KG results
+        recorded 2026-11-13..23 reached the model as three ~266-char
+        slices. A KG result over the entry cap is instead guarded
+        head+tail at ``kg_result_max_chars`` (10,000 — every lean
+        result rides whole; only a full-tier result is trimmed)."""
         limits = run_limits()
         if len(output) <= limits.payload_entry_max_chars:
             return output
+        if name in KG_RESULT_TOOLS:
+            return guard_text(output, max_chars=limits.kg_result_max_chars)
         from llm_agents._core.preview import PreviewBuilder
 
         source = ("db" if name.startswith("db_")

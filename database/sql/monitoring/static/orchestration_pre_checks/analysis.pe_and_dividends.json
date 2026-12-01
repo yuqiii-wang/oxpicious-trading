@@ -9,5 +9,5 @@
       "table": "analysis.dividends"
     }
   ],
-  "notes": "Presence = the session in analysis.pe AND analysis.dividends (pk code, sec_type, date)."
+  "notes": "Presence = the session in analysis.pe AND analysis.dividends (pk code, sec_type, date). The step still runs most nights on this check by design: analysis.pe's index/industry rows are weekly-sourced (the pe-stage gate inside the module skips the stage until new CSIndex peg lands) so they trail the frontier up to ~8 days, while the nightly dividends / etf / stock stages keep writing."
 }

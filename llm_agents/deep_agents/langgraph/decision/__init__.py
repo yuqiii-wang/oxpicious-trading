@@ -52,13 +52,13 @@ from llm_agents.deep_agents.langgraph.decision.engine import (
     JevDecisionEngine,
 )
 from llm_agents.deep_agents.langgraph.decision.facts import (
-    ContentFacts, SpawnFacts, JevDecision, KgCandidate, KgRelevanceFacts,
-    ProbeFacts, ResumeFacts, RouteFacts,
+    ContentFacts, SpawnFacts, JevDecision, KgRerankFacts, ProbeFacts,
+    ResumeFacts, RouteFacts,
 )
 from llm_agents.deep_agents.langgraph.decision.templates import (
     ContentDomainDecision, ContentIndustryDecision,
     ContentSentimentDecision, DecisionTemplate, FailureProbeDecision,
-    KgRelevanceDecision, NodeSpawnDecision, ResumeJudgmentDecision,
+    NodeSpawnDecision, ResumeJudgmentDecision,
     StepRouteSpawnDecision, StepRouteJoinDecision, TEMPLATES,
 )
 
@@ -66,8 +66,8 @@ __all__ = [
     "ContentDomainDecision", "ContentFacts", "ContentIndustryDecision",
     "ContentSentimentDecision", "DecisionTemplate",
     "FailureProbeDecision", "SpawnFacts", "JevDecision",
-    "JevDecisionEngine", "KgCandidate", "KgRelevanceDecision",
-    "KgRelevanceFacts", "NodeSpawnDecision", "ProbeFacts", "ResumeFacts",
+    "JevDecisionEngine", "KgRerankFacts", "NodeSpawnDecision",
+    "ProbeFacts", "ResumeFacts",
     "ResumeJudgmentDecision", "RouteFacts", "StepRouteSpawnDecision",
     "StepRouteJoinDecision", "TEMPLATES",
 ]

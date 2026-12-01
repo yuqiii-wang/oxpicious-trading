@@ -16,8 +16,20 @@ GOV_ARTICLES_DIR = os.path.join(GOV_NEWS_DIR, "articles")
 GOV_TITLES_CSV = os.path.join(GOV_NEWS_DIR, "gov_news_titles.csv")
 GOV_ARTICLES_INDEX_CSV = os.path.join(GOV_NEWS_DIR, "articles_index.csv")
 
-# ndrc.gov.cn 新闻发布 — title list only (no detail crawl)
+# gov.cn 最新政策 — the policy DOCUMENTS (same layout as 政策解读)
+GOV_POLICY_DIR = os.path.join(PROJECT_ROOT, "temps", "gov_policy")
+GOV_POLICY_ARTICLES_DIR = os.path.join(GOV_POLICY_DIR, "articles")
+GOV_POLICY_TITLES_CSV = os.path.join(GOV_POLICY_DIR, "gov_policy_titles.csv")
+
+# gov.cn 要闻 — the State Council's top news (same layout)
+GOV_YAOWEN_DIR = os.path.join(PROJECT_ROOT, "temps", "gov_yaowen")
+GOV_YAOWEN_ARTICLES_DIR = os.path.join(GOV_YAOWEN_DIR, "articles")
+GOV_YAOWEN_TITLES_CSV = os.path.join(GOV_YAOWEN_DIR, "gov_yaowen_titles.csv")
+
+# ndrc.gov.cn 新闻发布 — title list + articles/*.md (the detail crawl,
+# 2026-11-30 — before it this source was titles-only)
 NDRC_NEWS_DIR = os.path.join(PROJECT_ROOT, "temps", "ndrc_news")
+NDRC_ARTICLES_DIR = os.path.join(NDRC_NEWS_DIR, "articles")
 NDRC_TITLES_CSV = os.path.join(NDRC_NEWS_DIR, "ndrc_news_titles.csv")
 
 # pboc.gov.cn — per-article .md (frontmatter + fenced raw body)

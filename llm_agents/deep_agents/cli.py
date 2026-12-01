@@ -66,7 +66,6 @@ from llm_agents.deep_agents.core.delegation import (  # noqa: E402
     SUBAGENT_TOOL_SCHEMA,
 )
 from llm_agents.deep_agents.core.mcp import DEFAULT_MCP_URL, McpToolClient  # noqa: E402
-from llm_agents.deep_agents.core.provider import ZhipuChatProvider  # noqa: E402
 from llm_agents.deep_agents.core.sandbox import Sandbox  # noqa: E402
 from llm_agents.deep_agents.llm_config import (  # noqa: E402
     build_chat_provider, load_llm_config,
@@ -123,7 +122,8 @@ async def main() -> None:
                                 "as a subprocess and talk over "
                                 "stdin/stdout instead of HTTP.")
     ap.add_argument("--model", default=None,
-                    help="Chat model (provider default glm-5.3-flash).")
+                    help="Chat model (default: the static.secret_config "
+                         "default llm row's model).")
     ap.add_argument("--provider", default=None, choices=["zhipu", "dummy"],
                     help="Chat provider override (default: the active "
                          "static.secret_config llm row, else zhipu). "
@@ -242,7 +242,10 @@ async def main() -> None:
             api_key=cfg.api_key if row_applies else None,
             api_url=args.dummy_url
             or (cfg.api_url if row_applies else None),
-            max_output_tokens=args.max_tokens)
+            max_output_tokens=args.max_tokens,
+            model=cfg.model_name if row_applies else None)
+        # No hardcoded fallback — None rides to the agent loop and the
+        # provider resolves its registry default at request time.
         model = args.model or (cfg.model_name if row_applies else None)
 
         agent = DeepAgent(
@@ -280,5 +283,6 @@ async def main() -> None:
         print(RESULT_MARKER + json.dumps(
             {"answer": result.answer, "steps": result.steps,
              "n_tool_calls": len(result.tool_calls),
-             "model": args.model or ZhipuChatProvider.DEFAULT_MODEL},
+             "model": (model
+                       or getattr(provider, "default_model", None))},
             ensure_ascii=False))

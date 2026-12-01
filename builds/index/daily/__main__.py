@@ -60,6 +60,57 @@ from builds.index.__main__ import IndexBuild
 logger = setup_logging("baseline")
 
 
+async def _selfheal_stale_keys(
+    conn, days: int, code: str | None = None,
+) -> tuple[set, int, int]:
+    """Recent (date, code) keys whose stored rows are incomplete and must be
+    rebuilt from the local CSVs — the ``--refresh-estimated-days`` self-heal.
+
+    Two staleness classes (window: ``days`` calendar days back):
+
+      NULL-OHLC — ``stats.index_basic_stats`` rows gap-filled by a build that
+      ran before the EOD CSV publish landed (the original heal);
+
+      NULL-pe — ``stats.index_valuation`` rows inserted between the weekly
+      CSIndex PE merges: the nightly OHLCV reaches the DB from SSE trend /
+      SZSE / CNINDEX / BSE snapshots while the ``pe`` series lands only on the
+      weekly ``downloads.index.csindex.pe`` cadence, so a row written in
+      between carries ``pe = NULL`` forever unless it is re-upserted after the
+      PE merge folds the values into the history CSVs (found 2026-11-26:
+      every date since 2026-11-20 held 0 non-NULL pe, starving
+      analysis.pe's index and industry legs).
+
+    Codes CSIndex never serves re-upsert NULL (unchanged) — same accepted
+    no-op as the NULL-OHLC rows whose CSVs still lack data. Returns
+    (composite "YYYY-MM-DD|code" keys, n_ohl, n_pe) for the caller's log.
+    """
+    ohl_rows = await conn.fetch(
+        """
+        SELECT date, code
+        FROM stats.index_basic_stats
+        WHERE date >= CURRENT_DATE - ($1::int)
+          AND (close IS NULL OR close::text = 'NaN'
+               OR open IS NULL
+               OR open::text = 'NaN')
+        """
+        + (" AND code = $2" if code is not None else ""),
+        days, *([code] if code is not None else []),
+    )
+    pe_rows = await conn.fetch(
+        """
+        SELECT date, code
+        FROM stats.index_valuation
+        WHERE date >= CURRENT_DATE - ($1::int)
+          AND pe IS NULL
+        """
+        + (" AND code = $2" if code is not None else ""),
+        days, *([code] if code is not None else []),
+    )
+    keys = {f"{str(r['date'])[:10]}|{str(r['code'])}" for r in ohl_rows}
+    keys |= {f"{str(r['date'])[:10]}|{str(r['code'])}" for r in pe_rows}
+    return keys, len(ohl_rows), len(pe_rows)
+
+
 class DailyBuild(IndexBuild):
     """``python -m builds.index.daily`` — CSIndex daily → DB.
 
@@ -80,10 +131,12 @@ class DailyBuild(IndexBuild):
             metavar="N",
             help=(
                 "Treat (date, code) rows newer than N days that lack real "
-                "OHLC (NULL/NaN open or close) as MISSING so they are "
-                "rebuilt from the local CSVs (upsert is idempotent; "
-                "0 = off). Self-heals rows gap-filled before the EOD CSV "
-                "publish landed. Used by the nightly builds.index run and "
+                "OHLC (NULL/NaN open or close) or a PE value (NULL pe in "
+                "stats.index_valuation) as MISSING so they are rebuilt "
+                "from the local CSVs (upsert is idempotent; 0 = off). "
+                "Self-heals rows gap-filled before the EOD CSV publish "
+                "landed, and rows written between the weekly CSIndex PE "
+                "merges. Used by the nightly builds.index run and "
                 "the 'Build Yday Ref' chain."
             ),
         )
@@ -161,30 +214,18 @@ class DailyBuild(IndexBuild):
                 logger.info(f"    [DB] code {code_filter} latest date in stats.index_tech_stats: "
                       f"{latest_dates.get(code_filter) or '(none)'}")
                 # Self-heal applies in single-code mode too — a --code rerun
-                # after the CSV publish lands is exactly when NULL-OHLC rows
-                # need rebuilding (the criterion must not be silently
-                # ignored).
+                # after the CSV publish lands is exactly when NULL-OHLC /
+                # NULL-pe rows need rebuilding (the criterion must not be
+                # silently ignored).
                 stale_keys: set = set()
                 if args.refresh_estimated_days > 0 and forced is None:
-                    stale_rows = await conn.fetch(
-                        """
-                        SELECT date
-                        FROM stats.index_basic_stats
-                        WHERE code = $1
-                          AND date >= CURRENT_DATE - ($2::int)
-                          AND (close IS NULL OR close::text = 'NaN'
-                               OR open IS NULL
-                               OR open::text = 'NaN')
-                        """,
-                        code_filter,
-                        args.refresh_estimated_days,
-                    )
-                    stale_keys = {f"{str(r['date'])[:10]}|{code_filter}"
-                                  for r in stale_rows}
+                    stale_keys, n_ohl, n_pe = await _selfheal_stale_keys(
+                        conn, args.refresh_estimated_days, code=code_filter)
                     logger.info(
                         f"    [DB] refresh-estimated({args.refresh_estimated_days}d, "
                         f"code {code_filter}): "
-                        f"{len(stale_keys):,} NULL-OHLC keys marked for rebuild",
+                        f"{n_ohl:,} NULL-OHLC + {n_pe:,} NULL-pe keys "
+                        f"marked for rebuild",
                     )
             else:
                 # Latest-missing-dates check: one MAX(date) per code from
@@ -203,37 +244,28 @@ class DailyBuild(IndexBuild):
                 logger.info(f"    [DB] {n_dates:,} index codes in stats.index_tech_stats; "
                       f"latest {max(latest_dates.values()) if latest_dates else '(none)'}")
 
-                # Self-heal: recent NULL-OHLC/NULL-close rows are stale
-                # keys — they are rebuilt from the local CSVs. Covers rows
-                # gap-filled by a build that ran before the EOD CSV publish
-                # landed; rows whose CSVs still lack the data are re-upserted
-                # as NULL (unchanged). --date mode skips the self-heal:
-                # single-date scope only (the forced date is always rebuilt
-                # regardless of its row state).
+                # Self-heal: recent NULL-OHLC/NULL-close/NULL-pe rows are
+                # stale keys — they are rebuilt from the local CSVs. Covers
+                # rows gap-filled by a build that ran before the EOD CSV
+                # publish landed, and rows whose pe arrives later on the
+                # weekly CSIndex PE merge; rows whose CSVs still lack the
+                # data are re-upserted as NULL (unchanged). --date mode skips
+                # the self-heal: single-date scope only (the forced date is
+                # always rebuilt regardless of its row state).
                 stale_keys: set = set()
                 if args.refresh_estimated_days > 0 and forced is None:
-                    stale_rows = await conn.fetch(
-                        """
-                        SELECT date, code
-                        FROM stats.index_basic_stats
-                        WHERE date >= CURRENT_DATE - ($1::int)
-                          AND (close IS NULL OR close::text = 'NaN'
-                               OR open IS NULL
-                               OR open::text = 'NaN')
-                        """,
-                        args.refresh_estimated_days,
-                    )
-                    stale_keys = {f"{str(r['date'])[:10]}|{str(r['code'])}"
-                                  for r in stale_rows}
+                    stale_keys, n_ohl, n_pe = await _selfheal_stale_keys(
+                        conn, args.refresh_estimated_days)
                     if stale_keys:
                         logger.info(
                             f"    [DB] refresh-estimated({args.refresh_estimated_days}d): "
-                            f"{len(stale_keys):,} NULL-OHLC keys marked for rebuild",
+                            f"{n_ohl:,} NULL-OHLC + {n_pe:,} NULL-pe keys "
+                            f"marked for rebuild",
                         )
                     else:
                         logger.info(
                             f"    [DB] refresh-estimated({args.refresh_estimated_days}d): "
-                            f"no NULL-OHLC rows in window",
+                            f"no NULL-OHLC / NULL-pe rows in window",
                         )
 
             # ------------------------------------------------------------------

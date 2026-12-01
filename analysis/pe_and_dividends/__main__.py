@@ -23,6 +23,17 @@ pe_pct_streaks precedent).
 Missing-date detection, the up-to-date skips, ``--force`` scoping and
 the analysis_identity upserts are all per selected stage.
 
+Cadence (2026-11-27): the pe stage is weekly for index + industry —
+their ONLY pe source is the CSIndex peg series, merged weekly by
+downloads.index.csindex.pe and folded into the DB by the nightly
+builds (stats.index_valuation, then industry_basic_stats.mean_pe).
+fetch.pe_stage_due skips the stage for those sec_types until NEW source
+pe exists beyond analysis.pe's own frontier (the downloads_weekly
+self-gate pattern, data-driven: this service still exits nightly for
+the daily-sourced stages — etf/stock pe, all dividend yields, tech,
+deliveries), so pe:index / pe:industry trail the bars frontier by up to
+~8 days by design; --force / --code bypass the gate.
+
 Per sec_type (index / etf / stock / industry):
   1. Fetch active-universe codes from the identity table.
   2. Fetch source data:
@@ -110,6 +121,7 @@ from analysis.pe_and_dividends._common.fetch import (
     fetch_trading_dates,
     fetch_industry_pe_and_close,
     fetch_industry_member_yields,
+    pe_stage_due,
 )
 from analysis.pe_and_dividends.dividends.compute import (
     compute_trailing_12m_dps,
@@ -977,12 +989,41 @@ class PeDividendsAnalysis(DataAnalysis):
             logger.info(f"\n  TOTAL: {total:,} detail rows inserted")
             return
 
+        # ---- Weekly-gate the pe stage (index + industry) ----------------
+        # Their ONLY pe source is the weekly CSIndex peg merge (see
+        # fetch.pe_stage_due): between merges the missing-date detection
+        # finds dates whose source pe is still NULL and the stage would
+        # fetch + compute the full history to write nothing — the nightly
+        # fires of the downloads_weekly self-gate pattern, data-driven
+        # instead of day-count-driven (this service still exits nightly
+        # for the daily-sourced stages: etf/stock pe, all dividend
+        # yields, tech, deliveries). The gate drops the stage per
+        # sec_type until NEW source pe exists beyond analysis.pe's own
+        # frontier; --force / --code bypass (explicit runs).
+        effective_metrics: dict[str, frozenset[str]] = {
+            st: metrics for st in sec_types}
+        if not force and "pe" in metrics:
+            for st in sec_types:
+                if await pe_stage_due(conn, st):
+                    continue
+                logger.info(
+                    f"\n  [{st}] pe stage: no source pe beyond analysis.pe's "
+                    f"frontier (weekly CSIndex cadence) — skipping the pe "
+                    f"stage this run")
+                effective_metrics[st] = metrics - {"pe"}
+
         # ---- Detect missing dates (incremental mode) --------------------
         if not force:
             logger.info("\n  Detecting missing dates per sec_type (incremental mode)...")
         target_dates_pe, target_dates_dy, target_dates_tech = (
             await _detect_missing_dates(conn, list(sec_types), force, metrics)
         )
+        # Gated sec_types lose their pe target dates: the stage is not
+        # this run's target, so its dates never block the up-to-date
+        # skips (the unselected-stage contract of _detect_missing_dates).
+        for st, m_st in effective_metrics.items():
+            if "pe" not in m_st:
+                target_dates_pe[st] = set()
 
         # Early exit if everything is up to date (incremental mode only).
         # The 'deliveries' stage is NOT date-gated (tiny wholesale
@@ -1003,18 +1044,20 @@ class PeDividendsAnalysis(DataAnalysis):
             td_pe = target_dates_pe.get(st)
             td_dy = target_dates_dy.get(st)
             td_tech = target_dates_tech.get(st)
+            m_st = effective_metrics[st]
             # Skip sec_type entirely if every SELECTED stage's target set
-            # is empty (unselected stages resolve to empty sets above).
-            # 'deliveries' (when selected) always counts as pending — its
-            # wholesale rebuild has no missing-date set to consult.
+            # is empty (unselected stages resolve to empty sets above —
+            # including the weekly-gated pe stage). 'deliveries' (when
+            # selected) always counts as pending — its wholesale rebuild
+            # has no missing-date set to consult.
             pending = 0
-            if "pe" in metrics and td_pe is not None:
+            if "pe" in m_st and td_pe is not None:
                 pending += len(td_pe)
-            if "dividends" in metrics and td_dy is not None:
+            if "dividends" in m_st and td_dy is not None:
                 pending += len(td_dy)
-            if "tech" in metrics and td_tech is not None:
+            if "tech" in m_st and td_tech is not None:
                 pending += len(td_tech)
-            if "deliveries" in metrics:
+            if "deliveries" in m_st:
                 pending += 1
             if not force and pending == 0:
                 logger.info(f"\n  [{st}] up to date; skipping.")
@@ -1023,7 +1066,7 @@ class PeDividendsAnalysis(DataAnalysis):
             n = await processor(
                 conn, pool,
                 force=force,
-                metrics=metrics,
+                metrics=m_st,
                 target_dates_pe=td_pe,
                 target_dates_dy=td_dy,
                 target_dates_tech=td_tech,
@@ -1031,9 +1074,11 @@ class PeDividendsAnalysis(DataAnalysis):
             total += n
             processed_sec_types.append(st)
 
-        # Upsert analysis_identity (selected stages only)
+        # Upsert analysis_identity (stages that actually ran for at least
+        # one sec_type — the weekly-gated pe stage only registers on the
+        # runs that processed it)
         logger.info(f"\n  -> Upserting analysis.analysis_identity registry...")
-        if "pe" in metrics:
+        if any("pe" in effective_metrics[st] for st in sec_types):
             await self.upsert_identity(
                 ANALYSIS_NAME_PE, "pe", DESCRIPTION_PE,
             )

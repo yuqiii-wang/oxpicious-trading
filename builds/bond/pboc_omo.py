@@ -10,6 +10,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from _common.df_utils import py_date_scalar
+
 from builds._commons.row_emission import dates_as_date_list
 from builds.bond.instruments import (
     load_pboc_instruments_df,
@@ -235,7 +237,7 @@ def build_pboc_outright_repo_df(start_date=None, end_date=None, verbose=True):
     if verbose:
         if len(df):
             logger.info(f"    [PBOC-OUTRIGHT] {len(df)} outright-repo announcements, "
-                  f"{df['date'].min().date()} → {df['date'].max().date()}")
+                  f"{py_date_scalar(df['date'].min())} → {py_date_scalar(df['date'].max())}")
             if df["outright_repo_quantity"].notna().any():
                 logger.info(f"    [PBOC-OUTRIGHT] quantity range: "
                       f"{df['outright_repo_quantity'].min():g} → "
@@ -273,8 +275,9 @@ def build_pboc_mlf_df(start_date=None, end_date=None, verbose=True):
     inst = inst.rename(columns={
         "pub_date":  "date",
         "quantity":  "mlf_quantity",
+        "rate":      "mlf_rate",
     })
-    keep = ["date", "mlf_marker", "mlf_quantity",
+    keep = ["date", "mlf_marker", "mlf_quantity", "mlf_rate",
             "mlf_tenor_days", "mlf_tenor_label", "mlf_serial"]
     df = inst[keep].copy()
     # Clean-data fast path — pd.to_datetime(errors="coerce") on a Series
@@ -290,6 +293,7 @@ def build_pboc_mlf_df(start_date=None, end_date=None, verbose=True):
     df = df.groupby("date", as_index=False).agg({
         "mlf_marker":        "max",
         "mlf_quantity":      "sum",
+        "mlf_rate":          "max",
         "mlf_tenor_days":    "min",
         "mlf_tenor_label":   lambda s: "|".join(s.astype(str)),
         "mlf_serial":        lambda s: "|".join(s.astype(str)),
@@ -298,7 +302,7 @@ def build_pboc_mlf_df(start_date=None, end_date=None, verbose=True):
     if verbose:
         if len(df):
             logger.info(f"    [PBOC-MLF] {len(df)} MLF announcements, "
-                  f"{df['date'].min().date()} → {df['date'].max().date()}")
+                  f"{py_date_scalar(df['date'].min())} → {py_date_scalar(df['date'].max())}")
             if df["mlf_quantity"].notna().any():
                 logger.info(f"    [PBOC-MLF] quantity range: "
                       f"{df['mlf_quantity'].min():g} → "

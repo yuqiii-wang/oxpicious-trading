@@ -69,42 +69,27 @@ class SpawnFacts(BaseModel):
         "(already capped by the recorder; '' when none).")
 
 
-class KgCandidate(BaseModel):
-    """One KG result entity offered to the relevance read (capped head
-    — name + kind + a short summary; never the rendered dossier)."""
-
-    name: str = Field(
-        description="The entity's schema-qualified name (capped).")
-    kind: str = Field(
-        default="", description="The entity_type ('table', 'view', …).")
-    summary: str = Field(
-        default="", description="The description's capped head.")
-
-
-class KgRelevanceFacts(BaseModel):
-    """One kg_search / kg_expand result, post-traversal: the ranked
-    candidates the relevance read judges (the query is the state, the
-    candidates are the options)."""
+class KgRerankFacts(BaseModel):
+    """One kg_search / kg_expand result's RERANK read (2026-11-27 — the
+    typed facts the recording seam logs; the read itself lives in the
+    independent ``llm_agents/kg_rerank`` module, which the engine's
+    ``decide_kg_relevance`` delegates to). Candidate NAMES only: the
+    recorder caps a payload at 2048 chars and the verdict's own
+    probabilities ride the decision."""
 
     query: str = Field(
-        description="The kg_search / kg_expand query text (capped).")
+        description="The kg_search query text (capped), or the expanded "
+                    "names.")
     scope_label: str = Field(
         default="", description="Which namespace/corpus was searched.")
-    candidates: List[KgCandidate] = Field(
+    candidates: List[str] = Field(
         default_factory=list,
-        description="The ranked result entities (≤ 16 — the read's "
-                    "choice vocabulary adds 'reject' on top).")
-    accept_floor: float = Field(
-        default=0.15,
-        description="Per-candidate probability floor for a multi-answer "
-                    "accept; the template's interpret uses it.")
-    min_confidence: float = Field(
-        default=0.35,
-        description="The read's own ok-floor — a multi-answer dossier "
-                    "read spreads mass across related entities, so the "
-                    "single-pick floor does not apply; measured "
-                    "2026-11-12 (real dossiers top out ~0.4 with the "
-                    "right ranking, noise rejects read 0.9+).")
+        description="The ranked result entities' names (≤ 16) in the "
+                    "engine's order.")
+    read: str = Field(
+        default="",
+        description="The read shape the module used (choice | noul | "
+                    "fused).")
 
 
 class RouteFacts(BaseModel):
@@ -268,6 +253,14 @@ class JevDecision(BaseModel):
                     "candidates, carried onto the decision so a "
                     "multi-answer template's interpret can expand an "
                     "'all' verdict).")
+    names: List[str] = Field(
+        default_factory=list,
+        description="A multi-answer read's ACCEPTED labels in RANK ORDER "
+                    "(best first) when the read itself ranks them — the "
+                    "kg rerank verdict (2026-11-27) carries the kept "
+                    "entities this way and the tool-layer adapter hands "
+                    "the order to the kg service. Empty = not a ranking "
+                    "read (the adapter then reads ``action``).")
     ok: bool = False
     note: str = ""
     model: Optional[str] = None

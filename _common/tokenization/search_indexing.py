@@ -18,6 +18,26 @@ was the bulk of the datum (2026-11-01 study).  ``ts_rank`` on a
 positionless vector still discriminates the A/B/C/D weights and the
 matched-term count; only within-document term frequency is lost.
 
+CJK WORD-JOIN BIGRAMS (2026-11-30 study, ``temp_scripts/
+study_tsv_token_bigram.py``): every ADJACENT pair of pure word tokens
+(CJK/latin/digit only — a punctuation token sits between its neighbours
+and CUTS the join) that EACH carry a CJK character additionally indexes
+one compound lexeme — 保险 + 资金 also indexes 保险资金, restoring the
+compounds the segmenter splits.  Document vectors and queries go
+through the SAME formation (both sides run through this module), and
+the query predicate (:meth:`tsquery_predicate`) accepts EITHER form —
+the join lexemes all present OR the word lexemes all present — because
+a compound the segmenter emitted WHOLE carries the join lexeme only
+while a split one carries the words only.  The 2026-11-30 backfill
+measured: 保险资金 1375 noisy word-AND hits -> 144 adjacent-compound
+docs (143 carry the string), 逆回购 2061 whole-emission docs recovered
+(a word-AND query saw only 149 of the 2,062 ground truth), with ~zero
+false joins.  Latin/digit words never join (``ma spread`` must not
+become ``maspread``); skip words drop BEFORE joining (a join may span a
+dropped function word); a punctuation token CUTS the join.  Cost: ~2.5x
+tsvector bytes, ~1.6-5x GIN index per table (the join lexemes are
+near-unique).
+
 Weight map (best practice — A most influential): A = title/question,
 B = answer/summary, C = body/content/dimensions, D = supporting context.
 The map lives ONLY in :data:`TSV_SPECS` (and mirrors the DDL comments).
@@ -80,6 +100,17 @@ CHUNK_CHARS = 360
 # Per-word cap: guards to_tsvector against pathological tokens (PG errors on
 # lexemes > ~2046 bytes); real Chinese words are far below this.
 WORD_CAP = 256
+
+# CJK WORD-JOIN BIGRAMS (see the module docstring): adjacent pure word
+# tokens that each carry CJK also index their joined compound. A pure
+# word token = CJK/latin/digit ONLY — punctuation inside or around a
+# token makes it unwordy, and an unwordy token CUTS the join between its
+# neighbours (the compound must be read across a punctuation mark, not
+# over it). Toggle off to fall back to plain word lexemes (a backfill is
+# then needed to drop the join lexemes again).
+SEARCH_WORD_JOINS = True
+_WORD_TOKEN_RE = re.compile(
+    r"[0-9A-Za-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 # executemany chunk for the tsvector UPDATE (pipelined by asyncpg).
 UPDATE_BATCH = 1000
 # Between-chunk cool-down for the backfill loop (matches the repo's
@@ -101,6 +132,12 @@ MODEL_BYPASS_MAX_CJK = 2
 # not a ranking weight: membership is the only signal.
 LEXICON_DF_TABLE = "text.search_lexicon_df"
 LEXICON_DF_MIN_RATIO = 0.25
+
+# Refresh gate: the high-DF lexeme rows are recomputed only when the table's
+# row count moved at least this share since the stored total_docs (or on
+# force). Every store pass calls the refresh, and the whole-table ts_stat
+# per call cost far more than the writes it followed.
+LEXICON_DF_REFRESH_MIN_DELTA = 0.01
 
 
 # --------------------------------------------------------------------------- #
@@ -136,8 +173,13 @@ def _skip_words() -> frozenset:
 
 
 TSV_SPECS: dict[str, TsvSpec] = {
+    # text.news is addressed by its PK (title_hash = md5(title), source,
+    # date): the writer rows carry title_hash (builds.text.upsert
+    # .build_news_rows), and the raw title has no index — a title-keyed
+    # UPDATE read the whole table per row (the PK moved to the hash
+    # 2026-11-20).
     "text.news": TsvSpec(
-        "text.news", ("title", "source", "date"),
+        "text.news", ("title_hash", "source", "date"),
         (("title", "A"), ("content", "C")),
     ),
     "text.news_comments": TsvSpec(
@@ -221,7 +263,12 @@ class SearchIndexer:
         ``1830.5`` merge, number+unit stays split for recall), filtered
         through the skip vocabulary (low-semantic function words —
         :func:`_skip_words`; whole-token match, case-insensitive for
-        ASCII), and word-joined.  Texts whose every token is
+        ASCII), extended with the CJK WORD-JOIN BIGRAMS (module
+        docstring — the compound lexemes; :meth:`_cjk_word_joins`), and
+        word-joined.  The same formation serves BOTH the document
+        vectors and the queries (this module is the one tokenization
+        point for both), so a compound query matches the adjacent
+        compound.  Texts whose every token is
         a pure CJK run of <= :data:`MODEL_BYPASS_MAX_CJK` chars bypass the
         model entirely (one word by construction — the 7s first-call model
         load never happens for short-keyword queries).  Non-Chinese texts
@@ -234,8 +281,68 @@ class SearchIndexer:
         One segment_batch call for all CJK texts of the batch: large-corpus
         callers get GPU batching and a single summary log line per call.
         """
+        return [
+            " ".join(self._cap_word(w) for w in words + joins)
+            for words, joins in self._tokenize_texts(texts)]
+
+    def tokenize_query_terms(
+        self, terms: Sequence[str | None]
+    ) -> list[tuple]:
+        """One whitespace TERM per text -> ``(word lexemes, join
+        lexemes)`` per term — the QUERY side's structured form (the same
+        tokenization the document vectors were built with; this module is
+        the one tokenization point for both sides).  The predicate
+        builder (:meth:`tsquery_predicate`) needs the two families
+        separately, because a compound the segmenter emitted WHOLE
+        carries the join lexeme only (逆回购 -> one lexeme) while a split
+        one carries the words only — either form proves the concept."""
+        return self._tokenize_texts(terms)
+
+    @staticmethod
+    def tsquery_predicate(
+            term_pairs: Sequence[tuple]) -> str:
+        """The per-term ``(words, joins)`` pairs -> ONE
+        ``to_tsquery('simple')`` text: per term, the JOIN lexemes all
+        present OR the WORD lexemes all present — ``('逆回购') |
+        ('逆' & '回购')`` — because a compound the segmenter emitted
+        WHOLE carries the join lexeme only while a split one carries the
+        words only (either form proves the concept; the 2026-11-30
+        backfill measured 逆回购 2061 whole-emission docs + 120 split =
+        the 2,062 ground truth).  Terms are ANDed.  Tokens are quoted
+        literal lexemes; non-wordy tokens (punctuation the ``simple``
+        parser would drop from a tsvector anyway) never enter the
+        predicate."""
+        def clause(toks: Sequence[str]) -> str:
+            return " & ".join(
+                "'" + t.replace("'", "''") + "'"
+                for t in toks if _WORD_TOKEN_RE.fullmatch(t) is not None)
+        preds: list[str] = []
+        for words, joins in term_pairs:
+            join_clause = clause(joins)
+            parts_clause = clause(words)
+            if join_clause and parts_clause:
+                preds.append(f"({join_clause}) | ({parts_clause})")
+            elif join_clause:
+                preds.append(f"({join_clause})")
+            elif parts_clause:
+                preds.append(f"({parts_clause})")
+        return " & ".join(preds)
+
+    def _tokenize_texts(
+        self, texts: Sequence[str | None]
+    ) -> list[tuple]:
+        """One text -> ``(word lexemes, CJK word-join lexemes)`` (both
+        skip-filtered, joins capped at :data:`WORD_CAP`) — the one
+        tokenization pipeline behind both faces
+        (:meth:`tokenize_for_search_batch` /
+        :meth:`tokenize_query_terms`).  Chinese (CJK-bearing) texts are
+        chunked, segmented by the word segmenter; texts whose every
+        token is a pure CJK run of <= :data:`MODEL_BYPASS_MAX_CJK` chars
+        bypass the model entirely; non-Chinese texts skip the segmenter.
+        An empty word list (a term made only of skip words) yields no
+        joins — the caller's empty string contract is unchanged."""
         skip = _skip_words()
-        out: list[str] = [""] * len(texts)
+        results: list[tuple] = [([], [])] * len(texts)
         flat_chunks: list[str] = []
         chunk_counts: list[int] = []
         for i, text in enumerate(texts):
@@ -243,17 +350,17 @@ class SearchIndexer:
                 chunk_counts.append(0)
                 continue
             if _CJK.search(text) is None:
-                out[i] = " ".join(
-                    self._cap_word(tok) for tok in text.split()
-                    if tok and tok.lower() not in skip
-                )
+                results[i] = (
+                    [t for t in text.split()
+                     if t and t.lower() not in skip], [])
                 chunk_counts.append(0)
                 continue
             if MODEL_BYPASS_MAX_CJK and self._model_free_tokens(text):
-                out[i] = " ".join(
-                    self._cap_word(tok) for tok in text.split()
-                    if tok and tok.lower() not in skip
-                )
+                words = [t for t in text.split()
+                         if t and t.lower() not in skip]
+                results[i] = (
+                    words,
+                    self._cjk_word_joins(words) if SEARCH_WORD_JOINS else [])
                 chunk_counts.append(0)
                 continue
             chunks = self._pack_chunks(text)
@@ -270,9 +377,34 @@ class SearchIndexer:
                     w for chunk in words_per_chunk[pos : pos + n] for w in chunk
                 ]
                 pos += n
-                out[i] = " ".join(
-                    self._cap_word(w) for w in words if w and w.lower() not in skip)
-        return out
+                words = [w for w in words if w and w.lower() not in skip]
+                results[i] = (
+                    words,
+                    self._cjk_word_joins(words) if SEARCH_WORD_JOINS else [])
+        return results
+
+    @staticmethod
+    def _cjk_word_joins(words: Sequence[str]) -> list[str]:
+        """The CJK WORD-JOIN BIGRAMS (module docstring): every adjacent
+        pair of pure word tokens that EACH carry a CJK character
+        becomes one compound lexeme (保险 + 资金 -> 保险资金). An
+        unwordy token (punctuation) between two words cuts its two
+        joins — the compound must be read straight through. Latin /
+        digit words never take part (``ma spread`` must not become
+        ``maspread``; ``4200 只`` needs no compound). Joins over
+        :data:`WORD_CAP` are skipped (they would be truncated into a
+        wrong lexeme by the per-token cap)."""
+        joins: list[str] = []
+        for left, right in zip(words, words[1:]):
+            if (_WORD_TOKEN_RE.fullmatch(left) is None
+                    or _WORD_TOKEN_RE.fullmatch(right) is None):
+                continue
+            if _CJK.search(left) is None or _CJK.search(right) is None:
+                continue
+            join = left + right
+            if len(join) <= WORD_CAP:
+                joins.append(join)
+        return joins
 
     @staticmethod
     def _cap_word(word: str) -> str:
@@ -389,7 +521,8 @@ class SearchIndexer:
                         spec.table, total)
         return total
 
-    async def refresh_lexicon_df_async(self, conn, table: str) -> int:
+    async def refresh_lexicon_df_async(self, conn, table: str, *,
+                                       force: bool = False) -> int:
         """Recompute one table's high-DF lexeme rows in text.search_lexicon_df.
 
         Full replace in one transaction: DELETE the table's slice, then
@@ -400,6 +533,14 @@ class SearchIndexer:
         pass completes.  Staleness is benign: an unflagged common lexeme
         just keeps the rank-ordered (slower) query path.  Returns the
         number of lexeme rows written.
+
+        SKIPPED (returns the stored lexeme count) unless *force* or the
+        table's row count moved >= :data:`LEXICON_DF_REFRESH_MIN_DELTA`
+        since the stored ``total_docs``: every store pass calls this, and
+        the whole-table ts_stat per call cost far more than the writes it
+        followed (2026-11-27 — one full scan per digested article, ~50k
+        scans of a 25k-row table in a week).  A table with no stored
+        lexeme row has no ``total_docs`` to compare and always refreshes.
         """
         from _common.labels import SEARCH_TABLE_CODE
 
@@ -407,6 +548,18 @@ class SearchIndexer:
         code = SEARCH_TABLE_CODE[spec.table.rsplit(".", 1)[-1]]
         tbl = spec.table.replace('"', '""')
         total = await conn.fetchval(f"SELECT count(*) FROM {tbl}")
+        if not force:
+            stored = await conn.fetchrow(
+                f"SELECT count(*) AS lexemes, max(total_docs) AS total_docs "
+                f"FROM {LEXICON_DF_TABLE} WHERE search_table = $1", code)
+            if (stored["lexemes"] and total
+                    and abs(total - stored["total_docs"])
+                    <= LEXICON_DF_REFRESH_MIN_DELTA * max(stored["total_docs"], 1)):
+                logger.debug(
+                    "lexicon DF stats: %s — unchanged since the last refresh "
+                    "(%d rows vs %d stored) — skipped",
+                    table, total, stored["total_docs"])
+                return stored["lexemes"]
         # threshold precomputed host-side: a bare `$n * $m` in the WHERE
         # is an ambiguous operator for asyncpg's untyped parameters.
         threshold = math.ceil((total or 0) * LEXICON_DF_MIN_RATIO)

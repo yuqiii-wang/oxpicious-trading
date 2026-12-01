@@ -58,7 +58,7 @@ from typing import Any, Callable, Dict, List
 import numpy as np
 import pandas as pd
 
-from _common.df_utils import host_array, safe_columns
+from _common.df_utils import host_array, py_date_array, safe_columns
 from strategy._trading import formula as F
 from strategy._trading.constants import (
     FEE_RATE,
@@ -234,7 +234,7 @@ def backtest_single_code(
     # cache — ``cd.iloc[i]`` built a Series per bar (a cudf.pandas
     # fast→slow dispatch per read in production).
     bars = _BarColumns(cd)
-    date_arr = bars.arr("date")
+    date_arr = py_date_array(bars.arr("date"))
     code_arr = bars.arr("code")
     high_arr = bars.arr("high_price")
     low_arr = bars.arr("low_price")
@@ -415,10 +415,14 @@ def backtest_single_code(
         # A live partial bar may carry a valid close with NULL high/low —
         # the projected fill (close + vol-scaled momentum) only needs
         # closes, so liquidate whenever the close is valid. Full OHLC is
-        # only required by the worst-case fallback fill.
-        has_close = pd.notna(last_close) and float(last_close) > 0
-        has_ohlc = (has_close and pd.notna(last_high) and pd.notna(last_low)
-                    and float(last_high) > 0 and float(last_low) > 0)
+        # only required by the worst-case fallback fill. Host-pure NaN
+        # checks (x != x): pd.notna on scalars logs a cudf fallback each.
+        has_close = (last_close is not None and last_close == last_close
+                     and float(last_close) > 0)
+        has_ohlc = (has_close and last_high is not None
+                    and last_high == last_high and float(last_high) > 0
+                    and last_low is not None and last_low == last_low
+                    and float(last_low) > 0)
         if has_close:
             # Last-day sell fill: projected price from vol-scaled 20d
             # momentum (see _last_day_sell_price); the worst-case OHLC
@@ -559,7 +563,11 @@ def _compute_sharpe_ratios(daily_rows: List[Dict[str, Any]]) -> None:
     def _sharpe(mean: pd.Series, std: pd.Series) -> pd.Series:
         """mean / std × √252, guarded against 0/NaN/inf + capped at ±1e6."""
         ratio = (mean / std * sqrt_255)
-        ratio = ratio.replace([float("inf"), float("-inf")], 0.0).fillna(0.0)
+        # mask + np.isfinite (np ufuncs on a Series are cuDF-native): the
+        # former replace([inf, -inf], 0.0) logs a cudf fallback per call
+        # (list-value replace). Identical result: ±inf → 0.0, NaN → 0.0
+        # via the fillna.
+        ratio = ratio.mask(~np.isfinite(ratio), 0.0).fillna(0.0)
         return ratio.clip(-SHARPE_CAP, SHARPE_CAP)
 
     sharpe_full = _sharpe(
@@ -630,7 +638,7 @@ def compute_daily_rows(
     # Per-day scalar reads come from the ONE lazily-unwrapped host column
     # cache (the former per-day ``cd.iloc[i]`` built a Series per bar).
     bars = _BarColumns(cd)
-    date_arr = bars.arr("date")
+    date_arr = py_date_array(bars.arr("date"))
     if date_arr is None or len(date_arr) == 0:
         return []
     close_arr = bars.arr("close_price")

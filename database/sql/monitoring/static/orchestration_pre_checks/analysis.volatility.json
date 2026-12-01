@@ -6,5 +6,5 @@
       "table": "analysis.volatility"
     }
   ],
-  "notes": "Presence = the session in analysis.volatility — index scope, the 10 study indices (the run's own scope)."
+  "notes": "Presence = the session in analysis.volatility — index scope, every index code with bars (the run's passed --codes default since 2026-11-29; the 10 study indices before)."
 }

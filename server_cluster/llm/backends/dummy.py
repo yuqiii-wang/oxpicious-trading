@@ -19,8 +19,8 @@ the HTTP skin's behavioral contract verbatim:
 Auth is NOT here: the host route performs the Bearer check first (401
 code 1002 on a missing/malformed header), then this backend's
 :meth:`chat_envelope` applies fail_next → window → engine, the old
-order. No weights, no torch — ``load``/``offload`` are no-ops and the
-model is permanently ``loaded``.
+order. No weights, no torch — ``load``/``offload_to_disk`` are no-ops
+and the model is permanently ``loaded``.
 """
 from __future__ import annotations
 
@@ -67,10 +67,8 @@ class DummyChatBackend(ModelBackend):
     engine — the migrated provider simulation (see module docstring)."""
 
     def __init__(self, spec: ModelBackendSpec,
-                 default_idle_offload_s: float,
-                 default_idle_unload_s: float) -> None:
-        super().__init__(spec, default_idle_offload_s,
-                         default_idle_unload_s)
+                 default_idle_offload_s: float) -> None:
+        super().__init__(spec, default_idle_offload_s)
         from test.dummy_llm import DummyLlmProvider
 
         self.provider = DummyLlmProvider()
@@ -94,16 +92,13 @@ class DummyChatBackend(ModelBackend):
     def _load(self) -> None:  # weightless backend
         return None
 
-    def _offload(self) -> None:
-        return None
-
     def _unload(self) -> None:
         return None
 
-    def offload(self) -> None:
-        """Admin offload is a true no-op here: nothing weighty exists,
-        and flipping the state to 'offloaded' would be a fib nothing
-        could rehydrate — the model stays honestly ``loaded``."""
+    def offload_to_disk(self) -> None:
+        """Admin offload-to-disk (and the idle watchdog) are true no-ops
+        here: nothing weighty exists, and ``unloaded`` would be a fib —
+        the model stays honestly ``loaded``."""
         return None
 
     # -------------------------------------------------------- controls

@@ -15,6 +15,7 @@ from downloads._common import (
     EMPTY_HTML_MAX_BYTES,
     COMMON_BASE_HEADERS,
     DEFAULT_START_DATE,
+    ChunkCoverage,
     DownloadJob,
     AntiBotProxy,
     antibot_config_for,
@@ -28,11 +29,15 @@ from downloads._common import (
     safe_write_bytes,
     build_default_session,
     build_chunk_download_plan,
+    stabilize_open_chunk,
+    scan_present_chunk_dates,
     ChunkDownloadPlanItem,
-    scan_present_filenames,
     RunStats,
+    business_days,
     convert_xlsx_to_csv,
 )
+
+from _common._holidays_and_weekdays import next_business_day
 
 from downloads.bond.shibor.data_definitions import (
     MemberInfo,
@@ -113,6 +118,43 @@ FORM_HEADERS.update(
 SLEEP_SEC = sleep_sec_for(SERVICE)
 MAX_CHUNK_MONTHS = 12
 RE_DATE_RANGE_IN_NAME = re.compile(r"_(\d{8})_(\d{8})\.xlsx$")
+
+# The site posts the day's SHIBOR at 11:00 China time; at/after this hour
+# the day's session is expected, before it only the previous one
+# (expected_publish_session). A morning run therefore finds the previous
+# session complete and makes NO request — where it used to fetch the
+# day's chunk under the day's name before the fixing existed, and the
+# afternoon run then skipped that name as cached (see stabilize_open_chunk).
+EOD_EXPECT_HOUR = 12
+
+# The converted xlsx CSVs carry the site's own Chinese header.
+DATE_COLUMN = "日期"
+
+
+def latest_lpr_announcement(today: date) -> date:
+    """The newest LPR announcement window already CLOSED on/before
+    ``today`` — its last day. The LPR publishes on the 20th, moved to the
+    next business day (2025-04-21, 2026-06-22); a day of grace covers the
+    site's export lag."""
+    year, month = today.year, today.month
+    while True:
+        deadline = next_business_day(date(year, month, 20)) + timedelta(days=1)
+        if deadline <= today:
+            return deadline
+        year, month = (year, month - 1) if month > 1 else (year - 1, 12)
+
+
+def lpr_expected_latest(today: date, held: Set[date]) -> Optional[date]:
+    """The monthly LPR table's frontier rule: None (nothing owed) when a
+    held date falls inside the newest closed announcement window, else the
+    window's last day — a date the table never holds, so it reads as owed.
+    The table carries one row per ANNOUNCEMENT, never per session; against
+    a per-session calendar it would be owed every business day."""
+    deadline = latest_lpr_announcement(today)
+    nominal = date(deadline.year, deadline.month, 20)
+    if any(nominal <= d <= deadline for d in held):
+        return None
+    return deadline
 
 
 
@@ -414,10 +456,17 @@ class ShiborDownload(DownloadJob):
         chunk_months: int = MAX_CHUNK_MONTHS,
         sleep_sec: Optional[float] = None,
         tendency_value: str = "",
-        db_table: str = "stats.debt_identity",
+        db_table: Optional[str] = "stats.debt_calendar",
     ) -> dict:
         """Former module-level orchestrator — moved verbatim into the job
-        class; ``run()`` calls it and logs the returned summary dict."""
+        class; ``run()`` calls it and logs the returned summary dict.
+
+        Incremental by CONTENT (ChunkCoverage): a data type makes a
+        request only for a chunk that still owes a date — a session of
+        ``db_table`` (the debt family's own calendar) no chunk holds, or
+        the newest session the site may have published. Nothing owed, no
+        request. The current year keeps ONE chunk file across runs
+        (stabilize_open_chunk), so a refresh overwrites it."""
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "shibor", out_root)
 
         _start, _end = parse_date_window(
@@ -474,9 +523,37 @@ class ShiborDownload(DownloadJob):
                     stats.failed += len(chunk_plan.items) if 'chunk_plan' in locals() else 1
                     continue
 
-                chunks = split_chunks(_start, _end, chunk_months)
+                # The trailing chunk of a window that reaches the present is
+                # keyed by its YEAR END — one stable file for the partial
+                # year (stabilize_open_chunk); the request window stays
+                # clamped to _end below.
+                chunks = stabilize_open_chunk(
+                    split_chunks(_start, _end, chunk_months), _end)
                 chunks_by_type: Dict[str, List[Tuple[date, date]]] = {dt: chunks}
                 type_cfgs: Dict[str, Dict[str, str]] = {dt: {"prefix": DATA_TYPES[dt]["prefix"]}}
+
+                # Content gate: which chunks still owe a date. Presence in
+                # the plan is the local file alone — the "chunk end date in
+                # the identity table" heuristic does not fit this family
+                # (year-ends fall on weekends, a stabilized key ends on
+                # Dec 31) — and a chunk that owes a date is queued even
+                # though a valid file sits on disk. The three SHIBOR
+                # tables owe every weekday session of the debt family
+                # (db_table) and the day's fixing after EOD_EXPECT_HOUR;
+                # lpr_his is the monthly announcement table and is gated
+                # on its own cadence (lpr_expected_latest).
+                if dt == T_LPR_HIS:
+                    held = scan_present_chunk_dates(
+                        out_dir, prefix=DATA_TYPES[dt]["prefix"],
+                        date_column=DATE_COLUMN)
+                    coverage = ChunkCoverage(
+                        held, expected_latest=lpr_expected_latest(date.today(), held))
+                else:
+                    coverage = ChunkCoverage.of(
+                        out_dir, DATA_TYPES[dt]["prefix"], date_column=DATE_COLUMN,
+                        family_table=db_table, eod_hour=EOD_EXPECT_HOUR,
+                        first_chunk_start=chunks[0][0] if chunks else None)
+                stale = coverage.stale_keys(chunks)
 
                 chunk_plan = build_chunk_download_plan(
                     out_dir=out_dir,
@@ -484,14 +561,15 @@ class ShiborDownload(DownloadJob):
                     type_configs=type_cfgs,
                     min_bytes=MIN_VALID_BYTES,
                     ext_glob="*.xlsx",
-                    db_table=db_table,
+                    always_refresh_keys=stale,
                 )
                 stats.skipped_cached += chunk_plan.present_count
                 logger.info(
                     "  [%s] range %s~%s split into %d chunk(s) (max %d mo each). "
-                    "cached=%d missing=%d",
+                    "coverage: %s; cached=%d to fetch=%d (of which %d stale)",
                     dt, _start, _end, len(chunks), chunk_months,
-                    chunk_plan.present_count, len(chunk_plan.items),
+                    coverage.summary(), chunk_plan.present_count,
+                    len(chunk_plan.items), len(stale),
                 )
 
                 citem: ChunkDownloadPlanItem
@@ -504,9 +582,13 @@ class ShiborDownload(DownloadJob):
                     cs, ce = citem.chunk_start, citem.chunk_end
                     fname = _chunk_filename(dt, cs, ce)
                     fpath = out_dir / fname
-                    tag = f"[{dt} {_ymd(cs)}~{_ymd(ce)}]"
+                    refresh = (cs, ce) in stale
+                    # A stabilized key's year end lies ahead — ask the site
+                    # for the window that actually closed.
+                    req_end = min(ce, _end)
+                    tag = f"[{dt} {_ymd(cs)}~{_ymd(req_end)}]"
 
-                    if is_valid_file(fpath, min_bytes=MIN_VALID_BYTES):
+                    if not refresh and is_valid_file(fpath, min_bytes=MIN_VALID_BYTES):
                         stats.skipped_cached += 1
                         csv_file = fpath.with_suffix(".csv")
                         if is_valid_file(csv_file, min_bytes=MIN_VALID_BYTES):
@@ -517,18 +599,19 @@ class ShiborDownload(DownloadJob):
                         continue
 
                     # Skip chunks previously confirmed to have no data (empty marker)
-                    if fpath.exists() and not is_valid_file(fpath, min_bytes=MIN_VALID_BYTES):
+                    if not refresh and fpath.exists() and not is_valid_file(fpath, min_bytes=MIN_VALID_BYTES):
                         stats.empty += 1
                         continue
 
-                    ok, msg, confirmed_empty = _check_data(session, dt, cs, ce, members=members,
+                    ok, msg, confirmed_empty = _check_data(session, dt, cs, req_end, members=members,
                                           tendency_value=tendency_value,
                                           proxy=proxy)
                     if not ok:
                         if confirmed_empty:
                             logger.info("  [empty] %s (%s), writing empty marker", tag, msg)
-                            fpath.parent.mkdir(parents=True, exist_ok=True)
-                            fpath.write_bytes(b"")
+                            if not refresh:
+                                fpath.parent.mkdir(parents=True, exist_ok=True)
+                                fpath.write_bytes(b"")
                             stats.empty += 1
                         else:
                             logger.warning("  [check-fail] %s (%s)", tag, msg)
@@ -536,7 +619,7 @@ class ShiborDownload(DownloadJob):
                         proxy.sleep(max(0.2, sleep_sec * 0.5))
                         continue
 
-                    saved = _download_excel(session, dt, cs, ce, fpath, members=members,
+                    saved = _download_excel(session, dt, cs, req_end, fpath, members=members,
                                             tendency_value=tendency_value,
                                             proxy=proxy)
                     if saved:

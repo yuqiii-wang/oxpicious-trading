@@ -39,23 +39,29 @@ from typing import Any, Dict, List, Optional
 
 from llm_agents.deep_agents.langgraph.decision.facts import (
     ContentFacts, ForkPointCandidate, ForkPointFacts, SpawnFacts,
-    JevDecision, KgCandidate, KgRelevanceFacts, ProbeFacts, ResumeFacts,
-    RouteFacts,
+    JevDecision, KgRerankFacts, ProbeFacts, ResumeFacts, RouteFacts,
 )
 from llm_agents.deep_agents.langgraph.decision.templates import (
     ContentDomainDecision, ContentIndustryDecision,
     ContentSentimentDecision, DecisionTemplate, FailureProbeDecision,
-    KgRelevanceDecision, NodeSpawnDecision, ResumeJudgmentDecision,
+    NodeSpawnDecision, ResumeJudgmentDecision,
     StepRouteForkDecision, StepRouteForkPointDecision,
     StepRouteSpawnDecision, StepRouteJoinDecision, TEMPLATES,
 )
 from llm_agents.deep_agents.limits import run_limits
+from llm_agents.kg.service import KgGateCandidate
+from llm_agents.kg_rerank import KgReranker, RerankConfig
 
 logger = logging.getLogger("deep_agents.decision")
 
 # The System One contract answers in ~0.1s on the resident GPU; the
 # bound only has to cover a cold rehydrate (weights back from CPU).
 _READ_TIMEOUT_S = 20.0
+
+# The kg search rerank read's recording lane (llm.deep_agent_aux_steps
+# .lane = the decision's key — this read has no template: it lives in
+# the independent llm_agents/kg_rerank module).
+KG_RERANK_LANE = "kg_rerank"
 
 
 class JevDecisionEngine:
@@ -121,8 +127,8 @@ class JevDecisionEngine:
         # multi-answer KG read carries its OWN ok-floor — the
         # single-pick floor does not fit a spread distribution).
         own_floor = getattr(facts, "min_confidence", None)
-        # The candidates' answer tokens: KgCandidate exposes .name,
-        # ForkPointCandidate .label (the loop's turn_<msg_index> token).
+        # The candidates' answer tokens: ForkPointCandidate exposes
+        # .label (the loop's turn_<msg_index> token).
         names = ([getattr(c, "name", None) or getattr(c, "label", "")
                   for c in getattr(facts, "candidates", []) or []]
                  or list(getattr(facts, "industry_candidates", []) or []))
@@ -274,25 +280,89 @@ class JevDecisionEngine:
                 error_text=error_text, probes_used=probes_used,
                 max_probes=max_probes))
 
+    def kg_rerank_config(
+            self, *, accept_floor: Optional[float] = None,
+    ) -> "RerankConfig":
+        """The KG rerank module's knobs, read from the run limits
+        (``jev_kg_*``). The module is INDEPENDENT of the harness — it
+        never reads a harness knob — so the harness hands its config
+        in (``limits.py`` is the one home of the defaults)."""
+        limits = run_limits()
+        return RerankConfig(
+            read=(limits.jev_kg_read if limits.jev_kg_read
+                  in ("choice", "noul", "fused") else "noul"),
+            order=(limits.jev_kg_order if limits.jev_kg_order
+                   in ("none", "ties", "full") else "ties"),
+            accept_floor=(accept_floor if accept_floor is not None
+                          else limits.jev_kg_accept_floor),
+            ok_floor=limits.jev_kg_confidence,
+            timeout_s=limits.jev_kg_timeout_s,
+            model=self._model)
+
     async def decide_kg_relevance(
         self, *, query: str, scope_label: str = "",
-        candidates: List[Dict[str, str]], accept_floor: Optional[float] = None,
+        candidates: List[Dict[str, Any]],
+        accept_floor: Optional[float] = None,
     ) -> JevDecision:
-        """The KG RELEVANCE gate (``templates.KgRelevanceDecision``) —
-        one ``choice`` read over the result entities + ``reject``.
-        Primitive kwargs (``candidates`` = plain
-        ``{name, kind, summary}`` dicts) so the tool layer never
-        imports this package; the verdict's ``action`` is the
-        comma-joined accepted names or ``reject``."""
-        floor = (accept_floor if accept_floor is not None
-                 else run_limits().jev_kg_accept_floor)
-        return await self.run(
-            TEMPLATES[KgRelevanceDecision.key],
-            KgRelevanceFacts(
-                query=query, scope_label=scope_label,
-                candidates=[KgCandidate.model_validate(c) for c in candidates],
-                accept_floor=floor,
-                min_confidence=run_limits().jev_kg_confidence))
+        """The KG search FILTER + RERANK read (2026-11-27) — the
+        independent ``llm_agents/kg_rerank`` module's verdict over the
+        result's candidates (the candidates ARE the choices), mapped
+        onto the decision vocabulary. Primitive kwargs (``candidates`` =
+        plain ``{name, kind, summary, tags, matched}`` dicts) so the
+        tool layer never imports this package. The decision carries:
+        ``names`` = the kept entities in RANK order (best first; empty
+        on reject), ``probabilities`` = the relevance per candidate,
+        ``action`` = ``<status> <kept>/<candidates>``, ``ok`` = the read
+        landed (accepted or rejected). An unreadable or below-floor
+        read is not-ok and the caller ships the engine's order — the
+        stage can never blank or shuffle a result it could not read.
+        NEVER RAISES."""
+        started = time.monotonic()
+        names = [str(candidate.get("name") or "")
+                 for candidate in (candidates or [])]
+        facts = KgRerankFacts(
+            query=(query or "")[:400],
+            scope_label=(scope_label or "")[:200],
+            candidates=names[:16], read=run_limits().jev_kg_read)
+        try:
+            verdict = await KgReranker(
+                self.kg_rerank_config(accept_floor=accept_floor),
+                client=self._client).rank(
+                    query, scope_label,
+                    [KgGateCandidate.model_validate(candidate)
+                     for candidate in (candidates or [])])
+        except Exception as exc:  # noqa: BLE001 — the module never raises; the lane's own guard
+            error = type(exc).__name__
+            if str(exc):
+                error += f": {exc}"
+            _record_read(KG_RERANK_LANE, "relevant_entities", facts,
+                         started, decision=None, is_failed=True,
+                         error=error[:200])
+            return JevDecision(ok=False, note=error[:200],
+                               template=KG_RERANK_LANE)
+        scores = dict(verdict.scores)
+        decision = JevDecision(
+            action=(f"{verdict.status} {len(verdict.names)}/"
+                    f"{len(candidates or [])}"),
+            confidence=round(max([*scores.values(), 0.0]), 4),
+            probabilities={key: round(value, 4)
+                           for key, value in scores.items()},
+            names=list(verdict.names),
+            ok=verdict.status in ("accepted", "rejected"),
+            note=verdict.note, template=KG_RERANK_LANE)
+        # A failed read is the ERROR row (the host never answered); a
+        # below-floor read is the soft WARNING row — the verdict's
+        # ``error`` field keeps them apart.
+        _record_read(
+            KG_RERANK_LANE, "relevant_entities", facts, started,
+            decision=None if verdict.error else decision,
+            is_failed=bool(verdict.error),
+            error=verdict.error or None)
+        logger.info(
+            "jev decision: %s[relevant_entities]=%s p=%.2f ok=%s — %s",
+            KG_RERANK_LANE, decision.action, decision.confidence,
+            decision.ok, verdict.note)
+        return decision
 
     async def decide_content(
         self, *, text_head: str, total_chars: int, source: str = "tool",

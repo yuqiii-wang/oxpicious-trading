@@ -129,8 +129,12 @@ async def find_code_gaps(
     the date "present" for the whole sec_type, so a bar that lands after
     the date was first computed never gets its row). The caller keeps
     only the (code, date) pairs its source frame actually carries: an
-    identity row the fetch drops would otherwise reopen its date on
-    every run."""
+    identity row the fetch drops is NOT quarantined — it is usually a
+    LATE bar (the identity build lands before the stats build; logs
+    2026-11-24: 145 index pairs flagged, 0 carried, all computable the
+    next night), and a quarantine would suppress exactly the gap this
+    scan exists to catch. A date with no carried pair is simply not
+    reopened, so a permanently non-computable pair costs nothing."""
     rows = await conn.fetch(
         f"SELECT i.date, i.code FROM {identity_table} i "
         f"LEFT JOIN {table} a "
@@ -173,98 +177,40 @@ async def diff_write_scope_async(
     label: str,
     insert_only: bool = False,
 ) -> tuple[int, int]:
-    """Set-based diff write: make ``table``'s scope rows exactly match
-    ``frame`` — upsert new/changed rows, delete vanished PKs — instead of
-    the nightly purge-all + COPY-all.
+    """Set-based diff write for a sec_type-scoped mov_ave table — the
+    package's sec_type-label wrapper of the shared
+    :func:`analysis._common.upsert.diff_write_scope_async` (moved there
+    2026-11-26 so other analysis packages reuse the machinery; the SQL
+    and semantics are unchanged):
 
-    The computed frame is CSV-COPY'd into a TEMP table cast to the
-    target's column types (precision-safe: NUMERIC/float rounding is
-    identical on both sides of the comparison), then the whole diff runs
-    set-based in the database:
+    make ``table``'s scope rows exactly match ``frame`` — upsert
+    new/changed rows (IS DISTINCT FROM), delete vanished PKs — instead
+    of the nightly purge-all + COPY-all. The frame is CSV-COPY'd into a
+    TEMP table cast to the target's column types (precision-safe), and
+    the diff runs set-based in the database; temp tables are not
+    WAL-logged, so the nightly write volume collapses to the rows the
+    new trading day actually touched.
 
-      - rows in the frame that are new or IS DISTINCT FROM the stored
-        row → INSERT ... ON CONFLICT DO UPDATE,
-      - scope rows with no frame counterpart → DELETE.
-
-    Temp tables are not WAL-logged, so the only WAL is the changed rows
-    themselves — the replica stays caught up and the replay-lag throttle
-    stays quiet. History rows whose values did not move are never
-    rewritten, so the nightly write volume collapses to the tail rows
-    the new trading day actually touched.
-
-    insert_only mode (the frozen-lookback semantics): existing rows are
-    NEVER rewritten — only PK rows not yet in the table are inserted
-    (ON CONFLICT DO NOTHING) and nothing is deleted. Historical rows
-    keep their as-of-first-computation adaptive values; restatements
-    converge only via --force.
+    insert_only mode (the frozen-lookback semantics the momentum /
+    price_vs_amt tables use): existing rows are NEVER rewritten — only
+    PK rows not yet in the table are inserted (ON CONFLICT DO NOTHING)
+    and nothing is deleted. Historical rows keep their
+    as-of-first-computation adaptive values; restatements converge only
+    via --force.
 
     Returns (inserted/upserted, deleted) row counts.
     """
-    t0 = time.time()
-    sec_ints = [SEC_TYPE_CODE[st] for st in sec_types]
-    tmp = "_mov_ave_diff_tmp"
-    col_sql = ", ".join(f'"{c}"' for c in columns)
-    tmp_cols = ", ".join(f't."{c}"' for c in columns)
-    pk_join = " AND ".join(f's."{k}" = t."{k}"' for k in key_cols)
-    pk_not_exists = " AND ".join(
-        f't."{k}" = s."{k}"' for k in key_cols
+    from analysis._common.upsert import diff_write_scope_async as _shared
+    return await _shared(
+        conn,
+        table=table, frame=frame, columns=columns, key_cols=key_cols,
+        scope_where_sql="s.sec_type = ANY($1)",
+        scope_params=[[SEC_TYPE_CODE[st] for st in sec_types]],
+        label=label,
+        insert_only=insert_only,
+        delete_vanished=not insert_only,
+        tmp_name="_mov_ave_diff_tmp",
     )
-    val_cmp = ", ".join(f's."{c}"' for c in columns)
-    tmp_cmp = ", ".join(f't."{c}"' for c in columns)
-    set_clause = ", ".join(
-        f'"{c}" = EXCLUDED."{c}"' for c in columns if c not in key_cols
-    )
-    await conn.execute(f"DROP TABLE IF EXISTS {tmp}")
-    await conn.execute(
-        f"CREATE TEMP TABLE {tmp} AS TABLE {table} WITH NO DATA"
-    )
-    try:
-        await csv_copy_from_frame_async(conn, tmp, frame, columns=columns)
-        if insert_only:
-            n_ins = await conn.fetchval(f"""
-                WITH ins AS (
-                    INSERT INTO {table} ({col_sql})
-                    SELECT {tmp_cols}
-                    FROM {tmp} t
-                    ON CONFLICT ({", ".join(key_cols)}) DO NOTHING
-                    RETURNING 1
-                )
-                SELECT COUNT(*) FROM ins
-            """)
-            logger.info(
-                f"    -> insert-only write ({label}): {int(n_ins):,} new "
-                f"rows inserted, existing rows frozen "
-                f"[{len(frame):,} computed rows, {time.time() - t0:.1f}s]")
-            return int(n_ins), 0
-        n_up = await conn.fetchval(f"""
-            WITH ins AS (
-                INSERT INTO {table} ({col_sql})
-                SELECT {tmp_cols}
-                FROM {tmp} t
-                LEFT JOIN {table} s
-                  ON {pk_join} AND s.sec_type = ANY($1)
-                WHERE s."{key_cols[0]}" IS NULL
-                   OR ({val_cmp}) IS DISTINCT FROM ({tmp_cmp})
-                ON CONFLICT ({", ".join(key_cols)}) DO UPDATE SET {set_clause}
-                RETURNING 1
-            )
-            SELECT COUNT(*) FROM ins
-        """, sec_ints)
-        status = await conn.execute(f"""
-            DELETE FROM {table} s
-            WHERE s.sec_type = ANY($1)
-              AND NOT EXISTS (
-                SELECT 1 FROM {tmp} t WHERE {pk_not_exists})
-        """, sec_ints)
-        n_del = int(status.rsplit(" ", 1)[-1]) if status else 0
-        logger.info(
-            f"    -> diff write ({label}): {int(n_up):,} upserted "
-            f"(new+changed), {n_del:,} vanished deleted "
-            f"[{len(frame):,} computed rows, "
-            f"{time.time() - t0:.1f}s]")
-        return int(n_up), n_del
-    finally:
-        await conn.execute(f"DROP TABLE IF EXISTS {tmp}")
 
 
 async def upsert_long_frame_async(

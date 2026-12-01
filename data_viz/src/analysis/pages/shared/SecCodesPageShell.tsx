@@ -58,15 +58,38 @@ export interface SecCodesListResponse {
   codes: { code: string; name: string }[];
 }
 
-/** Codes fetcher backing the page (e.g. fetchValuationPageCodes). The
+/** The sec_types a page's codes fetcher and panel are called with. The
  *  "all" sec_type is EXCLUDED — this shell's toggle lists never offer it
  *  (it is the market-wide locked-nav mode of the AI summary page), so the
  *  page-level fetchers/panels keep their narrow per-page sec_type unions
- *  (PeSecType, MaSpreadSecType, …). */
+ *  (PeSecType, MaSpreadSecType, …). So is "debt": that mode navigates
+ *  yield curves — a page that offers it supplies the DEBT hooks
+ *  (fetchDebtCodes + renderDebtCode; the Oracle page) and the security
+ *  fetcher/panel never see it. So is "text": the corpus scope has no
+ *  per-code panel either. */
+export type PageSecType = Exclude<SecNavSecType, "all" | "debt" | "text">;
+
 export type FetchSecCodes = (
-  secType: Exclude<SecNavSecType, "all">,
+  secType: PageSecType,
   exchange: string | null,
 ) => Promise<SecCodesListResponse>;
+
+/** One DEBT codes entry — the curve key + display name + the tenor
+ *  tokens its oracle decision codes carry (the panel's chip row; the
+ *  nav's pick is the CURVE, the tenor is page-owned — the Debt cards'
+ *  rule). */
+export interface SecDebtCodeEntry {
+  code: string;
+  name: string;
+  tenors: string[];
+}
+
+/** The DEBT scope's codes fetcher (the curve-level codes + tenors),
+ *  used instead of fetchCodes when the nav lands on the "debt"
+ *  sec_type. */
+export type FetchSecDebtCodes = () => Promise<{
+  codes: SecDebtCodeEntry[];
+}>;
 
 /** The nav selection fields the codes filtering needs. */
 interface NavFilterState {
@@ -91,6 +114,12 @@ export interface SecCodesPageShellProps {
   onInvalidateCache?: () => void;
   /** Codes list endpoint. */
   fetchCodes: FetchSecCodes;
+  /** DEBT-scope hooks (optional): when the toggle offers "debt" and the
+   *  nav lands there, the shell fetches the debt codes (curve keys +
+   *  tenors) and renders renderDebtCode per curve instead of the
+   *  security path. Pages without debt leave both unset. */
+  fetchDebtCodes?: FetchSecDebtCodes;
+  renderDebtCode?: (c: SecDebtCodeEntry) => ReactNode;
   /** Noun in the empty-state warning, e.g. "PE data" / "dividends data". */
   emptyNoun: string;
   /** SecNavShell props passthrough. */
@@ -105,7 +134,7 @@ export interface SecCodesPageShellProps {
   /** Codes per page. Default 1 (full-height baseline charts per code). */
   pageSize?: number;
   /** One panel card per visible code (sec_type narrowed — see FetchSecCodes). */
-  renderCode: (c: { code: string; name: string; secType: Exclude<SecNavSecType, "all"> }) => ReactNode;
+  renderCode: (c: { code: string; name: string; secType: PageSecType }) => ReactNode;
 }
 
 export default function SecCodesPageShell({
@@ -115,6 +144,8 @@ export default function SecCodesPageShell({
   dataLabel,
   onInvalidateCache,
   fetchCodes,
+  fetchDebtCodes,
+  renderDebtCode,
   emptyNoun,
   backPath,
   backLabel,
@@ -139,11 +170,17 @@ export default function SecCodesPageShell({
 
   // Fetch the codes list on sec_type/exchange change or refresh (the trees
   // themselves are loaded inside useSecNav). The narrow cast is safe — the
-  // toggle lists of this shell's pages never contain "all" (FetchSecCodes).
-  const pageSecType = nav.secType as Exclude<SecNavSecType, "all">;
+  // toggle lists of this shell's pages never contain "all" or "text"
+  // (FetchSecCodes / PageSecType); the "debt" sec_type routes through the
+  // page's debt hooks (curve-level codes; the security fetcher never sees
+  // it).
+  const pageSecType = nav.secType as PageSecType;
   useEffect(() => {
     let cancelled = false;
-    fetchCodes(pageSecType, nav.exchange)
+    const load = nav.secType === "debt" && fetchDebtCodes
+      ? fetchDebtCodes()
+      : fetchCodes(pageSecType, nav.exchange);
+    load
       .then((c) => {
         if (!cancelled) setCodesData(c);
       })
@@ -153,7 +190,7 @@ export default function SecCodesPageShell({
     return () => {
       cancelled = true;
     };
-  }, [nav.secType, nav.exchange, nav.refreshKey, fetchCodes, pageSecType]);
+  }, [nav.secType, nav.exchange, nav.refreshKey, fetchCodes, fetchDebtCodes, pageSecType]);
 
   // Back to page 1 whenever sec_type, selection, or search changes.
   useEffect(() => {
@@ -207,7 +244,15 @@ export default function SecCodesPageShell({
           <Stack spacing={1.5} sx={{ mt: 0.5 }}>
             {visibleCodes.map((c) => (
               <Fragment key={c.code}>
-                {renderCode({ code: c.code, name: c.name, secType: pageSecType })}
+                {nav.secType === "debt" && renderDebtCode ? (
+                  renderDebtCode({
+                    code: c.code,
+                    name: c.name,
+                    tenors: (c as SecDebtCodeEntry).tenors ?? [],
+                  })
+                ) : (
+                  renderCode({ code: c.code, name: c.name, secType: pageSecType })
+                )}
               </Fragment>
             ))}
           </Stack>

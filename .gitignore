@@ -26,3 +26,8 @@ server_cluster/llm/local_models/*
 # server cluster: the code is tracked; the runtime state (resident
 # desired-state drift under server_cluster/_state/) is not
 server_cluster/_state/
+
+# numba JIT disk cache (NUMBA_CACHE_DIR — _common/numba_cache.py):
+# compiled @njit kernel objects (.nbi/.nbc), keyed by source hash +
+# toolchain, regenerated automatically after any env upgrade
+.cache/

@@ -5,7 +5,7 @@ Migrated verbatim from :mod:`downloads.macro.gov.main_gov` (one file per ``@data
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 
 @dataclass
@@ -20,6 +20,9 @@ class SourceConfig:
         csv_columns: ordered CSV column names.
         raw_min_bytes: minimum bytes for a cached raw-JSON snapshot to be
             considered valid (sources may override for very small lists).
+        list_json_url: the list's JSON endpoint (the gov.cn lists all expose
+            one); None for sources whose fetcher paginates HTML instead
+            (ndrc) and resolves its own URLs.
     """
     name: str
     list_url: str
@@ -27,3 +30,4 @@ class SourceConfig:
     csv_filename: str
     csv_columns: List[str] = field(default_factory=lambda: ["pub_date", "title", "url"])
     raw_min_bytes: int = 1000
+    list_json_url: Optional[str] = None

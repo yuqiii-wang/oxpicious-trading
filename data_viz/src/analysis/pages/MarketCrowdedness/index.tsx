@@ -19,8 +19,9 @@
  *
  * The nav/codes universe is the FULL classification (stats.sec_classification
  * type='index' + stats.industry_identity entities), deliberately NOT
- * restricted to codes with analysis rows (index side = the 10 study
- * indices; other codes plot close + amount only).
+ * restricted to codes with analysis rows (the index side is the FULL
+ * active classified index universe since 2026-10-31; codes without
+ * analysis rows plot close + amount only).
  */
 import { invalidateCacheForPrefix } from "@/lib/api-client";
 import type { MarketCrowdednessSecType } from "@shared/types";

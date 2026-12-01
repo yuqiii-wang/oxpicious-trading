@@ -111,7 +111,7 @@ def get_existing_keys(conn, table_name: str, key_columns: list) -> set:
 
     Args:
         conn: psycopg connection
-        table_name: table to query (may include schema prefix like "stats.debt_identity")
+        table_name: table to query (may include schema prefix like "stats.debt_calendar")
         key_columns: list of column names forming the primary key
 
     Returns:
@@ -179,7 +179,7 @@ def bulk_upsert(
 
     Args:
         conn: psycopg3 connection
-        table_name: target table (may include schema prefix like "stats.debt_identity")
+        table_name: target table (may include schema prefix like "stats.debt_calendar")
         rows: list of dictionaries, each representing a row. The column
                     set is the ordered union of the rows' keys; a key
                     absent from a row writes NULL (heterogeneous batches

@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from _common.df_utils import host_array
+from _common.df_utils import host_array, py_date_scalar
 
 from strategy.factors_and_algos._comb.config import AmplifierCfg
 
@@ -86,13 +86,16 @@ class AmplifierScaling:
             buy_f = np.empty(len(du), dtype=np.float64)
             sell_f = np.empty(len(du), dtype=np.float64)
             for i in range(len(du)):
-                day = dates_host[i]
-                day = day.item() if hasattr(day, "item") else day
+                # py_date_scalar (not bare .item()) — the stash keys are
+                # python dates; a datetime.datetime from .item() would
+                # hash differently and silently no-op the amplifier.
+                day = py_date_scalar(dates_host[i])
                 pair = fam_stash.get((str(codes_host[i]), day))
                 b, s = pair if pair is not None else (0.0, 0.0)
                 buy_f[i] = self._factor(b)
                 sell_f[i] = self._factor(s)
-            du = du.assign(amp_buy=buy_f, amp_sell=sell_f)
+            du["amp_buy"] = buy_f   # ndarray setitem: native (assign() falls back)
+            du["amp_sell"] = sell_f
             df = df.merge(du, on=["code", "date"], how="left")
             sig = df[f"sig_{fam}"].fillna(0.0)
             mult = pd.Series(1.0, index=df.index)

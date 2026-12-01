@@ -15,6 +15,18 @@ text.news (``stored_rows``, passed by the build). Both halves guard the
 duplicate-row failure mode: without the dedup a repeated copy was renamed
 into a second text.news row (``title · author``), and without the claim a
 shifted parse order renamed already-stored answers into NEW titles.
+Items dated AFTER today are dropped as fake dates (a ``tmr_forcast`` item
+without EditTime falls back to its tomorrow target_date; a question-mode
+item can carry a scheduled/wrong EditTime) — text.news is a dated corpus
+and nothing may be dated past the build day.
+
+Every artifact family of the downloader loads through this one path,
+dated by each item's own EditTime: the daily asks, the big-move extra
+asks (``<keyword>_bigmv_<date>_q<n>.json``) and the weekly / monthly
+review asks (``<keyword>_weekly_<key>.json`` / ``_monthly_<key>.json`` —
+a Sunday / month-end review lands on its publish date, like any other
+post); the cross-artifact ContentID dedup below absorbs the overlap
+between the asks of one day.
 """
 from __future__ import annotations
 
@@ -77,6 +89,8 @@ def _parse_zhihu_artifacts() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]
     item_records: List[Dict[str, Any]] = []
     comment_records: List[Dict[str, Any]] = []
     record_by_key: Dict[str, int] = {}
+    dropped_future = 0
+    today = datetime.datetime.now(tz=_SHANGHAI).date()
     for json_path in sorted(glob.glob(os.path.join(paths.ZHIHU_NEWS_DIR, "*.json"))):
         try:
             with open(json_path, encoding="utf-8") as f:
@@ -119,6 +133,13 @@ def _parse_zhihu_artifacts() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]
             if pub_date is None:
                 pub_date = target_date
             if pub_date is None:
+                continue
+            # Fake-date guard: a future-dated row is junk — a tmr_forcast
+            # item without EditTime falls back to its tomorrow target_date,
+            # and a question-mode item can carry a scheduled/wrong EditTime.
+            # text.news is a dated corpus; nothing may be dated past today.
+            if pub_date > today:
+                dropped_future += 1
                 continue
             author = clean_author(it.get("AuthorName"))
             url = (it.get("Url") or "").strip() or None
@@ -176,6 +197,9 @@ def _parse_zhihu_artifacts() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]
                     "is_reply": bool(c.get("is_reply")),
                     "_content_id": content_id,
                 })
+    if dropped_future:
+        logger.info("    [zhihu] dropped %d future-dated item(s) (> %s)",
+                    dropped_future, today)
     return item_records, comment_records
 
 

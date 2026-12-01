@@ -7,8 +7,13 @@
  *   2. OMO — repo rate line (toggle: 7d = OMO policy rate / 1d = overnight
  *      reverse-repo policy rate 隔夜逆回购) + repo lifecycle volume (bars, twin axis)
  *   3. SHIBOR — multi-line (O/N, 1W, 1M, 3M, 6M, 1Y)
- *   4. ChinaBond — multi-line (1Y, 5Y, 10Y, 30Y)
- *   5. LPR — step-line (1Y, 5Y+) — PBoC monthly Loan Prime Rate announcement
+ *   4. Repo fixing — 回购定盘利率 multi-line (FR/FDR × O/N, 1W, 2W)
+ *   5. ChinaBond yield curves — ONE card, two stacked plots over one
+ *      window (yield with the slider + a slider-less spread synced to
+ *      it); the family toggle folds in the treasury curve (term spread)
+ *      and the four credit families (credit spread) — see
+ *      BondYieldCurvesPanel
+ *   6. LPR — step-line (1Y, 5Y+) — PBoC monthly Loan Prime Rate announcement
  *
  * All five charts share a connected group "debt" so the crosshair
  * tooltip syncs across panels (same x-axis date).
@@ -21,7 +26,12 @@ import { Alert, Accordion, AccordionDetails, AccordionSummary, Box, Chip, Circul
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import ChartCard from "@/shared/components/ChartCard";
 import RefreshButton from "@/components/RefreshButton";
-import { fetchDebtDaily, fetchPbocOmaAnnouncements, invalidateCacheForUrl } from "@/lib/api-client";
+import {
+  fetchDebtDaily,
+  fetchPbocOmaAnnouncements,
+  invalidateCacheForPrefix,
+  invalidateCacheForUrl,
+} from "@/lib/api-client";
 import { BaseChart, useChartData, useChartThemeMode } from "@/shared/charts/base-chart";
 import { useChartWidth } from "@/shared/charts/useChartWidth";
 import { useDateTickGranularity } from "@/shared/charts/useDateTickGranularity";
@@ -39,18 +49,17 @@ import {
   MUTED_PALETTE,
   OMO_RATE_COLOR,
   REPO_END_COLOR,
+  REPO_FIXING_SERIES,
   REPO_START_COLOR,
   SHIBOR_SERIES,
-  CHINABOND_SERIES,
   LPR_SERIES,
   axisColors,
 } from "@/theme/chart-palette";
 import { computeOutrightRepoLifecycle } from "@/lib/lifecycle";
 import { fmtNum, fmtPct } from "@/lib/series";
 import DateEventStrip, { type DateEvent } from "@/shared/components/date-events/DateEventStrip";
-import { buildBaseOption } from "./base-option";
-
-const CHART_GROUP = "debt";
+import { buildBaseOption, DEBT_CHART_GROUP as CHART_GROUP } from "./base-option";
+import BondYieldCurvesPanel from "./BondYieldCurvesPanel";
 const MLF_COLOR = MUTED_PALETTE[1]; // orange — same as markLine color in Python
 
 // ----------------------------------------------------------------------------
@@ -667,7 +676,17 @@ function ShiborPanel({ data, markerMap, chartWidth }: { data: DebtDailyResponse;
   );
 }
 
-function ChinaBondPanel({ data, markerMap, chartWidth }: { data: DebtDailyResponse; markerMap: Map<string, string[]>; chartWidth?: number }) {
+/**
+ * Repo fixing panel — ChinaMoney 回购定盘利率 (CFETS 11:30 fixings).
+ *
+ * FR = 银行间回购定盘利率 (whole interbank market incl. non-bank — the R-side
+ * gauge; FR007 is the IRS floating-leg benchmark), FDR = 银银间回购定盘利率
+ * (depositary institutions only — the DR-side gauge). FDR007 is the PBoC
+ * operational-target reading: it should sit around the 7d OMO policy rate
+ * (the OMO panel's rate line), with the FR007−FDR007 gap pricing non-bank
+ * funding friction.
+ */
+function RepoFixingPanel({ data, markerMap, chartWidth }: { data: DebtDailyResponse; markerMap: Map<string, string[]>; chartWidth?: number }) {
   const themeMode = useChartThemeMode();
   // Zoom-aware tick granularity: re-densifies year → quarter → month as the
   // time slider zooms in (see shared/charts/useDateTickGranularity).
@@ -681,7 +700,7 @@ function ChinaBondPanel({ data, markerMap, chartWidth }: { data: DebtDailyRespon
         {
           type: "value",
           scale: true,
-          name: "Yield (%)",
+          name: "Repo fixing (%)",
           nameLocation: "middle",
           nameGap: 50,
           nameTextStyle: { color: MUTED_INLINE_COLOR, fontSize: 10 },
@@ -701,7 +720,7 @@ function ChinaBondPanel({ data, markerMap, chartWidth }: { data: DebtDailyRespon
         },
         { type: "value", scale: true, show: false },
       ],
-      series: CHINABOND_SERIES.map((s) => ({
+      series: REPO_FIXING_SERIES.map((s) => ({
         type: "line" as const,
         name: s.label,
         yAxisIndex: 0,
@@ -717,18 +736,18 @@ function ChinaBondPanel({ data, markerMap, chartWidth }: { data: DebtDailyRespon
   const docs = useDocs();
   const aiAskSpec = useMemo<AiAskSpec>(
     () => ({
-      intro: docs.text("ui.debt.cgb"),
-      instruments: [{ code: "CGB", name: "China Treasury Bond yields" }],
-      series: docs.series("ui.debt.cgb"),
-      notes: docs.notes("ui.debt.cgb"),
+      intro: docs.text("ui.debt.frr"),
+      instruments: [{ code: "REPO-FIXING" }],
+      series: docs.series("ui.debt.frr"),
+      notes: docs.notes("ui.debt.frr"),
     }),
     [docs],
   );
 
   return (
     <BaseChart
-      title="China Treasury Bond Yield Curve (selected tenors)"
-      subtitle="1Y · 5Y · 10Y · 30Y"
+      title="Repo Fixing — 回购定盘利率 (CFETS FR/FDR)"
+      subtitle="FR 银行间 · FDR 银银间 · O/N · 1W · 2W"
       height={300}
       option={option}
       group={CHART_GROUP}
@@ -844,14 +863,21 @@ export default function DebtPage() {
   // by default, loosened to year-start on a narrower chart).
   const rootRef = useRef<HTMLDivElement>(null);
   const chartWidth = useChartWidth(rootRef);
+  // Bumped on refresh so the merged yield-curve card re-fetches its
+  // credit-family rows (they have their own useChartData lifecycle).
+  const [bondRefreshKey, setBondRefreshKey] = useState(0);
 
   const handleRefresh = useCallback(() => {
-    // The 5 main panels all derive from one fetch: /api/debt (no
-    // query string when called with no date filter). Removing that single
+    // The rate panels all derive from one fetch: /api/debt (no query
+    // string when called with no date filter). Removing that single
     // cache entry + refresh() forces a fresh DB read.
     // /api/debt/oma is a separate cache key and is left untouched —
     // OmaNewsPanel has its own plot-level refresh button.
     invalidateCacheForUrl("/api/debt");
+    // The credit families' fetches key on family/tenor query strings —
+    // the prefix wipe covers every variant; the key bump re-runs them.
+    invalidateCacheForPrefix("/api/debt/credit");
+    setBondRefreshKey((k) => k + 1);
     refresh();
   }, [refresh]);
 
@@ -869,14 +895,14 @@ export default function DebtPage() {
             Debt Market
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            PBoC Outright Repo · MLF · OMO · SHIBOR · China Bond · LPR — interactive mirror of the builds/bond pipeline
+            PBoC Outright Repo · MLF · OMO · SHIBOR · ChinaBond Yield Curves · LPR — interactive mirror of the builds/bond pipeline
           </Typography>
         </Box>
         <RefreshButton
           onClick={handleRefresh}
           loading={loading}
           label="Refresh"
-          tooltip="Refresh all 5 debt panels (bypass cache)"
+          tooltip="Refresh all debt panels (bypass cache)"
         />
       </Box>
 
@@ -909,7 +935,14 @@ export default function DebtPage() {
               <OutrightRepoPanel data={fullData} markerMap={markerMap} chartWidth={chartWidth} />
               <OmoPanel data={fullData} markerMap={markerMap} chartWidth={chartWidth} />
               <ShiborPanel data={fullData} markerMap={markerMap} chartWidth={chartWidth} />
-              <ChinaBondPanel data={fullData} markerMap={markerMap} chartWidth={chartWidth} />
+              <RepoFixingPanel data={fullData} markerMap={markerMap} chartWidth={chartWidth} />
+              <BondYieldCurvesPanel
+                data={fullData}
+                markerMap={markerMap}
+                chartWidth={chartWidth}
+                refreshKey={bondRefreshKey}
+                onRefresh={handleRefresh}
+              />
               <LprPanel data={fullData} markerMap={markerMap} chartWidth={chartWidth} />
             </>
           )}

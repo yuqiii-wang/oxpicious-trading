@@ -3,8 +3,8 @@
   "kind": "fetch",
   "tables": [
     {
-      "table": "stats.debt_identity"
+      "table": "stats.debt_shibor"
     }
   ],
-  "notes": "SHIBOR / LPR history (date-ranged chunk files, no per-date file). DB slice only: stats.debt_identity is date-keyed (one row per published session)."
+  "notes": "SHIBOR / LPR history (date-ranged chunk files, no per-date file). DB slice only: stats.debt_shibor — the downloader's OWN data table, not stats.debt_identity. Identity is only the family's calendar: a session another source delivered used to read this fetch 'data_present' and skip it for good while the table lacked the session (2026-11-27). A session stats.debt_shibor lacks queues the step; the downloader's content gate (downloads/_common ChunkCoverage) then requests only the chunk that owes a date — nothing owed, no request."
 }

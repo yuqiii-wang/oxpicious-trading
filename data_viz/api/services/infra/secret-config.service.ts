@@ -58,7 +58,7 @@ export type SecretSubType = (typeof SECRET_SUB_TYPES)[number];
  *  static.label_dim 'llm_modality'): the modality PROFILE a
  *  credential's model accepts (input_modality) / produces
  *  (output_modality) — one shared domain across both columns. */
-export const LLM_MODALITIES = ["text", "text+vision", "text+image-gen", "audio", "other"] as const;
+export const LLM_MODALITIES = ["text", "text+vision", "text+image-gen", "audio", "image", "other"] as const;
 export type LlmModality = (typeof LLM_MODALITIES)[number];
 
 /** The provider domain SELECTED BY secret_type (the audit pattern):
@@ -83,6 +83,7 @@ export interface SecretConfigRow extends QueryResultRow {
   api_url: string | null;
   api_key_hint: string | null;
   is_active: boolean;
+  is_default: boolean;
   notes: string | null;
   updated_at: Date | string;
 }
@@ -112,6 +113,10 @@ export interface SecretConfigPayload {
   apiKeyHint: string | null;
   hasApiKey: boolean;
   isActive: boolean;
+  /** THE credential of its secret_type — the general lanes resolve
+   *  here first when nothing is explicitly passed (one per family:
+   *  uq_secret_config_default; a save demotes the previous holder). */
+  isDefault: boolean;
   notes: string | null;
   updatedAt: string;
 }
@@ -130,6 +135,7 @@ export interface SecretConfigSave {
   apiUrl: string | null;
   apiKey?: string | null;
   isActive: boolean;
+  isDefault: boolean;
   notes: string | null;
 }
 
@@ -154,6 +160,7 @@ function toSecretConfigPayload(r: SecretConfigRow): SecretConfigPayload {
     apiKeyHint: r.api_key_hint,
     hasApiKey: r.api_key_hint != null,
     isActive: r.is_active,
+    isDefault: r.is_default,
     notes: r.notes,
     updatedAt:
       r.updated_at instanceof Date
@@ -179,6 +186,18 @@ function buildKeyPair(apiKey: unknown): { enc: string | null; hint: string | nul
   return { enc: encryptSecret(key), hint: secretHint(key) };
 }
 
+/** Demote every other is_default row of the type BEFORE promoting a
+ *  new one — is_default names THE credential of its secret_type and
+ *  the partial unique index (uq_secret_config_default) allows exactly
+ *  one holder; the promote write that follows re-sets the flag on
+ *  *exceptId* (null on create — nothing to exclude). */
+async function demoteDefault(secretType: SecretType, exceptId: number | null): Promise<void> {
+  await queryRows(
+    loadSqlWrite("data_viz", "api", "secret_config", "demote_default"),
+    [encodeLabelParam("secret_type", secretType), exceptId],
+  );
+}
+
 /** Create one secret row. Returns the saved row, or null when the
  *  (type, provider, model) triple already exists — the caller maps
  *  null to 409 ("edit it instead"). */
@@ -192,6 +211,9 @@ export async function createSecret(
     );
   }
   const { enc, hint } = buildKeyPair(input.apiKey);
+  if (input.isDefault) {
+    await demoteDefault(input.secretType, null);
+  }
   const rows = await queryRows<SecretConfigRow>(
     loadSqlWrite("data_viz", "api", "secret_config", "insert"),
     [
@@ -206,6 +228,7 @@ export async function createSecret(
       enc,
       hint,
       input.isActive,
+      input.isDefault,
       input.notes,
     ],
   );
@@ -234,6 +257,9 @@ export async function updateSecret(
     keyMode = 1;
     ({ enc, hint } = buildKeyPair(input.apiKey));
   }
+  if (input.isDefault) {
+    await demoteDefault(input.secretType, secretId);
+  }
   const rows = await queryRows<SecretConfigRow>(
     loadSqlWrite("data_viz", "api", "secret_config", "update"),
     [
@@ -250,6 +276,7 @@ export async function updateSecret(
       enc,
       hint,
       input.isActive,
+      input.isDefault,
       input.notes,
     ],
   );
@@ -291,6 +318,9 @@ const VISION_PROBE_IMAGE_DATA_URL =
  *  be testable. */
 const PROVIDER_DEFAULT_URLS: Record<string, string> = {
   "llm/zhipu": "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+  // the Tencent TokenHub unified MaaS gateway's chat surface (the
+  // seeded DEFAULT llm row's endpoint — TencentChatProvider.CHAT_URL)
+  "llm/tencent": "https://tokenhub.tencentmaas.com/v1/chat/completions",
   // the resident local-model host's surfaces (server_cluster.llm — the
   // cluster's llm area — API_PREFIX/DEFAULT_PORT constants): chat,
   // Jev / System One decisions, StructBERT segmentation
@@ -517,7 +547,11 @@ async function testJevSystemOne(
         },
         ...(model ? { model } : {}),
       }),
-      signal: AbortSignal.timeout(15_000),
+      // The host offloads an idle model to disk after 600 s, so the first
+      // read then pays the cold load inside the request — 16–35 s for the
+      // 8.46 GiB OneJev (2026-11-27); the 15 s used elsewhere would fail
+      // a healthy host.
+      signal: AbortSignal.timeout(60_000),
     });
     const latencyMs = Date.now() - started;
     const body = (await res.json().catch(() => null)) as

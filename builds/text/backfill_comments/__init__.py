@@ -178,7 +178,7 @@ async def _flush(conn, pending: List[Dict[str, Any]]) -> int:
     if not pending:
         return 0
     upserter = upsert.TextUpsert(conn)
-    existing_pks = await upserter.fetch_existing_comment_pks()
+    existing_pks = await upserter.fetch_existing_comment_pks(pending)
     fresh = upsert.filter_new_comments(pending, existing_pks)
     await upserter.insert_comments(fresh)
     return len(fresh)

@@ -79,6 +79,7 @@ from llm_agents.llm_ask.core.vision import (
     default_vision_model, model_accepts_images,
 )
 from llm_agents.llm_ask.providers.base import BaseLlmAskProvider
+from llm_agents.llm_ask.providers.tencent import TencentLlmAskProvider
 from llm_agents.llm_ask.providers.zhipu import ZhipuLlmAskProvider
 from llm_agents.llm_ask.providers.registry import PROVIDERS, get_provider
 
@@ -89,7 +90,7 @@ __all__ = [
     "chart_context_block", "lang_label",
     "DEFAULT_VISION_MODELS", "VISION_MODELS", "VISION_MODEL_SUFFIXES",
     "default_vision_model", "model_accepts_images",
-    "BaseLlmAskProvider", "ZhipuLlmAskProvider",
+    "BaseLlmAskProvider", "ZhipuLlmAskProvider", "TencentLlmAskProvider",
     "PROVIDERS", "get_provider",
     "RESULT_MARKER", "main",
 ]

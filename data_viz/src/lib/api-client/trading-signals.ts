@@ -271,6 +271,51 @@ export function fetchTradingSignalHistory(
 /** One coordinated member action of a portfolio event: a sourced
  *  component cell's episode-first record, a leg's own witness record
  *  (its own day), or the leg's response action on the event day. */
+/** A DEBT-mode witness's event-day context (the hedge_pairs DEBT mode,
+ *  2026-11-29; absent on every other member): the index witness's
+ *  premium reading, the yield witness's trend reading. */
+export interface PortfolioEventMemberContext {
+  /** The index's equity-bond premium that day (erp in pp, its rolling
+   *  3-year z and expanding percentile rank). */
+  erp_context?: { erp: number; z_756: number | null; pct_rank: number | null } | null;
+  /** The yield leg's trend gauge that day: its yield level in σ units
+   *  against the trailing 20-row mean (negative = the bond rallying). */
+  yield_z?: number | null;
+  /** The event's rally bar in σ (negative — the z sat at or below it). */
+  yield_z_bar?: number | null;
+  /** The rally's margin in σ (the bar − the z; >= 0 on a rally rung). */
+  rally_margin_z?: number | null;
+  /** The cell REQUIRED the rally (its rally rung) — false on the
+   *  loosest at-least rung (the z is context there). */
+  rally_required?: boolean | null;
+  /** The yield's bp ABOVE its trailing-year (252-row) low — the
+   *  level-veto reading (it cleared the cell's level_low_bp). */
+  yield_dlo_bp?: number | null;
+  /** The yield's bp BELOW its trailing-year high. */
+  yield_dhi_bp?: number | null;
+  /** The cell's level-veto rung in bp. */
+  level_low_bp?: number | null;
+  /** The pair's SEE-SAW reading — the rolling corr of the index's
+   *  daily return with the yield leg's change (> 0 = the legs hedge). */
+  seesaw_corr?: number | null;
+  seesaw_window?: number | null;
+  /** The yield leg's state word: yield_leg_rally / yield_leg_context /
+   *  yield_leaves_year_high. */
+  yield_state?: string | null;
+  /** hp_debt_yield_high: the HIGH streak's run before the turn. */
+  high_streak_run?: number | null;
+  /** hp_debt_yield_high: the index leg sat in its RSI tail at the event. */
+  index_washed?: boolean | null;
+  /** The day's yield level of the pair's own yield leg (%). */
+  yield_pct?: number | null;
+  /** The yield's POSITION in its trailing-year range that day (0 = the
+   *  year's low, 1 = its high). */
+  yield_range_pos?: number | null;
+  /** hp_debt_wash's BOND leg — `sell` at or below the bottom third of
+   *  the range (not bought; BUY index / SELL bond), `buy` above it. */
+  bond_stance?: string | null;
+}
+
 export interface PortfolioEventMemberSignal {
   code: string;
   signal_type: string;
@@ -283,6 +328,8 @@ export interface PortfolioEventMemberSignal {
   signal_reference: number;
   /** Basis points — the member record's own scaled confidence. */
   confidence: number;
+  /** The DEBT-mode witnesses' event-day context (absent otherwise). */
+  context?: PortfolioEventMemberContext | null;
 }
 
 /** One PORTFOLIO signal event: the coordinated event's own record +

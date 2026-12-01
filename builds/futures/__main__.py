@@ -272,24 +272,22 @@ class FuturesBuild(DataBuild):
             # ------------------------------------------------------------------
             logger.info("\n[DB] Inserting data …")
 
-            # Convert dates to datetime.date for asyncpg — keep the columns
-            # datetime64 until this boundary, then ONE host numpy pass per
-            # column (a cudf-backed .dt.date falls back per element).
+            # Dedupe on the datetime64 date column first (native hash ops;
+            # drop_duplicates on the object-date column logs a
+            # MixedTypeError per call), then convert dates to datetime.date
+            # for asyncpg at this boundary — ONE host numpy pass per column
+            # (a cudf-backed .dt.date falls back per element).
             identity_db = identity_df.copy()
-            identity_db["date"] = pd.to_datetime(identity_db["date"])
-            to_py_dates(identity_db, ["date"])
-
-            basic_db = basic_df.copy()
-            basic_db["date"] = pd.to_datetime(basic_db["date"])
-            to_py_dates(basic_db, ["date"])
-
-            # Dedupe within batch to avoid ON CONFLICT issues
             identity_db = identity_db.drop_duplicates(
                 subset=["date", "code"], keep="last"
             )
+            to_py_dates(identity_db, ["date"])
+
+            basic_db = basic_df.copy()
             basic_db = basic_db.drop_duplicates(
                 subset=["date", "code"], keep="last"
             )
+            to_py_dates(basic_db, ["date"])
 
             # Build row dicts for bulk upsert (zip-based assembly, no
             # to_dict("records") — cudf.pandas falls back once per row)

@@ -1,0 +1,13 @@
+{
+  "service": "downloads.macro.pboc.oma",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "priority": 170,
+  "schedule": "every A-share trading date, in the 16:00 nightly chain after downloads_daily, before builds_daily",
+  "notes": "PBoC Open Market Announcements 公开市场业务公告 — the infrequent policy notices (tool introductions, primary-dealer lists, rate-framework changes) → temps/pboc_oma_news/oma_combined.csv; builds.bond truncate-reloads stats.pboc_oma every run. Registered 2026-11-28: the module had no tier step from 2026-07 on and stats.pboc_oma froze at 2026-07-24. The cycle walks every list page; a notice already on disk is skipped before its detail request (slug-keyed), so the steady state is ~11 list requests",
+  "source_ref": "scripts/orchestration/downloads_daily.json",
+  "updated_at": "2026-11-28T00:00:00.000000+00:00"
+}

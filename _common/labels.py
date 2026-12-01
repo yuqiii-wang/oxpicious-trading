@@ -38,12 +38,16 @@ DB — nullable exceptions noted):
              (converted across the analysis schema — the mov_ave* family
              AND pe / pe_codes / pe_pct / pe_pct_streaks / dividends /
              dividend_est / dividend_deliveries / margin_tech_stats /
-             margin_changes, monitor.src_data_audit, and
-             stats.sec_importance_ranks. OTHER sec_type columns — stats.*,
-             analysis_signals.*, live.* — KEEP TEXT
-             (API-facing identity + filter columns); there the dict is
-             the frame-only internal code, re-materialized at those write
-             boundaries.)
+             margin_changes, and stats.sec_importance_ranks. OTHER
+             sec_type columns — stats.*, analysis_signals.*, live.* —
+             KEEP TEXT (API-facing identity + filter columns); there the
+             dict is the frame-only internal code, re-materialized at
+             those write boundaries.)
+  src_type   etf=0 index=1 stock=2 news=3 ai_daily=4
+             (monitor.src_data_audit.src_type — which source dataset a
+             coverage-audit row covers; 0..2 repeat the sec_type numbers
+             + labels the audit column carried until 2026-11-28, news /
+             ai_daily are the text datasets — never security classes)
   option_type    CALL=0 PUT=1 (stats.options_terms, analysis.options_* —
                  expiry_identity / skewness_stats / oi_stats /
                  iv_skew_stats / walls)
@@ -54,10 +58,13 @@ DB — nullable exceptions noted):
                  gov=11 pboc=12 zhihu=13 other=99
                  (external_resource_audit.sub_type when resource_type=0 —
                  the request host family, suffix-matched from the URL)
-  ext_llm_provider zhipu=0 dummy=1 other=99 (external_resource_audit.
+  ext_llm_provider zhipu=0 dummy=1 local=2 tencent=3 other=99
+                 (external_resource_audit.
                  sub_type when resource_type=1 — the provider name;
                  dummy = the offline test double, never an audited
-                 live provider)
+                 live provider; tencent = the Tencent TokenHub MaaS
+                 gateway's chat surface — the default llm
+                 secret_config row)
   analysis_cache_kind boost_derivation=0 (analysis_signals.
                  analysis_cache.kind — the generic intermediate-result
                  cache's tenant discriminator)
@@ -124,6 +131,10 @@ DB — nullable exceptions noted):
                other=99 (text.news_providers.news_type — the origin's
                media type; derived from source by the news_audit registry
                sync, 2026-11-21)
+  provider_type prc_gov=0 social_media=1 ai_digest=2 web=3 other=99
+               (text.news_providers.provider_type — the origin's provider
+               family for the News page's provider menu; derived from
+               source by the same sync, 2026-11-27)
   fin_dict_polarity negative=0 positive=1 both=2
                (static.fin_sentiment_dict.polarity — the CFSD 中文金融
                情感词典 word's polarity; 2 both = the 21 words the source
@@ -191,6 +202,29 @@ NO_ACTION_REASON_CODE: dict[str, int] = {
     "ma_whipsaw": 4,             # NO BUY: reclaim inside a recent below->above flip chop
     "rebound_pe_deadzone": 5,    # NO BUY: capitulation trigger at middle PE (the barbell dead zone)
     "macd_chop": 6,              # NO BUY/SELL: noise-scale cross inside rapid alternation
+    # 7-16: the QUIET-MARKET rules (2026-11-27, the per-family noise study)
+    "rf_squeeze_break": 7,       # NO BUY: roof/floor break out of a compressed 20-row close range (false breakout)
+    "rsi_squeeze_buy": 8,        # NO BUY: bottom-tail breach out of a compressed 60-row close range
+    "mom_squeeze_buy": 9,        # NO BUY: bottom-tail log-return breach out of a compressed 20-row close range
+    "rebound_squeeze_buy": 10,   # NO BUY: capitulation / reclaim trigger out of a compressed 20-row close range
+    "crowd_squeeze_buy": 11,     # NO BUY: crowd trigger on an index in a compressed 20-row close range
+    "rsi_quiet_sell": 12,        # NO SELL: top-tail breach in a volatility contraction (a drift, not a blow-off)
+    "boll_quiet_sell": 13,       # NO SELL: +k band pierce in a volatility contraction
+    "ma_quiet_sell": 14,         # NO SELL: failed-rally / washout sell in a volatility contraction
+    "macd_quiet_sell": 15,       # NO SELL: cross-down in a volatility contraction
+    "macd_tiny_cross": 16,       # NO BUY: cross-up whose |histogram| is a rounding-scale share of price
+    "rsi_chop_sell": 17,         # NO SELL: top-tail breach in a range-bound market (low Kaufman efficiency — oscillation without net travel)
+    "rebound_volcontr_buy": 18,  # NO BUY: capitulation trough-break in a volatility lull (rv20 contracted against rv60)
+    "ma_orderly_bounce_buy": 19,  # NO BUY: MA reclaim cross that is the first bounce of an orderly decline (the bounce is early)
+    "rf_floor_quiet_buy": 20,     # NO BUY: floor-side roof/floor break in a volatility contraction (a drift through the floor, not a washout)
+    "mom_lone_buy": 21,           # NO BUY: a momentum bottom-tail breach that is the market's only one that day (no participation — an idiosyncratic dip)
+    "mom_lone_sell": 22,          # NO SELL: a momentum top-tail breach that is the market's only one that day (an idiosyncratic pop)
+    "rsi_lone_buy": 23,           # NO BUY: an RSI bottom-tail breach that is the market's only one that day (no participation)
+    "crowd_lone_sell": 24,        # NO SELL: a crowd pile-in / euphoria sell that at most 3 indices fire that day (a one-name crowd reading)
+    "ma_thin_turnover_buy": 25,   # NO BUY: a ma252_gap deep-gap trigger on thin turnover (day amount < 70% of its 252d turnover MA — no participants)
+    "macd_panic_sell": 26,        # NO SELL: a cross-down inside the panic window (vol expanded vs rv60 AND a 60-row decline — the Daniel-Moskowitz state; MACD lags, the rebound harvests)
+    "crowd_lone_washout_buy": 27,  # NO BUY: a tech-washout trigger that at most 5 indices fire that day (one pool's idiosyncratic hot-set collapse)
+    "crowd_quiet_sell": 28,        # NO SELL: a tech-euphoria sell in a volatility contraction (rv20 below its trailing-year mean — a drift, not a blow-off)
 }
 # the OHLCV SUB-TYPE amplifier vocabulary (2026-11-18; the sub-type
 # axis of the 2026-11-20 two-level split): the day-level OHLCV anatomy
@@ -216,12 +250,14 @@ SIGNAL_AMPLIFIER_CODE: dict[str, int] = {
 # specific pattern under each type is the sub_type column: the
 # SIGNAL_AMPLIFIER_CODE vocabulary when ohlcv, the
 # SIGNAL_AMPLIFIER_MARGIN_CODE vocabulary when margin, the
-# SIGNAL_AMPLIFIER_NEWS_CODE vocabulary when news (the
+# SIGNAL_AMPLIFIER_NEWS_CODE vocabulary when news, the
+# SIGNAL_AMPLIFIER_ERP_CODE vocabulary when erp (the
 # external_resource_audit resource_type/sub_type precedent).
 SIGNAL_AMPLIFIER_TYPE_CODE: dict[str, int] = {
     "ohlcv": 0,   # the K-line day anatomy amplifiers (gap / wick / volume shapes)
     "margin": 1,  # the 融资融券 margin-balance level amplifiers (rz_balance vs its own trailing quantile bars)
     "news": 2,    # the daily news-text MARKET-state amplifiers (the 2026-11-22 migrated news_wash rules)
+    "erp": 3,     # the equity-bond premium MARKET-state amplifiers (2026-11-29 — analysis.debt_equity_premium of the broad-market source index)
 }
 # the MARGIN sub-type vocabulary (the parent 'margin' branch): the
 # 融资余额 (rz_balance) LEVEL vs its own trailing-window quantile bars —
@@ -255,6 +291,21 @@ SIGNAL_AMPLIFIER_NEWS_CODE: dict[str, int] = {
     "wave_disagree": 10,      # 情绪冲击分歧: the shock + wave + disp_z >= 1.0 — BUY (interaction)
     "tone_disagree": 11,      # 负面声浪分歧: lex_tone_z <= -1.5 & disp_z >= 1.0 — BUY (interaction, strongest)
     "week_tone_recovery": 12, # 周度情绪修复: wt crosses up through 0 after a deep episode — SELL exit
+}
+# the ERP sub-type vocabulary (the parent 'erp' branch, 2026-11-29): the
+# EQUITY-BOND PREMIUM (股债性价比 = 100/PE − the 10Y CGB yield) of the
+# broad-market source index is a MARKET-level valuation state merged per
+# DATE onto every code (the news precedent). As a standalone trigger it
+# has no edge at the 20-day horizon; as an AMPLIFIER of the fired
+# families it does (temp_scripts/erp_signal_vs_amplifier_study_
+# 2026-11-29.py): the CHEAP regime strengthens the BUY signals, the
+# premium above its own 60-row mean (cheapening in progress) the
+# trend-confirmed BUY, the RICH regime the momentum family's SELL only
+# (it does NOT discount buys — measured flat).
+SIGNAL_AMPLIFIER_ERP_CODE: dict[str, int] = {
+    "erp_cheap": 0,    # 股债性价比高位: erp_z_756 >= +1.0 — equities cheap vs bonds, BUY amplification
+    "erp_rising": 1,   # 性价比回升: the premium above its trailing-60-row mean — the trend-confirmed cheap state, BUY
+    "erp_rich": 2,     # 股债性价比低位: erp_z_756 <= -1.0 — equities expensive vs bonds, SELL exit (momentum)
 }
 # the code's own trend classification in force for a signal_rules cell
 # (the PK member that makes rule_params per-PK — the same sub signal
@@ -317,7 +368,7 @@ SIGNAL_TYPE_CODE: dict[str, int] = {
     # fear leg); crush SELL = below its bottom tail with price within
     # 2% of its trailing-60-row high (complacency at the top, exit
     # timing). Data-driven universe (the codes with vol rows — index
-    # only while the panel's run scope is the study indices).
+    # only for now, every index code since 2026-11-29).
     "volatility": 12,
     # news_wash (13) RETIRED 2026-11-22: the family was migrated into
     # the amplifier tier (signal_amplifier_type 'news' — the news
@@ -785,6 +836,50 @@ SIGNAL_SUB_TYPE_THRESHOLD: dict[str, int] = {
     # vocabulary only, no rule rows behind them.
     "hp_spread_buy_leg": 5835,
     "hp_spread_sell_leg": 5836,
+    # the DEBT mode (2026-11-29, user-directed "in Hedge Pairs signals,
+    # set up a new mode debt"; the rule became the pair's TWO legs the
+    # same day, user-directed "refactor the rule that there should be
+    # two legs" + "restudy for bond yield what proper tech trend to use
+    # rather than rsi10 which is for stock"): a broad-market index in
+    # its own RSI capitulation tail while its ChinaBond yield leg
+    # (config HP_DEBT_YIELD_LEGS) is RALLYING — the yield at or below kσ
+    # under its trailing 20-row mean (the bond-native trend gauge that
+    # replaced the stock RSI on the price image); the index is bought
+    # with the yield leg as the hedge (response = the index leg's
+    # forward blend). Study: temp_scripts/hp_debt_leg_trend_study_
+    # 2026-11-29.py (+1.52% blend20 while the yield leg rallies at 2σ
+    # vs the single-leg wash's +0.14%; −1.34% while it sells off).
+    # SINCE 2026-11-30 (user-directed "2026-10-16 should have no signal
+    # … if approach to all year low, should consider sell … on low
+    # yield consider sell, high yield consider buy") the wash fires
+    # only under the LEVEL VETO (the yield more than 10 → 5bp above its
+    # trailing-year low — the bond not at its all-year high) and the
+    # SEE-SAW ON (the 120-row corr of the index's return with the
+    # yield's change > 0); the rally became rungs 2/1.5/1σ with NONE
+    # the loosest at-least rung. Study: temp_scripts/
+    # hp_debt_level_seesaw_study_2026-11-30.py (kept +2.25% / hit 68%
+    # vs the removed events' +0.25%).
+    "hp_debt_wash": 5838,
+    # the yield leg's WITNESS record on a debt wash event (payload
+    # vocabulary only, no rule rows behind it): the leg's yield-level z
+    # against its trailing 20-row mean vs the event's rally rung (at or
+    # below the bar on a rally rung; context on the none rung) + the two
+    # regime readings (its bp above the trailing-year low, the pair's
+    # see-saw corr)
+    "hp_debt_witness_yield": 5839,
+    # hp_debt_yield_high (2026-11-30, "high yield → buy"): the DEBT
+    # mode's BUY-the-bond rule — the yield leg turns back BELOW its
+    # trailing-year (252-row) 95th-percentile band high after ≥ 5 rows
+    # above it (the bond at its all-year LOW price turning up); the
+    # response is the bond leg's own forward blend. Study (unselected):
+    # the turn +0.204% blend20 / hit 88% vs the break day's −0.08% and
+    # the bond's +0.10% unconditional (hp_debt_rules_replay2_
+    # 2026-11-30.py section 4)
+    "hp_debt_yield_high": 5840,
+    # the yield leg's WITNESS record on a hp_debt_yield_high event
+    # (payload vocabulary only): the LEVEL turn — the yield back below
+    # its year-high band after the HIGH streak (the leg BOUGHT)
+    "hp_debt_witness_level": 5841,
     # the REBOUND family (2026-10-26, user-directed — the ma-spread
     # rebound study's graduates, temp_scripts/ma_spread_rebound_study.py
     # + docs/ma_spread_rebound_study_2026-10-26.md): the causal
@@ -960,13 +1055,81 @@ SKEW_TYPE_CODE: dict[str, int] = {
     "greek_vega": 4,
 }
 CONTRACT_TYPE_CODE: dict[str, int] = {"index": 0, "bond": 1}
-# stats.macro_identity.metal_type — the macro daily family's metal class
-# (SGE Au99.99 / COMEX GC → gold; SGE Ag99.99 / COMEX SI → silver)
-MACRO_METAL_CODE: dict[str, int] = {"gold": 0, "silver": 1}
+# stats.macro_identity.macro_type — the macro daily family's instrument
+# type (SGE Au99.99 / COMEX GC → gold; SGE Ag99.99 / COMEX SI → silver;
+# NYMEX NG → nat_gas, NYMEX CL → crude_oil; Binance BTC/ETH → btc/eth).
+# Its parent group rides MACRO_ASSET_CLASS_CODE.
+MACRO_TYPE_CODE: dict[str, int] = {
+    "gold": 0, "silver": 1, "nat_gas": 2, "crude_oil": 3, "btc": 4, "eth": 5,
+}
+# stats.macro_identity.asset_class — the family's asset-class group
+# (parent of MACRO_TYPE_CODE: precious_metal covers gold+silver, energy
+# covers nat_gas+crude_oil, crypto covers btc+eth)
+MACRO_ASSET_CLASS_CODE: dict[str, int] = {
+    "precious_metal": 0, "energy": 1, "crypto": 2,
+}
+# stats.debt_credit_curve.credit_curve — WHICH ChinaBond credit-bond yield
+# curve a row prices (converted at birth 2026-11-28). Code order is
+# semantic: family order (中短期票据 → 城投债 → 二级资本债 → 同业存单),
+# rating high → low inside a family. Three iconic grades per family — the
+# ones daily credit-spread commentary quotes; the key IS the downloads'
+# curve_key and the source file prefix (chinabond_bzqx_<key>_YYYY).
+CREDIT_CURVE_CODE: dict[str, int] = {
+    "mtn_aaa": 0,       # 中债中短期票据收益率曲线(AAA)
+    "mtn_aa_plus": 1,   # 中债中短期票据收益率曲线(AA＋)
+    "mtn_aa": 2,        # 中债中短期票据收益率曲线(AA)
+    "lgbv_aaa": 3,      # 中债城投债收益率曲线(AAA)
+    "lgbv_aa_plus": 4,  # 中债城投债收益率曲线(AA＋)
+    "lgbv_aa_2": 5,     # 中债城投债收益率曲线(AA(2)) — the weaker half of the AA grade
+    "t2_aaa_minus": 6,  # 中债商业银行二级资本债收益率曲线(AAA-)
+    "t2_aa_plus": 7,    # 中债商业银行二级资本债收益率曲线(AA＋)
+    "t2_aa": 8,         # 中债商业银行二级资本债收益率曲线(AA)
+    "ncd_aaa": 9,       # 中债商业银行同业存单收益率曲线(AAA)
+    "ncd_aa_plus": 10,  # 中债商业银行同业存单收益率曲线(AA＋)
+    "ncd_aa": 11,       # 中债商业银行同业存单收益率曲线(AA)
+}
+# stats.debt_credit_curve.tenor — the ChinaBond STANDARD-TENOR token
+# (the source files' 标准期限说明 column, verbatim: Nd / Nm / Ny). Code
+# order is semantic: ascending maturity, so ORDER BY tenor IS the term
+# structure. The union over the credit_curve curves' published tenor sets
+# (each curve carries a subset — NCDs stop at 1y with half-month and
+# 21d steps, 中短票 start at 7d/14d, 城投 reach 30y).
+BOND_TENOR_CODE: dict[str, int] = {
+    "0d": 0, "7d": 1, "14d": 2, "21d": 3,
+    "1m": 4, "1.5m": 5, "2m": 6, "2.5m": 7, "3m": 8,
+    "4m": 9, "5m": 10, "6m": 11, "7m": 12, "8m": 13,
+    "9m": 14, "10m": 15, "11m": 16,
+    "1y": 17, "2y": 18, "3y": 19, "4y": 20, "5y": 21, "6y": 22,
+    "7y": 23, "8y": 24, "9y": 25, "10y": 26, "15y": 27,
+    "20y": 28, "30y": 29, "40y": 30, "50y": 31,
+}
+# static.debt_classification.credit_rating — the rating a ChinaBond CREDIT
+# curve is graded at (the debt-type classification of the yield curves,
+# 2026-11-29). Code order is the rating ladder high → low; AA(2) is
+# ChinaBond's second layer inside the AA grade (its weaker half). The
+# un-rated treasury curve ('cgb') carries no code (NULL).
+CREDIT_RATING_CODE: dict[str, int] = {
+    "aaa": 0, "aaa_minus": 1, "aa_plus": 2, "aa": 3, "aa_2": 4,
+}
 # 3 = industry: composite industry entity (code = industry_id, e.g. BANKS)
 # — the stats.industry_basic_stats pool-'all' slice as an analysis universe
 # (mov_ave_spread + pe_and_dividends read it via stats.industry_identity)
-SEC_TYPE_CODE: dict[str, int] = {"etf": 0, "index": 1, "stock": 2, "industry": 3}
+# 4 = debt: the ChinaBond yield-curve domain (NOT a security class —
+# static.debt_classification curve x bond_tenor series, code 'cgb_10y'
+# shape) — the oracle tier's debt run scope (analysis.oracle_signals
+# sec_type=4; no *_identity / *_basic_stats tables of its own)
+SEC_TYPE_CODE: dict[str, int] = {
+    "etf": 0, "index": 1, "stock": 2, "industry": 3, "debt": 4,
+}
+# monitor.src_data_audit.src_type — WHICH source dataset a coverage-audit
+# row covers (the Source Data Audit's type axis). Codes 0..2 repeat the
+# sec_type numbers + labels ON PURPOSE: the audit's type column was
+# sec_type until 2026-11-28 and the three security writers kept their
+# values through the widening. 3 news / 4 ai_daily are the TEXT datasets
+# (builds.text — the news pipeline sources + the AI daily stores): source
+# datasets, not security classes — they never join the sec_type domain.
+SRC_TYPE_CODE: dict[str, int] = {"etf": 0, "index": 1, "stock": 2,
+                                 "news": 3, "ai_daily": 4}
 ATTRIBUTION_TYPE_CODE: dict[str, int] = {"equal": 0, "trading_amt": 1}
 TRADE_SIDE_CODE: dict[str, int] = {"BUY": 0, "SELL": 1}
 # strategy.forecast_next_day.direction — the ±kσ next-day scenario's side
@@ -991,10 +1154,17 @@ EXT_HTTP_SOURCE_CODE: dict[str, int] = {
     # SGE 上海黄金交易所 (downloads.macro.gold_silver): the sge.com.cn
     # daily spot bars backend.
     "sge": 17,
+    # Binance public market-data mirror (downloads.macro.gold_silver):
+    # data-api.binance.vision — the BTC/ETH daily klines backend.
+    "binance": 18,
+    # ChinaMoney 中国货币网 (downloads.bond.chinamoney): the CFETS money-market
+    # portal — the FrrHis repo-fixing (回购定盘利率 FR/FDR) backend. The
+    # shibor site is chinamoney-built but a separate host (its own suffix).
+    "chinamoney": 19,
     "other": 99,
 }
 EXT_LLM_PROVIDER_CODE: dict[str, int] = {"zhipu": 0, "dummy": 1,
-                                    "local": 2, "other": 99}
+                                    "local": 2, "tencent": 3, "other": 99}
 # static.secret_config.secret_type — the credential family a secret row
 # serves; the row's provider domain is selected by it (llm / jev /
 # tokenization -> ext_llm_provider, web_search -> ext_http_source — the
@@ -1015,11 +1185,12 @@ SECRET_SUB_TYPE_CODE: dict[str, int] = {"general": 0, "pro": 1}
 # PROFILE a credential's model accepts / produces, ONE shared domain
 # across both columns (text = plain text in/out; text+vision = it also
 # accepts images — the VLM case, glm-5.3-flash; text+image-gen = it
-# also GENERATES images; audio = audio in/out; other = 99). DEFAULT 0 —
+# also GENERATES images; audio = audio in/out; image = IMAGES ONLY in,
+# no text part — the OCR lane; other = 99). DEFAULT 0 —
 # an unspecified modality is plain text.
 LLM_MODALITY_CODE: dict[str, int] = {"text": 0, "text+vision": 1,
                                      "text+image-gen": 2, "audio": 3,
-                                     "other": 99}
+                                     "image": 4, "other": 99}
 # DB health sampler (monitor.db_health) — replication_state is the WAL
 # shipping state as seen from the SAMPLED instance (primary: the standby's
 # pg_stat_replication.state; replica: pg_stat_wal_receiver.status);
@@ -1103,6 +1274,21 @@ PROGRESS_PHASE_CODE: dict[str, int] = {
 PROGRESS_STATE_CODE: dict[str, int] = {
     "running": 0, "pausing": 1, "paused": 2, "done": 3,
 }
+# The root cache-watermark watchdog (monitor.host_health.watchdog_state
+# — the 75%/65% page-cache drop loop scripts/wsl_cache_watchdog.sh runs
+# as root from the WSL boot hook): the loop's health order, best ->
+# worst. NULL column = the watchdog never wrote a status.
+CACHE_WATCHDOG_STATE_CODE: dict[str, int] = {
+    "ok": 0, "reclaiming": 1, "degraded": 2, "stale": 3,
+}
+# The host_health sample mode (monitor.host_health.mode — the Computer
+# tab's feed): 0 intraday = the resident's per-pass sample (the live
+# feed); 1 archive = the maintainer's computed daily aggregate
+# (database/host_health_archive.py — the intraday rows are the source
+# of truth). is_archive is the row's filter twin of mode = 1.
+HOST_HEALTH_MODE_CODE: dict[str, int] = {
+    "intraday": 0, "archive": 1,
+}
 # the generic analysis intermediate-result cache
 # (analysis_signals.analysis_cache.kind) — which analysis owns the row's
 # cache jsonb
@@ -1120,8 +1306,15 @@ PORTFOLIO_TYPE_CODE: dict[str, int] = {"neg_corr_hedge_pair": 0}
 # signal_sub_type (hedge_pairs: hp_entry_trio -> trio_wash;
 # hp_entry_spread / hp_exit_spread -> spread). The registered mov_rsi
 # cells (the is_in_portfolio TRUE tier) map INTO these rows through
-# signal_rule_ids only — never portfolio rows themselves.
-PORTFOLIO_SUB_TYPE_CODE: dict[str, int] = {"trio_wash": 0, "spread": 1}
+# signal_rule_ids only — never portfolio rows themselves. 2 debt_wash =
+# hp_debt_wash (2026-11-29, the DEBT mode — the pair's TWO legs since the
+# same-day two-leg refactor: a broad-market index in its own RSI
+# capitulation tail while the ChinaBond yield leg — the treasury curve at
+# 1Y/5Y/10Y/30Y or a credit curve at its tenor — rallies, its yield at or
+# below kσ under its trailing 20-row mean; pair code
+# '<index>~<curve>_<tenor>').
+PORTFOLIO_SUB_TYPE_CODE: dict[str, int] = {
+    "trio_wash": 0, "spread": 1, "debt_wash": 2}
 # quantitative roof/floor (resistance/support) level estimate methods
 # (analysis.mov_ave_spreads_roof_floor_estimates.method) — registry order =
 # the roof_floor_estimate/methods registry; 'median' is the cross-method
@@ -1242,14 +1435,28 @@ NEWS_CATEGORY_CODE: dict[str, int] = {
 # fake share concentrated in social_media origins is the expected shape;
 # the same share in financial_report is the alarm). Derived from
 # text.news.source by the registry sync's classify
-# (analysis/news_audit/config.py — curated platform list + substring
-# guards; everything unmapped defaults to news_article, the scraped-
-# portal norm). Ninth text.* vocabulary
+# (text/news_classify — curated platform list + official-media/social
+# substring guards; everything unmapped defaults to news_article, the
+# scraped-portal norm). Ninth text.* vocabulary
 NEWS_TYPE_CODE: dict[str, int] = {
     "news_article": 0,      # news portals + official news (gov, ndrc, web)
     "financial_report": 1,  # pboc_lpr / pboc_omo / pboc_oma releases
     "social_media": 2,      # zhihu / xueqiu / weibo / guba / communities
     "ai_digest": 3,         # ai_daily — the repo's own AI digest
+    "other": 99,
+}
+# text.news_providers.provider_type — the origin's PROVIDER family
+# (2026-11-27): WHO runs the outlet, the coarse bucket the News page's
+# provider menu groups by (three-level: provider_type → provider →
+# author). Derived from text.news.source by the registry sync's classify
+# (text/news_classify — pipeline exact map + the official-media/social
+# substring guards; everything unmapped is a scraped web source). Tenth
+# text.* vocabulary
+PROVIDER_TYPE_CODE: dict[str, int] = {
+    "prc_gov": 0,      # official gov-family pipelines (gov*, ndrc, pboc_*)
+    "social_media": 1, # UGC platforms
+    "ai_digest": 2,    # ai_daily — the repo's own AI digest
+    "web": 3,          # scraped web portals (the long tail — the default)
     "other": 99,
 }
 # static.fin_sentiment_dict.polarity — the CFSD 中文金融情感词典
@@ -1348,6 +1555,7 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "signal_amplifier_type": SIGNAL_AMPLIFIER_TYPE_CODE,
     "signal_amplifier_margin": SIGNAL_AMPLIFIER_MARGIN_CODE,
     "signal_amplifier_news": SIGNAL_AMPLIFIER_NEWS_CODE,
+    "signal_amplifier_erp": SIGNAL_AMPLIFIER_ERP_CODE,
     "trend": TREND_CODE,
     "signal_type": SIGNAL_TYPE_CODE,
     "signal_sub_type": SIGNAL_SUB_TYPE_CODE,
@@ -1365,8 +1573,13 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "option_type": OPTION_TYPE_CODE,
     "skew_type": SKEW_TYPE_CODE,
     "contract_type": CONTRACT_TYPE_CODE,
-    "macro_metal": MACRO_METAL_CODE,
+    "macro_type": MACRO_TYPE_CODE,
+    "asset_class": MACRO_ASSET_CLASS_CODE,
+    "credit_curve": CREDIT_CURVE_CODE,
+    "bond_tenor": BOND_TENOR_CODE,
+    "credit_rating": CREDIT_RATING_CODE,
     "sec_type": SEC_TYPE_CODE,
+    "src_type": SRC_TYPE_CODE,
     "attribution_type": ATTRIBUTION_TYPE_CODE,
     "trade_side": TRADE_SIDE_CODE,
     "forecast_direction": FORECAST_DIRECTION_CODE,
@@ -1389,6 +1602,8 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "service_command": SERVICE_COMMAND_CODE,
     "progress_phase": PROGRESS_PHASE_CODE,
     "progress_state": PROGRESS_STATE_CODE,
+    "cache_watchdog_state": CACHE_WATCHDOG_STATE_CODE,
+    "host_health_mode": HOST_HEALTH_MODE_CODE,
     "analysis_cache_kind": ANALYSIS_CACHE_KIND_CODE,
     "portfolio_type": PORTFOLIO_TYPE_CODE,
     "portfolio_sub_type": PORTFOLIO_SUB_TYPE_CODE,
@@ -1403,6 +1618,7 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "search_table": SEARCH_TABLE_CODE,
     "news_category": NEWS_CATEGORY_CODE,
     "news_type": NEWS_TYPE_CODE,
+    "provider_type": PROVIDER_TYPE_CODE,
     "fin_dict_polarity": FIN_DICT_POLARITY_CODE,
     "news_scope_kind": NEWS_SCOPE_KIND_CODE,
     "kw_category_type": KW_CATEGORY_TYPE_CODE,
@@ -1437,6 +1653,7 @@ OPTION_TYPE_LABEL: dict[int, str] = CODE_MAPS["option_type"]
 SKEW_TYPE_LABEL: dict[int, str] = CODE_MAPS["skew_type"]
 CONTRACT_TYPE_LABEL: dict[int, str] = CODE_MAPS["contract_type"]
 SEC_TYPE_LABEL: dict[int, str] = CODE_MAPS["sec_type"]
+SRC_TYPE_LABEL: dict[int, str] = CODE_MAPS["src_type"]
 ATTRIBUTION_TYPE_LABEL: dict[int, str] = CODE_MAPS["attribution_type"]
 TRADE_SIDE_LABEL: dict[int, str] = CODE_MAPS["trade_side"]
 EXT_RESOURCE_LABEL: dict[int, str] = CODE_MAPS["ext_resource"]
@@ -1462,6 +1679,7 @@ LANGGRAPH_TYPE_LABEL: dict[int, str] = CODE_MAPS["langgraph_type"]
 SEARCH_TABLE_LABEL: dict[int, str] = CODE_MAPS["search_table"]
 NEWS_CATEGORY_LABEL: dict[int, str] = CODE_MAPS["news_category"]
 NEWS_TYPE_LABEL: dict[int, str] = CODE_MAPS["news_type"]
+PROVIDER_TYPE_LABEL: dict[int, str] = CODE_MAPS["provider_type"]
 
 # Display order for responses that list a domain's vocabulary —
 # pool_size deliberately NOT in code order here: API/UI lists keep the
@@ -1477,6 +1695,7 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "signal_amplifier_type": tuple(SIGNAL_AMPLIFIER_TYPE_CODE),
     "signal_amplifier_margin": tuple(SIGNAL_AMPLIFIER_MARGIN_CODE),
     "signal_amplifier_news": tuple(SIGNAL_AMPLIFIER_NEWS_CODE),
+    "signal_amplifier_erp": tuple(SIGNAL_AMPLIFIER_ERP_CODE),
     "trend": tuple(TREND_CODE),
     "signal_type": tuple(SIGNAL_TYPE_CODE),
     "signal_sub_type": tuple(SIGNAL_SUB_TYPE_CODE),
@@ -1497,8 +1716,14 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "skew_type": ("oi_moneyness", "iv_smile", "greek_delta",
                   "greek_gamma", "greek_vega"),
     "contract_type": ("index", "bond"),
-    "macro_metal": ("gold", "silver"),
+    "macro_type": ("gold", "silver", "nat_gas", "crude_oil", "btc", "eth"),
+    "asset_class": ("precious_metal", "energy", "crypto"),
+    # code order is the semantic order (family → rating; ascending maturity)
+    "credit_curve": tuple(CREDIT_CURVE_CODE),
+    "bond_tenor": tuple(BOND_TENOR_CODE),
+    "credit_rating": tuple(CREDIT_RATING_CODE),
     "sec_type": ("etf", "index", "stock"),
+    "src_type": tuple(SRC_TYPE_CODE),
     "attribution_type": ("equal", "trading_amt"),
     "trade_side": ("BUY", "SELL"),
     "forecast_direction": ("down", "up"),
@@ -1521,6 +1746,8 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "service_command": tuple(SERVICE_COMMAND_CODE),
     "progress_phase": tuple(PROGRESS_PHASE_CODE),
     "progress_state": tuple(PROGRESS_STATE_CODE),
+    "cache_watchdog_state": tuple(CACHE_WATCHDOG_STATE_CODE),
+    "host_health_mode": tuple(HOST_HEALTH_MODE_CODE),
     "analysis_cache_kind": tuple(ANALYSIS_CACHE_KIND_CODE),
     "portfolio_type": tuple(PORTFOLIO_TYPE_CODE),
     "portfolio_sub_type": tuple(PORTFOLIO_SUB_TYPE_CODE),
@@ -1535,6 +1762,7 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "search_table": tuple(SEARCH_TABLE_CODE),
     "news_category": tuple(NEWS_CATEGORY_CODE),
     "news_type": tuple(NEWS_TYPE_CODE),
+    "provider_type": tuple(PROVIDER_TYPE_CODE),
     "fin_dict_polarity": tuple(FIN_DICT_POLARITY_CODE),
     "news_scope_kind": tuple(NEWS_SCOPE_KIND_CODE),
     "kw_category_type": tuple(KW_CATEGORY_TYPE_CODE),

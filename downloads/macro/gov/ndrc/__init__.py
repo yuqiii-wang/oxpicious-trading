@@ -8,9 +8,12 @@ the last date already available in the titles CSV is reached. ``--force`` does
 a full backfill to the start-date floor (default 2020-01-01). Either way the
 run ends when a page returns no items. Titles are then written to CSV.
 
-Only the list is scraped — detail links are NOT followed (no per-article
-crawling). Anti-bot, CSV writing, and caching are provided by the shared
-internal :mod:`downloads.macro.gov.main_gov` module.
+Only the list is scraped here — the DETAIL crawl lives on the
+:class:`~downloads.macro.gov.news.GovNdrcArticlesFetcher` binding (since
+2026-11-30, every 新闻发布 title since the crawl floor gets its article
+page crawled into ``temps/ndrc_news/articles/*.md``; before that date this
+source was titles-only in text.news). Anti-bot, CSV writing, and caching are
+provided by the shared internal :mod:`downloads.macro.gov.main_gov` module.
 
 The entry point is the :class:`GovNdrcDownload` DownloadJob — the former
 ``main()``/``run_cli`` CLI surface became its ``add_arguments``/``run``
@@ -72,7 +75,10 @@ CONFIG = SourceConfig(
 logger = setup_logger("ndrc_news")
 
 # hrefs look like "./202607/t20260731_1406862.html"; require the "t20" detail slug.
-_RE_DETAIL_HREF = re.compile(r"t20\d{6}_\d+\.html")
+# The captured group is the .md cache slug the article crawl binds to
+# (RE_DETAIL_SLUG rides the GovNdrcArticlesFetcher binding's slug_patterns).
+RE_DETAIL_SLUG = re.compile(r"(t20\d{6}_\d+)\.html")
+_RE_DETAIL_HREF = RE_DETAIL_SLUG
 # Publish date in the parent element's text, e.g. "2026/07/31".
 _RE_DATE = re.compile(r"(20\d{2}[/\-]\d{1,2}[/\-]\d{1,2})")
 

@@ -5,7 +5,8 @@
  * CONVERTED columns (regime / side / action / weighting / rank_side /
  * pool_size / px_speed / vol_state / board / sec_owner_type /
  * contract_type / option_type / sec_type in the analysis schema's
- * converted tables + stats.options_terms + monitor.src_data_audit) store their
+ * converted tables + stats.options_terms (option_type) + src_type in
+ * monitor.src_data_audit) store their
  * SMALLINT code in the DB; this module maps
  * request params to codes for WHERE clauses and provides the SQL-side
  * decode for SELECT lists (rows stay string-typed — the UI contract is
@@ -39,13 +40,19 @@ export type LabelDomain =
   | 'option_type'
   | 'skew_type'
   | 'contract_type'
-  | 'macro_metal'
+  | 'macro_type'
+  | 'asset_class'
+  | 'credit_curve'
+  | 'bond_tenor'
+  | 'credit_rating'
   | 'sec_type'
+  | 'src_type'
   | 'no_action_reason'
   | 'signal_amplifier'
   | 'signal_amplifier_type'
   | 'signal_amplifier_margin'
   | 'signal_amplifier_news'
+  | 'signal_amplifier_erp'
   | 'attribution_type'
   | 'trade_side'
   | 'forecast_direction'
@@ -67,6 +74,8 @@ export type LabelDomain =
   | 'caution_severity'
   | 'service_command'
   | 'progress_phase'
+  | 'cache_watchdog_state'
+  | 'host_health_mode'
   | 'progress_state'
   | 'analysis_cache_kind'
   | 'portfolio_type'
@@ -82,6 +91,7 @@ export type LabelDomain =
   | 'search_table'
   | 'news_category'
   | 'news_type'
+  | 'provider_type'
   | 'fin_dict_polarity'
   | 'news_scope_kind'
   | 'kw_category_type'
@@ -114,6 +124,29 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     ma_whipsaw: 4,             // NO BUY: reclaim inside a below->above flip chop
     rebound_pe_deadzone: 5,    // NO BUY: capitulation at middle PE (the barbell dead zone)
     macd_chop: 6,              // NO BUY/SELL: noise-scale cross inside rapid alternation
+    // 7-16: the QUIET-MARKET rules (2026-11-27, the per-family noise study)
+    rf_squeeze_break: 7,       // NO BUY: roof/floor break out of a compressed 20-row close range (false breakout)
+    rsi_squeeze_buy: 8,        // NO BUY: bottom-tail breach out of a compressed 60-row close range
+    mom_squeeze_buy: 9,        // NO BUY: bottom-tail log-return breach out of a compressed 20-row close range
+    rebound_squeeze_buy: 10,   // NO BUY: capitulation / reclaim trigger out of a compressed 20-row close range
+    crowd_squeeze_buy: 11,     // NO BUY: crowd trigger on an index in a compressed 20-row close range
+    rsi_quiet_sell: 12,        // NO SELL: top-tail breach in a volatility contraction (a drift, not a blow-off)
+    boll_quiet_sell: 13,       // NO SELL: +k band pierce in a volatility contraction
+    ma_quiet_sell: 14,         // NO SELL: failed-rally / washout sell in a volatility contraction
+    macd_quiet_sell: 15,       // NO SELL: cross-down in a volatility contraction
+    macd_tiny_cross: 16,       // NO BUY: cross-up whose |histogram| is a rounding-scale share of price
+    rsi_chop_sell: 17,         // NO SELL: top-tail breach in a range-bound market (low Kaufman efficiency — oscillation without net travel)
+    rebound_volcontr_buy: 18,  // NO BUY: capitulation trough-break in a volatility lull (rv20 contracted against rv60)
+    ma_orderly_bounce_buy: 19, // NO BUY: MA reclaim cross that is the first bounce of an orderly decline (the bounce is early)
+    rf_floor_quiet_buy: 20,    // NO BUY: floor-side roof/floor break in a volatility contraction (a drift through the floor, not a washout)
+    mom_lone_buy: 21,          // NO BUY: a momentum bottom-tail breach that is the market's only one that day (no participation — an idiosyncratic dip)
+    mom_lone_sell: 22,         // NO SELL: a momentum top-tail breach that is the market's only one that day (an idiosyncratic pop)
+    rsi_lone_buy: 23,          // NO BUY: an RSI bottom-tail breach that is the market's only one that day (no participation)
+    crowd_lone_sell: 24,       // NO SELL: a crowd pile-in / euphoria sell that at most 3 indices fire that day (a one-name crowd reading)
+    ma_thin_turnover_buy: 25,  // NO BUY: a ma252_gap deep-gap trigger on thin turnover (day amount < 70% of its 252d turnover MA — no participants)
+    macd_panic_sell: 26,       // NO SELL: a cross-down inside the panic window (vol expanded vs rv60 AND a 60-row decline — the Daniel-Moskowitz state; MACD lags, the rebound harvests)
+    crowd_lone_washout_buy: 27,  // NO BUY: a tech-washout trigger that at most 5 indices fire that day (one pool's idiosyncratic hot-set collapse)
+    crowd_quiet_sell: 28,        // NO SELL: a tech-euphoria sell in a volatility contraction (rv20 below its trailing-year mean — a drift, not a blow-off)
   },
   // the OHLCV SUB-TYPE amplifier vocabulary (2026-11-18; the sub-type
   // axis of the 2026-11-20 two-level split): recurring day-level OHLCV
@@ -134,11 +167,12 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // signal_amplification_history.amplifier_type; the specific pattern
   // is the sub_type column (signal_amplifier when ohlcv,
   // signal_amplifier_margin when margin, signal_amplifier_news when
-  // news)
+  // news, signal_amplifier_erp when erp)
   signal_amplifier_type: {
     ohlcv: 0,   // the K-line day anatomy amplifiers (gap / wick / volume shapes)
     margin: 1,  // the 融资融券 margin-balance level amplifiers (rz_balance vs its own trailing quantile bars)
     news: 2,    // the daily news-text MARKET-state amplifiers (the 2026-11-22 migrated news_wash rules)
+    erp: 3,     // the equity-bond premium MARKET-state amplifiers (2026-11-29 — analysis.debt_equity_premium of the broad-market source index)
   },
   // the MARGIN sub-type vocabulary (the parent 'margin' branch): the
   // 融资余额 (rz_balance) LEVEL vs its own trailing-window quantile
@@ -171,6 +205,18 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     wave_disagree: 10,      // 情绪冲击分歧: the shock + wave + disp_z >= 1.0 — BUY (interaction)
     tone_disagree: 11,      // 负面声浪分歧: lex_tone_z <= -1.5 & disp_z >= 1.0 — BUY (interaction, strongest)
     week_tone_recovery: 12, // 周度情绪修复: wt crosses up through 0 after a deep episode — SELL exit
+  },
+  // the ERP sub-type vocabulary (the parent 'erp' branch, 2026-11-29):
+  // the EQUITY-BOND PREMIUM (股债性价比 = 100/PE − the 10Y CGB yield) of
+  // the broad-market source index — a MARKET-level valuation state
+  // merged per DATE onto every code (the news precedent). A standalone
+  // trigger has no edge at the 20-day horizon; an AMPLIFIER of the
+  // fired families it does (temp_scripts/
+  // erp_signal_vs_amplifier_study_2026-11-29.py)
+  signal_amplifier_erp: {
+    erp_cheap: 0,  // 股债性价比高位: erp_z_756 >= +1.0 — equities cheap vs bonds, BUY amplification
+    erp_rising: 1, // 性价比回升: the premium above its trailing-60-row mean — the trend-confirmed cheap state, BUY
+    erp_rich: 2,   // 股债性价比低位: erp_z_756 <= -1.0 — equities expensive vs bonds, SELL exit (momentum)
   },
   // the code's own trend classification in force for a signal_rules
   // cell (the PK member that makes rule_params per-PK; 2026-10-14;
@@ -572,6 +618,24 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     hp_spread_buy_leg: 5835,
     hp_spread_sell_leg: 5836,
     hp_exit_spread: 5837,
+    // the DEBT mode (2026-11-29; the two-leg rule the same day,
+    // user-directed "refactor the rule that there should be two legs"):
+    // hp_debt_wash = a broad-market index in its own RSI capitulation
+    // tail while its ChinaBond yield leg is RALLYING (the yield at or
+    // below kσ under its trailing 20-row mean — the bond-native trend
+    // gauge; no market curve); the index bought with the yield leg as
+    // the hedge. hp_debt_witness_yield = the yield leg's WITNESS record
+    // on a debt event (payload vocabulary, no rule rows)
+    // (since 2026-11-30 the wash fires only under the yield-LEVEL
+    // veto — the yield more than 10 → 5bp above its trailing-year
+    // low — and the SEE-SAW ON; hp_debt_yield_high = BUY the bond as
+    // the yield turns back below its trailing-year band high after its
+    // HIGH streak; hp_debt_witness_level = that turn's yield-leg
+    // witness record)
+    hp_debt_wash: 5838,
+    hp_debt_witness_yield: 5839,
+    hp_debt_yield_high: 5840,
+    hp_debt_witness_level: 5841,
     // the REBOUND family (block 5900+, 2026-10-26): the
     // drop→rebound→resolution sub types per anchor window —
     // capit = the capitulation trough-break BUY, fail = the failed
@@ -689,9 +753,85 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     greek_vega: 4,
   },
   contract_type: { index: 0, bond: 1 },
-  // stats.macro_identity.metal_type — macro daily family's metal class
-  macro_metal: { gold: 0, silver: 1 },
-  sec_type: { etf: 0, index: 1, stock: 2, industry: 3 },
+  // stats.macro_identity.macro_type — macro daily family's instrument
+  // type (gold/silver via SGE+COMEX; nat_gas/crude_oil via sina NYMEX;
+  // btc/eth via the Binance mirror). Its parent group rides asset_class.
+  macro_type: { gold: 0, silver: 1, nat_gas: 2, crude_oil: 3, btc: 4, eth: 5 },
+  // stats.macro_identity.asset_class — the family's asset-class group,
+  // parent of macro_type: precious_metal covers gold+silver, energy
+  // covers nat_gas+crude_oil, crypto covers btc+eth.
+  asset_class: { precious_metal: 0, energy: 1, crypto: 2 },
+  // stats.debt_credit_curve.credit_curve — WHICH ChinaBond credit-bond
+  // yield curve a row prices (converted at birth 2026-11-28). Code order
+  // is semantic: family order (中短期票据 mtn → 城投债 lgbv → 二级资本债
+  // t2 → 同业存单 ncd), rating high → low inside a family — three iconic
+  // grades per family. The label IS the downloads' curve_key.
+  credit_curve: {
+    mtn_aaa: 0,
+    mtn_aa_plus: 1,
+    mtn_aa: 2,
+    lgbv_aaa: 3,
+    lgbv_aa_plus: 4,
+    lgbv_aa_2: 5,
+    t2_aaa_minus: 6,
+    t2_aa_plus: 7,
+    t2_aa: 8,
+    ncd_aaa: 9,
+    ncd_aa_plus: 10,
+    ncd_aa: 11,
+  },
+  // stats.debt_credit_curve.tenor — the ChinaBond STANDARD-TENOR token (the
+  // source 标准期限说明 column verbatim: Nd / Nm / Ny). Code order is
+  // semantic: ascending maturity, so ORDER BY tenor IS the term structure.
+  bond_tenor: {
+    '0d': 0,
+    '7d': 1,
+    '14d': 2,
+    '21d': 3,
+    '1m': 4,
+    '1.5m': 5,
+    '2m': 6,
+    '2.5m': 7,
+    '3m': 8,
+    '4m': 9,
+    '5m': 10,
+    '6m': 11,
+    '7m': 12,
+    '8m': 13,
+    '9m': 14,
+    '10m': 15,
+    '11m': 16,
+    '1y': 17,
+    '2y': 18,
+    '3y': 19,
+    '4y': 20,
+    '5y': 21,
+    '6y': 22,
+    '7y': 23,
+    '8y': 24,
+    '9y': 25,
+    '10y': 26,
+    '15y': 27,
+    '20y': 28,
+    '30y': 29,
+    '40y': 30,
+    '50y': 31,
+  },
+  // static.debt_classification.credit_rating — the rating a ChinaBond
+  // CREDIT curve is graded at. Code order is the rating ladder high → low;
+  // AA(2) is ChinaBond's second layer inside the AA grade (its weaker
+  // half). The un-rated treasury curve ('cgb') carries no code (NULL).
+  credit_rating: { aaa: 0, aaa_minus: 1, aa_plus: 2, aa: 3, aa_2: 4 },
+  // 4 = debt: the ChinaBond yield-curve domain (NOT a security class —
+  // static.debt_classification curve x bond_tenor series, 'cgb_10y'
+  // code shape) — the oracle tier's debt run scope
+  // (analysis.oracle_signals sec_type=4).
+  sec_type: { etf: 0, index: 1, stock: 2, industry: 3, debt: 4 },
+  // monitor.src_data_audit.src_type — which source dataset a coverage-audit
+  // row covers (the Source Data Audit's type axis). 0..2 repeat the sec_type
+  // numbers + labels the audit column carried until 2026-11-28; news /
+  // ai_daily are the text datasets (builds.text) — never security classes.
+  src_type: { etf: 0, index: 1, stock: 2, news: 3, ai_daily: 4 },
   pair_grain: { index: 0, industry: 1 },
   attribution_type: { equal: 0, trading_amt: 1 },
   trade_side: { BUY: 0, SELL: 1 },
@@ -727,14 +867,24 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     // SGE 上海黄金交易所 (downloads.macro.gold_silver): the sge.com.cn
     // daily spot bars backend.
     sge: 17,
+    // Binance public market-data mirror (downloads.macro.gold_silver):
+    // data-api.binance.vision — the BTC/ETH daily klines backend.
+    binance: 18,
+    // ChinaMoney 中国货币网 (downloads.bond.chinamoney): the CFETS
+    // money-market portal — the FrrHis repo-fixing (回购定盘利率 FR/FDR)
+    // backend. The shibor site is chinamoney-built but a separate host.
+    chinamoney: 19,
     other: 99,
   },
   // dummy = the offline test double (test/dummy_langgraph at the
   // project root — the always-present inactive llm secret_config row);
   // local = the resident local-model host's REAL chat model
   // (server_cluster.llm — the cluster's llm area, e.g. onejev-1.6-4b —
-  // registry-only label, the audit records the transport's own name)
-  ext_llm_provider: { zhipu: 0, dummy: 1, local: 2, other: 99 },
+  // registry-only label, the audit records the transport's own name);
+  // tencent = the Tencent TokenHub unified MaaS gateway's
+  // OpenAI-compatible chat surface (the hy4 chat models, e.g.
+  // hy4-flash — the DEFAULT llm secret_config row, is_default)
+  ext_llm_provider: { zhipu: 0, dummy: 1, local: 2, tencent: 3, other: 99 },
   // static.secret_config.secret_type — the credential family (the row's
   // provider domain is selected by it: llm / jev / tokenization ->
   // ext_llm_provider, web_search -> ext_http_source; jev = the
@@ -750,8 +900,9 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // static.secret_config.input_modality / output_modality — the MODALITY
   // PROFILE a credential's model accepts / produces, one shared domain
   // across both columns (text+vision = the VLM case, glm-5.3-flash;
-  // text+image-gen = image output; default 0 = plain text)
-  llm_modality: { text: 0, "text+vision": 1, "text+image-gen": 2, audio: 3, other: 99 },
+  // text+image-gen = image output; image = IMAGES ONLY in, no text part
+  // — the OCR lane; default 0 = plain text)
+  llm_modality: { text: 0, "text+vision": 1, "text+image-gen": 2, audio: 3, image: 4, other: 99 },
   // monitor.db_health (replication_state is the WAL shipping state as seen
   // from the SAMPLED instance; none = no standby attached / receiver absent)
   db_instance: { primary: 0, replica: 1 },
@@ -826,6 +977,19 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // reported.
   progress_phase: { downloading: 0, reading: 1, writing: 2 },
   progress_state: { running: 0, pausing: 1, paused: 2, done: 3 },
+  // monitor.host_health.watchdog_state — the root cache-watermark
+  // watchdog's state at sample time (the 75%/65% page-cache drop loop
+  // scripts/wsl_cache_watchdog.sh runs as root from the WSL boot hook;
+  // the Computer tab's watchdog strip). Code order = the loop's health
+  // order, best -> worst; NULL column = the watchdog never wrote a
+  // status.
+  cache_watchdog_state: { ok: 0, reclaiming: 1, degraded: 2, stale: 3 },
+  // monitor.host_health.mode — which mode a host sample row carries
+  // (the Computer tab's feed): 0 intraday = the resident's per-pass
+  // hardware sample (the live feed); 1 archive = the maintainer's
+  // computed daily aggregate (the intraday rows are the source of
+  // truth). is_archive is the row's filter twin of mode = 1.
+  host_health_mode: { intraday: 0, archive: 1 },
   // analysis_signals.analysis_cache.kind — the generic
   // intermediate-result cache's tenant (which analysis owns the row)
   analysis_cache_kind: { boost_derivation: 0 },
@@ -838,8 +1002,10 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // portfolio_type (2026-10-25 split — one row per code x type x sub;
   // the registered mov_rsi cells map INTO these rows through
   // signal_rule_ids only): 0 = the trio co-wash (hp_entry_trio),
-  // 1 = the long-short spread entry/exit (hp_entry_/hp_exit_spread)
-  portfolio_sub_type: { trio_wash: 0, spread: 1 },
+  // 1 = the long-short spread entry/exit (hp_entry_/hp_exit_spread),
+  // 2 = the DEBT-mode wash (hp_debt_wash — 2026-11-29, pair code
+  // '<index>~<curve>_<tenor>': the ChinaBond yield legs)
+  portfolio_sub_type: { trio_wash: 0, spread: 1, debt_wash: 2 },
   // quantitative roof/floor level estimate methods
   // (analysis.mov_ave_spreads_roof_floor_estimates.method; median = the
   // cross-method consensus row)
@@ -982,6 +1148,19 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     financial_report: 1,
     social_media: 2,
     ai_digest: 3,
+    other: 99,
+  },
+  // text.news_providers.provider_type — the origin's PROVIDER family
+  // (2026-11-27): who runs the outlet; the coarse bucket the News page's
+  // provider menu groups by (provider_type → provider → author; the
+  // sibling news_type domain is the outlet's MEDIA type). Derived from
+  // source by the registry sync's classify; unmapped sources are scraped
+  // web portals (the long-tail default).
+  provider_type: {
+    prc_gov: 0,
+    social_media: 1,
+    ai_digest: 2,
+    web: 3,
     other: 99,
   },
   // static.fin_sentiment_dict.polarity — the CFSD 中文金融情感词典

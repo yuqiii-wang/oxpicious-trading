@@ -23,15 +23,19 @@ episode's total trading-day count (both signal tiers' population
 marker + the curve tier's 1/size episode weight).
 
 =======================================================================
-  REBUILD SEMANTICS (band membership SHIFTS — wholesale per sec_type)
+  REBUILD SEMANTICS (band membership SHIFTS — wholesale recompute,
+  diff write)
 =======================================================================
 
 Band membership is the day's position in the code's FULL-history rank
 distribution, so every new day's RSI can move any day's ratio across
-the band edge — the same wholesale-rebuild rationale as
-mov_ave_rsi_ranks itself. The store is purged per sec_type (or per
-code in --code mode) and CSV-COPY reinserted on every ranks rebuild;
-the run hook fires only when the RSI step actually computed.
+the band edge — the same wholesale-recompute rationale as
+mov_ave_rsi_ranks itself. The store is recomputed per sec_type on every
+ranks rebuild (the run hook fires only when the RSI step actually
+computed), but the incremental WRITE is a set-based diff write
+(analysis._common diff_write_scope_async): only episode-day rows the
+moved ranks actually changed are upserted and vanished PKs deleted.
+--force and single-code runs keep the purge + CSV-COPY path.
 
 =======================================================================
   GPU LAYOUT (cudf.pandas)
@@ -56,7 +60,10 @@ from _common.db_commons import chunked_purge_async, csv_copy_frame_chunked_async
 from _common.df_utils import host_array
 from _common.sql_views import frag, render_sql_view
 from analysis._common import upsert_analysis_identity
-from analysis.mov_ave_spread._common.steps import sec_type_code
+from analysis.mov_ave_spread._common.steps import (
+    diff_write_scope_async,
+    sec_type_code,
+)
 from analysis.mov_ave_spread.steps.rsi import RSI_WINDOWS
 from analysis.trends.episodes import rsi_tail_columns
 
@@ -190,14 +197,19 @@ async def rebuild_trend_episode_days(
     *,
     sec_type: str,
     code_filter: str | None = None,
+    force: bool = False,
 ) -> None:
     """Recompute + rewrite analysis.trend_episode_days for the run's
     scope FROM analysis.mov_ave_rsi_ranks (just rebuilt by the ranks
-    hook). Wholesale: purge the (sec_type | code) scope, CSV-COPY the
-    full recompute, upsert the analysis_identity registry."""
+    hook). The recompute is wholesale (band membership shifts with the
+    full-history rank distribution), but the incremental WRITE is a
+    set-based diff write — only episode-day rows the moved ranks actually
+    changed are upserted and vanished PKs deleted (analysis._common
+    diff_write_scope_async). --force / single-code runs keep the purge +
+    conflict-free CSV-COPY path; upserts the analysis_identity registry."""
     t0 = time.time()
-    logger.info("\n[ted] Rebuilding trend episode days (wholesale: band "
-          "membership shifts with the full-history ranks)...")
+    logger.info("\n[ted] Rebuilding trend episode days (wholesale recompute; "
+          "diff write: only the rows the moved ranks actually changed)...")
     st_code = sec_type_code(sec_type)
     # ranks_by_{sec_type,code} views: the rank_rsi_{W}days columns of
     # analysis.mov_ave_rsi_ranks for the rebuild scope (column list stays
@@ -233,33 +245,46 @@ async def rebuild_trend_episode_days(
     days = compute_trend_episode_days(ranks)
     logger.info(f"    -> computed {len(days):,} in-band episode days "
           f"from {len(ranks):,} rank rows")
+    del ranks
 
-    # ---- Purge the scope (conflict-free COPY afterwards) -------------
-    if code_filter is not None:
-        status = await conn.execute(
-            f"DELETE FROM {TREND_EPISODE_DAYS_TABLE} "
-            f"WHERE sec_type = $1 AND code = $2",
-            st_code, code_filter,
-        )
-        n_del = int(status.rsplit(" ", 1)[-1]) if status else 0
-        logger.info(f"    -> single-code mode: deleted {n_del:,} episode "
-              f"day rows for ({sec_type}, {code_filter})")
+    emit = build_episode_days_copy_frame(days)
+    del days
+
+    if code_filter is None and not force:
+        # ---- Diff write (incremental default) -----------------------------
+        n_up, n_del = await diff_write_scope_async(
+            conn, table=TREND_EPISODE_DAYS_TABLE, frame=emit,
+            columns=TREND_EPISODE_DAYS_COLUMNS,
+            key_cols=("code", "sec_type", "date"),
+            sec_types=(sec_type,), label="trend_episode_days")
+        logger.info(f"    -> episode day rows written in "
+              f"{time.time() - t0:.1f}s")
     else:
-        n_del = await chunked_purge_async(
-            conn, TREND_EPISODE_DAYS_TABLE,
-            where_sql="sec_type = $1", params=(st_code,),
+        # ---- Purge the scope (conflict-free COPY afterwards) --------------
+        if code_filter is not None:
+            status = await conn.execute(
+                f"DELETE FROM {TREND_EPISODE_DAYS_TABLE} "
+                f"WHERE sec_type = $1 AND code = $2",
+                st_code, code_filter,
+            )
+            n_del = int(status.rsplit(" ", 1)[-1]) if status else 0
+            logger.info(f"    -> single-code mode: deleted {n_del:,} episode "
+                  f"day rows for ({sec_type}, {code_filter})")
+        else:
+            n_del = await chunked_purge_async(
+                conn, TREND_EPISODE_DAYS_TABLE,
+                where_sql="sec_type = $1", params=(st_code,),
+            )
+            logger.info(f"    -> deleted {n_del:,} {sec_type} episode day "
+                  f"rows (force rebuild)")
+        n_up = await csv_copy_frame_chunked_async(
+            conn, TREND_EPISODE_DAYS_TABLE, emit,
+            partition_key="code",
+            label="trend_episode_days",
         )
-        logger.info(f"    -> deleted {n_del:,} {sec_type} episode day "
-              f"rows (wholesale rebuild)")
-
-    total = await csv_copy_frame_chunked_async(
-        conn, TREND_EPISODE_DAYS_TABLE,
-        build_episode_days_copy_frame(days),
-        partition_key="code",
-        label="trend_episode_days",
-    )
-    logger.info(f"    -> inserted {total:,} episode day rows "
-          f"({time.time() - t0:.1f}s)")
+        logger.info(f"    -> inserted {n_up:,} episode day rows "
+              f"({time.time() - t0:.1f}s)")
+    del emit
 
     # ---- Registry ------------------------------------------------------
     await upsert_analysis_identity(

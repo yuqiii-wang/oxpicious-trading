@@ -52,6 +52,8 @@ import sys
 import time
 import warnings
 
+from _common.numba_cache import NumbaCache
+
 __all__ = ["bootstrap_runtime", "DataPipeline"]
 
 _BOOTSTRAP_DONE = False
@@ -74,7 +76,13 @@ def bootstrap_runtime(gpu_mode: str = "auto", require_gpu: bool = True) -> None:
          must precede pandas' first import; safe (no-op) when it can't.
          ``gpu_mode`` is "auto" (default) / "on" / "off" — entry points
          with a --gpu flag pre-scan argv and pass it here.
-      4. ``setup_utf8_stdout()``  Windows cp936 console fix so Chinese
+      4. ``NumbaCache``  pin the numba on-disk JIT cache
+         (``<repo>/.cache/numba``, before any numba import — see
+         :mod:`_common.numba_cache`), then compile the registered
+         ``@cached_njit`` kernels once (logged no-op while none are
+         registered) — the JIT burst before compute, per machine via
+         the disk cache rather than per process.
+      5. ``setup_utf8_stdout()``  Windows cp936 console fix so Chinese
          security names print correctly.
     """
     global _BOOTSTRAP_DONE
@@ -84,9 +92,11 @@ def bootstrap_runtime(gpu_mode: str = "auto", require_gpu: bool = True) -> None:
 
     pre_check(require_gpu=require_gpu)
     warnings.filterwarnings("ignore")
+    NumbaCache.ensure_cache_dir()
     from _common.df_utils._activate import activate
 
     activate(gpu_mode)
+    NumbaCache.prewarm()
     from _common.build_commons import setup_utf8_stdout
 
     setup_utf8_stdout()

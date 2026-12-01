@@ -300,6 +300,17 @@ module docstring).
 
     # -- the inline hop's shared composition -----------------------------
 
+    def _kg_engine(self) -> Any:
+        """The KG search filter/rerank stage's engine — the jev read
+        behind kg_search / kg_expand (``tools/kg_tools`` over the
+        independent ``llm_agents/kg_rerank``): the INJECTED engine (the
+        test/probe seam) or, like :meth:`_hop_common`'s DeepAgent, the
+        knob-on production engine. Until 2026-11-27 the kg sites handed
+        the raw injected attribute through — ``None`` on the production
+        path — so the stage never ran outside the self-test."""
+        return (self._decision_engine if self._decision_engine is not None
+                else JevDecisionEngine.active())
+
     def _hop_common(self, state: ThreadState) -> Dict[str, Any]:
         """The per-hop conversation budget dict (the step lane's
         ``common``): model / per-conversation step budget / temperature
@@ -386,7 +397,10 @@ module docstring).
                 authorization=self._authorization,
                 extra_builtin_tools={
                     **self._prompt_kit(state).builtin_tools(),
-                    **self._ad_hoc_kit(state).builtin_tools()}),
+                    **self._ad_hoc_kit(state).builtin_tools()},
+                # The kg filter/rerank engine — the spawn's KgToolSet
+                # reads it (a child's kg tools judge like the parent's).
+                decision_engine=self._kg_engine()),
             build_message=lambda step_row, node_prompts, data_hints, \
                     resume_block: (
                 step_user_message(StepPromptContext(
@@ -414,7 +428,7 @@ module docstring).
                     descriptions=dict(state.get("tool_prompts") or {}),
                     table_scope=table_scope_from_data(state.get("data")),
                     schema_scope=schema_scope_from_data(state.get("data")),
-                    decision_engine=getattr(self, "_decision_engine", None),
+                    decision_engine=self._kg_engine(),
                 ).builtin_tools(),
                 **self._prompt_kit(state).builtin_tools(),
                 **self._ad_hoc_kit(state).builtin_tools(),

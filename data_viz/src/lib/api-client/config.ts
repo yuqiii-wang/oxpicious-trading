@@ -298,17 +298,23 @@ export function saveSecStaticsFile(
 //  Orchestration steps (scripts/orchestration/ tree — read-only)
 // ---------------------------------------------------------------------------
 
-/** One orchestration step: the runner executes a tier's steps in
- *  step-number order — download tiers in diff-src-parallel waves
- *  (consecutive steps with distinct srcHost run concurrently; null =
- *  fully serial). canBeParallel is the legacy flag, false for every
- *  step today. priority is the step's give-way rank from its script's
- *  service_config entry (higher = wins conflicts). */
+/** One orchestration step. The runner's PER-SOURCE schedule starts a
+ *  step when its `after` dependencies have exited, its `notBefore`
+ *  publish gate has passed and its srcHost is free — file position only
+ *  breaks ties (srcHost null = the serial slot: the step runs alone).
+ *  canBeParallel is the legacy flag, false for every step today.
+ *  priority is the step's give-way rank from its script's service_config
+ *  entry (higher = wins conflicts). */
 export interface OrchestrationStep {
   step: number;
   script: string;
   args: string[];
   srcHost: string | null;
+  /** Scripts of steps of the SAME tier that must exit first. */
+  after: string[];
+  /** Publish gate 'HH:MM' Asia/Shanghai (honored only within 3h ahead
+   *  of now); null = none. */
+  notBefore: string | null;
   canBeParallel: boolean;
   priority: number;
   note: string | null;
@@ -471,7 +477,7 @@ export type SecretSubType = (typeof SECRET_SUB_TYPES)[number];
  *  static.label_dim 'llm_modality') — the modality PROFILE a
  *  credential's model accepts (inputModality) / produces
  *  (outputModality). */
-export const LLM_MODALITIES = ["text", "text+vision", "text+image-gen", "audio", "other"] as const;
+export const LLM_MODALITIES = ["text", "text+vision", "text+image-gen", "audio", "image", "other"] as const;
 export type LlmModality = (typeof LLM_MODALITIES)[number];
 
 /** One credential row. NO key material ever crosses to the client:
@@ -482,8 +488,8 @@ export interface SecretEntry {
   secretType: SecretType;
   secretTypeCode: number;
   /** Decoded provider label (domain selected by secretType: the
-   *  LLM-host families → zhipu | local | other; web_search → zhipu |
-   *  zhihu | other). */
+   *  LLM-host families → zhipu | local | tencent | other; web_search →
+   *  zhipu | zhihu | other). */
   provider: string;
   providerCode: number;
   /** Decoded service tier (general | pro). */
@@ -507,6 +513,9 @@ export interface SecretEntry {
   apiKeyHint: string | null;
   hasApiKey: boolean;
   isActive: boolean;
+  /** THE credential of its secret_type — the general lanes resolve
+   *  here first when nothing is explicitly passed (one per family). */
+  isDefault: boolean;
   notes: string | null;
   updatedAt: string;
 }
@@ -533,6 +542,9 @@ export interface SecretSaveBody {
   apiUrl: string | null;
   apiKey?: string | null;
   isActive: boolean;
+  /** Promote this row to THE credential of its secret_type (the
+   *  server demotes the previous holder first). */
+  isDefault: boolean;
   notes: string | null;
 }
 

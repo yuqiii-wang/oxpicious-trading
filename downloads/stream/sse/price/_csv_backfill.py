@@ -114,7 +114,7 @@ class StreamCsvBackfill:
         trade_date = _extract_date_from_filename(csv_path)
         if trade_date is not None:
             try:
-                if self.io.is_intraday_complete(conn, asset, trade_date, last_window=last_window):
+                if self.io.is_intraday_complete(asset, trade_date, last_window=last_window):
                     logger.info(
                         "backfill %s: %s already complete in DB (latest >= 15:00); "
                         "skipping CSV.",

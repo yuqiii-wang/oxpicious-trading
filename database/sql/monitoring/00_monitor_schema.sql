@@ -23,6 +23,12 @@
 --        the watchdog restart trail (merged from the retired
 --        monitor.stream_restart: a restart closes the dead life with a
 --        'watchdog restart: …' exit_reason).
+--    monitor.service_resource_audit — append-only per-service resource
+--        samples: one row per registered process life per ~60s beat —
+--        the self-reported CPU / RSS / VRAM footprint (per-process GPU
+--        memory is not observable from outside under WSL), written by
+--        _common/service_metrics.py; the current state rides
+--        service_heartbeat's cpu_pct / rss_bytes / vram_bytes columns.
 --    monitor.external_resource_audit — append-only request audit for the
 --        external resource families (HTTP downloads, LLM APIs): one LEAN
 --        row per external request, written fire-and-forget by
@@ -61,13 +67,17 @@
 --        (pg_stat_statements, delta-accumulated: calls / total / avg /
 --        max exec time / rows, first seen / last active), upserted by
 --        database/sql_audit.py.
---    monitor.src_data_audit — per-security source-data coverage audit:
---        one row per (sec_type, code) with n_days / first_date /
---        last_date, upserted by builds.classification (index from
---        stats.index_identity, stock from stats.stock_identity) and
---        builds.etf (etf rows from its OHLCV universe). Migrated
---        2026-10-10 out of the security classification JSON cache, whose
---        hand-editable shards should not carry build-time data.
+--    monitor.src_data_audit — source-data coverage audit: one row per
+--        (src_type, code) with n_days / first_date / last_date. src_type
+--        (its own label domain, NOT sec_type) names the dataset: the
+--        security rows (etf / index / stock) are upserted by
+--        builds.classification (index from stats.index_identity, stock
+--        from stats.stock_identity) and builds.etf (etf rows from its
+--        OHLCV universe); the text rows (news — one per news pipeline
+--        source; ai_daily — the AI daily stores) by builds.text. The
+--        security rows migrated 2026-10-10 out of the security
+--        classification JSON cache, whose hand-editable shards should
+--        not carry build-time data; the text rows joined 2026-11-28.
 --
 --  Static JSON config (NOT tables — 10_static_json_config.sql dropped the
 --  2026-10-09/10 config tables): two per-service DIRECTORY TREES under
@@ -107,6 +117,9 @@
 --                                       (maintainer 03:30 job + python -m)
 --    database/sql_audit.py            — the per-statement SQL audit
 --                                       sampler (pg_stat_statements)
+--    _common/service_metrics.py      — the per-service CPU/RAM/VRAM
+--                                       sampler riding every registered
+--                                       process's heartbeat beat
 --    data_viz/api/routes/monitor.ts   — GET /api/monitor/stream status page
 --                                       + GET /api/monitor/src-data-audit
 --                                       (Source Data tab's audit table)

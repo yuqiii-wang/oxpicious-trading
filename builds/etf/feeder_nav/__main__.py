@@ -84,6 +84,7 @@ import numpy as np
 import pandas as pd
 
 from _common.build_commons import bulk_upsert_async, TODAY_STR
+from _common.df_utils import host_array, host_unique
 from _common.db_commons import analyze_tables_async, chunked_purge_async
 from database.sec_statics.active_funds_store import (
     active_etf_codes,
@@ -141,8 +142,11 @@ def trend_names() -> Dict[str, str]:
         return {}
     snap = pd.read_csv(files[-1], dtype={"code": str})
     snap = snap.dropna(subset=["name"])
-    codes = snap["code"].astype(str).str.split(".").str[0]
-    return dict(zip(codes.tolist(), snap["name"].astype(str).tolist()))
+    # host_array unwrap before tolist: a cudf str column's .tolist()
+    # logs "cuDF does not support conversion to host memory" per call.
+    codes = host_array(snap["code"].astype(str).str.split(".").str[0]).tolist()
+    names = host_array(snap["name"].astype(str)).tolist()
+    return dict(zip(codes, names))
 
 
 def resolve_universe(
@@ -399,7 +403,7 @@ class FeederNavBuild(EtfBuild):
                 # active ETFs are not in the huatai snapshot).
                 listed_names = {**ACTIVE_FUND_NAMES, **raw_names}
                 lrows = synthesize_basic_rows(listed, listed_names)
-                codes_l = sorted(lrows["code"].unique().tolist())
+                codes_l = host_unique(lrows["code"])
                 db_rows = await conn.fetch(
                     "SELECT date::text AS date, code "
                     "FROM stats.etf_identity WHERE code = ANY($1::text[])",

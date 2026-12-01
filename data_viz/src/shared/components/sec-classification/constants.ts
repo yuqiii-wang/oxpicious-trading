@@ -22,7 +22,8 @@ export const ITEMS_PAGE_SIZE = 16;
  *  the old default silently skipped — Stock now defaults to 600000.SS
  *  浦发银行, still FIN / banks and the code the stock-code placeholders cite.
  *  useNavDefaults additionally falls back to the industry's first item when
- *  the canonical code drifts again, so every mode keeps seeding a default.
+ *  the canonical code drifts again, so every selection grain keeps seeding
+ *  a default.
  *
  *  `isStrategy` flags whether the default lives in the RIGHT column
  *  (strategy → theme, is_industry_not_strategy=FALSE) or the LEFT column
@@ -30,7 +31,7 @@ export const ITEMS_PAGE_SIZE = 16;
  *  useNavDefaults picks which column-change handlers to invoke.
  */
 export const DEFAULTS_BY_KIND: Record<
-  "Index" | "ETF" | "Stock" | "Industry",
+  "Index" | "ETF" | "Stock" | "Industry" | "Debt",
   { sectorId: string; industrySlug: string; itemCode: string; isStrategy: boolean }
 > = {
   Index: { sectorId: "BROAD", industrySlug: "broad_sse",     itemCode: "000001",    isStrategy: true },
@@ -44,4 +45,9 @@ export const DEFAULTS_BY_KIND: Record<
   // code (no exchange suffix). useNavDefaults validates the code against the
   // loaded tree, so universes without BANKS just skip the default.
   Industry: { sectorId: "FIN", industrySlug: "banks", itemCode: "BANKS", isStrategy: false },
+  // Debt scope — the ChinaBond yield-curve tree (GET /api/analysis/debt
+  // themes): sector RATES 利率债 → industry cgb 国债 → the treasury curve
+  // itself (`cgb`, the risk-free base every credit spread is measured
+  // against). Industry-primary, so the LEFT column carries it.
+  Debt:  { sectorId: "RATES", industrySlug: "cgb", itemCode: "cgb", isStrategy: false },
 };

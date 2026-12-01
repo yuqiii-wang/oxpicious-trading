@@ -19,13 +19,70 @@ throwaway scripts and their outputs.
 - analysis_forecasts signal semantics (history vs live) →
   `signals-live-vs-history`
 
-## Study scope for analysis & strategy (MANDATORY)
+## Run scope — ALL indices for development, the 10 named indices for TEST only (MANDATORY)
 
-To do study in analysis and strategy, only check by industries and
-indices (no etf and stocks unless explicitly said), only these 10 indices
-(000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594, 000683,
-000991), and only write the 10 indices to DB table, unless otherwise
-explicitly instructed then run all indices.
+User-directed 2026-11-29: "the 10 indices are for test only; to do
+development, should include index of all; and such implementation should
+not hardcode to UI or py or sql, but pass in param or arg".
+
+- **Development / nightly scope = ALL indices** (and industries; etf and
+  stocks only when explicitly said). Every analysis / strategy pipeline
+  that walks a sec_type's codes builds the sec_type's FULL universe by
+  default — every code with a close row in its base stats table — and
+  writes all of them to its DB table. A pipeline that covers only a
+  fixed subset is a bug (2026-11-29: `strategy.forecast_next_day`
+  defaulted to the 10 and the nightly chain forecast 10 of 523 indices;
+  `analysis.volatility` and the per-index tables of
+  `analysis.debt_analytics` were the same).
+- **The 10 named indices are the TEST scope — test runs only**
+  (000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594,
+  000683, 000991): the quick verification pass over a small,
+  long-history set (`--sec-type index --codes test`). Never a nightly /
+  orchestrated scope, never a filter on what a table holds.
+- **The scope is ALWAYS a passed argument — never hardcoded to UI, py
+  or sql.** No pipeline module, config, SQL view / check, orchestration
+  file or UI page carries a code list or a "these indices only" rule:
+  - *py*: the entry point declares `--codes` through
+    `_common.code_scope.CodeScope` (`CodeScope.add_arg` →
+    `CodeScope.parse(args.codes)` in `apply_args` →
+    `await scope.resolve(conn, sec_type)` once the connection is open):
+    no `--codes` / `--codes all` = the sec_type's universe resolved at
+    RUN TIME; `--codes test` = the named test scope; `--codes A B` =
+    explicit codes. The ONE home of the 10 codes is
+    `_common.code_scope.TEST_INDEX_CODES` — never copy the list.
+  - *sql*: views and checks take the scope as an argument (`codes`), or
+    derive it with the SAME admission the pipeline uses (the sec_type's
+    base stats table) — never an `IN (...)` list, never a `code_scope`
+    regex of codes.
+  - *UI*: a page never hardcodes which codes are in scope — it lists
+    the codes its own data carries, or passes the scope as a request
+    param; a run button submits the scope as args.
+  - *orchestration*: a tier passes the scope as args (a study that must
+    stay small: `--codes test`); never a code list in a tier file.
+- **A narrower production scope is passed the same way** — an argument
+  or param naming the scope (explicit codes, or a data-defined set such
+  as a classification tag) — with the reason stated where it is passed.
+  It is never a constant in code, and it never narrows what the table
+  holds: the pipeline builds the universe, the consumer asks for its
+  slice.
+- **Known exception (open decision 2026-11-29):** `strategy_weekly`
+  (Train Model) still runs `--codes test` — its study cost is linear in
+  the code count (37.6 min for 10 codes against the 6h tier cap, ~32 h
+  at ~523 codes), so it needs a bigger budget or a cheaper study before
+  `--codes all`.
+- **Incremental scope is PER CODE once the universe is every index.**
+  Bar arrival is staggered (about 310 of 523 index codes land their
+  newest bar a day late): a date-grain "missing date" check over the
+  scope misses a late code's newest bar forever and cannot backfill a
+  newly scoped code. Compare each code's own frontier —
+  `analysis.volatility.incremental.IncrementalPlanner` is the pattern
+  (source frontier vs target frontier per code, a never-built code lands
+  its whole history).
+- **Checks mirror the pipeline's scope the same way** (maintainer
+  `daily_check`, monitor `non_daily`, the orchestration pre-checks):
+  scope derived from the bars table or passed as view params (the
+  forecast check's `min_closes`), a 1-day slack for the staggered
+  arrival, no stored code list.
 
 ## Financial semantics gate
 
@@ -66,13 +123,20 @@ from _common.df_utils._activate import activate
 activate()
 ```
 
-Every `__main__` accepts `--force`:
+Every `__main__` accepts `--force`. MANDATORY for every NEW
+service/pipeline at set-up time: implement BOTH modes from day one —
+the whole force rebuild (`--force`: purge the old rows for the scope,
+then regenerate everything) AND the default incremental missing-date
+build (query the target table's primary keys, typically
+`(date, code[, ...])`, compute which dates are MISSING, generate only
+those). Incremental missing-date fill is the default run mode because
+these pipelines run daily over large histories; the force rebuild is the
+always-available escape hatch. Never deliver a new pipeline with only
+one of the two.
 
-- Without `--force`: query the target table's primary keys (typically
-  `(date, code[, ...])`) and compute which dates/codes are MISSING, then
-  generate only the missing data. Incremental runs are the default because
-  these pipelines run daily over large histories.
-- With `--force`: purge the old rows for the scope, then regenerate.
+- Without `--force` (default): incremental missing-date build —
+  detect and generate only the missing dates.
+- With `--force`: whole rebuild — purge + regenerate the full scope.
 
 ### Dataframes — cudf GPU-first preference
 
@@ -177,8 +241,11 @@ wsl -d Ubuntu-22.04 -- bash -lc "source ~/miniconda3/etc/profile.d/conda.sh && c
 ```
 
 For a new feature that needs testing, add `--sec-type index` so only index
-data is processed; if the feature involves margin, use `--sec-type etf`
-instead. Skip the scoping only for full data rebuilds.
+data is processed, and `--codes test` for the quick pass over the 10 named
+test indices (see "Run scope" above); if the feature involves margin, use
+`--sec-type etf` instead. The real run — and every nightly chain — is the
+full universe (no `--codes`); never leave a test scope in a tier file
+or a default.
 
 A pipeline run produces or refreshes the data a change needs — it is not
 the test itself. To test a change, send the request from the UI and check

@@ -25,6 +25,16 @@
 \ir analysis_signals/signal_overlap_audit.sql
 \ir analysis_signals/signal_rules.sql
 \ir analysis_signals/signal_type_audit.sql
+\ir debt_carry.sql
+\ir debt_cn_us_spread.sql
+\ir debt_curve_pca.sql
+\ir debt_curve_pca_loadings.sql
+\ir debt_equity_premium.sql
+\ir debt_ncd_policy_spread.sql
+\ir debt_roof_floor_estimates.sql
+\ir debt_roof_floor_lines.sql
+\ir debt_stock_bond_seesaw.sql
+\ir debt_yield_streaks.sql
 \ir futures_ext.sql
 \ir industry_correlations.sql
 \ir industry_hypes_seasonal.sql

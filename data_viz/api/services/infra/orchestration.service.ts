@@ -6,13 +6,17 @@
  * area's orchestration runner — the retired sh tier's successor; see
  * scripts/orchestration/README.md).
  *
- * A tier's top-level keys are its STEP NUMBERS (run order); each step
- * holds { script (the python -m module), src_host (optional — the
- * query-destination host group enabling the downloads tiers'
- * diff-src-parallel waves: consecutive steps with distinct hosts run
- * concurrently; absent = fully serial), can_be_parallel (legacy flag,
- * false for every step), args (optional CLI args list), note (optional
- * ordering/dependency comment, ignored by the runner) }.
+ * A tier's top-level keys are its STEP NUMBERS; each step holds
+ * { script (the python -m module), src_host (optional — the
+ * query-destination host group of the per-source schedule: a step
+ * starts as soon as its host is free, and no two in-flight steps of a
+ * run share one; absent = the serial slot, the step runs alone),
+ * after (optional — the scripts of steps of the SAME tier that must
+ * exit first), not_before (optional — a publish gate 'HH:MM' Asia/
+ * Shanghai), can_be_parallel (legacy flag, false for every step),
+ * args (optional CLI args list), note (optional ordering/dependency
+ * comment, ignored by the runner) }. File position only breaks ties
+ * among steps admissible at the same moment.
  *
  * Reads are mtime-cached via static-config's readJsonCached (same
  * rationale: the files are tiny; the cache only exists so a burst of
@@ -37,14 +41,19 @@ const ORCHESTRATION_DIR = path.resolve(
 /** Tier run order — the display mirror of the maintainer's canonical
  *  NIGHTLY_CHAIN (server_cluster/maintainer/pipeline.py; per
  *  scripts/orchestration/README.md "What runs when"): monitoring →
- *  downloads (daily/monthly/quarterly/semiannual/once) → builds
+ *  downloads (daily/weekly/monthly/quarterly/semiannual/once — the
+ *  weekend tier is NOT in the trading-day chain: the maintainer's
+ *  weekend_downloads job drives it Saturday nights) → builds
  *  (daily/semiannual/once/monthly — monthly importance ranks AFTER the
- *  daily/once builds) → analysis → strategy. Tiers not listed here
- *  sort alphabetically after the known ones. */
+ *  daily/once builds) → news (the zhihu / gov crawls + builds.text) →
+ *  analysis → strategy (daily/weekly/once — the weekly tier is the
+ *  Train Model step, riding right after the daily run). Tiers not
+ *  listed here sort alphabetically after the known ones. */
 const TIER_RUN_ORDER = [
   "monitoring_occasionally",
   "downloads_daily",
   "downloads_weekly",
+  "downloads_weekend",
   "downloads_monthly",
   "downloads_quarterly",
   "downloads_semiannually",
@@ -53,8 +62,10 @@ const TIER_RUN_ORDER = [
   "builds_semiannually",
   "builds_once",
   "builds_monthly",
+  "news_daily",
   "analysis_daily",
   "strategy_daily",
+  "strategy_weekly",
   "strategy_once",
 ];
 
@@ -72,17 +83,24 @@ const TIER_FREQS = [
 ] as const;
 
 export interface OrchestrationStep {
-  /** Step number — the JSON's top-level key, the runner's execution
-   *  order within the tier. */
+  /** Step number — the JSON's top-level key; it only breaks ties among
+   *  steps admissible at the same moment. */
   step: number;
   /** The python -m module the runner executes. */
   script: string;
   /** Extra CLI args (empty when the step takes none). */
   args: string[];
-  /** Query-destination host group (downloads tiers' diff-src-parallel):
-   *  consecutive steps with DISTINCT hosts share one concurrent wave in
-   *  the monitor area's runner. Null = the step runs fully serial. */
+  /** Query-destination host group (the per-source schedule): a step
+   *  starts as soon as its host is free, and no two in-flight steps of
+   *  a run share one. Null = the serial slot: the step runs alone. */
   srcHost: string | null;
+  /** The scripts of steps of the SAME tier that must exit before this
+   *  one starts (empty when the step depends on none). */
+  after: string[];
+  /** A publish gate 'HH:MM' Asia/Shanghai the step holds until —
+   *  honored only while it is within the runner's reach (3h) ahead of
+   *  now, so the 07:15 back-fill never parks on it. Null = none. */
+  notBefore: string | null;
   /** false for every step today — the runner executes strictly
    *  serially and only warns if a step ever sets this true. */
   canBeParallel: boolean;
@@ -141,6 +159,10 @@ function normalizeStep(key: string, value: unknown): OrchestrationStep | null {
       ? d.args.filter((a): a is string => typeof a === "string")
       : [],
     srcHost: typeof d.src_host === "string" && d.src_host !== "" ? d.src_host : null,
+    after: Array.isArray(d.after)
+      ? d.after.filter((a): a is string => typeof a === "string")
+      : [],
+    notBefore: typeof d.not_before === "string" && d.not_before !== "" ? d.not_before : null,
     canBeParallel: d.can_be_parallel === true,
     priority: serviceConfigLooseFor(d.script).priority,
     note: typeof d.note === "string" && d.note !== "" ? d.note : null,

@@ -7,9 +7,12 @@ script to avoid redundant work.
 
 Two submodules:
 
-  - identity: check_identity / check_identity_async / check_identity_years
+  - identity: check_identity / check_identity_async / check_identity_years /
+    identity_dates
     Answer "which trading days in [start, end] are NOT yet present in this
     identity table?" Used by download scripts (DB-first download mode).
+    identity_dates is the complement — the sessions the table itself holds
+    (a family calendar that differs from the A-share one).
 
   - missing_dates: find_missing_dates / find_missing_keys (build scripts),
     find_missing_analysis_dates / filter_rows_to_missing_dates_async
@@ -22,6 +25,7 @@ from _common.pre_check_and_load.identity import (
     check_identity,
     check_identity_async,
     check_identity_years,
+    identity_dates,
 )
 from _common.pre_check_and_load.missing_dates import (
     RECENT_TRADING_DAYS,
@@ -41,6 +45,7 @@ __all__ = [
     "check_identity",
     "check_identity_async",
     "check_identity_years",
+    "identity_dates",
     # missing_dates
     "find_missing_dates",
     "find_missing_keys",

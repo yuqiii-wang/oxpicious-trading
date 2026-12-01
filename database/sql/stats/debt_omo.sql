@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS stats.debt_omo (
     omo_quantity_1d           NUMERIC(18,4),
 
     CONSTRAINT pk_debt_omo PRIMARY KEY (date),
-    CONSTRAINT fk_debt_omo_date FOREIGN KEY (date) REFERENCES stats.debt_identity(date)
+    CONSTRAINT fk_debt_omo_date FOREIGN KEY (date) REFERENCES stats.debt_calendar(date)
 );
 
 COMMENT ON TABLE  stats.debt_omo                     IS 'PBoC Open Market Operations (reverse repo).';

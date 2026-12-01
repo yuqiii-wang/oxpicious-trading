@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Tuple
 
+import numpy as np
 import pandas as pd
 
 from _common.df_utils import safe_columns
@@ -83,8 +84,12 @@ class RejectOffset:
             sig = df[col].fillna(0.0)
             for (code, day), (rej_action, _bp) in entries.items():
                 side_pos = rej_action == buy_code
+                # np.datetime64 scalar: the frame's date column is
+                # datetime64[us] (the cudf-native fetch contract); a
+                # python-date scalar is an invalid comparison there.
                 hit = (
-                    (df["code"] == code) & (df["date"] == day)
+                    (df["code"] == code)
+                    & (df["date"] == np.datetime64(day, "us"))
                     & (sig > 0 if side_pos else sig < 0)
                 )
                 if hit.any():

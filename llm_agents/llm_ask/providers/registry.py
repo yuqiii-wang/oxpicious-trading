@@ -10,10 +10,12 @@ from __future__ import annotations
 from typing import Dict, Type
 
 from llm_agents.llm_ask.providers.base import BaseLlmAskProvider
+from llm_agents.llm_ask.providers.tencent import TencentLlmAskProvider
 from llm_agents.llm_ask.providers.zhipu import ZhipuLlmAskProvider
 
 PROVIDERS: Dict[str, Type[BaseLlmAskProvider]] = {
     ZhipuLlmAskProvider.name: ZhipuLlmAskProvider,
+    TencentLlmAskProvider.name: TencentLlmAskProvider,
 }
 
 

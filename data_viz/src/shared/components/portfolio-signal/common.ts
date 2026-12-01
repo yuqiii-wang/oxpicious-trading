@@ -26,10 +26,12 @@ export const portfolioTypeLabel = (t: string): string =>
 
 /** The portfolio_sub_type display words — WHICH PORTFOLIO RULE a row
  *  is within its type (the 2026-10-25 split: trio wash / spread, the
- *  rule_params.name vocabulary). */
+ *  rule_params.name vocabulary; debt wash = the DEBT mode's rule,
+ *  2026-11-29). */
 const PORTFOLIO_SUB_TYPE_LABEL: Record<string, string> = {
   trio_wash: "trio wash",
   spread: "spread",
+  debt_wash: "debt wash",
 };
 
 export const portfolioSubLabel = (s: string): string =>
@@ -84,6 +86,8 @@ export const SUB_ORDER = [
   "hp_entry_spread",
   "hp_exit_trio",
   "hp_exit_spread",
+  "hp_debt_wash",
+  "hp_debt_yield_high",
   "hp_entry_legs_rsi",
   "hp_entry_rsi_legs",
   "hp_entry_wash120_mkt",
@@ -128,6 +132,40 @@ interface SubSpecView {
     mkt_tail_pct?: unknown;
     rsi_tail_pct?: unknown;
     witness_window?: unknown;
+    /** The hedge_pairs DEBT mode's yield-leg rally bars in σ (the
+     *  two-leg rule's second ladder; 2026-11-29). */
+    yield_rally_zs?: unknown;
+    /** The DEBT wash's LEVEL-VETO ladder in bp — the yield must sit more
+     *  than this above its trailing `level_window`-row low (the bond at
+     *  its all-year high is never a hedge to buy), widest rung first;
+     *  the SEE-SAW bars (the rolling corr of the index's return with the
+     *  yield's change); the loosest at-least rally rung flag (2026-11-30,
+     *  the yield-level refactor). */
+    level_low_bps?: unknown;
+    level_window?: unknown;
+    seesaw_window?: unknown;
+    seesaw_min_corr?: unknown;
+    yield_rally_none_rung?: unknown;
+    /** The DEBT high-yield turn: the year-high band + the HIGH streak it
+     *  closes (2026-11-30). */
+    band_pct?: unknown;
+    high_streak_min_run?: unknown;
+    /** The DEBT wash's BOND-leg stance (2026-11-30, the level re-think):
+     *  the bond is sold at or below this fraction of its trailing-year
+     *  range, held as the hedge above it. */
+    bond_sell_pos?: unknown;
+    /** The DEBT wash's LOGIC ANCHOR (2026-11-30): the yield curve's
+     *  signal date opens [D, D + window] trading rows for the index's
+     *  capitulation trigger, and the BOND-leg stance block — the bond is
+     *  BOUGHT iff the yield-level RSI reads its top-`bond_stance.rsi_tail`%
+     *  state within `bond_stance.within` rows at the event, SOLD
+     *  otherwise. */
+    anchor_window?: unknown;
+    bond_stance?: {
+      rsi_window?: unknown;
+      rsi_tail?: unknown;
+      within?: unknown;
+    };
   };
   /** The sub's CELL-SIGNAL condition records — one per witness curve,
    *  engine-written (payload conditions, no rule rows behind them);
@@ -224,6 +262,7 @@ const WITNESS_WORDS: Record<string, string> = {
   leg_a: "leg A",
   leg_b: "leg B",
   market: "the broad market",
+  yield: "the yield leg",
 };
 
 /** The roster's trigger lines, narrowed to ONE coordinated sub rule
@@ -280,6 +319,45 @@ export function portfolioTriggerLines(
     } else if (c.kind === "trio_rsi_tail_mirror") {
       text = `${subjects ?? "all three curves"} at their RSI exhaustion tails the same day — the blow-off mirror${
         tails != null ? ` · tails ${tails}` : ""}`;
+    } else if (c.kind === "debt_pair_yield_rally") {
+      // the hedge_pairs DEBT mode's two-leg rule (2026-11-29; retired by
+      // the yield-level refactor 2026-11-30 — no stored row carries it
+      // past the next rebuild)
+      const zs = Array.isArray(c.yield_rally_zs)
+        ? (c.yield_rally_zs as number[]).map((z) => `${z}σ`).join("/")
+        : null;
+      text = `${subjects ?? "the index + the yield leg"} — the index in its own RSI capitulation tail while the yield leg rallies (its yield under its trailing 20-row mean)${
+        tails != null ? ` · tails ${tails}` : ""}${zs != null ? ` · rally ${zs}` : ""}`;
+    } else if (c.kind === "debt_level_seesaw_wash") {
+      // the hedge_pairs DEBT mode's index wash under the LOGIC ANCHOR
+      // (2026-11-30): the yield curve ANCHORS — its signal (a rally rung
+      // or the recently-high RSI entry) opens a window for the index's
+      // capitulation trigger; the event (and the measured forecast)
+      // stamps on the index trigger day, the first day BOTH signals
+      // have triggered. The bond leg's stance follows the recent-high
+      // determination (recently high -> buy, otherwise sell).
+      const w = typeof c.anchor_window === "number" ? c.anchor_window : 5;
+      const zs = Array.isArray(c.yield_rally_zs)
+        ? (c.yield_rally_zs as number[]).map((z) => `${z}σ`).join("/")
+        : null;
+      const bps = Array.isArray(c.level_low_bps)
+        ? (c.level_low_bps as number[]).map((x) => `${x}bp`).join("/")
+        : null;
+      const stance = (c.bond_stance ?? {}) as {
+        rsi_window?: number;
+        rsi_tail?: number;
+        within?: number;
+      };
+      const rw = typeof stance.rsi_window === "number"
+        ? stance.rsi_window : 30;
+      const rp = typeof stance.rsi_tail === "number" ? stance.rsi_tail : 2;
+      const sw = typeof stance.within === "number" ? stance.within : w;
+      text = `${subjects ?? "the index + the bond leg"} — the index in its own RSI capitulation tail within ≤${w} trading rows of the yield's signal (a rally rung${zs != null ? ` ${zs}` : ""} or the yield's level RSI(${rw}) top-${rp}% recent-high entry)${tails != null ? ` · tails ${tails}` : ""}, the yield more than ${bps ?? "?"} above its trailing-year low (not at its all-year low) and the ${c.seesaw_window ?? 120}-row see-saw corr > ${c.seesaw_min_corr ?? 0} · the forecast stamps once both signals have triggered · the bond BOUGHT when its yield is recently high (the RSI(${rw}) top-${rp}% state within ${sw} rows), SOLD otherwise`;
+    } else if (c.kind === "debt_yield_high_turn") {
+      // the hedge_pairs DEBT mode's high-yield turn (2026-11-30): BUY
+      // the bond as the yield turns back below its year-high band
+      const band = Number(c.band_pct ?? 5);
+      text = `${subjects ?? "the yield leg + the index"} — the yield back below its trailing ${Number(c.level_window ?? 252)}-row ${band}% / ${100 - band}% band high after ≥ ${Number(c.high_streak_min_run ?? 5)} rows above it · BUY the bond`;
     } else if (c.kind === "hp_entry_legs_rsi") {
       const tails = pctList(c.tail_pct);
       text = `market + both legs' RSI capitulation pair within ≤${w}d${
@@ -328,6 +406,8 @@ const SUB_EVENT_CLASS: Record<string, PortfolioEventClass> = {
   hp_entry_spread: "Entry",
   hp_exit_trio: "Exit",
   hp_exit_spread: "Exit",
+  hp_debt_wash: "Entry",
+  hp_debt_yield_high: "Entry",
   hp_entry_legs_rsi: "Entry",
   hp_entry_rsi_legs: "Entry",
   hp_entry_wash120_mkt: "Entry",

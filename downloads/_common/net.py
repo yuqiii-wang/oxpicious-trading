@@ -492,6 +492,7 @@ class AntiBotProxy:
         timeout: Optional[Tuple[int, int]] = None,
         sleep_sec: Optional[float] = None,
         anti_bot: bool = True,
+        add_random_param: Optional[bool] = None,
         api_key: Optional[str] = None,
         api_key_header: str = "Authorization",
         api_key_scheme: str = "Bearer",
@@ -504,7 +505,7 @@ class AntiBotProxy:
             session, "get", url,
             params=params, headers=headers, data=None,
             timeout=timeout, sleep_sec=sleep_sec,
-            anti_bot=anti_bot,
+            anti_bot=anti_bot, add_random_param=add_random_param,
             api_key=api_key, api_key_header=api_key_header,
             api_key_scheme=api_key_scheme,
             request_kwargs=request_kwargs,
@@ -522,6 +523,7 @@ class AntiBotProxy:
         timeout: Optional[Tuple[int, int]] = None,
         sleep_sec: Optional[float] = None,
         anti_bot: bool = True,
+        add_random_param: Optional[bool] = None,
         api_key: Optional[str] = None,
         api_key_header: str = "Authorization",
         api_key_scheme: str = "Bearer",
@@ -534,7 +536,7 @@ class AntiBotProxy:
             session, "post", url,
             params=params, headers=headers, data=data,
             timeout=timeout, sleep_sec=sleep_sec,
-            anti_bot=anti_bot,
+            anti_bot=anti_bot, add_random_param=add_random_param,
             api_key=api_key, api_key_header=api_key_header,
             api_key_scheme=api_key_scheme,
             request_kwargs=request_kwargs,
@@ -553,6 +555,7 @@ class AntiBotProxy:
         timeout: Optional[Tuple[int, int]] = None,
         sleep_sec: Optional[float] = None,
         anti_bot: bool = True,
+        add_random_param: Optional[bool] = None,
         api_key: Optional[str] = None,
         api_key_header: str = "Authorization",
         api_key_scheme: str = "Bearer",
@@ -573,9 +576,15 @@ class AntiBotProxy:
                 logger.warning("%sskipping request to blocked host: %s", log_tag, url)
             return None
 
-        # Prepare parameters with anti-bot randomization
+        # Prepare parameters with anti-bot randomization (a per-request
+        # add_random_param override wins over the service row — for the
+        # hosts whose validation rejects the cache-buster param, which
+        # keeps anti_bot itself ON: rotation / pacing / host tracking
+        # all stay active).
         final_params = dict(params or {})
-        if anti_bot and self.config.add_random_param:
+        add_random = self.config.add_random_param \
+            if add_random_param is None else add_random_param
+        if anti_bot and add_random:
             final_params["random"] = random.random()
 
         # Prepare headers with browser fingerprint rotation

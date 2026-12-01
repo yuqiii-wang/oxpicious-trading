@@ -23,3 +23,20 @@ export function liveAge(iso: string | null, nowMs: number): number | null {
   if (!iso) return null;
   return Math.max(0, Math.round((nowMs - Date.parse(iso)) / 1000));
 }
+
+/** Bytes in binary units — "812 MiB" / "1.3 GiB" (RSS / allocator counts
+ *  are byte counts); 0 → "0 B"; a non-zero count under a MiB → "<1 MiB"
+ *  (rounding it to "0 MiB" would read as nothing); null → em dash. */
+export function fmtBytes(bytes: number | null): string {
+  if (bytes == null) return "—";
+  if (bytes === 0) return "0 B";
+  if (bytes < 2 ** 20) return "<1 MiB";
+  if (bytes < 2 ** 30) return `${Math.round(bytes / 2 ** 20)} MiB`;
+  return `${(bytes / 2 ** 30).toFixed(1)} GiB`;
+}
+
+/** Percent — "12%" (or `digits` decimals, "12.3%"); null → em dash. */
+export function fmtPct(pct: number | null, digits = 0): string {
+  if (pct == null) return "—";
+  return `${pct.toFixed(digits)}%`;
+}

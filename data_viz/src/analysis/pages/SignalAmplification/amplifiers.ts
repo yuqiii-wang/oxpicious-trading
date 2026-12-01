@@ -2,9 +2,10 @@
  * The Signal Amplification page's amplifier registry — the display
  * metadata for the TWO-LEVEL amplifier axis (2026-11-20): the PARENT
  * TYPE (static.label_dim 'signal_amplifier_type': ohlcv / margin /
- * news — the data domain the anatomy comes from) + each type's SUB
+ * news / erp — the data domain the anatomy comes from) + each type's SUB
  * TYPES ('signal_amplifier' when ohlcv, 'signal_amplifier_margin'
- * when margin, 'signal_amplifier_news' when news; mirrored from
+ * when margin, 'signal_amplifier_news' when news,
+ * 'signal_amplifier_erp' when erp; mirrored from
  * _common/labels.py + label-codes.ts). The Python side owns the
  * bars/sides; this file owns the page's presentation words.
  */
@@ -24,14 +25,14 @@ export interface AmplifierMeta {
   side: "buy" | "sell" | "discount";
   /** One-line meaning (the anatomy shape + what it does). */
   description: string;
-  /** The parent type key ("ohlcv" / "margin" / "news"). */
+  /** The parent type key ("ohlcv" / "margin" / "news" / "erp"). */
   typeKey: string;
 }
 
 export interface AmplifierTypeMeta {
   /** The PARENT TYPE label (static.label_dim 'signal_amplifier_type'). */
   key: string;
-  /** The parent type code (0 ohlcv / 1 margin / 2 news). */
+  /** The parent type code (0 ohlcv / 1 margin / 2 news / 3 erp). */
   code: number;
   /** Short English display word for the type. */
   label: string;
@@ -312,9 +313,56 @@ export const AMPLIFIER_TYPES: AmplifierTypeMeta[] = [
       },
     ],
   },
+  {
+    key: "erp",
+    code: 3,
+    label: "Equity-Bond Premium",
+    zh: "股债性价比",
+    subs: [
+      {
+        key: "erp_cheap",
+        code: 0,
+        label: "Premium Cheap",
+        zh: "股债性价比高位",
+        side: "buy",
+        description:
+          "The broad-market equity-bond premium (100/PE − the 10Y CGB yield " +
+          "of 沪深300) at or above +1σ of its rolling 3-year channel — " +
+          "equities cheap vs bonds; amplifies the BUY signals (rf_break " +
+          "+1.47pp t=4.75, mov_rsi +0.71pp, momentum +0.70pp, crowdedness " +
+          "+0.98pp), deepening with the z.",
+        typeKey: "erp",
+      },
+      {
+        key: "erp_rising",
+        code: 1,
+        label: "Premium Rising",
+        zh: "性价比回升",
+        side: "buy",
+        description:
+          "The premium above its own trailing-60-row mean — cheapening in " +
+          "progress (price falling or yields falling), the trend-confirmed " +
+          "cheap state; amplifies rf_break (+0.59pp) / bollinger (+0.78pp) " +
+          "/ mov_rsi BUY, 6 of 6 years positive.",
+        typeKey: "erp",
+      },
+      {
+        key: "erp_rich",
+        code: 2,
+        label: "Premium Rich",
+        zh: "股债性价比低位",
+        side: "sell",
+        description:
+          "The premium at or below −1σ of its channel — equities expensive " +
+          "vs bonds; amplifies the momentum family's SELL only (+0.60pp " +
+          "t=4.75) — the rich regime does NOT discount buys (measured flat).",
+        typeKey: "erp",
+      },
+    ],
+  },
 ];
 
-/** The flat sub-type roster (both parent types, type order preserved). */
+/** The flat sub-type roster (every parent type, type order preserved). */
 export const AMPLIFIERS: AmplifierMeta[] =
   AMPLIFIER_TYPES.flatMap((t) => t.subs);
 

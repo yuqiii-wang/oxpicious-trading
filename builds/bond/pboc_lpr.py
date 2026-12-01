@@ -10,6 +10,8 @@ import os
 import numpy as np
 import pandas as pd
 
+from _common.df_utils import py_date_scalar
+
 from builds._commons.safe_parse import safe_to_datetime
 from builds.bond.paths import PBOC_LPR_CSV
 
@@ -61,7 +63,7 @@ def build_lpr_df(start_date=None, end_date=None, verbose=True):
     if verbose:
         if len(df):
             logger.info(f"    [PBOC-LPR] {len(df)} monthly LPR announcements, "
-                  f"{df['date'].min().date()} → {df['date'].max().date()}")
+                  f"{py_date_scalar(df['date'].min())} → {py_date_scalar(df['date'].max())}")
             if df["lpr_1y"].notna().any():
                 logger.info(f"    [PBOC-LPR] 1Y range: {df['lpr_1y'].min():.4f}% → "
                       f"{df['lpr_1y'].max():.4f}%")

@@ -11,6 +11,13 @@ import type {
   NewsThemesResponse,
 } from "@shared/types";
 
+/** The news tree's Unclassified bucket id (LEFT column) — mirrors the API's
+ *  NEWS_UNCLASSIFIED_ID (api/services/market/news.service.ts): the articles
+ *  whose industry tag is missing or outside the industry catalog. A pick on
+ *  the bucket's L1 chip sends it as `sector_id`, on its L2 chip as
+ *  `industry_id`; the API resolves both to that article set. */
+export const NEWS_UNCLASSIFIED_ID = "UNCLASSIFIED";
+
 /** Params shared by the calendar + items endpoints. Industry scope, most
  *  specific first: pass `industry_id` for a single resolved industry (L2
  *  chip / picked security), `industry_ids` for an EXPLICIT set (multi-select
@@ -18,7 +25,8 @@ import type {
  *  present-but-empty means the pick has no industries and matches NOTHING
  *  (vs. omitting the key entirely = unscoped), else `sector_id` for the
  *  whole L1 (works for BOTH columns — strategy sectors resolve through the
- *  same catalog). `source` and `author` narrow everything to one origin;
+ *  same catalog); the Unclassified bucket's reserved id rides either key
+ *  (see NEWS_UNCLASSIFIED_ID). `source` and `author` narrow everything to one origin;
  *  `author: ""` is the PROVIDER-LEVEL sentinel (text.news stores author=''
  *  for the source's own rows) — it serializes as `author=` and the API
  *  filters to exactly that grain; null/omitted = no author filter.
@@ -32,6 +40,13 @@ export interface NewsScopeParams {
   search_mode?: "any" | "all" | null;
   source?: string | null;
   author?: string | null;
+  /** Registry-type filters — label_dim labels validated server-side:
+   *  `provider_type` = the origin's PROVIDER family ('prc_gov' |
+   *  'social_media' | 'ai_digest' | 'web' | 'other'), `news_type` = the
+   *  outlet's MEDIA type ('news_article' | 'financial_report' |
+   *  'social_media' | 'ai_digest' | 'other'). Omitted = no filter. */
+  provider_type?: string | null;
+  news_type?: string | null;
   /** true = keep only articles whose mapped industry had a big market move
    *  on the article's date (text.news.is_big_fluctuation). Pass true or null —
    *  false would serialize as a no-op "false" param. */
@@ -63,39 +78,55 @@ function qs<T extends object>(params: T): string {
 export function fetchNewsThemes(
   source?: string | null,
   author?: string | null,
+  providerType?: string | null,
+  newsType?: string | null,
 ): Promise<NewsThemesResponse> {
-  return fetchJson<NewsThemesResponse>(`/api/news/themes${qs({ source, author })}`);
+  return fetchJson<NewsThemesResponse>(`/api/news/themes${qs({ source, author, provider_type: providerType, news_type: newsType })}`);
 }
 
 /** RIGHT column — parallel strategy → theme tree with news counts. */
 export function fetchNewsStrategyThemes(
   source?: string | null,
   author?: string | null,
+  providerType?: string | null,
+  newsType?: string | null,
 ): Promise<NewsThemesResponse> {
-  return fetchJson<NewsThemesResponse>(`/api/news/strategy-themes${qs({ source, author })}`);
+  return fetchJson<NewsThemesResponse>(`/api/news/strategy-themes${qs({ source, author, provider_type: providerType, news_type: newsType })}`);
 }
 
-/** Top authors for the filter chips (scoped by everything except author),
- *  ordered by the curated static.news_prestige rank then count; prestige
- *  rides along for the chip tooltip. */
+/** Top authors for the filter chips (scoped by everything except author,
+ *  plus the menu's registry-type codes), ordered by the curated
+ *  static.news_prestige rank then count; prestige rides along for the
+ *  chip tooltip. author_search narrows the AUTHOR NAME itself (the
+ *  regular `search` param matches article text, not authors). */
 export function fetchNewsAuthors(
-  params: Omit<NewsScopeParams, "author">,
+  params: Omit<NewsScopeParams, "author"> & { author_search?: string | null },
 ): Promise<Array<{ author: string; count: number; prestige: Record<string, unknown> | null }>> {
   return fetchJson<Array<{ author: string; count: number; prestige: Record<string, unknown> | null }>>(
     `/api/news/authors${qs(params)}`,
   );
 }
 
+/** One provider chip row entry — the registry type codes/labels ride
+ *  along for the provider menu's grouping levels. */
+export interface NewsProviderRow {
+  provider: string;
+  count: number;
+  prestige: Record<string, unknown> | null;
+  provider_type: number;
+  provider_type_label: string | null;
+  news_type: number;
+  news_type_label: string | null;
+}
+
 /** News providers for the provider chips (scoped by everything except
  *  source) — every DISTINCT text.news.source with its count, ordered by
- *  the curated static.news_prestige rank then count; prestige rides
- *  along for the chip tooltip. */
+ *  the curated static.news_prestige rank then count; prestige + the
+ *  registry provider/news types ride along for the provider menu. */
 export function fetchNewsProviders(
   params: Omit<NewsScopeParams, "source">,
-): Promise<Array<{ provider: string; count: number; prestige: Record<string, unknown> | null }>> {
-  return fetchJson<Array<{ provider: string; count: number; prestige: Record<string, unknown> | null }>>(
-    `/api/news/providers${qs(params)}`,
-  );
+): Promise<NewsProviderRow[]> {
+  return fetchJson<NewsProviderRow[]>(`/api/news/providers${qs(params)}`);
 }
 
 /** Per-day news counts (co-filtered by industry scope + keyword + source). */

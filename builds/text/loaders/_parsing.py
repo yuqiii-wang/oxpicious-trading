@@ -1,9 +1,11 @@
 """builds.text.loaders._parsing — Shared pure parsing helpers.
 
 Helpers used by more than one source loader: date extraction, author
-cleaning, downloader-CSV reading and the pseudo-YAML frontmatter + body
-parsing of the per-article ``.md`` files (gov articles + pboc
-announcements). No DB, no network.
+cleaning, downloader-CSV reading and the body parsing of the per-article
+``.md`` files (gov articles + pboc announcements). The frontmatter
+decode itself is the shared ``text._common.md_frontmatter`` parser
+(2026-12-01 — one decode contract for every text-corpus consumer). No
+DB, no network.
 """
 from __future__ import annotations
 
@@ -14,6 +16,8 @@ import logging
 import os
 import re
 from typing import Any, Dict, List, Optional
+
+from text._common import md_frontmatter
 
 logger = logging.getLogger(__name__)
 
@@ -79,30 +83,16 @@ def read_csv_rows(path: str) -> List[Dict[str, str]]:
 # ----------------------------------------------------------------------------
 # .md frontmatter + body parsing (gov articles + pboc announcements)
 # ----------------------------------------------------------------------------
-_FM_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$")
-
-
 def parse_frontmatter(md_text: str) -> Dict[str, str]:
     """Parse the pseudo-YAML frontmatter block of a downloader .md file.
 
-    Handles repr-quoted values ('…' / "…") and inline lists ([a, b]). The
-    first ``---``/``---`` block wins; anything before/after is ignored.
+    Delegates to the shared parser ``text._common.md_frontmatter``
+    (2026-12-01 — the repr() escape decode lives there: quoted values
+    decode via ``ast.literal_eval``, so ``\\uXXXX``-style escapes in a
+    title recover the real character instead of keying a phantom
+    duplicate in text.news).
     """
-    lines = md_text.splitlines()
-    fm: Dict[str, str] = {}
-    if not lines or lines[0].strip() != "---":
-        return fm
-    for line in lines[1:]:
-        if line.strip() == "---":
-            break
-        m = _FM_LINE_RE.match(line)
-        if not m:
-            continue
-        value = m.group(2).strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        fm[m.group(1)] = value
-    return fm
+    return md_frontmatter.parse_frontmatter(md_text)
 
 
 def parse_body_section(md_text: str, header: str, fenced: bool) -> Optional[str]:
@@ -136,9 +126,11 @@ def load_md_articles(
     """Parse per-article .md files (frontmatter title/pub_date/url + body).
 
     pboc announcement files carry the body in a fenced ``## Raw body`` block;
-    gov article files use an open ``## Body`` section — pass
-    body_header='## Body', fenced=False for those. Author comes from the gov
-    frontmatter's 来源 (inside date_raw); pboc files have none (NULL).
+    gov-family article files use an open ``## Body`` section — pass
+    body_header='## Body', fenced=False for those. Author comes from the
+    frontmatter's explicit ``author:`` key when the crawl wrote one (the
+    ndrc 来源 element), else from the gov frontmatter's 来源 (inside
+    date_raw); pboc files have none (NULL).
     """
     rows: List[Dict[str, Any]] = []
     for md_path in sorted(glob.glob(os.path.join(md_dir, md_glob))):
@@ -161,6 +153,7 @@ def load_md_articles(
             "date": pub_date,
             "source": source,
             "url": (fm.get("detail_url") or fm.get("url") or "").strip() or None,
-            "author": author_from_date_raw(fm.get("date_raw")),
+            "author": (clean_author(fm.get("author"))
+                       or author_from_date_raw(fm.get("date_raw"))),
         })
     return rows

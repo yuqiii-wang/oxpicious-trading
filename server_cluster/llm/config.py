@@ -12,12 +12,10 @@ models (see the package docstring). ``path`` values are relative to
 THIS package directory (the gitignored ``local_models/`` weights
 subdir) and are resolved to absolutes by :meth:`HostConfig.resolve`.
 Per-model ``idle_offload_s=None`` inherits the host default
-(:data:`DEFAULT_IDLE_OFFLOAD_S` = 600 — the GPU→CPU offload tier,
-tightened over the versions from the one-hour age the word segmenter
-has always used),
-and ``idle_unload_s=None`` inherits :data:`DEFAULT_IDLE_UNLOAD_S`
-(= 1200 — the second tier: a further 20 min of no use on CPU drops the
-weights from RAM entirely).
+(:data:`DEFAULT_IDLE_OFFLOAD_S` = 600 — tightened over the versions
+from the one-hour age the word segmenter has always used): after that
+many idle seconds a model's weights are offloaded to disk, out of VRAM
+and RAM alike (the next use cold-loads).
 
 Env knobs (all optional):
   * ``LOCAL_MODEL_HOST_URL``       — the URL in-repo clients default to
@@ -43,14 +41,13 @@ DEFAULT_CONFIG_PATH = PACKAGE_DIR / "host_config.json"
 # path below is relative to PACKAGE_DIR.
 MODELS_DIR_NAME = "local_models"
 
-# The resident-process offload policy, TWO tiers: after
-# DEFAULT_IDLE_OFFLOAD_S idle seconds a loaded model's weights move to
-# CPU (RAM keeps them; CUDA cache is emptied), and after a further
-# DEFAULT_IDLE_UNLOAD_S idle seconds on CPU the weights drop from RAM
-# entirely (the next use cold-loads from disk). Per-model overrides via
-# ModelBackendSpec.idle_offload_s / idle_unload_s.
+# The resident-process offload policy, ONE tier: after
+# DEFAULT_IDLE_OFFLOAD_S idle seconds a loaded model's weights are
+# offloaded to disk — out of VRAM and RAM alike, only the disk copy
+# left (the next use cold-loads from disk). There is no RAM tier: the
+# former GPU → CPU parking (and its second idle age) was removed
+# 2026-11-27. Per-model overrides via ModelBackendSpec.idle_offload_s.
 DEFAULT_IDLE_OFFLOAD_S = 600.0
-DEFAULT_IDLE_UNLOAD_S = 1200.0
 
 DEFAULT_PORT = 8767
 
@@ -79,13 +76,9 @@ class ModelBackendSpec(BaseModel):
         "host's startup warm-up pass.")
     idle_offload_s: Optional[float] = Field(
         default=None, ge=1.0,
-        description="Idle seconds before weights offload to CPU; None "
+        description="Idle seconds before the weights are offloaded to "
+        "disk (out of VRAM and RAM alike; next use cold-loads); None "
         "inherits the host default (600).")
-    idle_unload_s: Optional[float] = Field(
-        default=None, ge=1.0,
-        description="Idle seconds after the CPU offload before the RAM "
-        "weights drop entirely (next use cold-loads from disk); None "
-        "inherits the host default (1200).")
     # --- torch lifecycle (tokenization / jev) --------------------------
     device: str = Field(default="cuda", description="torch device; a "
         "missing CUDA degrades to CPU at load time.")
@@ -146,13 +139,9 @@ class HostConfig(BaseModel):
         "in a background thread right after bind.")
     idle_offload_s: float = Field(
         default=DEFAULT_IDLE_OFFLOAD_S, ge=1.0,
-        description="Host-default tier-1 idle age (GPU -> CPU offload; "
-        "the 10-minute policy).")
-    idle_unload_s: float = Field(
-        default=DEFAULT_IDLE_UNLOAD_S, ge=1.0,
-        description="Host-default tier-2 idle age on top of the "
-        "offload (CPU RAM weights drop entirely; the "
-        "further-20-minute policy).")
+        description="Host-default idle age before a loaded model is "
+        "offloaded to disk (out of VRAM and RAM; the 10-minute "
+        "policy).")
     auth_token: Optional[str] = Field(
         default=None,
         description="When set, chat requests must present exactly this "

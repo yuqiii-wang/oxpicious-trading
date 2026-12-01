@@ -151,7 +151,11 @@ class ForecastFetch:
         """The trailing FIXED-ANCHOR momentum axes as log-return series
         (oldest-first) — the momentum bars' + depth normalizer's
         input. ln(1.0 + momentum) — the family fetch's own boundary
-        transform — rides the column fragment."""
+        transform — rides the column fragment, over the rows the family
+        fetch itself admits (the momentum row's base bar: close NOT
+        NULL, not OHLC-estimated — an estimated bar may carry a 0.0
+        close, i.e. momentum -1.0 and ln(0))."""
+        base, _ = PRICE_SOURCE[sec_type]
         logret_raw = ",\n               ".join(
             f"ln(1.0 + m.momentum_{axis}::float8) AS logret_{axis}"
             for axis in _MOMENTUM_ANCHOR_AXES
@@ -163,6 +167,8 @@ class ForecastFetch:
         view = render_sql_view(
             "strategy/forecast_next_day/momentum_history",
             momentum_table=frag(MOMENTUM_TABLE),
+            price_base=frag(base),
+            ohl_est_filter=frag(OHL_EST_FILTER[sec_type]),
             sec_type=SEC_TYPE_CODE[sec_type],
             codes=codes,
             row_limit=_MOMENTUM_ROW_LIMIT,

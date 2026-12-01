@@ -200,9 +200,16 @@ class TrioEntryMixin(RuleEntry):
                 cell_years[y] = cell_years.get(y, 0) + 1
             stats = (cell_stats(meas, "buy", ["code"]).set_index("code")
                      if not meas.empty else None)
+            # Host-pure membership: `c in stats.index` is a proxied
+            # Index.__contains__ per pair (the 75k/run fallback class) —
+            # unwrap the index ONCE and probe a python frozenset.
+            stats_codes = (
+                frozenset(host_array(stats.index.to_numpy()).tolist())
+                if stats is not None else frozenset()
+            )
             for c in counts:
                 row = (stats.loc[c]
-                       if stats is not None and c in stats.index
+                       if stats is not None and c in stats_codes
                        else None)
                 dir_ave = float(row["dir_ave"]) if row is not None \
                     else None

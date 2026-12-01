@@ -24,6 +24,10 @@
  * Backed by analysis.pe / analysis.dividends. Close + raw PE are NOT
  * stored — they're JOINed live from stats at request time so the UI always
  * shows the freshest source values.
+ *
+ * Bond ETFs with valuation rows (sector 债券) are ordinary ETF items here
+ * — they moved back from the nav's debt mode 2026-11-29 (that mode now
+ * navigates ChinaBond yield curves, which carry no PE).
  */
 import { invalidateCacheForPrefix } from "@/lib/api-client";
 import SecCodesPageShell from "@/analysis/pages/shared/SecCodesPageShell";

@@ -24,7 +24,8 @@
 --  view (CONCURRENTLY) right after its keyword-row rewrite — never stale
 --  w.r.t. its sources.
 --
---  Refresh contract: builds.text (step 4, after recompute_keyword_stats)
+--  Refresh contract: builds.text (step 5, when its keyword-row replace
+--  rewrote rows — a run that changed no keyword row skips it)
 --  runs REFRESH MATERIALIZED VIEW CONCURRENTLY text.news_keyword_audit.
 --  Nothing else writes or refreshes it; manual DB edits to keyword rows
 --  (there shouldn't be any) must re-run the refresh or a seed re-apply +

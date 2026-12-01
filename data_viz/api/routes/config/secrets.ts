@@ -115,6 +115,11 @@ function parseSecretEntry(body: unknown): SecretConfigSave {
   if (b.isActive !== undefined && typeof b.isActive !== "boolean") {
     throw new HttpError(400, "INVALID_PARAM","isActive must be a boolean");
   }
+  // THE credential of its secret_type — omitted/false = plain row,
+  // true = promote (the service demotes the previous holder first).
+  if (b.isDefault !== undefined && typeof b.isDefault !== "boolean") {
+    throw new HttpError(400, "INVALID_PARAM","isDefault must be a boolean");
+  }
   let notes: string | null = null;
   if (b.notes != null) {
     if (typeof b.notes !== "string") throw new HttpError(400, "INVALID_PARAM","notes must be a string or null");
@@ -131,6 +136,7 @@ function parseSecretEntry(body: unknown): SecretConfigSave {
     apiUrl,
     apiKey: b.apiKey === undefined ? undefined : (b.apiKey as string | null),
     isActive: b.isActive !== false,
+    isDefault: b.isDefault === true,
     notes,
   };
 }

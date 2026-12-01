@@ -8,12 +8,19 @@
   1. Force: TRUNCATE stats.cross_stats (+ dates map; drop the secondary
      (sec_type, date) index — post-created after the bulk COPY).
      Incremental: detect missing dates (stats.index_identity vs the tiny
-     dates map) and early-return when up to date.
+     dates map) and early-return when up to date. A missing date is
+     written only once its closes are complete — held while the CSIndex
+     EOD (which lands the day after the SSE one) is still missing, since
+     the dates map registers a date on its FIRST write and it is never
+     revisited (the completeness gate, config.DATE_CLOSE_QUORUM_PCT).
   2. PAIR grain: fetch weights/closes → build_and_insert
      (chunked COPY; corr OFF — see run_corr_update).
   3. INDUSTRY grain: one INSERT...SELECT (FULL after truncate /
      INCREMENTAL for target dates + catch-up dates where pair rows
-     exist but industry rows do not).
+     exist but industry rows do not). A target date that still holds
+     industry rows (it is missing from the dates map, so they are
+     leftovers — a date unregistered for a rebuild) has them purged
+     first, so an unregistered date is rewritten in BOTH grains.
   4. Register written dates in the map + post-create the secondary index,
      then refresh the API-facing rollups (stats.cross_stats_code_summary
      + stats.cross_stats_benchmark_weight_summary).
@@ -36,7 +43,7 @@ from __future__ import annotations
 import datetime
 import sys
 import time
-from typing import Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 
@@ -46,12 +53,20 @@ from _common.build_commons import (
     RECENT_TRADING_DAYS,
     recent_trading_day_cutoff,
 )
-from _common.db_commons import _wait_for_replica_lag_async, DEFAULT_MAX_REPLICA_LAG_MB
+from _common.db_commons import (
+    DEFAULT_MAX_REPLICA_LAG_MB,
+    _wait_for_replica_lag_async,
+    chunked_purge_async,
+)
+from _common.sql_views import render_sql_view
 
 from builds.cross_stats._perf import timed, print_declared_blockers
 from builds.cross_stats.config import (
     CORR_WINDOWS,
     DATES_MAP_TABLE,
+    DATE_CLOSE_QUORUM_PCT,
+    DATE_CLOSE_REF_DAYS,
+    DATE_HOLD_PATIENCE_BD,
     SEC_TYPE_DATE_INDEX,
     SEC_TYPE_DATE_INDEX_SQL,
     SET_WORK_MEM_SQL,
@@ -81,6 +96,48 @@ logger = logging.getLogger(__name__)
 # fewer; each batch commits ~100K rows, the commit-chunk target).
 _UPDATE_DATE_BATCH = 4
 _INDUSTRY_DATE_BATCH = 10
+
+
+def classify_target_dates(
+    dates: Set[datetime.date],
+    n_by_date: Dict[datetime.date, int],
+    n_broad_by_date: Dict[datetime.date, int], *,
+    since: datetime.date, impatient: datetime.date, reference: int,
+) -> Tuple[Set[datetime.date], List[Tuple[datetime.date, int, int]],
+           List[Tuple[datetime.date, int, int]]]:
+    """The completeness gate's decision, pure — see
+    :meth:`CrossStatsRunner._gate_target_dates`, which fetches the counts
+    and owns the ``since`` / ``impatient`` / ``reference`` definitions.
+
+    ``n_by_date`` = index codes with a close per date, ``n_broad_by_date``
+    = the broad-market benchmarks among them. Returns (writable,
+    held_back, best_effort) with the held / forced entries as (date,
+    n_close, reference). ``reference`` 0 (no closes in the window at all)
+    judges nothing: a date with a broad close is then writable.
+    """
+    # Integer ceil of reference * PCT / 100 — exact (0.95 * n in float
+    # rounds 19.000000000000004 up to 20).
+    floor = (reference * DATE_CLOSE_QUORUM_PCT + 99) // 100
+    writable: Set[datetime.date] = set()
+    held: List[Tuple[datetime.date, int, int]] = []
+    forced: List[Tuple[datetime.date, int, int]] = []
+    for d in sorted(dates):
+        n = n_by_date.get(d, 0)
+        # Without a broad benchmark close the pair grain cannot emit a
+        # single row for the date (every subject is crossed with the
+        # broad benchmarks) — a holiday placeholder, whatever else traded.
+        if not n or not n_broad_by_date.get(d, 0):
+            continue
+        if d < since or not reference:
+            writable.add(d)
+        elif n >= floor:
+            writable.add(d)
+        elif d <= impatient:
+            forced.append((d, n, reference))
+            writable.add(d)
+        else:
+            held.append((d, n, reference))
+    return writable, held, forced
 
 
 class CrossStatsRunner:
@@ -157,31 +214,76 @@ class CrossStatsRunner:
         rows = await self.conn.fetch(f"SELECT date FROM {DATES_MAP_TABLE}")
         return {r["date"] for r in rows}
 
-    async def _fetch_dates_with_broad_close(
+    async def _gate_target_dates(
         self, dates: Set[datetime.date],
-    ) -> Set[datetime.date]:
-        """Which of ``dates`` have BROAD-sector benchmark closes in
-        stats.index_basic_stats.
+    ) -> Tuple[Set[datetime.date], List[Tuple[datetime.date, int, int]],
+               List[Tuple[datetime.date, int, int]]]:
+        """Split the candidate dates into (writable, held_back, best_effort).
 
-        The pair grain cannot emit rows for a date without a broad close:
-        the benchmark pool always contains the BROAD-sector indices
-        (fetch.fetch_index_closes) and every subject's related set adds them
-        (compute._orchestrator._related_benchmarks). A date whose broad
-        closes are absent is a holiday placeholder (index_identity carries
-        those) or an EOD download that has not landed yet. index_basic_stats
-        is the small per-index table (~0.5M rows) — the probe is cheap.
+        The completeness gate. A date is registered on its FIRST write and
+        never revisited, so it must not be written from a half-landed EOD.
+        A date inside the reference window (the last DATE_CLOSE_REF_DAYS)
+        is judged on its coverage — the index codes holding a non-NULL
+        close on it, against the window's maximum count:
+
+          * at >= DATE_CLOSE_QUORUM_PCT of the reference -> writable;
+          * below it -> HELD until it is DATE_HOLD_PATIENCE_BD trading days
+            old, then written best-effort (it sits in both writable and
+            best_effort — the caller warns), so a date whose source never
+            completes does not stay missing forever;
+          * no closes, or none of them a broad benchmark's -> never
+            written (the pair grain cannot emit a row without a broad
+            close: holiday placeholder / EOD not downloaded); it stays
+            unregistered and is re-targeted.
+
+        A date OLDER than the window is not judged on coverage: the index
+        universe then was a different one, so today's reference would read
+        every historical date as incomplete. A broad close makes it
+        writable, as before the gate existed.
+
+        held_back / best_effort entries are (date, n_close, reference).
         """
-        rows = await self.conn.fetch(f"""
-        SELECT DISTINCT b.date
-        FROM stats.index_basic_stats b
-        JOIN stats.sec_classification sc
-            ON sc.code = b.code AND sc.type = 'index'
-        WHERE sc.sector_id = 'BROAD'
-          AND sc.is_active = TRUE
-          AND b.close IS NOT NULL
-          AND b.date = ANY($1::date[])
-    """, sorted(dates))
-        return {r["date"] for r in rows}
+        today = datetime.date.today()
+        since = today - datetime.timedelta(days=DATE_CLOSE_REF_DAYS)
+        view = render_sql_view(
+            "builds/cross_stats/runner/close_coverage_per_date",
+            since=since, dates=sorted(dates))
+        rows = await self.conn.fetch(view.sql, *view.params)
+        n_by_date: Dict[datetime.date, int] = {
+            r["date"]: int(r["n_close"]) for r in rows}
+        n_broad_by_date: Dict[datetime.date, int] = {
+            r["date"]: int(r["n_broad_close"]) for r in rows}
+        reference = max((n for d, n in n_by_date.items() if d >= since),
+                        default=0)
+        return classify_target_dates(
+            dates, n_by_date, n_broad_by_date, since=since,
+            impatient=recent_trading_day_cutoff(DATE_HOLD_PATIENCE_BD, today),
+            reference=reference)
+
+    @staticmethod
+    def _warn_incomplete_date(
+        date: datetime.date, n_close: int, reference: int,
+    ) -> None:
+        """A target date past the patience window is written with the closes
+        it has — said out loud and recorded: those rows are knowingly
+        incomplete until the date is rebuilt."""
+        share = n_close / reference
+        logger.warning(
+            f"    -> target date {date} is past the {DATE_HOLD_PATIENCE_BD}-"
+            f"trading-day patience window with only {n_close}/{reference} "
+            f"index closes ({share:.0%}) — written BEST-EFFORT; rebuild it "
+            f"once its source completes (delete its row from "
+            f"{DATES_MAP_TABLE} — the next run rewrites it whole)")
+        from _common.caution_log import record
+        record(
+            "service", "warning",
+            f"cross_stats date {date} written with incomplete closes "
+            f"({n_close}/{reference} index codes)",
+            dedupe_key=f"cross_stats-incomplete-date-{date}",
+            detail={"date": date.isoformat(), "n_close": n_close,
+                    "reference": reference, "share": round(share, 4)},
+            service="builds.cross_stats",
+        )
 
     async def _register_dates(self, dates: Set[datetime.date]) -> None:
         """Record written dates in the map (idempotent)."""
@@ -278,22 +380,36 @@ class CrossStatsRunner:
             logger.info(f"    -> {len(target_dates)} dates missing from {TABLE} "
                         f"(map has {len(existing)} of {len(source_dates)} source "
                         f"dates)")
-            # Drop dates that can never yield pair rows (see the helper) so
-            # the run does not pay the full close fetch + per-subject loop
-            # for them every day. They stay unregistered in the map (step 5
-            # registers only dates with actual pair rows), so an EOD download
-            # landing later is picked up on the next run.
+            # Drop dates that cannot yield pair rows yet, and hold back the
+            # ones whose closes are still incomplete (the gate), so the run
+            # does not pay the full close fetch + per-subject loop for them.
+            # Neither stays registered in the map (step 5 registers only
+            # dates with actual pair rows), so a later run picks them up —
+            # complete.
+            held: List[Tuple[datetime.date, int, int]] = []
             if target_dates:
-                actionable = await self._fetch_dates_with_broad_close(
+                actionable, held, forced = await self._gate_target_dates(
                     target_dates
                 )
-                n_phantom = len(target_dates) - len(actionable)
+                n_phantom = len(target_dates) - len(actionable) - len(held)
                 if n_phantom:
                     logger.info(
                         f"    -> {n_phantom} of {len(target_dates)} target dates "
-                        f"have no broad-market closes yet (holiday placeholder / "
+                        f"have no broad-market close yet (holiday placeholder / "
                         f"EOD not downloaded) — unwritable, skipped"
                     )
+                if held:
+                    logger.info(
+                        f"    -> {len(held)} of {len(target_dates)} target "
+                        f"dates HELD BACK — closes incomplete (a date is "
+                        f"written once {DATE_CLOSE_QUORUM_PCT}% of the index "
+                        f"codes hold a close; the CSIndex EOD lands the day "
+                        f"after the SSE one): "
+                        + ", ".join(f"{d} {n}/{ref}" for d, n, ref in held)
+                        + " — a later run writes them"
+                    )
+                for d, n, ref in forced:
+                    self._warn_incomplete_date(d, n, ref)
                 target_dates = actionable
             if not target_dates:
                 # No-op run: the summary rollups still need a refresh when the
@@ -309,7 +425,11 @@ class CrossStatsRunner:
                           "refreshing it now (one-time after the last data "
                           "write)...")
                     await self.summary.refresh_benchmark_weight_summary()
-                logger.info("    -> cross_stats up to date; nothing to do.")
+                if held:
+                    logger.info(f"    -> no writable date this run "
+                                f"({len(held)} held back); nothing to write.")
+                else:
+                    logger.info("    -> cross_stats up to date; nothing to do.")
                 logger.info(f"\n  cross_stats wall time: {time.time() - t0:.1f}s")
                 return
 
@@ -453,7 +573,21 @@ class CrossStatsRunner:
         else:
             candidates = set(target_dates) | await self._industry_catchup_dates()
             have = await self._dates_with_industry_rows(candidates)
-            industry_dates = candidates - have
+            # A target date is MISSING from the dates map, so industry rows
+            # already on it are leftovers — an uncommitted run, or a date
+            # unregistered for a rebuild. Purge them so the INSERT...SELECT
+            # below rewrites the date whole from its fresh pair rows (the
+            # pair grain's own repair is compute._filters.filter_target_dates).
+            stale = sorted(have & set(target_dates))
+            if stale:
+                n_del = await chunked_purge_async(
+                    self.conn, TABLE,
+                    where_sql="sec_type = 'industry' AND date = ANY($1::date[])",
+                    params=(stale,), key_column="code")
+                logger.info(f"    -> stale industry rows on {len(stale)} target "
+                      f"date(s) {stale} (not in the dates map) — deleted "
+                      f"{n_del:,}; the date(s) are rewritten below")
+            industry_dates = (candidates - have) | set(stale)
             if industry_dates:
                 sql = INDUSTRY_INSERT_SQL_INCREMENTAL
                 params = [sorted(industry_dates)]

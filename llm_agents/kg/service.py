@@ -80,7 +80,7 @@ from llm_agents.kg.columns import (
 )
 from llm_agents.kg.graph import (
     DETAIL_FULL, NODE_MAX_CAP, NODE_MAX_DEFAULT, KgEdge, KgEntity,
-    KnowledgeGraph, SearchResult, normalize_detail,
+    KnowledgeGraph, ScoredNode, SearchResult, normalize_detail,
     render_expand, render_replay, render_search,
 )
 from llm_agents.kg.hotpaths import HotpathCache
@@ -161,27 +161,71 @@ class KgUnavailableError(Exception):
 class KgGateCandidate(BaseModel):
     """One ranked result entity offered to the relevance judge (the
     capped facts face — name + kind + a short summary, never the
-    rendered dossier)."""
+    rendered dossier). ``tags`` / ``matched`` ride since the rerank
+    round (2026-11-27): the judge reads the entity's trader vocabulary
+    and the engine's own provenance line — WHY the search surfaced it
+    (the matched query terms, or its walk path) — next to its
+    description."""
 
     name: str = Field(description="The schema-qualified entity name.")
     kind: str = Field(default="", description="The entity_type.")
     summary: str = Field(
         default="", description="The description's capped head "
                                 "(120 chars).")
+    tags: List[str] = Field(
+        default_factory=list,
+        description="The entity's trader tags (bilingual vocabulary), "
+                    "capped.")
+    matched: str = Field(
+        default="",
+        description="The engine's provenance line for the entity — the "
+                    "query terms / faces that seeded it, or its walk "
+                    "path — capped.")
+    score: Optional[float] = Field(
+        default=None,
+        description="The engine's own score for the entity (a search "
+                    "result node; None where no ranking scored it) — the "
+                    "judge's tie-break order policy groups by it.")
 
 
 class KgGateVerdict(BaseModel):
     """One relevance judge's answer over a result's candidates.
-    ``accepted`` carries the entity names that ship (multi-answer);
-    ``rejected`` means nothing does (the caller sends its own
-    no-match nudge); ``unavailable`` = the judge could not read (the
-    caller ships the UNGATED render — the fail-soft contract)."""
+    ``accepted`` carries the entity names that ship (multi-answer) IN
+    RANK ORDER — best first; since the rerank round (2026-11-27) the
+    service renders the kept nodes in that order (a judge that only
+    filters passes the names in the engine's order and nothing moves);
+    ``rejected`` means nothing does (the caller sends its own no-match
+    nudge); ``unavailable`` = the judge could not read (the caller
+    ships the UNGATED render — the fail-soft contract). ``scores`` /
+    ``read`` / ``n_forwards`` are the judge's own facts (telemetry: the
+    per-candidate relevance, which read produced them, what it spent).
+    Unknown candidate names in ``names`` are ignored."""
 
     status: str = Field(description="'accepted' | 'rejected' | "
                                     "'unavailable'")
     names: List[str] = Field(default_factory=list,
                              description="The accepted names on "
-                                         "'accepted'.")
+                                         "'accepted', best first.")
+    scores: Dict[str, float] = Field(
+        default_factory=dict,
+        description="The judge's relevance per candidate name (kept "
+                    "and dropped).")
+    read: str = Field(default="",
+                      description="Which read produced the verdict "
+                                  "(the judge's read shape).")
+    n_forwards: int = Field(
+        default=0,
+        description="Model forwards the read spent (telemetry).")
+    error: str = Field(
+        default="",
+        description="Non-empty = the judge FAILED to read (host error, "
+                    "timeout, contract breach) and the verdict fell soft "
+                    "to 'unavailable' — distinct from a read that landed "
+                    "below its confidence floor (``note`` says so, "
+                    "``error`` stays empty).")
+    note: str = Field(default="",
+                      description="Why 'unavailable', or the read's "
+                                  "one-line summary.")
 
 
 # The judge the gated flows call: (query, scope_label, candidates) →
@@ -196,6 +240,11 @@ KgGateJudge = Callable[[str, str, List[KgGateCandidate]],
 _GATE_CANDIDATE_MAX = 16
 
 _GATE_SUMMARY_MAX = 120
+
+# The judge's extra faces (the rerank round): how much of an entity's
+# tag list and provenance line ride a candidate.
+_GATE_TAGS_MAX = 8
+_GATE_MATCHED_MAX = 160
 
 
 # The per-namespace vocabulary the renders carry: the scope label for
@@ -508,14 +557,17 @@ class KnowledgeGraphService:
             allowed_tables: Optional[Collection[str]] = None,
             allowed_schemas: Optional[Collection[str]] = None,
             ) -> Tuple[str, str]:
-        """The GATED kg_search face (2026-11-12): a live traversal's
-        ranked candidates go through the injected ``judge`` (one
-        System One read) BEFORE the render — ``accepted`` renders only
-        the accepted entities, ``rejected`` returns an EMPTY text (the
-        caller substitutes its no-match nudge), ``unavailable`` / no
-        judge / a HOTPATH REPLAY (a proven chain is already validated)
-        ships the full render. Returns ``(text, verdict)`` with
-        verdict ``ungated | accepted | rejected``."""
+        """The GATED kg_search face (2026-11-12; the RERANK round
+        2026-11-27): a live traversal's ranked candidates go through
+        the injected ``judge`` (a System One read) BEFORE the render —
+        ``accepted`` renders only the accepted entities IN THE VERDICT'S
+        ORDER (best first; a judge that only filters passes the names
+        in the engine's order and nothing moves), ``rejected`` returns
+        an EMPTY text (the caller substitutes its no-match nudge),
+        ``unavailable`` / no judge / a HOTPATH REPLAY (a proven chain is
+        already validated) ships the full render in the engine's order.
+        Returns ``(text, verdict)`` with verdict ``ungated | accepted |
+        rejected``."""
         return await self._search(
             query, judge=judge, namespace=namespace, hops=hops,
             max_results=max_results, detail=detail,
@@ -670,6 +722,7 @@ class KnowledgeGraphService:
                 await self._hotpaths.promote(
                     query, namespace, kg.entity_digest, edge_ids)
         verdict = "ungated"
+        judge_note: Optional[str] = None
         if judge is not None and result.nodes:
             stat.gate_read = True
             gate = await judge(
@@ -678,7 +731,10 @@ class KnowledgeGraphService:
                     name=node.entity.name,
                     kind=node.entity.entity_type,
                     summary=(node.entity.description or "")
-                    [:_GATE_SUMMARY_MAX])
+                    [:_GATE_SUMMARY_MAX],
+                    tags=list(node.entity.tags)[:_GATE_TAGS_MAX],
+                    matched=node.why[:_GATE_MATCHED_MAX],
+                    score=node.score)
                  for node in result.nodes[:_GATE_CANDIDATE_MAX]])
             if gate is not None and gate.status == "rejected":
                 stat.gate_rejected = True
@@ -686,19 +742,13 @@ class KnowledgeGraphService:
             if (gate is not None and gate.status == "accepted"
                     and gate.names):
                 stat.gate_accepted = True
-                keep = frozenset(gate.names)
-                kept = tuple(node for node in result.nodes
-                             if node.entity.name in keep)
-                kept_edges = tuple(
-                    edge for edge in result.edges
-                    if all(
-                        (entity := kg.entity(mid)) is not None
-                        and entity.name in keep
-                        for mid in edge.member_ids))
-                result = SearchResult(
-                    nodes=kept, edges=kept_edges,
-                    n_entities=len(kept), n_edges=len(kept_edges))
+                engine_order = [node.entity.name for node in result.nodes]
+                result = self._apply_verdict(result, gate)
+                served = [node.entity.name for node in result.nodes]
+                stat.note_rerank(engine_order, served, gate.scores)
                 verdict = "accepted"
+                judge_note = self._judge_note(
+                    gate, len(engine_order), served, engine_order[0])
         ranked = (node.entity for node in result.nodes)
         core = render_search(kg, query, result, hops=hops,
                              scope_label=NS_SCOPES[namespace],
@@ -717,8 +767,76 @@ class KnowledgeGraphService:
                                  else SQL_VIEWS_PER_TABLE,
                              desc_max=_LEAN_VIEW_DESC_MAX if lean
                              else _SQL_VIEW_DESC_MAX),
-                             detail=detail)
+                             detail=detail, judge_note=judge_note)
         return (f"{note}\n{core}" if note else core), verdict
+
+    @staticmethod
+    def _apply_verdict(result: SearchResult, gate: KgGateVerdict,
+                       ) -> SearchResult:
+        """The accepted verdict over the ENGINE result (the rerank round,
+        2026-11-27): the kept nodes IN THE VERDICT'S ORDER — best first;
+        names the engine never returned are ignored — each carrying the
+        judge's relevance at the head of its provenance line, and the
+        packed edges RE-TIERED around the new order instead of dropped:
+        the edges among the kept nodes first, then the kept nodes'
+        outward edges (the join / derivation hints whose far endpoint
+        the result never ranked — the pre-round filter dropped that
+        whole tier). Stable sorts, so equals keep the engine's own
+        order. The graph-total counters and the trace ride over
+        unchanged — the header keeps reading the graph's size, as on
+        the ungated path."""
+        by_name = {node.entity.name: node for node in result.nodes}
+        kept = tuple(by_name[name] for name in gate.names
+                     if name in by_name)
+        scores = gate.scores or {}
+        nodes = tuple(
+            node if name not in scores else ScoredNode(
+                entity=node.entity, score=node.score,
+                why=f"jev {scores[name]:.2f} · {node.why}")
+            for name, node in ((node.entity.name, node) for node in kept))
+        if [node.entity.name for node in nodes] == list(by_name):
+            return SearchResult(nodes=nodes, edges=result.edges,
+                                n_entities=result.n_entities,
+                                n_edges=result.n_edges,
+                                trace=result.trace)
+        position = {node.entity.entity_id: index
+                    for index, node in enumerate(nodes)}
+        internal: List[KgEdge] = []
+        outward: List[KgEdge] = []
+        for edge in result.edges:   # the engine's order: internal, then outward by walking factor
+            inside = [member for member in edge.member_ids
+                      if member in position]
+            if inside:
+                (internal if len(inside) == len(edge.member_ids)
+                 else outward).append(edge)
+
+        def head(edge: KgEdge) -> int:
+            return min(position[member] for member in edge.member_ids
+                       if member in position)
+
+        internal.sort(key=head)
+        outward.sort(key=head)
+        return SearchResult(nodes=nodes, edges=tuple(internal + outward),
+                            n_entities=result.n_entities,
+                            n_edges=result.n_edges, trace=result.trace)
+
+    @staticmethod
+    def _judge_note(gate: KgGateVerdict, n_engine: int,
+                    served: List[str], engine_top: str) -> str:
+        """The header's one-line judge fact (the rerank round): what the
+        judge kept and what leads now — the model reads that the order
+        below is the judge's, not the engine's."""
+        def bare(name: str) -> str:
+            return name.rsplit(".", 1)[-1]
+        top = bare(served[0]) if served else "-"
+        score = (gate.scores or {}).get(served[0] if served else "")
+        note = (f"[jev {gate.read or 'judge'}: kept "
+                f"{len(served)} of {n_engine}, top {top}")
+        if score is not None:
+            note += f" {score:.2f}"
+        if served and served[0] != engine_top:
+            note += f" (engine top {bare(engine_top)})"
+        return note + "]"
 
     # -- the read-only table-hint lane -----------------------------------
 
@@ -816,22 +934,32 @@ class KnowledgeGraphService:
         keep = (frozenset(entity.name for entity in resolved)
                 | frozenset(entity.name for entity in neighbors))
         if judge is not None and neighbors:
+            judged = neighbors[:_GATE_CANDIDATE_MAX]
+            # Beyond the judge's option cap: never read, so never
+            # dropped by a verdict (the rerank round — the pre-round
+            # filter silently lost them).
+            tail = neighbors[_GATE_CANDIDATE_MAX:]
             gate = await judge(
                 ", ".join(entity.name for entity in resolved),
                 NS_SCOPES[namespace],
                 [KgGateCandidate(
                     name=entity.name, kind=entity.entity_type,
-                    summary=(entity.description or "")[:_GATE_SUMMARY_MAX])
-                 for entity in neighbors[:_GATE_CANDIDATE_MAX]])
+                    summary=(entity.description or "")[:_GATE_SUMMARY_MAX],
+                    tags=list(entity.tags)[:_GATE_TAGS_MAX])
+                 for entity in judged])
             if gate is not None and gate.status == "rejected":
                 return "", "rejected"
             if (gate is not None and gate.status == "accepted"
                     and gate.names):
-                keep = (keep & frozenset(
-                    entity.name for entity in resolved)) | \
-                    frozenset(gate.names)
-                neighbors = [entity for entity in neighbors
-                             if entity.name in keep]
+                by_name = {entity.name: entity for entity in judged}
+                kept = [by_name[name] for name in gate.names
+                        if name in by_name]
+                keep = (frozenset(entity.name for entity in resolved)
+                        | frozenset(entity.name for entity in kept)
+                        | frozenset(entity.name for entity in tail))
+                # The judged neighbours in the verdict's order (best
+                # first), then the unread tail in the engine's order.
+                neighbors = kept + tail
                 edges = [edge for edge in edges
                          if all((entity := kg.entity(mid)) is not None
                                 and entity.name in keep

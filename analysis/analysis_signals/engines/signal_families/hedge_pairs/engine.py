@@ -128,6 +128,36 @@ shipped sub type, ONE simple condition — the RESONANCE:
       SOLD leader (hp_spread_sell_leg), leg B the BOUGHT laggard
       (hp_spread_buy_leg), each read at its own role-side tail.
 
+  hp_debt_wash (BUY, 5838 — the DEBT mode, 2026-11-29; the SECOND pair
+      universe riding the same run: each broad-market FLAGSHIP index x a
+      ChinaBond YIELD leg, config HP_DEBT_YIELD_LEGS — a separate run
+      would wipe the industry pairs' portfolio rows). The rule is the
+      pair's TWO legs (the same-day two-leg refactor, user-directed
+      "refactor the rule that there should be two legs") under two
+      regime conditions since the 2026-11-30 YIELD-LEVEL refactor
+      (user-directed "2026-10-16 should have no signal … if approach to
+      all year low, should consider sell … on low yield consider sell,
+      high yield consider buy, totally refactor portfolio rules
+      disregarding the current set up"): the index in its own RSI
+      capitulation tail AND the yield leg RALLYING (its yield at or
+      below z σ under its trailing 20-row mean — the rungs 2 / 1.5 / 1
+      σ, NONE the loosest at-least rung) AND the LEVEL VETO — the yield
+      MORE than 10 → 5 bp above its trailing-year LOW (approaching the
+      all-year low is the bond at its all-year HIGH, the SELL stance:
+      never a hedge to buy) AND the SEE-SAW ON — the rolling 120-row
+      corr of the index's return with the yield's change > 0 (the two
+      legs actually hedge). No market curve. The index is bought with
+      the yield leg as the hedge; the response axis is the index leg's
+      own forward blend (debt/wash.py — the 2026-10-16 anatomy, the
+      study and the measured sell side live there).
+
+  hp_debt_yield_high (BUY, 5840 — the DEBT mode's "high yield → buy",
+      2026-11-30): the yield leg turns back BELOW its trailing-year band
+      high after >= 5 rows above it — the bond at its all-year LOW price
+      turning up. BUY the bond leg (the index rides as the pair's other
+      leg); the response axis is the bond leg's own forward blend
+      (debt/yield_high.py — why the turn and not the break).
+
 The orchestrating rows (signal_type 7 at the 'A~B' pair codes, pooled
 both axes) carry the portfolio fragments run_family peels into the
 portfolio tables: _portfolio_rule_params (the construction),
@@ -189,6 +219,25 @@ the loose family-scoped ones). The registered standalone cells run
 once over the whole comp frame after the chunk loop; the portfolio
 fragment stamping (conditions + params, which read the registered
 rows' vocabulary) runs last.
+
+THE DEBT-ONLY RUN (2026-11-30, user-directed "add the debt only force
+mode"): ``--debt-only`` carries the DEBT mode's pairs ALONE — a debt
+rule change no longer walks the ~12 industry chunks (~30 min) for a
+mode that takes ~3 (``debt_only`` on the entry: no industry chunk, no
+trio / spread). The component frame is still the WHOLE family's (every
+leg + the market + the flagships): the registered standalone cells'
+POOLED evidence tier judges that population, exactly as the full run
+does — judged on the 4 debt-mode curves alone the marginal cells flip
+against the nightly (measured 2026-11-30: rsi10_10pct/buy at 000001
+and 000688) — and only the debt mode's component codes' cells are
+emitted (_standalone_codes). Every wipe / freshness test / portfolio
+rewrite is code-scoped to the debt pair codes (run.py's run_family).
+The ONE cross-universe coupling left is the shared MARKET cells:
+沪深300 is the broad market AND a debt flagship, so the run
+re-registers its standalone cells under fresh surrogate ids while the
+industry rows it leaves in place reference the OLD ones — run.py
+snapshots them by cell identity before the wipe and remaps the
+references after the write (the end state equals the full run's).
 """
 from __future__ import annotations
 
@@ -205,9 +254,15 @@ from analysis.analysis_signals.fetch.inputs._hedge_pairs import (
     fetch_hedge_pair_components,
     resolve_hedge_pair_universe,
 )
+from analysis.analysis_signals.fetch.inputs._hedge_pairs_debt import (
+    DebtPairInputs,
+)
 
 from analysis.analysis_signals.engines.signal_families.hedge_pairs._commons.constants import (
     HP_TYPE,
+)
+from analysis.analysis_signals.engines.signal_families.hedge_pairs.debt import (
+    DebtSub,
 )
 from analysis.analysis_signals.engines.signal_families.hedge_pairs.fragments import (
     PortfolioFragmentsMixin,
@@ -225,7 +280,7 @@ from analysis.analysis_signals.engines.signal_families.hedge_pairs.trio import (
 logger = logging.getLogger(__name__)
 
 
-class HedgePairTrioEntry(TrioSub, SpreadSub, StandaloneSub,
+class HedgePairTrioEntry(TrioSub, SpreadSub, DebtSub, StandaloneSub,
                          PortfolioFragmentsMixin, RuleEntry):
     """The pair-native trio entry — the family's ONE registry entry:
     it owns the fetch, the single wipe scope and the whole shipped
@@ -237,15 +292,23 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, StandaloneSub,
 
     FAMILY = "hedge_pairs"
     PACKAGE = "hedge_pairs"
-    # THREE shipped sub types: the trio co-wash (the market-wide wash
+    # FIVE shipped sub types: the trio co-wash (the market-wide wash
     # bought through the pair) + the SPREAD convergence entry (2026-10-25,
     # user-directed one-buy-one-sell on the two curves' spread, no
     # benchmark) + the SPREAD top-tail EXIT (the same day, user-directed
     # "2024-04-18 can also be a good event date to pick" — the showcase
     # pair's mid-April-2024 blow-off top, previously only the discarded
-    # mirror check). The trio blow-off mirror stays the measured
-    # asymmetry check (never shipped — coordinated tops continue).
-    SUB_TYPES = ("hp_entry_trio", "hp_entry_spread", "hp_exit_spread")
+    # mirror check) + the DEBT-mode wash (2026-11-29: a broad-market
+    # index in its RSI capitulation tail while its ChinaBond yield leg
+    # rallies — the pair's two legs, no market curve; the index bought
+    # with the yield leg as the hedge; since 2026-11-30 under the
+    # yield-LEVEL veto and the SEE-SAW) + the DEBT-mode HIGH-yield turn
+    # (2026-11-30: BUY the bond as the yield turns back below its
+    # trailing-year band high).
+    # The trio blow-off mirror stays the measured asymmetry check
+    # (never shipped — coordinated tops continue).
+    SUB_TYPES = ("hp_entry_trio", "hp_entry_spread", "hp_exit_spread",
+                 "hp_debt_wash", "hp_debt_yield_high")
     REGIME_FREE = True
     USES_TREND_SPLIT = False
     WRITES_TREND_DAYS = False        # composite pair codes are not
@@ -256,12 +319,20 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, StandaloneSub,
     # (the spread sub's cells — the long-A/short-B PnL); prepare_frame
     # attaches each one's forward-blend set
     FORWARD_PRICE_COLS = ("price", "spread")
+    # the DEBT-ONLY run mode (2026-11-30 — the module docstring's last
+    # paragraph): run_family stashes it on the entry before the fetch
+    # (the --debt-only switch, hedge_pairs alone). False = the whole
+    # family: the all-industry-pairs chunks + the debt pairs
+    debt_only: bool = False
 
     def __init__(self, conn, sec_type, codes, boost: bool | None = None):
         super().__init__(conn, sec_type, codes, boost=boost)
         self._pairs: list[dict] = []
         self._legs_df: pd.DataFrame | None = None
         self._comp: pd.DataFrame | None = None
+        # the DEBT mode's inputs (None when the mode has no pair this
+        # run — no broad-market flagship with a PE source)
+        self._debt: DebtPairInputs | None = None
         # the per-chunk fragment stashes the final portfolio stamping
         # reads (the chunk frames' host grids live only inside the
         # chunk loop — the stashes keep the per-pair RESULTS)
@@ -271,15 +342,41 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, StandaloneSub,
     async def fetch_frame(self) -> pd.DataFrame:
         """The COMPONENT frame (the registered standalone cells'
         population — the market + every leg). The pair universe + the
-        legs' close frame are stashed for run()'s chunked builds."""
+        legs' close frame are stashed for run()'s chunked builds. The
+        DEBT mode's flagship closes join the component frame (their
+        standalone cells register like any leg); the yield leg's price
+        image stays out of it (a pseudo-code that registers nothing).
+        The DEBT-ONLY mode fetches the SAME frame: the registered
+        cells' POOLED evidence tier judges the whole component
+        population (a 4-curve pool would flip marginal cells against
+        the full run — measured 2026-11-30: rsi10_10pct/buy at 000001
+        and 000688); only the industry CHUNKS are skipped (run())."""
         self._pairs = await resolve_hedge_pair_universe(self.conn)
         legs = sorted(
             {p["leg_a"] for p in self._pairs}
             | {p["leg_b"] for p in self._pairs},
         )
+        extra_legs: pd.DataFrame | None = None
+        if cfg.HP_DEBT_MODE:
+            self._debt = DebtPairInputs(self.conn)
+            if await self._debt.build():
+                extra_legs = self._debt.index_legs
+            else:
+                self._debt = None
         self._legs_df, self._comp = await fetch_hedge_pair_components(
-            self.conn, legs,
+            self.conn, legs, extra_legs_df=extra_legs,
         )
+        if self.debt_only:
+            if self._debt is None:
+                raise RuntimeError(
+                    "[hedge_pairs] --debt-only: the debt mode resolved no "
+                    "pair (no broad-market flagship with a PE source) — "
+                    "nothing to run")
+            logger.info("[hedge_pairs] DEBT-ONLY mode: the industry pairs "
+                        "are fetched for their component curves only (the "
+                        "registered cells' pooled tier) — no industry "
+                        "chunk runs; the industry pairs' rows stay as "
+                        "they are")
         return self._comp
 
     async def prepare_frame(self) -> pd.DataFrame:
@@ -292,21 +389,37 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, StandaloneSub,
         registered standalone cells measure their own attach)."""
         return await self.fetch_frame()
 
+    def _standalone_codes(self) -> list[str]:
+        """The component codes whose REGISTERED STANDALONE cells this
+        run writes (the mov_rsi is_in_portfolio TRUE tier): the market
+        + every leg of the pairs it runs — the whole family's
+        components, or in the DEBT-ONLY mode the market + the debt
+        flagships alone (the industry legs' cells are judged in the
+        pooled tier, never re-registered)."""
+        codes = {cfg.HP_MARKET_CODE}
+        if not self.debt_only:
+            codes |= ({p["leg_a"] for p in self._pairs}
+                      | {p["leg_b"] for p in self._pairs})
+        if self._debt is not None:
+            # the DEBT mode's flagship equity legs register their
+            # standalone cells too (the yield leg registers nothing)
+            codes |= {p["leg_a"] for p in self._debt.pairs}
+        return sorted(codes)
+
     def rule_wipe_scopes(self) -> list[tuple[int, list[str], bool | None]]:
         """The family's scopes: its own type at the pair codes, both
         tiers (the composite scopes own their codes outright) PLUS the
         REGISTERED STANDALONE cells' tier — the mov_rsi type at the
         component codes, is_in_portfolio TRUE only (the sourced layer's
         own tier; the standalone mov_rsi runs' FALSE tier at their own
-        codes is never touched)."""
-        comp_codes = sorted(
-            {cfg.HP_MARKET_CODE}
-            | {p["leg_a"] for p in self._pairs}
-            | {p["leg_b"] for p in self._pairs},
-        )
+        codes is never touched). In the DEBT-ONLY mode the pair codes
+        are the debt pairs and the component codes the market + the
+        debt flagships (_standalone_codes) — the industry pairs' rows
+        at both types are outside every scope (left in place; the
+        shared market cells' references are remapped by run_family)."""
         return [
             (HP_TYPE, self.codes, None),
-            (SIGNAL_TYPE_CODE["mov_rsi"], comp_codes, True),
+            (SIGNAL_TYPE_CODE["mov_rsi"], self._standalone_codes(), True),
         ]
 
     def run(self, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:
@@ -315,7 +428,10 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, StandaloneSub,
         proven per-pair machinery, then the registered standalone
         cells (the whole comp frame, once) and the final portfolio
         fragment stamping (the conditions read the registered rows'
-        vocabulary — after the standalone registration)."""
+        vocabulary — after the standalone registration). The DEBT-ONLY
+        mode skips the industry chunks (no trio / spread): the debt
+        chunk + the registered cells alone, the latter cut down to the
+        debt mode's component codes."""
         rules: list[dict] = []
         history: list[dict] = []
         if self._legs_df is None or self._legs_df.empty or frame.empty:
@@ -323,8 +439,11 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, StandaloneSub,
                            "to do")
             return rules, history
         pair_info = {p["code"]: p for p in self._pairs}
-        n_chunks = (len(self._pairs) + cfg.HP_PAIR_CHUNK - 1) \
-            // cfg.HP_PAIR_CHUNK
+        # the DEBT-ONLY mode runs no industry chunk (the ~12 x ~2 min
+        # walks the mode does not need)
+        n_chunks = 0 if self.debt_only else (
+            (len(self._pairs) + cfg.HP_PAIR_CHUNK - 1)
+            // cfg.HP_PAIR_CHUNK)
         for ci in range(n_chunks):
             chunk_pairs = self._pairs[
                 ci * cfg.HP_PAIR_CHUNK:(ci + 1) * cfg.HP_PAIR_CHUNK]
@@ -355,8 +474,31 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, StandaloneSub,
             rules += exit_rules
             history += exit_history
             self._collect_chunk_fragments(pair_frame, rules, history)
-        # the registered standalone mov_rsi cells (the sourced layer)
+        # the DEBT mode's chunk (2026-11-29): the broad-market flagship
+        # index x ChinaBond yield-leg pairs (config HP_DEBT_YIELD_LEGS) —
+        # hp_debt_wash (the two-leg rule: the index washed while the
+        # yield leg rallies, under the yield-LEVEL veto and the SEE-SAW)
+        # + hp_debt_yield_high (BUY the bond at the high-yield turn) on
+        # the same per-pair machinery (build + forward blends + the
+        # level / trend / see-saw gauges + the rules + the fragment
+        # collection); one chunk, the pair count is small
+        if self._debt is not None:
+            debt_rules, debt_history = self._run_debt_mode()
+            rules += debt_rules
+            history += debt_history
+            pair_info.update({p["code"]: p for p in self._debt.pairs})
+        # the registered standalone mov_rsi cells (the sourced layer) —
+        # measured over the WHOLE comp frame (the pooled evidence tier
+        # judges the full run's population); the DEBT-ONLY mode emits
+        # the debt mode's component codes' rows only (its wipe scope)
         s_cells, s_events = self._register_standalone()
+        if self.debt_only:
+            keep = set(self._standalone_codes())
+            s_cells = [r for r in s_cells if r["code"] in keep]
+            s_events = [r for r in s_events if r["code"] in keep]
+            logger.info(f"[hedge_pairs] DEBT-ONLY mode: {len(s_cells)} "
+                        f"registered cells emitted at {sorted(keep)} "
+                        f"({len(s_events)} events)")
         rules += s_cells
         history += s_events
         # the portfolio fragments on the orchestrating rows (the stored

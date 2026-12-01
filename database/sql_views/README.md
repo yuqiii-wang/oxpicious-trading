@@ -33,6 +33,11 @@ modules mirror their package path (`strategy/forecast_next_day/` serves
 their `data_viz/api/services/` prefix (`data_viz/api/services/strategy/
 risks.ts` → `strategy/risks/<query_name>.sql`).
 
+The shared library mirrors the same way: `_common/<module>.py` serves
+`_common/<module>/<query_name>.sql` (Python-side reads only — e.g.
+`_common/code_scope/sec_type_universe`, the default run-scope universe;
+the Python loader accepts the leading underscore).
+
 ## Template format
 
 A `.sql` file is ONE query with `{{arg_name}}` slots and a leading

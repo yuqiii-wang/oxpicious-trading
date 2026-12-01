@@ -1,5 +1,6 @@
 ﻿import { fetchJson } from "./_cache";
 import type {
+  DebtCreditResponse,
   DebtDailyResponse,
   PbocOmaResponse,
 } from "@shared/types";
@@ -13,6 +14,22 @@ export function fetchDebtDaily(
   if (endDate) params.set("end_date", endDate);
   const qs = params.toString();
   return fetchJson<DebtDailyResponse>(`/api/debt${qs ? `?${qs}` : ""}`);
+}
+
+/**
+ * ChinaBond credit curves — one family's rating curves at one tenor.
+ * The full query string IS the cache key, so each family/tenor toggle
+ * keeps its own TTL entry; page refresh invalidates the whole
+ * "/api/debt/credit" prefix.
+ */
+export function fetchDebtCredit(
+  curveFamily: string,
+  tenor?: string,
+): Promise<DebtCreditResponse> {
+  const params = new URLSearchParams();
+  params.set("curve_family", curveFamily);
+  if (tenor) params.set("tenor", tenor);
+  return fetchJson<DebtCreditResponse>(`/api/debt/credit?${params.toString()}`);
 }
 
 /** PBoC Open Market Announcements — small dataset, no date filter (TTL-only cache). */

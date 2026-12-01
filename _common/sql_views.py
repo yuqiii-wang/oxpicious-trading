@@ -26,7 +26,10 @@ from _common.data_definitions import (
 SQL_VIEWS_DIR = Path(__file__).resolve().parents[1] / "database" / "sql_views"
 
 _SLOT_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
-_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]*$")
+# a view name may start with '_' — the _common/ package mirrors to a
+# _common/ view tree like every other package (_common/code_scope.py →
+# _common/code_scope/<query>.sql)
+_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
 
 
 

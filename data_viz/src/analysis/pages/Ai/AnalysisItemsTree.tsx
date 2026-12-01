@@ -67,7 +67,7 @@ const SUBJECT_OPTION_CAP = 60;
 
 /** One summary-subject tag — a code (or industry id) + its display name
  *  when the loaded trees carry one. */
-export interface ScopeSubjectEntry {
+export interface SubjectEntry {
   code: string;
   name?: string;
 }
@@ -76,7 +76,7 @@ export interface AnalysisItemsTreeProps {
   /** The run's scope subjects — DEFAULT-LINKED to the classification
    *  nav's multi-selected items; the input bar below adds more (typed
    *  codes resolve their names from the trees when they carry them). */
-  subjects: ScopeSubjectEntry[];
+  subjects: SubjectEntry[];
   onRemoveSubject: (code: string) => void;
   /** A committed add (the input bar's Enter/pick) — the page dedupes. */
   onAddSubject: (code: string) => void;
@@ -102,7 +102,7 @@ function SubjectsSection({
   subjectSuggestions,
   subjectKind,
 }: {
-  subjects: ScopeSubjectEntry[];
+  subjects: SubjectEntry[];
   onRemoveSubject: (code: string) => void;
   onAddSubject: (code: string) => void;
   subjectSuggestions: Array<{ code: string; name: string }>;
@@ -162,37 +162,44 @@ function SubjectsSection({
             />
           </Tooltip>
         )}
-        <Autocomplete
-          freeSolo
-          size="small"
-          disableClearable
-          options={subjectSuggestions.filter((o) => !has(o.code))}
-          getOptionLabel={(o) => (typeof o === "string" ? o : `${o.code} ${o.name}`)}
-          filterOptions={(options, state) =>
-            defaultOptionFilter(options, state).slice(0, SUBJECT_OPTION_CAP)
-          }
-          inputValue={input}
-          onInputChange={(_, value) => setInput(value)}
-          onChange={(_, value) => {
-            const code =
-              typeof value === "string" ? value.trim() : value?.code ?? "";
-            if (code !== "") commitInput(code);
-          }}
-          sx={{ minWidth: 150, flexGrow: 1, maxWidth: 240 }}
-          renderInput={(params) => (
-            <TextField
-              {...params}
-              placeholder="Pick or type a code…"
-              variant="standard"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitInput(input);
-                }
-              }}
-            />
-          )}
-        />
+        {/* The add input is gated on the subject kind (the Generate
+            dialog's codesEditable gate): under the "all" sec_type a typed
+            tag would never ride a request (scopes absent = market-wide) —
+            it could only mislead the caption. Existing tags stay
+            removable. */}
+        {subjectKind && (
+          <Autocomplete
+            freeSolo
+            size="small"
+            disableClearable
+            options={subjectSuggestions.filter((o) => !has(o.code))}
+            getOptionLabel={(o) => (typeof o === "string" ? o : `${o.code} ${o.name}`)}
+            filterOptions={(options, state) =>
+              defaultOptionFilter(options, state).slice(0, SUBJECT_OPTION_CAP)
+            }
+            inputValue={input}
+            onInputChange={(_, value) => setInput(value)}
+            onChange={(_, value) => {
+              const code =
+                typeof value === "string" ? value.trim() : value?.code ?? "";
+              if (code !== "") commitInput(code);
+            }}
+            sx={{ minWidth: 150, flexGrow: 1, maxWidth: 240 }}
+            renderInput={(params) => (
+              <TextField
+                {...params}
+                placeholder="Pick or type a code…"
+                variant="standard"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitInput(input);
+                  }
+                }}
+              />
+            )}
+          />
+        )}
       </Box>
     </Box>
   );
@@ -294,14 +301,14 @@ export default function AnalysisItemsTree(props: AnalysisItemsTreeProps) {
           >
             <CenterFocusStrong fontSize="small" color="primary" sx={{ mr: 0.5 }} />
             <Typography variant="subtitle2" sx={{ fontWeight: 600, flexGrow: 1 }}>
-              Scopes
+              Subjects
             </Typography>
             <Typography variant="caption" color="text.secondary">
               {forcedTables.length}/{allCount}
             </Typography>
             <IconButton
               size="small"
-              aria-label="Collapse scopes"
+              aria-label="Collapse subjects"
               onClick={(e) => {
                 e.stopPropagation();
                 toggleExpanded();
@@ -438,7 +445,7 @@ export default function AnalysisItemsTree(props: AnalysisItemsTreeProps) {
               component="div"
               sx={{ writingMode: "vertical-rl", fontWeight: 600, fontSize: 13 }}
             >
-              Scopes
+              Subjects
             </Typography>
             <Typography
               component="div"
@@ -462,7 +469,7 @@ export default function AnalysisItemsTree(props: AnalysisItemsTreeProps) {
           >
             <CenterFocusStrong fontSize="small" color="primary" sx={{ mr: 0.5 }} />
             <Typography variant="subtitle2" sx={{ fontWeight: 600, flexGrow: 1 }}>
-              Scopes
+              Subjects
             </Typography>
             <Typography variant="caption" color="text.secondary">
               {forcedTables.length}/{allCount}

@@ -189,7 +189,7 @@ def _parse_table_name(table_name: str) -> tuple:
     """Parse a table name that may include a schema prefix.
 
     Args:
-        table_name: table name, possibly with schema prefix (e.g., "stats.debt_identity")
+        table_name: table name, possibly with schema prefix (e.g., "stats.debt_calendar")
 
     Returns:
         Tuple of (schema, table) or (None, table) if no schema prefix

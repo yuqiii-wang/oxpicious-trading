@@ -37,7 +37,7 @@ import argparse  # noqa: E402
 import asyncio  # noqa: E402
 import datetime  # noqa: E402
 import sys  # noqa: E402
-from typing import Dict, Optional  # noqa: E402
+from typing import Any, Dict, List, Optional  # noqa: E402
 
 from _common.log_setup import setup_logging  # noqa: E402
 
@@ -52,6 +52,10 @@ from llm_agents.online_search_summary import (  # noqa: E402
 )
 
 logger = setup_logging("news_digestions")
+
+# Digested rows are upserted in batches of this size (see _run): each store
+# pass runs the search-index and lexicon-DF work once for the whole batch.
+DIGEST_UPSERT_BATCH = 50
 
 
 async def _run_tables_check(conn) -> None:
@@ -147,6 +151,24 @@ async def _run(args) -> None:
                 return await detector.annotate_row(row, article, conn=conn)
 
         ok = failed = 0
+        batch: List[Dict[str, Any]] = []
+
+        async def store(rows: List[Dict[str, Any]]) -> None:
+            nonlocal ok
+            # The upsert shares the detector's ONE asyncpg conn — hold the
+            # detector's db_lock so it never overlaps a concurrent prior
+            # hunt (the 2026-11-21 "another operation is in progress" race;
+            # the daily side task never overlapped them — it gathers all
+            # detections before upserting).
+            async with detector.db_lock:
+                await upsert_digestions(conn, rows)
+            for row in rows:
+                ok += 1
+                logger.info("    [%d/%d] news_id=%s sentiment=%s %s",
+                            ok + failed, len(articles), row["news_id"],
+                            _fmt_sentiment(row["sentiment_level"]),
+                            row["summary"][:60])
+
         for fut in asyncio.as_completed([run_one(a) for a in articles]):
             try:
                 row = await fut
@@ -155,18 +177,17 @@ async def _run(args) -> None:
                 logger.error("    [digest] failed: %s: %s",
                              type(e).__name__, e)
                 continue
-            # The upsert shares the detector's ONE asyncpg conn — hold the
-            # detector's db_lock so it never overlaps a concurrent prior
-            # hunt (the 2026-11-21 "another operation is in progress" race;
-            # the daily side task never overlapped them — it gathers all
-            # detections before upserting).
-            async with detector.db_lock:
-                await upsert_digestions(conn, [row])
-            ok += 1
-            logger.info("    [%d/%d] news_id=%s sentiment=%s %s",
-                        ok + failed, len(articles), row["news_id"],
-                        _fmt_sentiment(row["sentiment_level"]),
-                        row["summary"][:60])
+            # Rows are stored in BATCHES, not one upsert per article: every
+            # upsert_digestions call runs the search-index and lexicon-DF
+            # passes, which per article meant a whole-table ts_stat per
+            # digested row (2026-11-27). The batch bound keeps a crash's
+            # loss to at most DIGEST_UPSERT_BATCH - 1 articles.
+            batch.append(row)
+            if len(batch) >= DIGEST_UPSERT_BATCH:
+                await store(batch)
+                batch = []
+        if batch:
+            await store(batch)
 
         pending = await count_pending(conn)
         logger.info("    [DB] %d digested, %d failed; %d article(s) still "

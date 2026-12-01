@@ -25,6 +25,10 @@
  * 9 pairs (canonical order):
  *   Price/MA5, Price/MA20, Price/MA60, Price/MA120, Price/MA252,
  *   MA5/MA20, MA5/MA60, MA5/MA120, MA5/MA252
+ *
+ * Bond indices + bond ETFs (sector 债券) are ordinary index / ETF items
+ * here — they moved back from the nav's debt scope 2026-11-29 (that scope
+ * now navigates ChinaBond yield curves, which carry no MA-spread rows).
  */
 import SecCodesPageShell from "@/analysis/pages/shared/SecCodesPageShell";
 import { useDocs } from "@/shared/docs";

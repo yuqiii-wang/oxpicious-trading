@@ -199,10 +199,12 @@ async def digest_new_articles_jev(
                 return None
 
     rows = await asyncio.gather(*(run_one(a) for a in articles))
-    for row in rows:
-        if row is None:
-            continue
-        await upsert_digestions(conn, [row])
-        ok += 1
+    digested = [row for row in rows if row is not None]
+    if digested:
+        # ONE store pass for the whole batch: the upsert, the search_tsv
+        # write and the lexicon-DF refresh each run once (the per-article
+        # call re-ran the whole-table ts_stat for every digested article).
+        await upsert_digestions(conn, digested)
+    ok = len(digested)
     pending = await fetch_pending_articles(conn, news_ids=list(news_ids))
     return {"digested": ok, "failed": len(articles) - ok, "pending": len(pending)}

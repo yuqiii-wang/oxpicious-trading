@@ -117,10 +117,13 @@ Validated: 15,444,338 rows, 4 pools, byte-identical to the original per-pair loo
 3. Production-scale force run + row-level diff against a backup table (`CREATE TABLE ... AS SELECT`), max |diff| ≤ last-digit-flip bound (0.0005 after round(4)).
 4. Timing comparison at realistic scale (T×N) to confirm the GPU path actually wins.
 
-## Study scope for analysis & strategy (MANDATORY)
+## Run scope — all indices for development, the 10 named indices for TEST only (MANDATORY)
 
-To do study in analysis and strategy, only check by industries and
-indices (no etf and stocks unless explicitly said), only these 10 indices
-(000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594, 000683,
-000991), and only write the 10 indices to DB table, unless otherwise
-explicitly instructed then run all indices.
+User-directed 2026-11-29: development / nightly = ALL indices — every
+pipeline builds the sec_type's full universe by default; the 10 named
+indices (000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594,
+000683, 000991) are the TEST scope only (`--codes test`, test runs
+only; industries and indices — etf and stocks only when explicitly
+said). The scope is ALWAYS a passed argument (`_common.code_scope.
+CodeScope`: no `--codes` = all, `--codes test`, or explicit codes) —
+never hardcoded to UI, py or sql.

@@ -9,7 +9,7 @@ helpers that used to live in _download_commons.py, and add proper holiday /
 weekend skipping via _common._holidays_and_weekdays.
 
 Supported identity table shapes:
-  * date-only                  (e.g. stats.debt_identity, PK=date)
+  * date-only                  (e.g. stats.debt_calendar, PK=date)
   * (date, code)                (e.g. stats.etf_identity, stats.index_identity,
                                   stats.stock_identity, stats.options_identity)
   * (date, code, time)          (e.g. stats.stock_intraday_5min,
@@ -134,6 +134,65 @@ def _expected_dates(
 # ---------------------------------------------------------------------------
 # Sync API
 # ---------------------------------------------------------------------------
+def identity_dates(
+    table_name: str,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    *,
+    date_column: str = "date",
+    conn=None,
+) -> Set[date]:
+    """Return the dates an identity table HOLDS in [start_date, end_date]
+    (sync) — the complement of :func:`check_identity`.
+
+    check_identity answers "which expected days are missing?" against a
+    GENERATED calendar; this answers "which sessions does the table say
+    happened?" — the table's own calendar. A market whose sessions do not
+    match the A-share one needs it: the interbank debt family
+    (stats.debt_calendar) also publishes on the 调休 make-up weekends the
+    A-share calendar skips, so its identity dates — not is_trading_day —
+    are the sessions SHIBOR / the ChinaMoney fixings owe.
+
+    Args:
+        table_name: identity table, optionally schema-qualified.
+        start_date, end_date: optional inclusive window (None = unbounded).
+        date_column: the table's date column name.
+        conn: optional existing psycopg connection (None opens and closes
+            one internally).
+
+    Returns:
+        Set of datetime.date the table holds in the window.
+    """
+    schema, table = _parse_table_name(table_name)
+    clauses = [sql.SQL("{col} IS NOT NULL").format(col=sql.Identifier(date_column))]
+    params: list = []
+    if start_date is not None:
+        clauses.append(sql.SQL("{col} >= %s").format(col=sql.Identifier(date_column)))
+        params.append(start_date)
+    if end_date is not None:
+        clauses.append(sql.SQL("{col} <= %s").format(col=sql.Identifier(date_column)))
+        params.append(end_date)
+    query = sql.SQL("SELECT DISTINCT {col} FROM {tbl} WHERE {where}").format(
+        col=sql.Identifier(date_column),
+        tbl=sql.Identifier(schema, table) if schema else sql.Identifier(table),
+        where=sql.SQL(" AND ").join(clauses),
+    )
+
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(query, params)
+            return {row[0] for row in cur.fetchall() if row[0] is not None}
+    finally:
+        if owns_conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def check_identity(
     table_name: str,
     start_date: date,

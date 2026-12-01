@@ -193,8 +193,13 @@ def build_futures_df(
             n_empty += 1
             continue
 
-        # Scalar broadcast: datetime64 column (date_ts is a HOST datetime.date)
-        df["date"] = pd.Timestamp(date_ts)
+        # Scalar broadcast: datetime64 column (date_ts is a HOST
+        # datetime.date). np.datetime64 is the cudf-native scalar — a
+        # pd.Timestamp broadcast logs "Cannot transform _Unusable" + a
+        # __setitem__ fallback PER FILE and demotes the frame to CPU
+        # pandas for every later op in the batch (the 2026-11-25
+        # drop_duplicates/transfer-blocked cluster).
+        df["date"] = np.datetime64(date_ts, "ns")
         frames.append(df)
         n_ok += 1
 

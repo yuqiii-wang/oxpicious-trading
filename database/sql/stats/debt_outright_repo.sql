@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS stats.debt_outright_repo (
     outright_repo_serial      TEXT,
 
     CONSTRAINT pk_debt_outright_repo PRIMARY KEY (date),
-    CONSTRAINT fk_debt_outright_repo_date FOREIGN KEY (date) REFERENCES stats.debt_identity(date)
+    CONSTRAINT fk_debt_outright_repo_date FOREIGN KEY (date) REFERENCES stats.debt_calendar(date)
 );
 
 COMMENT ON TABLE  stats.debt_outright_repo           IS 'PBoC outright-repo tender (bond-buying; longer-tenor liquidity injection).';

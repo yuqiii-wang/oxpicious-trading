@@ -35,6 +35,7 @@ from analysis._common.upsert import (
     batched_upsert_by_date,
     build_and_insert_chunked,
     build_and_insert_chunked_df,
+    diff_write_scope_async,
 )
 
 __all__ = [
@@ -45,4 +46,5 @@ __all__ = [
     "batched_copy_by_date",
     "build_and_insert_chunked",
     "build_and_insert_chunked_df",
+    "diff_write_scope_async",
 ]

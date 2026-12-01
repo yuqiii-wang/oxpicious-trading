@@ -4,6 +4,9 @@
  * Mirrors CommonsPage structure. Each card navigates to a detail page under
  * /analysis/composites/<slug>. Add new composite analyses to the
  * COMPOSITE_ANALYSES array below.
+ *
+ * The AI / news-corpus items that used to live here moved to the Text tab
+ * (TextPage.tsx, /analysis/text/<slug>) — 2026-11-29.
  */
 import { Box, Card, CardActionArea, CardContent, Typography } from "@mui/material";
 import { useNavigate } from "react-router-dom";
@@ -28,38 +31,6 @@ export const COMPOSITE_ANALYSES: CompositeAnalysis[] = [
       "20/60/252-day windows.",
   },
   {
-    slug: "ai-market-qa",
-    title: "AI Market Sentiments QA (AI 市场情绪问答)",
-    description:
-      "The LLM Q&A knowledge base feed (llm.llm_qa): one ask-and-answer " +
-      "per industry per day, scoped by the classification pick or the " +
-      "top-ranked HYPE/DRAIN industries, over the benchmark price chart. " +
-      "The ask is the keyword audit over the Q&A corpus — per-day " +
-      "occurrences of the market-description keyword families (下跌/上涨, " +
-      "放量/缩量, 利空/利好) with 10y rarity ranks, read against the news " +
-      "audit for tone divergence.",
-  },
-  {
-    slug: "market-sentiment-news",
-    title: "Market Sentiments News (市场情绪新闻)",
-    description:
-      "The raw news corpus feed (text.news: zhihu recaps, gov policy, " +
-      "PBoC ops) under the same scope, day pick, and keyword search. The " +
-      "ask is the keyword audit — per-day occurrence counts of the " +
-      "market-description keyword families (下跌/上涨, 放量/缩量, 利空/利好) " +
-      "with 10y rarity ranks.",
-  },
-  {
-    slug: "news-audit",
-    title: "News Audit (新闻审计)",
-    description:
-      "The 5-day provider/content audits of the news corpus: per window " +
-      "per origin (provider or author) — items, digested share, average " +
-      "sentiment, fake-news pct, blocked flag; per window per industry — " +
-      "the same metrics plus the keyword hit rollup (distinct keywords, " +
-      "mentions, articles hit).",
-  },
-  {
     slug: "signal-rules-audit",
     title: "Signal Rules Audit (信号规则审计)",
     description:
@@ -70,24 +41,6 @@ export const COMPOSITE_ANALYSES: CompositeAnalysis[] = [
       "against the chance expectation (lift) with Jaccard and the " +
       "same/opposite-action conflict splits. The heatmap is the " +
       "co-firing matrix; the pair table ranks genuine co-movers.",
-  },
-  {
-    slug: "news-text-states",
-    title: "News Text States (新闻文本状态)",
-    description:
-      "The validated daily news-text state panel (text.news_text_daily, " +
-      "built by analysis.news_text_daily): the CFSD-lexicon-blended " +
-      "sentiment level with the shock (ewm halflife-3) and persistent " +
-      "(halflife-10) state lines, the abnormal-news-flow risk flag " +
-      "(63d median/IQR), sign-split article counts, and the kw_market " +
-      "tone cross-check — per market scope and per-industry event days. " +
-      "Fifth panel (the 2026-11-22 merge of the former Text Sentiment " +
-      "Metrics page): the raw LLM-only mood layer (analysis." +
-      "text_metrics_daily) — Tetlock abnormal-sentiment z + ma5, the " +
-      "abnormal flow z, and the lexicon tone overlay. Validated on this " +
-      "corpus: levels are state not direction; the persistent line is " +
-      "contrarian at the monthly tail (+0.33% vs +2.14% after bottom-20% " +
-      "mood months); abnormal coverage precedes lower forward returns.",
   },
 ];
 

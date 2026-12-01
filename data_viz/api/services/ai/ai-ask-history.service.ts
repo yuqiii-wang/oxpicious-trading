@@ -113,7 +113,8 @@ async function buildAskFilterSql(
       if (tokens) {
         params.push(tokens);
         const q = `$${params.length}`;
-        parts.unshift(`q.search_tsv @@ websearch_to_tsquery('simple', ${q})`);
+        // tokens = the per-term to_tsquery predicate (search-query.service)
+        parts.unshift(`q.search_tsv @@ to_tsquery('simple', ${q})`);
       }
       return `(${parts.join(" OR ")})`;
     });

@@ -91,6 +91,13 @@
 --    builds.cross_stats (python -m builds.cross_stats): incremental
 --    (missing dates only, source stats.index_identity) / --force
 --    (truncate-then-recompute) / --corr (corr-only upsert on grid dates).
+--    A missing date is written only once its closes are complete — held
+--    while fewer than the quorum share of index codes hold a close (the
+--    CSIndex EOD lands the day after the SSE one), best-effort once it is
+--    older than the patience window (builds/cross_stats/config.py:
+--    DATE_CLOSE_QUORUM_PCT / DATE_HOLD_PATIENCE_BD). The dates map
+--    registers a date on its FIRST write and it is never revisited; to
+--    rebuild one, delete its stats.cross_stats_dates row.
 --    Requires stats.sec_composition (source_type='index') to be populated
 --    first — the runner exits(1) with instructions when it is empty
 --    (run `python -m builds.index` phase 1).

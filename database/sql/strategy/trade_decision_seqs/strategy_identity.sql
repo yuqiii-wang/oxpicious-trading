@@ -71,7 +71,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_strategy_identity_natural
     (strategy_name, sec_type, code, start_date, end_date);
 
 COMMENT ON COLUMN strategy.strategy_identity.start_date IS 'OHLC period start (df.date.min()) — the date the strategy is run FROM. Part of the natural business key (with end_date) so re-running over the same period is idempotent. Mirrors strategy_results.start_date but that is the OUTPUT (min exec_date); this is the INPUT period.';
-COMMENT ON COLUMN strategy.strategy_identity.end_date IS 'OHLC period end (df.date.max()) — the date the strategy is run TO. NULL = open-ended (rare). Part of the natural business key with start_date.';
+COMMENT ON COLUMN strategy.strategy_identity.end_date IS 'OHLC period end (df.date.max()) — the date the strategy is run TO. NULL = open-ended (rare). Part of the natural business key with start_date. Since the 2026-11-28 incremental missing-date run the ACTIVE run of a (strategy, sec_type, code, config) is extended in place: its end_date advances as bars arrive (strategy/_common/incremental.py), while a run over a different period under the OLD natural-key skip got its own seq.';
 
 COMMENT ON COLUMN strategy.strategy_identity.fault_tolerance IS
     'Fault tolerance percentage (0-20) applied to decision-day OHLC. 0 = baseline (no stress). When >0, OHLC was perturbed on baseline decision dates by ft% of |delta_close| in BOTH directions (UP and DOWN). The algo re-ran on each stressed OHLC (same precomputed tech stats) and the stressed signal_confidences were stored on trade_decision.ft_stressed_conf_up / _down for comparison. Encoded in strategy_name as _ft{N} suffix.';

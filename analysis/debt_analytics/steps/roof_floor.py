@@ -1,0 +1,464 @@
+"""Roof/floor trendlines + level estimates + the short-term signal rule
+step for analysis.debt_analytics.
+
+The debt port of the MA-Spread roof/floor stack
+(``analysis.mov_ave_spread`` — the ohlc anchor lines +
+``roof_floor_estimate``): per ChinaBond yield series (the registry —
+the treasury curve at EVERY bond tenor it publishes plus the 12 credit
+curves at every published tenor, via the module-level
+``build_yield_observation_frame``; 2026-12-01 user-directed — the UI's
+tenor pick moved into the classification nav as the next-level filter,
+so the registry derives its tenor ladder from the sources, never a
+pinned list), the structural ROOF/FLOOR anchor lines per window
+(``analysis.debt_roof_floor_lines``) and the quantitative roof/floor
+LEVEL ESTIMATES per method (``analysis.debt_roof_floor_estimates``) —
+the "Movements" card of the Short-Term Movements page (短期高低位).
+
+2026-12-01 — the step ALSO owns the SHORT-TERM SIGNAL RULE substrate:
+the former stand-alone ``analysis.debt_short_term_movements`` table
+(the Series history card's py, removed 2026-12-01 — the roof/floor
+stack covers the yield + its trailing envelope, user-directed "remove
+Series history, delete py since Roof/Floor Trendlines have covered")
+is folded into the lines rows as the RULE columns: the trailing-range
+position (``range_pos_252`` — 0 = the year low, 1 = the year high), the
+bp distance to each extreme, and the recent-high determination per RSI
+window (``yrsi_30`` / ``yrsi_25`` — Wilder RSI of the YIELD at the
+debt-specific windows 30 primary / 25 secondary — each with its shifted
+trailing-row top-2% bar ``yrsi_bar_<w>`` and the state
+``recent_high_<w>`` = the RSI at/above its bar). The rule columns are
+PERIOD-INVARIANT (one value per series per session, repeated across the
+six window rows exactly like ``yield_pct``).
+
+=======================================================================
+  FINANCIAL SEMANTICS
+=======================================================================
+
+A YIELD HAS NO INTRADAY RANGE — the kernel's price/high/low are all the
+session's yield, so every anchor value, slope and estimate is a YIELD
+level (%). The polarity mirrors the price reading: the ROOF is the
+window's resistance on the YIELD (a yield pressing its roof = rates
+stretched HIGH = the bond at its year-LOW price = the BUY-polarity side
+of the debt axiom "high yield → buy"), the FLOOR the mirror.
+
+POINT-IN-TIME — every row reads observations up to its own date only
+(the strictly-causal window rule ``[max(0, i-w+1), i]`` in published
+sessions; partial windows at a series' history start are legitimate
+anchor levels — the lines rows start at a series' FIRST session, NOT at
+the rule window's 252nd like the former movements table; the rule
+columns are NULL until their windows warm up; the UI captions a partial
+window's true length).
+
+ANCHOR LINES (two-point half-split semantics, the mov_ave_spread
+anchor rule): the window's 1st half extreme (ties → earliest) is the
+1st anchor; the 2nd anchor is the extreme searched from ``gap``
+sessions later (gap = ceil(0.2*w), a 20-session floor for w >= 60),
+its VALUE being that session's yield; the line's slope runs through
+both anchors (yield units per session) and ``change_since_last_*`` /
+``days_since_last_*`` read against the side's LAST anchor (the 2nd
+whenever present). NULL where a side's anchors do not determine a line.
+
+ESTIMATE METHODS — the SHARED ``static.label_dim`` 'roof_floor_method'
+registry (trendline 0 / donchian 1 / quantile 2 / channel 3 / boll 4 /
+median 5 — the SAME codes analysis.mov_ave_spreads_roof_floor_estimates
+stores; no new vocabulary). trendline = the anchor line extrapolated to
+the row date; donchian = the window's max/min yield; quantile = the
+rolling 90th/10th yield percentile; channel = the OLS fit on session
+position at the row date ± 2 residual σ (≥ 3 obs); boll = SMA ± 2
+population σ; median = the NaN-skipping consensus of the five.
+``is_recently_breached`` = ALL of the last 5 sessions beyond the d-5
+line (the kernel's ESTIMATE_BREACH_SPAN_DAYS). 2026-11-30 measured
+(temp_scripts/debt_roof_floor_quality_study_2026-11-30.py): in the
+2020-2026 falling-yield regime the single-method trendline
+extrapolates a median 115 sessions past its 2nd anchor (363 at 1260d)
+and its roof sits BELOW its own floor on ~31% of chart rows, while the
+median consensus brackets the yield on ~95% — the UI defaults to the
+median method; all six ship.
+
+THE SHORT-TERM SIGNAL RULE (the recent-high determination, 2026-11-30,
+user-directed "if debt yield is recently high should buy, otherwise
+sell"; the studied winner,
+temp_scripts/hp_debt_recent_state_study_2026-11-30.py): the WILDER RSI
+of the YIELD LEVEL (the shared ``analysis.trends`` kernel — the
+mov_rsi contract, ewm alpha=1/w, adjust=False, ignore_na=True, GPU-first
+grouped ewm) at each config window (30 primary / 25 secondary — the
+hedge_pairs HP_DEBT_RSI_WINDOWS, deliberately NOT the equity grid),
+its own trailing-252-row 98th-percentile bar SHIFTED one row (min 120 —
+the family's point-in-time bar convention, no look-ahead), and the
+STATE ``recent_high_<w>`` = the RSI at/above its bar — the yield
+stretched HIGH = the bond at its year-LOW price = BUY the bond;
+otherwise SELL. The BUY entry is the state's 0→1 edge, the sell EXIT
+the 1→0 edge (derived at read time from consecutive rows). The range
+legs ride the same rows: ``range_pos_252`` over the trailing-252
+published observations (0 = the year low, 1 = the year high; NULL on a
+degenerate flat window) and the bp distances to the extremes — the
+curve rule's BUY zone reads ``range_pos_252`` >= 1/3 (the upper
+two-thirds; the 2026-11-30 loosening study).
+
+=======================================================================
+  GPU / HOST BOUNDARY
+=======================================================================
+
+Layout per cudf-dtypes: the observation assembly is whole-frame pandas
+on the proxy (``build_yield_observation_frame``), and so is the RULE
+panel (grouped rolling / shift + the shared ``_wilder_rsi`` kernel —
+the signals pipeline's zero-fallback bar; the bar's quantile pass the
+accepted CPU-fallback convention, one signature). The anchor core is
+the mov_ave_spread SANCTIONED host block
+(``compute_group_anchors_all_windows`` — sparse-table argmax, one call
+per series covering ALL windows); the per-group REAL frames carry their
+identity columns AND the period-invariant rule columns host-side (one
+``host_array`` unwrap per column, inside the boundary) and concatenate
+ONCE via the REAL concat (the B-A3 batched pattern — no proxy/host
+hybrid in between). The estimates ride the kernel's whole-frame passes
+unchanged (grouped rolling GPU under cudf.pandas; the quantile pass the
+accepted CPU-fallback convention; the trendline method its own
+sanctioned host core; the median the host column-fold) — no new
+fallback signatures beyond the quantile's. The melts are slice + rename
++ assign + concat; strings never enter the compute frame (the int16
+``series_code`` stand-in joins the (curve, tenor) identity back at the
+write boundary). Days-since columns carry NaN where a side has no
+anchor → nullable ``Int64`` AT the melt boundary only. Yields are
+bounded (~0-10% of scale), so the numeric columns cannot overflow their
+NUMERIC ranges — no price-scale overflow guard (the mov_ave price
+melt's guard is a price-units precaution).
+"""
+from __future__ import annotations
+
+import logging
+
+import numpy as np
+import pandas as pd
+
+from _common.df_utils import (
+    grouped_rolling_agg,
+    grouped_rolling_quantile,
+    grouped_shift,
+    host_array,
+    safe_columns,
+)
+from analysis.debt_analytics import config
+from analysis.debt_analytics.data_definitions import (
+    ROOF_FLOOR_ESTIMATES_OUT_COLUMNS,
+    ROOF_FLOOR_LINES_OUT_COLUMNS,
+)
+from analysis.mov_ave_spread._common.ohlc_vector import (
+    compute_group_anchors_all_windows,
+)
+from analysis.mov_ave_spread.roof_floor_estimate.compute import (
+    compute_estimate_columns,
+)
+from analysis.mov_ave_spread.roof_floor_estimate.methods import (
+    ESTIMATE_METHOD_CODE,
+    ESTIMATE_METHOD_ORDER,
+)
+from analysis.trends.trend_state import _wilder_rsi
+
+logger = logging.getLogger(__name__)
+
+# The anchor frame's per-window VALUE/DATE/SLOPE columns, mapped to the
+# lines table's LONG *_over_period schema (the kernel's wide names →
+# the melt renames).
+_LINE_RENAMES: dict[str, str] = {
+    "high": "high_over_period",
+    "high_date": "high_date_over_period",
+    "low": "low_over_period",
+    "low_date": "low_date_over_period",
+    "high_2nd": "high_2nd_over_period",
+    "high_2nd_date": "high_2nd_date_over_period",
+    "low_2nd": "low_2nd_over_period",
+    "low_2nd_date": "low_2nd_date_over_period",
+    "high_line_slope": "high_line_slope_over_period",
+    "low_line_slope": "low_line_slope_over_period",
+    "change_since_last_high": "change_since_last_high",
+    "days_since_last_high": "days_since_last_high",
+    "change_since_last_low": "change_since_last_low",
+    "days_since_last_low": "days_since_last_low",
+}
+
+
+def build_yield_observation_frame(
+    cfg: config.DebtAnalyticsConfig,
+    curve: pd.DataFrame, credit: pd.DataFrame,
+) -> tuple[pd.DataFrame, list[tuple[str, int]]]:
+    """The full-history yield observation frame [series_code, date,
+    value] + its host-side (curve, tenor) key list — the SHARED series
+    registry of the roof/floor step AND its short-term signal rule
+    columns (the yield-streaks assembly: series_code is the SMALL int16
+    stand-in for the (curve, tenor) string pair — strings never ride
+    the compute frame; they join back at the write boundary)."""
+    keys: list[tuple[str, int]] = []
+    parts: list[pd.DataFrame] = []
+
+    def _add(key: tuple[str, int], obs: pd.DataFrame) -> None:
+        """Register one series' observations under its int16 code."""
+        code = len(keys)
+        keys.append(key)
+        v = obs.dropna(subset=["value"])
+        if v.empty:
+            return
+        v = v.sort_values("date").reset_index(drop=True)
+        v["series_code"] = np.int16(code)
+        parts.append(v[["series_code", "date", "value"]])
+
+    for col, tenor_code in cfg.roof_floor_treasury_legs:
+        _add((cfg.roof_floor_curve, int(tenor_code)),
+             curve[["date", col]].rename(columns={col: "value"}))
+
+    if not credit.empty and "yield_pct" in safe_columns(credit):
+        for (curve_key, tenor), grp in credit.groupby(
+                ["curve", "tenor"], sort=False):
+            _add((str(curve_key), int(tenor)),
+                 grp[["date", "yield_pct"]]
+                 .rename(columns={"yield_pct": "value"}))
+
+    if not parts:
+        return pd.DataFrame(
+            columns=["series_code", "date", "value"]), keys
+    obs = pd.concat(parts, ignore_index=True)
+    return obs.sort_values(
+        ["series_code", "date"]).reset_index(drop=True), keys
+
+
+class RoofFloorStep:
+    """The yield series' roof/floor anchor lines + level estimates + the
+    short-term signal rule columns (all riding the same registry).
+
+    ``curve`` / ``credit`` — the treasury wide frame [date, cb_1y ..
+    cb_30y] (the config's tenor columns,
+    ``DebtSources.fetch_treasury_curve``) and the credit curves' long
+    frame [curve, date, tenor, yield_pct]
+    (``DebtSources.fetch_credit_curves``). Both are FULL-history frames.
+    ``build()`` returns ``(lines, estimates)`` — two frames in their
+    OUT_COLUMNS order (both empty when no source rows exist); the lines
+    frame carries the period-invariant RULE columns on every window
+    row."""
+
+    def __init__(self, cfg: config.DebtAnalyticsConfig,
+                 curve: pd.DataFrame, credit: pd.DataFrame) -> None:
+        self.cfg = cfg
+        self.curve = curve
+        self.credit = credit
+
+    def build(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Compute both panels over the shared registry (empty frames in
+        the tables' column order when no source rows exist)."""
+        obs, keys = build_yield_observation_frame(
+            self.cfg, self.curve, self.credit)
+        if obs.empty:
+            return (pd.DataFrame(columns=ROOF_FLOOR_LINES_OUT_COLUMNS),
+                    pd.DataFrame(columns=ROOF_FLOOR_ESTIMATES_OUT_COLUMNS))
+        # The kernel's stand-in frame: [sec_type, code, date, price,
+        # high, low] with high = low = price (a yield has no intraday
+        # range) and the int16 series stand-in as code. obs is already
+        # sorted [series_code, date]; sec_type is a constant group key.
+        df = obs.rename(columns={"series_code": "code", "value": "price"})
+        df["sec_type"] = np.int16(0)
+        df["high"] = df["price"]
+        df["low"] = df["price"]
+        # The rule columns first — the per-group line panels read them
+        # off the same stand-in frame (the estimates kernel then adds
+        # its own wide columns; both slice explicitly, never positionally).
+        df = self._rule_panel(df)
+        return (self._lines_panel(df, keys),
+                self._estimates_panel(df, keys))
+
+    # -- the short-term signal rule panel -----------------------------------
+
+    def rule_columns(self) -> list[str]:
+        """The rule's output column names in table order: the range legs
+        + one (RSI, bar, state) triple per config RSI window."""
+        cols = ["range_pos_252", "dist_high_252_bp", "dist_low_252_bp"]
+        for w in self.cfg.curve_rule_rsi_windows:
+            cols += [f"yrsi_{w}", f"yrsi_bar_{w}", f"recent_high_{w}"]
+        return cols
+
+    def _rule_panel(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Compute the period-invariant RULE columns on the stand-in
+        frame and return it (one value per series per session; the
+        per-group line panel carries them onto every window row — the
+        whole-frame compute, the former movements panel's rule section
+        verbatim): the trailing-range position + bp distances over the
+        config's range window of published observations, then per RSI
+        window the Wilder RSI of the YIELD, its shifted-252-row top-2%
+        bar, and the recent-high state (see the module docstring — BUY
+        the bond while the state reads 1). Rows before a window's
+        warm-up carry NULL / 0 (the stored contract: a NaN bar keeps
+        the state off)."""
+        win = self.cfg.curve_rule_range_window
+
+        # ---- Trailing-range legs over the last `win` published
+        # observations (incl. today); NaN until the window is full.
+        df["_roll_high"] = grouped_rolling_agg(
+            df, "code", "price", window=win, min_periods=win, agg="max")
+        df["_roll_low"] = grouped_rolling_agg(
+            df, "code", "price", window=win, min_periods=win, agg="min")
+        span = df["_roll_high"] - df["_roll_low"]
+        # 0 = the trailing-year LOW, 1 = the trailing-year HIGH; a
+        # degenerate flat window (span 0) carries no position — NULL.
+        df["range_pos_252"] = np.where(
+            span > 0,
+            (df["price"] - df["_roll_low"]) / span.where(span > 0),
+            np.nan,
+        )
+        df["dist_high_252_bp"] = (df["_roll_high"] - df["price"]) * 100.0
+        df["dist_low_252_bp"] = (df["price"] - df["_roll_low"]) * 100.0
+
+        # ---- Per RSI window: the kernel expects the code/price key pair
+        # (already the stand-in frame's names — the int code IS the group
+        # key); the bar rides the shared grouped_rolling_quantile (CPU
+        # fallback — the accepted convention, one signature) SHIFTED one
+        # row (point-in-time, no look-ahead).
+        rank_win = self.cfg.curve_rule_rsi_rank_window
+        rank_min = self.cfg.curve_rule_rsi_rank_min
+        tail = self.cfg.curve_rule_rsi_tail_pct
+        for w in self.cfg.curve_rule_rsi_windows:
+            rsi, bar_raw, bar = f"yrsi_{w}", f"_bar_raw_{w}", f"yrsi_bar_{w}"
+            df[rsi] = _wilder_rsi(df, w)
+            df = df.drop(columns=["_trend_delta"])
+            df = df.assign(**{
+                bar_raw: grouped_rolling_quantile(
+                    df, "code", rsi, rank_win, rank_min,
+                    1.0 - tail / 100.0),
+            })
+            df[bar] = grouped_shift(
+                df, "code", [bar_raw], out_names=[bar], periods=1
+            )[bar]
+            # BUY the bond while the RSI reads its top-2% bar; NaN bars
+            # (the bar's warm-up) keep the state off (0).
+            state = (df[rsi] >= df[bar]).fillna(False)
+            df[f"recent_high_{w}"] = (
+                df[bar].notna().astype("int64") * state.astype("int64"))
+            df = df.drop(columns=[bar_raw])
+        df.drop(columns=["_roll_high", "_roll_low"], inplace=True)
+        return df
+
+    # -- the anchor lines panel ---------------------------------------------
+
+    def _lines_panel(self, df: pd.DataFrame,
+                     keys: list[tuple[str, int]]) -> pd.DataFrame:
+        """The LONG anchor-lines frame: one row per (curve, tenor, date,
+        period) with the window's anchor values/dates/slopes and the
+        since-last-anchor move. The per-group anchor core is the
+        sanctioned host block; identity columns join host-side and the
+        melt runs on the merged REAL frame."""
+        windows = self.cfg.roof_floor_windows
+        rule_cols = self.rule_columns()
+        real_concat = getattr(pd.concat, "_fsproxy_slow", pd.concat)
+        per_group: list[pd.DataFrame] = []
+        for key, g in df.groupby(["sec_type", "code"], sort=False):
+            anchors = compute_group_anchors_all_windows(
+                g[["date", "price", "high", "low"]], windows)
+            # The anchors frame is REAL and indexed like g — attach the
+            # group's stand-in code + the date/yield columns as host
+            # arrays (one unwrap per column, inside the boundary); the
+            # period-INVARIANT rule columns ride along the same way
+            # (one value per session, repeated onto every window row —
+            # exactly like yield_pct).
+            anchors.insert(0, "series_code", np.int16(key[1]))
+            anchors["date"] = host_array(g["date"].to_numpy())
+            anchors["yield_pct"] = host_array(g["price"].to_numpy())
+            for col in rule_cols:
+                anchors[col] = host_array(g[col].to_numpy())
+            per_group.append(anchors)
+        merged = real_concat(per_group, ignore_index=True)
+
+        # ---- the wide → LONG melt: one slice + rename per window ----
+        parts: list[pd.DataFrame] = []
+        for w in windows:
+            ren = {f"{src}_{w}d": dst for src, dst in _LINE_RENAMES.items()}
+            part = merged[
+                ["series_code", "date", "yield_pct", *rule_cols, *ren]]
+            parts.append(part.rename(columns=ren).assign(period=w))
+        long = real_concat(parts, ignore_index=True)
+        return self._finish(long, keys, estimates=False, float_round=4,
+                            slope_round=6)
+
+    # -- the level-estimates panel -------------------------------------------
+
+    def _estimates_panel(self, df: pd.DataFrame,
+                         keys: list[tuple[str, int]]) -> pd.DataFrame:
+        """The LONG estimates frame: one row per (curve, tenor, date,
+        period, method) — the kernel's whole-frame wide passes melted at
+        the boundary (the kernel mutates ``df`` in place, adding its
+        wide columns)."""
+        windows = self.cfg.roof_floor_windows
+        wide = compute_estimate_columns(df)
+        parts: list[pd.DataFrame] = []
+        for w in windows:
+            for m in ESTIMATE_METHOD_ORDER:
+                part = wide[["code", "date", "today_close",
+                             f"roof_{m}_{w}d", f"floor_{m}_{w}d",
+                             f"breached_{m}_{w}d"]].rename(columns={
+                    # the stand-in rides as `code` on the kernel frame;
+                    # the shared finish merges on `series_code`
+                    "code": "series_code",
+                    "today_close": "yield_pct",
+                    f"roof_{m}_{w}d": "roof_estimate",
+                    f"floor_{m}_{w}d": "floor_estimate",
+                    f"breached_{m}_{w}d": "is_recently_breached",
+                })
+                parts.append(part.assign(
+                    period=w, method=np.int16(ESTIMATE_METHOD_CODE[m])))
+        long = pd.concat(parts, ignore_index=True)
+        long["is_recently_breached"] = (
+            long["is_recently_breached"].astype(bool))
+        return self._finish(long, keys, estimates=True, float_round=4,
+                            slope_round=None)
+
+    # -- the write-boundary assembly ------------------------------------------
+
+    def _finish(self, long: pd.DataFrame, keys: list[tuple[str, int]],
+                *, estimates: bool, float_round: int,
+                slope_round: int | None) -> pd.DataFrame:
+        """Join the (curve, tenor) identity back, round to the tables'
+        storage precision, cast the nullable day counts at the boundary,
+        and emit the OUT_COLUMNS order. The lookup frame is built with
+        the ctor class `long` carries — REAL for the host-concatenated
+        lines panel, proxied for the GPU-concatenated estimates panel
+        (mixing them is the REAL/proxied merge TypeError class)."""
+        data = {
+            "series_code": np.arange(len(keys), dtype=np.int16),
+            "curve": [k[0] for k in keys],
+            "tenor": np.asarray([k[1] for k in keys], dtype=np.int16),
+        }
+        if estimates:
+            lookup = pd.DataFrame(data)
+        else:
+            lookup = getattr(pd.DataFrame, "_fsproxy_slow", pd.DataFrame)(data)
+        out = long.merge(lookup, on="series_code", how="inner")
+        out = out.sort_values(
+            ["curve", "tenor", "date", "period"]).reset_index(drop=True)
+        # Host-pure membership (the cudf-dtypes `c in df.columns` rule).
+        names = set(safe_columns(out))
+        out["yield_pct"] = out["yield_pct"].round(float_round)
+        levels = ("high_over_period", "low_over_period",
+                  "high_2nd_over_period", "low_2nd_over_period",
+                  "roof_estimate", "floor_estimate")
+        for col in levels:
+            if col in names:
+                out[col] = out[col].round(float_round)
+        slopes = ("high_line_slope_over_period", "low_line_slope_over_period",
+                  "change_since_last_high", "change_since_last_low")
+        for col in slopes:
+            if col in names:
+                out[col] = out[col].round(slope_round or float_round)
+        for col in ("days_since_last_high", "days_since_last_low"):
+            if col in names:
+                # Nullable ints AT the emit boundary only (cudf-dtypes).
+                out[col] = out[col].astype("Int64")
+        # The rule columns (lines panel only): NUMERIC(8,4) levels and
+        # NUMERIC(10,2) bp distances; the 0/1 states stay plain int64.
+        if not estimates:
+            for col in ("range_pos_252", "dist_high_252_bp",
+                        "dist_low_252_bp"):
+                if col in names:
+                    out[col] = out[col].round(
+                        2 if col.endswith("_bp") else float_round)
+            for col in names:
+                if col.startswith(("yrsi_", "recent_high_")):
+                    out[col] = (
+                        out[col].round(float_round)
+                        if col.startswith("yrsi_") else out[col])
+        cols = (ROOF_FLOOR_ESTIMATES_OUT_COLUMNS if estimates
+                else ROOF_FLOOR_LINES_OUT_COLUMNS)
+        return out[cols]

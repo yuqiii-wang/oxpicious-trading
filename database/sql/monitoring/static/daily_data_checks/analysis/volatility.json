@@ -1,4 +1,4 @@
 {
   "view": "server_cluster/maintainer/daily_check/analysis/volatility",
-  "notes": "analysis_daily step 8 (analysis.volatility): analysis.volatility (sec_type=index) per study-10 code vs the index bars frontier — the panel is study-index scoped (config.STUDY_INDEX_CODES mirrors the codes) and STRICT (0-day): the volatility signal family reads it and running it a day behind left that family one bar behind (the 2026-11-18 reordering)."
+  "notes": "analysis_daily step 8 (analysis.volatility): analysis.volatility (sec_type=index) per index code vs that code's own bars frontier, 1-day slack for the staggered bar arrival (about 310 of 523 index codes land their newest bar a day late; the panel's per-code incremental plan fills it with the next pass). Scope: every index code the panel itself builds — its data-driven universe since 2026-11-29 (the passed --codes default; no stored code list in the view — the 10 study indices before, and then STRICT 0-day). The volatility signal family reads this panel: a code past the slack was not extended by the nightly pass."
 }

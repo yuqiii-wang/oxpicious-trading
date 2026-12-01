@@ -216,12 +216,13 @@ const DATE_RX = /^\d{4}-\d{2}-\d{2}$/;
 
 /** `YYYY-MM-DD` date param. Absent → `default` (MISSING_PARAM when
  *  required); malformed → `default`, silent (the live-data regex-then-fallback
- *  style); a longer timestamp whose date prefix is well-formed is sliced
- *  (mirrors db.service's toDateParam). */
+ *  style), or INVALID_PARAM when `strict` (the explicit-400 style — the
+ *  macro/debt/usmacro window params); a longer timestamp whose date prefix
+ *  is well-formed is sliced (mirrors db.service's toDateParam). */
 export function dateParam(
   req: Request,
   name: string,
-  opts: { required?: boolean; default?: string } = {},
+  opts: { required?: boolean; default?: string; strict?: boolean } = {},
 ): string | undefined {
   const v = strParam(req, name);
   if (v === undefined) {
@@ -230,6 +231,9 @@ export function dateParam(
   }
   if (DATE_RX.test(v)) return v;
   if (DATE_RX.test(v.slice(0, 10))) return v.slice(0, 10);
+  if (opts.strict) {
+    throw HttpError.invalidParam(name, `expected YYYY-MM-DD, got '${v}'`);
+  }
   return opts.default;
 }
 

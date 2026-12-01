@@ -3,8 +3,17 @@
   "kind": "derive",
   "tables": [
     {
-      "table": "stats.debt_identity"
+      "table": "stats.debt_shibor"
+    },
+    {
+      "table": "stats.debt_treasury"
+    },
+    {
+      "table": "stats.debt_credit_curve"
+    },
+    {
+      "table": "stats.debt_repo_fixing"
     }
   ],
-  "notes": "Inputs are chunk / year / combined files with no date in the name, so no csv stage. Presence = stats.debt_identity — the build's own gate."
+  "notes": "Inputs are chunk / year / combined files with no date in the name, so no csv stage. Presence = each DAILY leaf holds the session — never stats.debt_identity, which is only the family's CALENDAR (any one source advances it): keyed on identity, a session another source delivered read the whole build 'data_present' while a leaf sat on a hole (stats.debt_shibor without 2026-11-27, 2026-11-28 study). A session is present only when EVERY slice holds it, so a hole in any leaf queues the build, and its per-table scope (builds/bond/incremental.py) writes exactly the missing rows — restating the repo cumulative forward from an interior backfill. The sparse leaves (OMO / outright repo / MLF / LPR) and pboc_oma's truncate-reload ride along; the credit curves' own (date, credit_curve, tenor) diff is covered by the two ChinaBond slices."
 }

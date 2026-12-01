@@ -11,6 +11,10 @@ the first step of the work:
 
 - ANY code change, DB work, script run, or verification in this repo →
   `oxpicious-dev-conventions`
+- ANY new analysis / strategy entry point, or ANY change to WHICH codes
+  a pipeline, SQL check, orchestration tier or page covers (a scope
+  narrowing, a universe, a "these indices only" rule) → the "Run scope"
+  section of `oxpicious-dev-conventions` + `_common/code_scope.py`
 - ANY dataframe / pandas / numpy / cudf code — new compute, rolling /
   groupby / shift, dtypes, DB fetch or bulk-write paths, or a run logging
   `[cudf fallback]` lines → `cudf-dtypes`
@@ -32,6 +36,13 @@ the first step of the work:
   deep-agent compute) or any change to the sandbox env/limits/monitoring
   (`llm_agents/sandbox/`, `py-sandbox` compose service) →
   `py-sandbox-env`
+- ANY docker engine / Docker Desktop outage or restart (docker pipe
+  errors, engine not responding, compose containers down,
+  `database/docker-compose.yml`) → `docker-restart`
+- ANY 500 / stale response / change-not-showing from the data_viz dev
+  stack (Vite 5173 + Express 3001 under `npm run dev`), any "npm dev
+  not refreshing", or before deep-debugging an API error whose stack
+  trace may be stale → `npm-dev-restart`
 - ANY change or improvement plan for the deep agent harness
   (`llm_agents/deep_agents` — core loop, planning, graph, delegation,
   prompts, server, memory / verification / eval design) →
@@ -70,6 +81,9 @@ the first step of the work:
   policy notices — the `stats.debt_*` tables, `v_debt_daily`, the
   `builds/bond` pipeline, `/api/debt`, or the Debt Market page) →
   `debt-market`
+- ANY deletion / cleanup / pruning of files under `temps/` or
+  `temp_data/`, any "safe to delete" suggestion, or repair of missing /
+  stale / superseded downloaded source data → `temps-backfill`
 - analysis_signals semantics (rule cells, history vs live, the nine
   families) → `signals-live-vs-history`
 - financial/biz semantics of the mov_rsi / bollinger / ma_cross /
@@ -81,6 +95,11 @@ the first step of the work:
   (`engines/reject`), the `no_action_signals` table, per-family
   invalidation / misleading conditions, or the recent-days same-type
   fatigue filter → `signals-no-action`
+- ANY work on the analysis Signals UI — the `/analysis/signals/*`
+  page bucket (Short-Term Tech / Recent Movements, Signal
+  Amplification, Hedge Pairs, Options, Oracle, Debt Signals), a
+  page's scope branches (equity / debt panels), the signal panels or
+  the `signal-code-trend` kit → `analysis-signal-ui`
 - ANY change to the singleton strategy training model (Train Model =
   `strategy.factors_and_algos._optm_engine`, the losses / spaces /
   NestedTrainer), the trained `algo_configs` params shape, or plans to
@@ -89,7 +108,7 @@ the first step of the work:
   `singleton-strategy-tuning`
 - news provider/content audit (text.news_providers /
   text.news_provider_audit / text.news_content_audit), the
-  `analysis.news_audit` pipeline, the 5-day audit window grid or the
+  `text.news_audit` pipeline, the 5-day audit window grid or the
   Composites News Audit page → `news-audit`
 
 ## cudf preference (short form — the `cudf-dtypes` skill is authoritative)
@@ -113,6 +132,11 @@ the first step of the work:
 
 ## Standing conventions (details in `oxpicious-dev-conventions`)
 
+- Never delete files under `temps/` / `temp_data/` — stale, superseded,
+  or missing source data is repaired by backfilling (re-run the owning
+  downloader / build; it re-fetches and overwrites in place), never by
+  deletion, and deletion is never proposed (details in the
+  `temps-backfill` skill).
 - Backend Python is class-first OOP: implement with classes — pydantic
   (`BaseModel`) for typed payloads — rather than module-level static
   functions; free functions only for tiny pure helpers and throwaway
@@ -121,8 +145,16 @@ the first step of the work:
 - Pipelines are incremental by default (`--force` purges + regenerates);
   reads filter on the target table's primary key.
 - Run Python through WSL conda (command in the conventions skill); scope
-  test runs with `--sec-type index`.
-- Study scope: only the 10 named indices unless explicitly instructed.
+  test runs with `--sec-type index --codes test`.
+- Run scope (user-directed 2026-11-29; details in the conventions skill):
+  development / nightly = ALL indices — every pipeline builds the
+  sec_type's full universe by default; the 10 named indices
+  (000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594,
+  000683, 000991) are the TEST scope only. The scope is ALWAYS a passed
+  argument (`_common.code_scope.CodeScope`: no `--codes` = all,
+  `--codes test`, or explicit codes) — never hardcoded to UI, py or sql
+  (no code list in a pipeline / config / SQL view / check / tier file /
+  page). Incremental scope is per code (staggered bar arrival).
 - Throwaway scripts and outputs go in `temp_scripts/`.
 - Verify changes by sending the request from the UI and checking the
   logs — never by directly testing in Python (details in the conventions

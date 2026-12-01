@@ -75,6 +75,15 @@ The thread must never take the service down: a failed beat is logged to
 stderr (captured in the service's nohup log) and retried, rebuilding the
 DB connection after any error.
 
+The same beat carries the process's RESOURCE sample (2026-11-27):
+_common/service_metrics.py reads the process's own CPU / RSS / VRAM on
+every beat — the beat upsert writes them onto the heartbeat row
+(cpu_pct / rss_bytes / vram_bytes) and appends them to
+monitor.service_resource_audit (the trend + per-run peaks behind the
+Service Monitor's resource columns). Registration is the hook: no
+service wires it. The monitor area server additionally reports the
+host-level snapshot (host_sample) and trims the audit's retention.
+
 IMPORT ORDER — this module imports _common.db_commons, which transitively
 imports pandas (via _batched_copy). Import it LAZILY (function-local) from
 any module that must install the cudf.pandas hook before pandas' first
@@ -93,10 +102,23 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from _common.db_commons import get_db_connection
 from _common.labels import PROGRESS_PHASE_CODE, PROGRESS_STATE_CODE, \
     SERVICE_COMMAND_CODE
+from _common.service_metrics import (
+    DEFAULT_RETAIN_DAYS,
+    RESOURCE_AUDIT_INSERT_SQL,
+    RESOURCE_AUDIT_PURGE_SQL,
+    ResourceSample,
+    ResourceSampler,
+)
+
+if TYPE_CHECKING:  # annotations only — psycopg is db_commons' dependency
+    from psycopg import Connection, Cursor
+
+from psycopg.errors import UndefinedColumn
 
 # ---------------------------------------------------------------------------
 # Registry — unique service name -> (scope, sub_scope)
@@ -194,7 +216,44 @@ HEARTBEAT_INTERVAL_S = 60.0
 # and re-writes the SAME value every beat — database/stream_watchdog.py
 # recomputes it from DISK per scan, so a drifting value under a live
 # beat is the stale-process signal.
+#
+# Four trailing params carry the beat's RESOURCE sample
+# (_common/service_metrics.py): cpu_pct / rss_bytes / vram_bytes /
+# host_sample — the process's own footprint, NULL when it has no sampler.
 _BEAT_SQL = f"""
+INSERT INTO {HEARTBEAT_TABLE}
+    (service, scope, sub_scope, pid, started_at, beat_at,
+     stop_reason, is_normal_exit, stopped_at, code_fingerprint,
+     cpu_pct, rss_bytes, vram_bytes, host_sample)
+VALUES (%s, %s, %s, %s, now(), now(), NULL, NULL, NULL,
+        %s, %s, %s, %s, %s::jsonb)
+ON CONFLICT (service) DO UPDATE
+SET scope = EXCLUDED.scope,
+    sub_scope = EXCLUDED.sub_scope,
+    pid = EXCLUDED.pid,
+    beat_at = now(),
+    stop_reason = NULL,
+    is_normal_exit = NULL,
+    stopped_at = NULL,
+    code_fingerprint = EXCLUDED.code_fingerprint,
+    cpu_pct = EXCLUDED.cpu_pct,
+    rss_bytes = EXCLUDED.rss_bytes,
+    vram_bytes = EXCLUDED.vram_bytes,
+    host_sample = EXCLUDED.host_sample
+"""
+
+# A beat written WITHOUT a resource sample (no sampler / the one-shot
+# beat_once) carries NULLs in the four resource slots.
+_NO_SAMPLE: tuple[None, None, None, None] = (None, None, None, None)
+
+# The pre-resource-monitor shape of the beat (before the 2026-11-27
+# columns): a DB not yet altered answers UndefinedColumn, and a beat
+# that cannot land reads as a dead / wedged fleet — a restart storm — so
+# liveness degrades to this base upsert for the rest of the process
+# life (server_cluster/_common/routers/processes/process_detail.py
+# keeps the same pre-column fallback for its read; here it guards the
+# write that must never fail).
+_BEAT_BASE_SQL = f"""
 INSERT INTO {HEARTBEAT_TABLE}
     (service, scope, sub_scope, pid, started_at, beat_at,
      stop_reason, is_normal_exit, stopped_at, code_fingerprint)
@@ -209,6 +268,31 @@ SET scope = EXCLUDED.scope,
     stopped_at = NULL,
     code_fingerprint = EXCLUDED.code_fingerprint
 """
+
+# Flipped off — once, per process — by the first beat the DB answers
+# with UndefinedColumn (see _note_resource_columns_missing).
+_beat_has_resource_columns = True
+
+
+def _beat_statement(
+    service: str, scope: str, sub_scope: str | None, pid: int,
+    code_fingerprint: str | None, sample: ResourceSample | None,
+) -> tuple[str, tuple]:
+    """The beat's SQL + bound params: the resource-carrying upsert, or
+    the base one on a DB that predates the resource columns."""
+    if _beat_has_resource_columns:
+        return _BEAT_SQL, (
+            service, scope, sub_scope, pid, code_fingerprint,
+            *(sample.beat_params() if sample is not None else _NO_SAMPLE),
+        )
+    return _BEAT_BASE_SQL, (service, scope, sub_scope, pid, code_fingerprint)
+
+
+def _note_resource_columns_missing() -> None:
+    """Degrade this process's beats to the base upsert (the resource
+    sample is simply not written — never a failed beat)."""
+    global _beat_has_resource_columns
+    _beat_has_resource_columns = False
 
 # The stop write is an UPSERT too: a process that dies before its first
 # beat (fast crash) still leaves a record.
@@ -246,21 +330,17 @@ def beat_once(
     pid: int | None = None, code_fingerprint: str | None = None,
 ) -> None:
     """One synchronous RUNNING-beat upsert (tests; the watchdog thread
-    covers its own service in production)."""
+    covers its own service in production). Carries no resource sample —
+    the sampling lives on the HeartbeatThread."""
     reg_scope, reg_sub = MONITORED_SERVICES.get(service, (scope, sub_scope))
     conn = get_db_connection()
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                _BEAT_SQL,
-                (
-                    service,
-                    reg_scope or "unknown",
-                    reg_sub,
-                    pid if pid is not None else os.getpid(),
-                    code_fingerprint,
-                ),
+            sql, params = _beat_statement(
+                service, reg_scope or "unknown", reg_sub,
+                pid if pid is not None else os.getpid(), code_fingerprint, None,
             )
+            cur.execute(sql, params)
     finally:
         conn.close()
 
@@ -446,6 +526,12 @@ class HeartbeatThread(threading.Thread):
     checkpoints). Failures are rate-limited to one stderr line per 30
     minutes — a DB outage must not flood the service's nohup log; the
     watchdog notices the missing beats on its own.
+
+    Every beat also carries the process's RESOURCE sample
+    (cpu_pct / rss_bytes / vram_bytes — _common/service_metrics.py;
+    ``sample()`` never raises) and appends it to
+    monitor.service_resource_audit in its OWN failure scope, so a lost
+    history row never costs the beat or the mailbox poll.
     """
 
     def __init__(
@@ -461,6 +547,10 @@ class HeartbeatThread(threading.Thread):
         self._code_fingerprint = code_fingerprint
         self._halt = threading.Event()
         self._last_warn = 0.0
+        # The resource sampler (built on the registering thread — the
+        # VRAM accountant's RMM wrap happens before the work allocates);
+        # None when psutil is unavailable.
+        self._sampler = ResourceSampler.for_service(os.getpid(), service)
 
     def _warn(self, msg: str) -> None:
         now = time.monotonic()
@@ -486,15 +576,29 @@ class HeartbeatThread(threading.Thread):
                     self._warn(f"connect failed, retrying next tick: {e}")
                     self._halt.wait(_MAILBOX_POLL_S)
                     continue
+            if ticks % beat_every != 0:
+                self._tick_sampler()
             if ticks % beat_every == 0:
+                # The sample can take seconds (the host reporter's
+                # nvidia-smi calls): a stop signalled meanwhile must not
+                # be followed by a beat — the beat CLEARS the stop
+                # columns, erasing the exit record _write_stop just
+                # wrote past its 3s join.
+                sample = self._sample_resources()
+                if self._halt.is_set():
+                    break
                 try:
                     with conn.cursor() as cur:
-                        cur.execute(
-                            _BEAT_SQL,
-                            (self._service, self._scope, self._sub_scope,
-                             os.getpid(), self._code_fingerprint),
+                        sql, params = _beat_statement(
+                            self._service, self._scope, self._sub_scope,
+                            os.getpid(), self._code_fingerprint, sample,
                         )
+                        cur.execute(sql, params)
+                        if _beat_has_resource_columns:
+                            self._write_resource_history(cur, sample)
                 except Exception as e:  # noqa: BLE001
+                    if isinstance(e, UndefinedColumn):
+                        _note_resource_columns_missing()
                     self._warn(f"beat failed, reconnecting: {e}")
                     try:
                         conn.close()
@@ -520,6 +624,48 @@ class HeartbeatThread(threading.Thread):
                 conn.close()
             except Exception:  # noqa: BLE001
                 pass
+
+    def _sample_resources(self) -> ResourceSample | None:
+        """The beat's resource sample (None without a sampler), in its
+        own guard: ``sample()`` is already never-raise — this belt makes
+        sure a sampler fault can only cost the resource columns, never
+        the beat."""
+        try:
+            return self._sampler.sample() if self._sampler is not None else None
+        except Exception as e:  # noqa: BLE001
+            self._warn(f"resource sample failed: {e}")
+            return None
+
+    def _tick_sampler(self) -> None:
+        """One in-between-tick reading feeding the beat window's memory
+        high-water marks (in memory — no DB work). Guarded on its own:
+        this thread must never die."""
+        try:
+            if self._sampler is not None:
+                self._sampler.tick()
+        except Exception as e:  # noqa: BLE001
+            self._warn(f"resource tick failed: {e}")
+
+    def _write_resource_history(
+        self, cur: Cursor[Connection], sample: ResourceSample | None,
+    ) -> None:
+        """The resource HISTORY on the beat's own connection, in its own
+        failure scope: the sample's audit row, then the retention trim
+        on the host reporter's hourly tick. A DB error here only warns —
+        the beat above already landed and the mailbox poll must still
+        run (autocommit: a failed statement leaves the connection
+        usable). Not called once the DB proved to predate the resource
+        columns (the beat runs its base shape then)."""
+        try:
+            if sample is not None and sample.has_values():
+                cur.execute(
+                    RESOURCE_AUDIT_INSERT_SQL,
+                    (self._service, os.getpid(), *sample.history_params()),
+                )
+            if self._sampler is not None and self._sampler.purge_due():
+                cur.execute(RESOURCE_AUDIT_PURGE_SQL, (DEFAULT_RETAIN_DAYS,))
+        except Exception as e:  # noqa: BLE001 — history is a bonus
+            self._warn(f"resource history write failed: {e}")
 
     def _poll_mailbox(self, conn) -> None:
         """Claim (consume atomically) every pending command for this

@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Optional, Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel
 
@@ -53,10 +53,12 @@ class KgSearchStatRow(BaseModel):
     kg_search call on any return path, and that call's accumulator:
     the service opens it with the call's parameters and fills it in as
     it serves. FIELD ORDER IS THE WRITE ACTION'S PARAMETER ORDER
-    (``insert_row.sql`` $1..$30); the action file's header documents
+    (``insert_row.sql`` $1..$34); the action file's header documents
     every field. The engine's UNFILTERED result is what ``note_result``
-    records, even when the relevance gate later filters the render —
-    the counters and ``top_nodes`` describe what the traversal found."""
+    records, even when the relevance judge later filters and reorders
+    the render — the counters and ``top_nodes`` describe what the
+    traversal found; the ``rerank_*`` fields (appended 2026-11-27) then
+    say what the judge did to it."""
 
     query: str
     namespace: int
@@ -88,6 +90,10 @@ class KgSearchStatRow(BaseModel):
     walk_top: Optional[float] = None
     top_nodes: str = "[]"
     latency_ms: float = 0.0
+    rerank_read: bool = False
+    rerank_applied: bool = False
+    rerank_top1_changed: bool = False
+    rerank_scores: str = "[]"
 
     @staticmethod
     def is_template(name: str, entity_type: str) -> bool:
@@ -155,6 +161,29 @@ class KgSearchStatRow(BaseModel):
         self.top_nodes = self._head(
             [(entity.name, entity.entity_type, 0.0)
              for entity in members])
+
+    def note_rerank(self, engine_order: Sequence[str],
+                    final_order: Sequence[str],
+                    scores: Mapping[str, float]) -> None:
+        """Fill the ``rerank_*`` fields after the relevance judge
+        answered (2026-11-27): ``rerank_read`` = the judge returned
+        relevance scores; ``rerank_applied`` = the served order of the
+        kept nodes differs from their engine order (the judge
+        REORDERED them — a pure filter keeps it FALSE);
+        ``rerank_top1_changed`` = the served top node is not the
+        engine's; ``rerank_scores`` = the judge's relevance per served
+        node, in served order (the head, ``[{name, p}, …]``)."""
+        self.rerank_read = bool(scores)
+        self.rerank_applied = list(final_order) != [
+            name for name in engine_order if name in set(final_order)]
+        self.rerank_top1_changed = bool(
+            engine_order and final_order
+            and engine_order[0] != final_order[0])
+        self.rerank_scores = json.dumps(
+            [{"name": name,
+              "p": round(float(scores.get(name, 0.0)), 3)}
+             for name in final_order[:TOP_NODES_MAX]],
+            ensure_ascii=False)
 
     def params(self) -> Tuple[object, ...]:
         """The write action's positional arguments, in its ``$1..$n``

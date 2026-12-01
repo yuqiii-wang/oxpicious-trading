@@ -77,13 +77,13 @@ export function collectActiveItems(args: ActiveItemsArgs): NavItem[] {
     return all;
   };
 
-  // Mutually-exclusive mode (default): only the active column's items.
+  // Mutually-exclusive selection (default): only the active column's items.
   if (mutuallyExclusive) {
     if (activeColumn === "strategy") return collectStrategyItems();
     return collectIndustryItems();
   }
 
-  // Non-exclusive mode: union of BOTH columns' items (de-duplicated).
+  // Non-exclusive selection: union of BOTH columns' items (de-duplicated).
   const seen = new Set<string>();
   const all: NavItem[] = [];
   for (const it of collectIndustryItems()) {

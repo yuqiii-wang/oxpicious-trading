@@ -1,17 +1,25 @@
 """Pipeline runner — the roof/floor rebound-audit internal step.
 
-WHOLESALE rebuild per sec_type (the high_low_pct_streaks precedent):
+WHOLESALE recompute per sec_type (the high_low_pct_streaks precedent):
 event OUTCOMES depend on data AFTER the event date (retest dates, later
-breaks resolve months later), so PK-coverage incremental does not apply
-— every run that computes a sec_type DELETEs that scope and recomputes
-all events from the code's full history. Single-code mode (--code)
-purges + recomputes just that code.
+breaks resolve months later), so PK-coverage incremental does not apply —
+every run that computes a sec_type recomputes all events from the code's
+full history. The incremental WRITE is a set-based diff write
+(analysis._common diff_write_scope_async): only events whose outcome
+columns actually moved are upserted (IS DISTINCT FROM) and vanished PKs
+are deleted — resolved events whose outcome is final are never
+rewritten, so the nightly write volume collapses to the freshly-resolved
+events + the new extremes. --force and single-code (--code) runs keep
+the purge + conflict-free CSV-COPY path (single-code purges only that
+code's rows).
 
 The emit boundary renders the INTEGER days/count columns as int strings
 (the CSV COPY writer's INTEGER-input contract — float64 "3.0" is
 rejected; the ohlc melt's days_since_last precedent) and leaves the
 BOOLEAN columns as python bool/None (to_csv renders True/False, which
-PostgreSQL BOOLEAN COPY accepts; None renders empty -> NULL).
+PostgreSQL BOOLEAN COPY accepts; None renders empty -> NULL). The same
+frames feed the diff write's temp-table COPY (identical rendering, the
+temp table is cast to the target's column types).
 """
 from __future__ import annotations
 
@@ -28,7 +36,10 @@ from analysis.mov_ave_spread._common import (
     TableStep,
     sec_type_code,
 )
-from analysis.mov_ave_spread._common.steps import infer_sec_types
+from analysis.mov_ave_spread._common.steps import (
+    diff_write_scope_async,
+    infer_sec_types,
+)
 from analysis.mov_ave_spread.config.roof_floor_rebound import (
     REBOUND_ANALYSIS_NAME,
     REBOUND_DESCRIPTION,
@@ -83,19 +94,21 @@ async def _copy_events_chunked(conn, events: pd.DataFrame) -> int:
 class RoofFloorReboundStep(TableStep):
     """Run the rebound-audit step on the parent's source data.
 
-    WHOLESALE rebuild per sec_type (the high_low_pct_streaks precedent):
-    event OUTCOMES depend on data AFTER the event date (retest dates,
-    later breaks resolve months later), so PK-coverage incremental does
-    not apply — every run that computes a sec_type DELETEs that scope
-    and recomputes all events from the code's full history.
+    WHOLESALE recompute + diff write per sec_type (see the module
+    docstring): event OUTCOMES depend on data AFTER the event date
+    (retest dates, later breaks resolve months later), so PK-coverage
+    incremental does not apply — every run that computes a sec_type
+    recomputes all events from the code's full history, and the
+    incremental write collapses to the genuinely-moved rows via the
+    set-based diff write. --force / single-code keep purge + COPY.
 
     Args (now run fields / the execute sec_type argument):
       run.conn: asyncpg connection (reused from the parent pipeline).
       df: source DataFrame with [sec_type, code, date, price, high,
           low] — the FULL per-code history (outcomes need all
           post-event data).
-      run.force: accepted for API symmetry (the wholesale DELETE below
-              already covers the force semantics).
+      run.force: the parent's --force — purge + COPY instead of the
+              diff write (the parent already purged the scope).
       run.pool / run.max_concurrent: accepted for API compatibility
               (unused — sequential COPY).
       sec_type: scope to one sec_type (the parent's per-sec_type loop).
@@ -115,7 +128,7 @@ class RoofFloorReboundStep(TableStep):
     async def has_pending_work(
         self, conn, sec_type: str, src_identity_table: str,
     ) -> bool:
-        """The parent phase-0 empty-scope check: the audit rebuilds
+        """The parent phase-0 empty-scope check: the audit recomputes
         wholesale per sec_type (the streaks precedent), so only a
         COMPLETELY EMPTY scope (fresh schema / wiped table) counts as
         pending work. Read-only; ``src_identity_table`` is unused."""
@@ -136,9 +149,11 @@ class RoofFloorReboundStep(TableStep):
         if run.code_filter is not None:
             logger.info(f"    mode: SINGLE-CODE (audit rebuild for "
                   f"{run.code_filter})")
+        elif run.force:
+            logger.info("    mode: FORCE (wholesale rebuild)")
         else:
-            logger.info("    mode: WHOLESALE per sec_type (outcomes depend on "
-                  "post-event data; high_low_pct_streaks precedent)")
+            logger.info("    mode: wholesale recompute + diff write (only "
+                  "the events whose outcome actually moved are written)")
 
         step_df = df[_NEEDED_COLS].copy()
         if step_df.empty:
@@ -150,19 +165,65 @@ class RoofFloorReboundStep(TableStep):
             else infer_sec_types(step_df, None)
         )
 
+        incremental = run.code_filter is None and not run.force
         n_total = 0
         for st in sec_types:
             st_code = sec_type_code(st)
             if run.code_filter is not None:
                 st_df = step_df[step_df["code"] == run.code_filter]
+            else:
+                st_df = step_df[step_df["sec_type"] == st_code]
+
+            # ---- Compute ---------------------------------------------------
+            events = (
+                _render_emit_columns(compute_rebound_events(st_df))
+                if not st_df.empty else pd.DataFrame(
+                    columns=list(_EVENT_COLUMNS))
+            )
+            if not st_df.empty:
+                n_codes = len(host_unique(st_df["code"]))
+                logger.info(
+                    f"    -> {st}: {len(events):,} extreme events across "
+                    f"{n_codes:,} codes "
+                    f"({len(REBOUND_WINDOWS)} windows x 2 sides)")
+
+            if incremental:
+                if events.empty:
+                    # The scope derives no events at all now, so its
+                    # stored rows are all stale: the diff write has no
+                    # frame to diff against — land on the same state the
+                    # former purge-first flow left.
+                    n_del = await chunked_purge_async(
+                        run.conn, REBOUND_TABLE,
+                        where_sql="sec_type = $1", params=(st_code,),
+                    )
+                    if n_del:
+                        logger.info(f"    -> {st}: deleted {n_del:,} stale "
+                              f"audit rows")
+                    continue
+                # ---- Diff write (incremental default): UNRESOLVED events
+                # keep absorbing post-event data (a retest/break resolves
+                # months after the event date), so the audit recomputes the
+                # full history — but the set-based IS DISTINCT FROM upsert
+                # writes only the events whose outcome actually moved and
+                # deletes vanished PKs; resolved events whose outcome is
+                # final are never rewritten.
+                await diff_write_scope_async(
+                    run.conn, table=REBOUND_TABLE, frame=events,
+                    columns=list(_EVENT_COLUMNS),
+                    key_cols=("code", "sec_type", "side", "period",
+                              "event_date"),
+                    sec_types=(st,), label="roof_floor_rebounds")
+                continue
+
+            # ---- Force / single-code: purge the scope (conflict-free
+            # COPY afterwards).
+            if run.code_filter is not None:
                 scope_sql = "sec_type = $1 AND code = $2"
                 scope_params: tuple = (st_code, run.code_filter)
             else:
-                st_df = step_df[step_df["sec_type"] == st_code]
                 scope_sql = "sec_type = $1"
                 scope_params = (st_code,)
-
-            # ---- Wholesale scope wipe -------------------------------------
             n_del = await chunked_purge_async(
                 run.conn, REBOUND_TABLE,
                 where_sql=scope_sql, params=scope_params,
@@ -170,16 +231,6 @@ class RoofFloorReboundStep(TableStep):
             logger.info(f"    -> {st}: deleted {n_del:,} audit rows"
                   + (f" (code {run.code_filter})"
                      if run.code_filter is not None else ""))
-
-            if st_df.empty:
-                continue
-
-            # ---- Compute + insert -----------------------------------------
-            events = _render_emit_columns(compute_rebound_events(st_df))
-            n_codes = len(host_unique(st_df["code"]))
-            logger.info(f"    -> {st}: {len(events):,} extreme events across "
-                  f"{n_codes:,} codes "
-                  f"({len(REBOUND_WINDOWS)} windows x 2 sides)")
             if events.empty:
                 continue
             n = await _copy_events_chunked(run.conn, events)

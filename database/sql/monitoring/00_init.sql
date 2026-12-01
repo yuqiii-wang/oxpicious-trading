@@ -15,9 +15,11 @@
 \ir db_table_audit_archive.sql
 \ir external_resource_audit.sql
 \ir external_resource_stats.sql
+\ir host_health.sql
 \ir non_daily_task_state.sql
 \ir orchestration_task_state.sql
 \ir service_audit.sql
+\ir service_resource_audit.sql
 \ir service_heartbeat.sql
 \ir sql_audit.sql
 \ir src_data_audit.sql

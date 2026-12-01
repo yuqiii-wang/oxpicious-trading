@@ -60,6 +60,7 @@ from typing import Callable
 from pydantic import BaseModel, Field
 
 from .config import STATE_DIR, AreaConfig, ResidentSpec
+from .maintainer_client import pipeline_pass_in_flight
 from .process_manager import ProcessManager, find_running_module
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,18 @@ WHERE service = ANY(%s)
 # from the query and can never trip it.
 _PROGRESS_STALENESS_ALERT_S = 1800.0
 
+# THE CHAIN DEFERRAL (2026-11-28): the residents a nightly chain pass
+# lives in. Restarting one on drifted sources while a pass is in flight
+# kills the pass — the maintainer runs the chain thread (its restart
+# drops the pass to the startup resume; 17 maintainer boots between
+# 18:00 and midnight on 2026-11-27). Their stale restart is DEFERRED
+# while the maintainer reports a pass running (_check_staleness); a
+# dead or WEDGED one is still restarted — liveness outranks the chain.
+# The monitor is the stream watchdog's own charge, never this
+# supervisor's resident: its deferral lives in
+# database/stream_watchdog.py.
+CHAIN_HOLDING_RESIDENTS = frozenset({"server_cluster.maintainer"})
+
 
 class ResidentStatus(BaseModel):
     """One resident's row — the /processes and /stats payload."""
@@ -153,6 +166,9 @@ class ResidentSupervisor:
         # the stale-process sub-pass's debounce (service → drifted disk
         # hash; the restart fires when the SAME hash is seen again)
         self._stale_seen: dict[str, str] = {}
+        # the chain deferral's log-once set (residents currently held
+        # back because a nightly chain pass is in flight)
+        self._chain_deferred: set[str] = set()
         self._pass_count = 0
         # thread lifecycle
         self._stop_event = threading.Event()
@@ -298,6 +314,7 @@ class ResidentSupervisor:
                 continue
             if disk_fp == row_fp:
                 self._stale_seen.pop(service, None)
+                self._chain_deferred.discard(service)
                 continue
             if self._stale_seen.get(service) != disk_fp:
                 self._stale_seen[service] = disk_fp
@@ -306,6 +323,22 @@ class ResidentSupervisor:
                     "(pid %d) — restarting next staleness pass if the "
                     "sources stay unchanged", service, pid)
                 continue
+            if (service in CHAIN_HOLDING_RESIDENTS
+                    and pipeline_pass_in_flight()):
+                # The chain deferral (CHAIN_HOLDING_RESIDENTS): this
+                # restart would kill an in-flight pass. _stale_seen
+                # keeps the drifted hash, so the first pass after the
+                # pass ends restarts without the first-sighting ALERT;
+                # logged once per deferral episode.
+                if service not in self._chain_deferred:
+                    self._chain_deferred.add(service)
+                    logger.warning(
+                        "%s: stale resident (pid %d) — restart DEFERRED: "
+                        "a nightly chain pass is in flight and this "
+                        "process carries it; restarting once the pass "
+                        "ends", service, pid)
+                continue
+            self._chain_deferred.discard(service)
             self._stale_seen.pop(service, None)
             logger.warning(
                 "[ALERT] %s: stale resident (pid %d) — code changed since "

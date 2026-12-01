@@ -1,7 +1,11 @@
 /**
  * Analysis Signals — Oracle (analysis.oracle_signals; the hindsight
- * ORACLE tier, DECOUPLED from the rule tier — run scope = index only
- * for now, the 10 study indices): v3.1 grammar — local extremes of the
+ * ORACLE tier, DECOUPLED from the rule tier — run scope = the security
+ * universe, every index code since the 2026-11-28 widening, plus the
+ * DEBT sec_type 4 since 2026-11-30: the ChinaBond yield curves, code =
+ * the 'cgb_10y'-shape curve x tenor key, the action in BOND terms —
+ * buy at a yield local high / sell at a yield local low): v3.1
+ * grammar — local extremes of the
  * 5-bar window scanned daily, buy at a local minimum / sell at a
  * local maximum, one action PER SIDE per 5-day window (a buy and a
  * sell may sit within the same 5 rows). The codes +
@@ -17,8 +21,8 @@ import type {
 } from "@shared/types";
 
 /** The sec_types the endpoints accept (the pipeline covers the
- *  security sec_types; run scope = index only for now). */
-export type OracleSecType = "etf" | "index" | "stock";
+ *  security sec_types + the debt yield curves). */
+export type OracleSecType = "etf" | "index" | "stock" | "debt";
 
 /** Codes list (code, name) of the oracle rows' universe for the
  *  sec_type — the SecCodesPageShell fetcher (the shell filters

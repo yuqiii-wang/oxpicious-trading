@@ -22,8 +22,8 @@
  * echarts.connect group so the dataZoom time slider syncs across both.
  *
  * The nav/codes universe above is the full classification, deliberately
- * not data-restricted; codes outside the pipeline scope (index side =
- * the 10 study indices) plot close + amount only.
+ * not data-restricted; codes without analysis rows (the index side is
+ * the full active classified index universe) plot close + amount only.
  */
 import { useMemo } from "react";
 import { BaseChart, useChartThemeMode, useChartData } from "@/shared/charts/base-chart";

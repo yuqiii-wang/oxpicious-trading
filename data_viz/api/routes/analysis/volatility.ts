@@ -16,8 +16,10 @@ const router = Router();
 // ---- Volatility (analysis.volatility)
 //   Per-(sec_type, code, date) realized-volatility panel, built by
 //   analysis.volatility (structured for all security sec_types — the
-//   endpoints accept etf/index/stock; the RUN SCOPE is index only for
-//   now, the 10 study indices): close-to-close historical vol across
+//   endpoints accept etf/index/stock; the enabled sec_types are index
+//   only for now, and within a sec_type the run scope is the pipeline's
+//   passed --codes — every index code with bars since 2026-11-29):
+//   close-to-close historical vol across
 //   5/10/20/60/120/252-row windows, the RiskMetrics EWMA vol (λ=0.94),
 //   the Parkinson / Garman-Klass / Rogers-Satchell / Yang-Zhang 20-row
 //   OHLC estimators, the overnight-vs-intraday split, Wilder

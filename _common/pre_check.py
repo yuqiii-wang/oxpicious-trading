@@ -4,7 +4,11 @@ Every ``__main__.py`` imports and runs :func:`pre_check` at the very top
 (before any heavy import) so a doomed run exits immediately instead of
 OOMing mid-pipeline:
 
-- System RAM (WSL VM limit / host RAM when native) must be >= 24 GiB.
+- System RAM must be >= 12 GiB TOTAL and >= 12 GiB AVAILABLE right now
+  (WSL VM limit / host RAM when native). The available comparison
+  (``MemAvailable`` — free plus reclaimable) is the contention half: a
+  host whose memory is held by other processes refuses the run up front
+  instead of letting it swap or be OOM-killed mid-pipeline.
 - NVIDIA GPU free VRAM (best device) must be >= 16 GiB.
 
 Usage::
@@ -16,6 +20,13 @@ Override (for running a module concurrently with a GPU-resident
 module): set the environment variable ``ANALYZE_MIN_GPU_GB`` (and/or
 ``ANALYZE_MIN_SYS_GB``) to lower the VRAM/RAM thresholds for that
 process, e.g. ``ANALYZE_MIN_GPU_GB=2 python -m analysis.futures``.
+``ANALYZE_MIN_SYS_GB`` moves BOTH RAM comparisons (total and
+available).
+
+Exit codes for a resource-starved run (NOT 1) — the orchestration tier
+runner (server_cluster/monitor/orchestration.py) tells them apart to
+pace its retry queue: VRAM frees in seconds once the model host
+offloads, RAM only as other processes exit.
 
 Standalone module: stdlib-only, pandas/cudf-free, safe to call before
 ``_activate.activate()`` and before the first pandas import.
@@ -27,18 +38,24 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass, field
 from typing import Optional
 
-MIN_SYS_GB: float = 24.0   # GiB of system memory required
+MIN_SYS_GB: float = 12.0   # GiB of system memory required: TOTAL and AVAILABLE
 MIN_GPU_FREE_GB: float = 16.0  # GiB of free VRAM on best GPU required
 
-# Exit code for a resource-starved run (NOT 1): the orchestration tier
-# runner defers exit-11 steps to ONE end-of-tier retry pass — the missing
-# resource (typically GPU VRAM held by the tier's previous GPU-heavy step,
-# e.g. builds.text's LLM digestions right before analysis_daily,
-# 2026-11-20) frees asynchronously and the retry usually passes. Plain
-# exit 1 made all 12 analysis_daily steps fail in ~6s each.
+# Exit code for a VRAM-starved run: the orchestration tier runner
+# retries the step at once after asking the model host to offload — the
+# missing resource (typically GPU VRAM held by the tier's previous
+# GPU-heavy step, e.g. builds.text's LLM digestions right before
+# analysis_daily, 2026-11-20) frees asynchronously and the retry usually
+# passes. Plain exit 1 made all 12 analysis_daily steps fail in ~6s each.
 EXIT_RESOURCE = 11
+# Exit code for a RAM-starved run (total or available below the floor;
+# also used when BOTH failed — RAM is the slower-freeing resource).
+# The orchestration tier runner QUEUES the step and retries it after its
+# retry delay (10 minutes) instead of failing it.
+EXIT_RESOURCE_RAM = 12
 
 # Cooldown before the single retry when the first check fails — a
 # concurrent finishing job may be about to release VRAM/RAM.
@@ -47,19 +64,39 @@ _COOLDOWN_SECS: float = 3.0
 _GIB: float = 1024.0 ** 3
 
 
-def _read_sys_mem_bytes() -> Optional[float]:
-    """Total system memory in bytes, or None if undetectable.
+@dataclass(frozen=True)
+class SystemMemory:
+    """Total + available system memory in bytes (``None`` = undetectable)."""
+    total_bytes: float | None
+    available_bytes: float | None
 
-    Linux/WSL: MemTotal from /proc/meminfo (reflects the WSL VM limit).
+
+def _read_system_memory() -> SystemMemory:
+    """Total + available system memory, or a :class:`SystemMemory` of
+    ``None`` fields if undetectable.
+
+    Linux/WSL: MemTotal / MemAvailable from /proc/meminfo (they reflect
+    the WSL VM limit). MemAvailable is the kernel's own estimate of what
+    a process can get without swapping — free memory plus the reclaimable
+    page cache, already net of the unreclaimable part (shmem).
     Windows-native fallback: GlobalMemoryStatusEx via ctypes.
     """
     try:
+        total_kb: Optional[float] = None
+        avail_kb: Optional[float] = None
         with open("/proc/meminfo", "r") as fh:
             for line in fh:
+                # "MemTotal:       24703284 kB"
                 if line.startswith("MemTotal:"):
-                    # "MemTotal:       24703284 kB"
-                    kb = float(line.split()[1])
-                    return kb * 1024.0
+                    total_kb = float(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    avail_kb = float(line.split()[1])
+        if total_kb is not None:
+            return SystemMemory(
+                total_bytes=total_kb * 1024.0,
+                available_bytes=(None if avail_kb is None
+                                 else avail_kb * 1024.0),
+            )
     except OSError:
         pass
     if sys.platform == "win32":  # pragma: no cover - native Windows only
@@ -82,10 +119,13 @@ def _read_sys_mem_bytes() -> Optional[float]:
             stat = _MEMORYSTATUSEX()
             stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                return float(stat.ullTotalPhys)
+                return SystemMemory(
+                    total_bytes=float(stat.ullTotalPhys),
+                    available_bytes=float(stat.ullAvailPhys),
+                )
         except Exception:
-            return None
-    return None
+            return SystemMemory(total_bytes=None, available_bytes=None)
+    return SystemMemory(total_bytes=None, available_bytes=None)
 
 
 def _query_best_gpu_free_bytes() -> tuple[Optional[float], str]:
@@ -154,15 +194,32 @@ def _env_override(name: str, default: float) -> float:
     return val if val >= 0 else default
 
 
-def check_only(
+@dataclass(frozen=True)
+class PreCheckResult:
+    """Outcome of ONE resource check pass.
+
+    ``failures`` holds the human-readable FAIL lines (empty = passed);
+    ``ram_short`` / ``vram_short`` say WHICH resource failed so the
+    caller can pick the exit code (``EXIT_RESOURCE_RAM`` vs
+    ``EXIT_RESOURCE``) — the orchestration paces its retry by it.
+    """
+    failures: list[str] = field(default_factory=list)
+    ram_short: bool = False
+    vram_short: bool = False
+
+    def passed(self) -> bool:
+        return not self.failures
+
+
+def evaluate(
     min_sys_gb: float | None = None,
     min_gpu_free_gb: float | None = None,
     require_gpu: bool = True,
-) -> list[str]:
-    """Run both checks and return a list of human-readable FAIL lines.
+) -> PreCheckResult:
+    """Run both checks and return the typed result.
 
-    Empty list = all checks passed. Does not exit; used by pre_check().
-    Thresholds default to the module constants, overridable via the
+    Does not exit; ``check_only`` / ``pre_check`` wrap it. Thresholds
+    default to the module constants, overridable via the
     ``ANALYZE_MIN_SYS_GB`` / ``ANALYZE_MIN_GPU_GB`` env vars.
 
     ``require_gpu=False`` skips the GPU check entirely — for entry
@@ -177,21 +234,34 @@ def check_only(
                                         MIN_GPU_FREE_GB)
     failures: list[str] = []
 
-    sys_bytes = _read_sys_mem_bytes()
-    ok = sys_bytes is not None and sys_bytes >= min_sys_gb * _GIB
-    print(f"[PRE-CHECK] system RAM : {_fmt_gib(sys_bytes)} "
-          f"(required >= {min_sys_gb:g} GiB) → "
-          f"{'OK' if ok else 'FAIL'}", flush=True)
-    if not ok:
+    # System RAM, two comparisons against the SAME floor: the host must
+    # be big enough (total) AND have the room free right now (available).
+    mem = _read_system_memory()
+    total_ok = (mem.total_bytes is not None
+                and mem.total_bytes >= min_sys_gb * _GIB)
+    avail_ok = (mem.available_bytes is not None
+                and mem.available_bytes >= min_sys_gb * _GIB)
+    ram_short = not (total_ok and avail_ok)
+    print(f"[PRE-CHECK] system RAM : total {_fmt_gib(mem.total_bytes)}, "
+          f"available {_fmt_gib(mem.available_bytes)} "
+          f"(required >= {min_sys_gb:g} GiB each) → "
+          f"{'OK' if not ram_short else 'FAIL'}", flush=True)
+    if not total_ok:
         failures.append(
-            f"system RAM {_fmt_gib(sys_bytes)} < {min_sys_gb:g} GiB required"
+            f"system RAM total {_fmt_gib(mem.total_bytes)} < "
+            f"{min_sys_gb:g} GiB required"
+        )
+    if not avail_ok:
+        failures.append(
+            f"system RAM available {_fmt_gib(mem.available_bytes)} < "
+            f"{min_sys_gb:g} GiB required (held by other processes)"
         )
 
     if not require_gpu:
         print("[PRE-CHECK] GPU free VRAM: SKIPPED "
               "(require_gpu=False — pipeline does not use the GPU)",
               flush=True)
-        return failures
+        return PreCheckResult(failures, ram_short=ram_short, vram_short=False)
 
     # If cudf.pandas is already active in THIS process, the in-process
     # RMM pool (~25 GiB on a 32 GB card) shows up as used VRAM against
@@ -202,7 +272,7 @@ def check_only(
         print("[PRE-CHECK] GPU free VRAM: SKIPPED "
               "(cudf.pandas already active in this process — in-process "
               "RMM pool reserved)", flush=True)
-        return failures
+        return PreCheckResult(failures, ram_short=ram_short, vram_short=False)
 
     gpu_free, gpu_name = _query_best_gpu_free_bytes()
     ok = gpu_free is not None and gpu_free >= min_gpu_free_gb * _GIB
@@ -216,7 +286,20 @@ def check_only(
             f"required ({gpu_name})"
         )
 
-    return failures
+    return PreCheckResult(failures, ram_short=ram_short, vram_short=not ok)
+
+
+def check_only(
+    min_sys_gb: float | None = None,
+    min_gpu_free_gb: float | None = None,
+    require_gpu: bool = True,
+) -> list[str]:
+    """:func:`evaluate`'s FAIL lines (empty list = all checks passed).
+
+    The untyped face kept for callers that only want the messages.
+    """
+    return evaluate(min_sys_gb=min_sys_gb, min_gpu_free_gb=min_gpu_free_gb,
+                    require_gpu=require_gpu).failures
 
 
 def pre_check(
@@ -224,29 +307,34 @@ def pre_check(
     min_gpu_free_gb: float | None = None,
     require_gpu: bool = True,
 ) -> None:
-    """Entry-point guard: print the report and SystemExit(EXIT_RESOURCE)
-    on failure.
+    """Entry-point guard: print the report and SystemExit on failure.
 
     On first failure, wait ``_COOLDOWN_SECS`` and re-check once — a
-    concurrent finishing job may be about to release VRAM/RAM. If the
-    re-check also fails, exit(EXIT_RESOURCE): a dedicated code so the
-    orchestration tier runner can defer these steps to one end-of-tier
-    retry pass (VRAM held by a finishing sibling frees asynchronously).
+    concurrent finishing job may be about to release VRAM/RAM. The
+    re-check is the SAME check (``require_gpu`` and the explicit
+    thresholds carry through): a GPU-less pipeline that failed on RAM
+    must not be GPU-checked on its retry.
+
+    If the re-check also fails, the exit code names the resource so the
+    orchestration tier runner can pace its retry queue:
+    ``EXIT_RESOURCE_RAM`` (12) when system RAM is short, else
+    ``EXIT_RESOURCE`` (11) for VRAM.
     """
-    failures = check_only(
-        min_sys_gb=min_sys_gb,
-        min_gpu_free_gb=min_gpu_free_gb,
-        require_gpu=require_gpu,
-    )
-    if failures:
-        print(f"[PRE-CHECK] first check failed; retrying after "
-              f"{_COOLDOWN_SECS:g}s cooldown...", flush=True)
-        time.sleep(_COOLDOWN_SECS)
-        failures = check_only(min_sys_gb=min_sys_gb, min_gpu_free_gb=min_gpu_free_gb)
-        if failures:
-            for msg in failures:
-                print(f"[PRE-CHECK] ERROR: {msg}", file=sys.stderr, flush=True)
-            raise SystemExit(EXIT_RESOURCE)
+    result = evaluate(min_sys_gb=min_sys_gb, min_gpu_free_gb=min_gpu_free_gb,
+                      require_gpu=require_gpu)
+    if result.passed():
+        return
+    print(f"[PRE-CHECK] first check failed; retrying after "
+          f"{_COOLDOWN_SECS:g}s cooldown...", flush=True)
+    time.sleep(_COOLDOWN_SECS)
+    result = evaluate(min_sys_gb=min_sys_gb, min_gpu_free_gb=min_gpu_free_gb,
+                      require_gpu=require_gpu)
+    if result.passed():
+        return
+    for msg in result.failures:
+        print(f"[PRE-CHECK] ERROR: {msg}", file=sys.stderr, flush=True)
+    raise SystemExit(EXIT_RESOURCE_RAM if result.ram_short else EXIT_RESOURCE)
 
 
-__all__ = ["pre_check", "check_only", "EXIT_RESOURCE"]
+__all__ = ["pre_check", "check_only", "evaluate", "PreCheckResult",
+           "SystemMemory", "EXIT_RESOURCE", "EXIT_RESOURCE_RAM"]

@@ -568,6 +568,48 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('signal_sub_type', 5835, 'hp_spread_buy_leg', 5835),
     ('signal_sub_type', 5836, 'hp_spread_sell_leg', 5836),
     ('signal_sub_type', 5837, 'hp_exit_spread', 5837),
+    -- hp_debt_wash (2026-11-29, the hedge_pairs DEBT mode — user-directed
+    -- "in Hedge Pairs signals, set up a new mode debt"; the rule became
+    -- the pair's TWO legs the same day, user-directed "refactor the rule
+    -- that there should be two legs" + "restudy for bond yield what
+    -- proper tech trend to use rather than rsi10 which is for stock"):
+    -- the BUY — a broad-market index in its own RSI capitulation tail
+    -- while its ChinaBond yield leg is RALLYING (the yield at or below
+    -- kσ under its trailing 20-row mean — the bond-native trend gauge
+    -- that replaced the stock RSI on the price image); the index is
+    -- bought with the yield leg as the hedge (response = the index
+    -- leg's forward blend). Measured (temp_scripts/
+    -- hp_debt_leg_trend_study_2026-11-29.py): +1.52% blend20 while the
+    -- yield leg rallies at 2σ vs the single-leg wash's +0.14%, −1.34%
+    -- while it sells off
+    -- SINCE 2026-11-30 (user-directed "2026-10-16 should have no
+    -- signal … if approach to all year low, should consider sell … on
+    -- low yield consider sell, high yield consider buy") the wash fires
+    -- only under the LEVEL VETO (the yield more than 10 → 5bp above its
+    -- trailing-year low — the bond not at its all-year high) and the
+    -- SEE-SAW ON (the 120-row corr of the index's return with the
+    -- yield's change > 0); the rally became rungs 2/1.5/1σ with NONE
+    -- the loosest at-least rung
+    ('signal_sub_type', 5838, 'hp_debt_wash', 5838),
+    -- hp_debt_witness_yield: the yield leg's WITNESS record on a debt
+    -- wash event (payload vocabulary only, no rule rows behind it) —
+    -- the leg's yield-level z against its trailing 20-row mean vs the
+    -- event's rally rung (at or below the bar on a rally rung; context
+    -- on the none rung) + the two regime readings (its bp above the
+    -- trailing-year low, the pair's see-saw corr)
+    ('signal_sub_type', 5839, 'hp_debt_witness_yield', 5839),
+    -- hp_debt_yield_high (2026-11-30, "high yield → buy"): the DEBT
+    -- mode's BUY-the-bond rule — the yield leg turns back BELOW its
+    -- trailing-year (252-row) 95th-percentile band high after ≥ 5 rows
+    -- above it (the bond at its all-year LOW price turning up); the
+    -- response is the bond leg's own forward blend (unselected: the
+    -- turn +0.204% blend20 / hit 88% vs the break day's −0.08%)
+    ('signal_sub_type', 5840, 'hp_debt_yield_high', 5840),
+    -- hp_debt_witness_level: the yield leg's WITNESS record on a
+    -- hp_debt_yield_high event (payload vocabulary only) — the LEVEL
+    -- turn: the yield back below its year-high band after the HIGH
+    -- streak (the leg BOUGHT)
+    ('signal_sub_type', 5841, 'hp_debt_witness_level', 5841),
     -- signal_type 9 (2026-10-26, user-directed): the REBOUND family —
     -- the drop→rebound→resolution episodes of the ma-spread rebound
     -- study (temp_scripts/ma_spread_rebound_study.py +
@@ -754,8 +796,16 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     --   sell). The registered mov_rsi cells (rsi{w}_{p}pct, the
     --   is_in_portfolio TRUE tier) map INTO these rows through
     --   signal_rule_ids only — they never are portfolio rows themselves.
+    -- 2 debt_wash = hp_debt_wash (2026-11-29, the DEBT mode — the pair's
+    --   TWO legs since the same-day two-leg refactor: a broad-market
+    --   index in its own RSI capitulation tail while the ChinaBond yield
+    --   leg — the treasury curve at 1Y/5Y/10Y/30Y or a credit curve at
+    --   its tenor — rallies, its yield at or below kσ under its trailing
+    --   20-row mean — the index bought with the yield leg as the hedge;
+    --   pair code '<index>~<curve>_<tenor>').
     ('portfolio_sub_type', 0, 'trio_wash', 0),
-    ('portfolio_sub_type', 1, 'spread', 1);
+    ('portfolio_sub_type', 1, 'spread', 1),
+    ('portfolio_sub_type', 2, 'debt_wash', 2);
 
 -- no_action_reason (2026-11-18): the NO-ACTION overlay tier's
 -- reason vocabulary — analysis_signals.no_action_signals.
@@ -796,7 +846,114 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- (|histogram| below its own trailing p25) inside rapid
     -- cross-flip alternation — the whipsaw remainder past the K=5
     -- absorb
-    ('no_action_reason', 6, 'macd_chop', 6);
+    ('no_action_reason', 6, 'macd_chop', 6),
+    -- 7-16: the QUIET-MARKET rules (2026-11-27, the per-family noise
+    -- study docs/no_action_noise_study_2026-11-27.md) — the noise
+    -- state is a QUIET market: a trigger out of a COMPRESSED close
+    -- range (buys) or inside a VOLATILITY CONTRACTION (sells)
+    -- 7 rf_squeeze_break (rf_break, NO BUY): a confirmed roof/floor
+    -- break out of a compressed 20-row close range — a false
+    -- breakout, a range wearing a breakout costume
+    ('no_action_reason', 7, 'rf_squeeze_break', 7),
+    -- 8 rsi_squeeze_buy (mov_rsi, NO BUY): a bottom-tail breach out
+    -- of a compressed 60-row close range — no displacement behind
+    -- the capitulation reading
+    ('no_action_reason', 8, 'rsi_squeeze_buy', 8),
+    -- 9 mom_squeeze_buy (momentum, NO BUY): a bottom-tail log-return
+    -- breach out of a compressed 20-row close range — a drift
+    -- wearing a capitulation costume
+    ('no_action_reason', 9, 'mom_squeeze_buy', 9),
+    -- 10 rebound_squeeze_buy (rebound, NO BUY): a capitulation /
+    -- reclaim trigger out of a compressed 20-row close range — a
+    -- quiet-market rebound
+    ('no_action_reason', 10, 'rebound_squeeze_buy', 10),
+    -- 11 crowd_squeeze_buy (crowdedness, NO BUY): a crowd drain /
+    -- floor / washout BUY on an index in a compressed 20-row close
+    -- range — the pool reading says nothing about a still index
+    ('no_action_reason', 11, 'crowd_squeeze_buy', 11),
+    -- 12 rsi_quiet_sell (mov_rsi, NO SELL): a top-tail breach while
+    -- realized volatility is contracted against its trailing-year
+    -- level — a drift, not a blow-off
+    ('no_action_reason', 12, 'rsi_quiet_sell', 12),
+    -- 13 boll_quiet_sell (bollinger, NO SELL): a +k band pierce in
+    -- a volatility contraction — nothing stretched, no top to exit
+    ('no_action_reason', 13, 'boll_quiet_sell', 13),
+    -- 14 ma_quiet_sell (ma_cross, NO SELL): a failed-rally / washout
+    -- sell in a volatility contraction — a drift through the MA,
+    -- not a rollover
+    ('no_action_reason', 14, 'ma_quiet_sell', 14),
+    -- 15 macd_quiet_sell (macd, NO SELL): a cross-down in a
+    -- volatility contraction — a bearish cross born of a drift
+    ('no_action_reason', 15, 'macd_quiet_sell', 15),
+    -- 16 macd_tiny_cross (macd, NO BUY): a cross-up whose
+    -- |histogram| is a rounding-scale share of price — the lines
+    -- barely separated, the cross is numerically meaningless
+    ('no_action_reason', 16, 'macd_tiny_cross', 16),
+    -- 17 rsi_chop_sell (mov_rsi, NO SELL — 2026-11-27 second batch): a
+    -- top-tail breach while the price path is RANGE-BOUND (a low
+    -- Kaufman efficiency ratio: |net change| / path length) — the
+    -- curve oscillates without net travel, the exhaustion reading is
+    -- a drift
+    ('no_action_reason', 17, 'rsi_chop_sell', 17),
+    -- 18 rebound_volcontr_buy (rebound, NO BUY — 2026-11-27 second
+    -- batch): a CAPITULATION trough break while the 20-row realized
+    -- volatility is contracted against its own 60-row level (a
+    -- volatility lull) — a capitulation is a volatility event, a
+    -- quiet trough break is a drift wearing a capitulation costume
+    ('no_action_reason', 18, 'rebound_volcontr_buy', 18),
+    -- 19 ma_orderly_bounce_buy (ma_cross, NO BUY — 2026-11-27 third
+    -- batch): an MA reclaim cross that is the FIRST BOUNCE of an
+    -- ORDERLY DECLINE — a high Kaufman efficiency ratio over 20 rows
+    -- with a net down move: the slide through the MA runs on, the
+    -- bounce is early
+    ('no_action_reason', 19, 'ma_orderly_bounce_buy', 19),
+    -- 20 rf_floor_quiet_buy (rf_break, NO BUY — 2026-11-27 third batch):
+    -- a FLOOR-side roof/floor break while the 20-row realized
+    -- volatility is contracted against its trailing-year level — a
+    -- drift through the floor, not a washout (the roof side's best
+    -- cohort under the same state — never a rule there)
+    ('no_action_reason', 20, 'rf_floor_quiet_buy', 20),
+    -- 21-24: the MARKET-PARTICIPATION rules (2026-11-27 fourth batch)
+    -- — a trigger the market did not join: the code is among the very
+    -- few indices firing that action that day (an index signal's edge
+    -- is the market-wide move; a lone trigger is an idiosyncratic
+    -- move). The count is taken over the run's own fired rows
+    -- 21 mom_lone_buy (momentum, NO BUY): a bottom-tail breach
+    -- that is the market's ONLY one that day (<= 1 index)
+    ('no_action_reason', 21, 'mom_lone_buy', 21),
+    -- 22 mom_lone_sell (momentum, NO SELL): a top-tail breach that is
+    -- the market's only one that day (<= 1 index)
+    ('no_action_reason', 22, 'mom_lone_sell', 22),
+    -- 23 rsi_lone_buy (mov_rsi, NO BUY): an RSI bottom-tail breach that
+    -- is the market's only one that day (<= 1 index)
+    ('no_action_reason', 23, 'rsi_lone_buy', 23),
+    -- 24 crowd_lone_sell (crowdedness, NO SELL): a pile-in / euphoria
+    -- sell that at most 3 indices fire that day — a one-name crowd
+    -- reading while the market is not there
+    ('no_action_reason', 24, 'crowd_lone_sell', 24),
+    -- 25 ma_thin_turnover_buy (ma_cross, NO BUY — 2026-11-28, the
+    -- turnover seam): a ma252_gap deep-gap trigger on THIN TURNOVER —
+    -- the day's trading_amount below 70% of its own 252d turnover MA
+    -- (analysis.mov_ave_trading_amt): a deep gap on an index nobody
+    -- is trading has no displacement behind it
+    ('no_action_reason', 25, 'ma_thin_turnover_buy', 25),
+    -- 26 macd_panic_sell (macd, NO SELL — 2026-11-28, the
+    -- macd_cross_dn rule-type study): a cross-down inside the
+    -- Daniel-Moskowitz PANIC window — rv20/rv60-1 at/above the high
+    -- bar AND a 60-row net decline; MACD lags an exhausted decline
+    -- and the blend harvests the rebound
+    ('no_action_reason', 26, 'macd_panic_sell', 26),
+    -- 27 crowd_lone_washout_buy (crowdedness, NO BUY — 2026-11-28, the
+    -- tech_washout rule-type study): a tech-washout trigger that at
+    -- most 5 indices fire that day — ONE pool's idiosyncratic hot-set
+    -- collapse, not a market washout
+    ('no_action_reason', 27, 'crowd_lone_washout_buy', 27),
+    -- 28 crowd_quiet_sell (crowdedness, NO SELL — 2026-11-28, the
+    -- tech_euphoria rule-type study): a tech-euphoria sell while the
+    -- index's realized volatility is contracted against its trailing
+    -- year (rv20 / yearly mean - 1 < -0.35) — a euphoria reading born
+    -- of a drift, not a blow-off (the pile-in sells are never marked)
+    ('no_action_reason', 28, 'crowd_quiet_sell', 28);
 
 -- signal_amplifier (2026-11-18; the 2026-11-20 two-level split made
 -- this the SUB-TYPE axis): the OHLCV-anatomy amplifier vocabulary —
@@ -846,8 +1003,8 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
 -- which DATA DOMAIN an amplifier's day-level anatomy comes from. The
 -- specific pattern under each type is the sub_type column, decoded via
 -- 'signal_amplifier' when ohlcv, 'signal_amplifier_margin' when margin,
--- 'signal_amplifier_news' when news (the external_resource_audit
--- resource_type/sub_type precedent).
+-- 'signal_amplifier_news' when news, 'signal_amplifier_erp' when erp (the
+-- external_resource_audit resource_type/sub_type precedent).
 INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- 0 ohlcv: the K-line day anatomy amplifiers (gap / wick / volume
     -- shapes) — the sub types decode via 'signal_amplifier'
@@ -860,7 +1017,43 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- (the migrated news_wash rules — the news states AMPLIFY the
     -- existing families' signals, never create their own) — the sub
     -- types decode via 'signal_amplifier_news'
-    ('signal_amplifier_type', 2, 'news', 2);
+    ('signal_amplifier_type', 2, 'news', 2),
+    -- 3 erp (2026-11-29): the EQUITY-BOND PREMIUM market-state amplifiers
+    -- (analysis.debt_equity_premium of the broad-market source index —
+    -- 股债性价比, a MARKET-level valuation state merged per DATE onto
+    -- every code, the news precedent) — the sub types decode via
+    -- 'signal_amplifier_erp'
+    ('signal_amplifier_type', 3, 'erp', 3);
+
+-- signal_amplifier_erp (2026-11-29): the ERP sub-type vocabulary (the
+-- 'signal_amplifier_type' = 3 / erp branch). The equity-bond premium of
+-- the broad-market source index (100/PE − the 10Y CGB yield, the
+-- 沪深300 flagship — the sell-side textbook input) is a market-level
+-- valuation STATE: as a standalone TRIGGER it has no edge at the 20-day
+-- horizon (temp_scripts/hp_debt_erp_study_2026-11-29.py), as an
+-- AMPLIFIER of the fired families it does (temp_scripts/
+-- erp_signal_vs_amplifier_study_2026-11-29.py — the AmplificationEvidence
+-- convention on the 10 study indices): the CHEAP regime (the premium's
+-- rolling 3-year z >= +1.0: equities cheap vs bonds) strengthens the
+-- BUY signals (rf_break +1.47pp t=4.75, mov_rsi +0.71pp t=3.30, momentum
+-- +0.70pp t=3.07, crowdedness +0.98pp t=2.75), deepening with the z; the
+-- premium ABOVE its own 60-row mean (cheapening in progress — CITIC's
+-- trend-confirmed pivot) strengthens rf_break (+0.59pp) / bollinger
+-- (+0.78pp) / mov_rsi, 6 of 6 years positive; the RICH regime (z <= -1.0)
+-- strengthens the momentum family's SELL only (+0.60pp t=4.75) — it does
+-- NOT discount buys (the dip-buying signals still work when equities are
+-- expensive; the hypothesised BUY-discount measured flat).
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- 0 erp_cheap (股债性价比高位, BUY): erp_z_756 >= +1.0 — equities
+    -- cheap relative to bonds inside the premium's rolling 3-year channel
+    ('signal_amplifier_erp', 0, 'erp_cheap', 0),
+    -- 1 erp_rising (性价比回升, BUY): the premium above its own trailing
+    -- 60-row mean — cheapening in progress (price falling or yields
+    -- falling), the trend-confirmed cheap state
+    ('signal_amplifier_erp', 1, 'erp_rising', 1),
+    -- 2 erp_rich (股债性价比低位, SELL exit): erp_z_756 <= -1.0 — equities
+    -- expensive relative to bonds; strengthens the exit-timing SELL
+    ('signal_amplifier_erp', 2, 'erp_rich', 2);
 
 -- signal_amplifier_margin (2026-11-20): the MARGIN sub-type vocabulary
 -- (the 'signal_amplifier_type' = 1 / margin branch) — the 融资余额

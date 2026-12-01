@@ -28,10 +28,13 @@ const router = Router();
 //    state until the remote process exits.
 // ---------------------------------------------------------------------------
 
-/** Analysis mains that support single-security recomputation (--code). */
+/** Analysis mains that support single-security recomputation (--code).
+ *  debt_analytics: the --code run builds ONE index's equity-bond premium
+ *  (the Equity-Bond Premium page's on-demand build button). */
 const RUNNABLE_ANALYSIS_MODULES = new Set([
   "mov_ave_spread",
   "pe_and_dividends",
+  "debt_analytics",
 ]);
 
 router.post("/run-analysis", wrapAsync(async (req: Request, res: Response) => {

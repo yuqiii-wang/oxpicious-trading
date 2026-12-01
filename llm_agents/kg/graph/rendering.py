@@ -89,7 +89,8 @@ def render_search(graph: KnowledgeGraph, query: str,
                                      "and how they relate",
                   columns: Optional[Dict[str, str]] = None,
                   views: Optional[Dict[str, str]] = None,
-                  detail: str = DETAIL_LEAN) -> str:
+                  detail: str = DETAIL_LEAN,
+                  judge_note: Optional[str] = None) -> str:
     """The kg_search result text: header, ranked nodes (score +
     provenance + one-line semantics), the join/derivation edges among
     them, and the drill-down hints. *scope_label* names the namespace
@@ -101,7 +102,11 @@ def render_search(graph: KnowledgeGraph, query: str,
     an entry gets its reading templates listed under its node.
     *detail* — the gradual-load tier: ``lean`` renders the head of the
     ranking only (the rest named in the tail line, attempt 2 is the
-    same query at ``full``); ``full`` renders every ranked node."""
+    same query at ``full``); ``full`` renders every ranked node.
+    *judge_note* — the relevance judge's one-line fact for the header
+    when a verdict filtered / reordered ``result`` (the rerank round:
+    the renderer itself never sorts — it prints ``result.nodes`` in
+    the order given, which the judge's verdict already is)."""
     detail = normalize_detail(detail)
     lean = detail == DETAIL_LEAN
     nodes = (result.nodes[:_LEAN_NODE_RENDER_MAX] if lean
@@ -110,6 +115,8 @@ def render_search(graph: KnowledgeGraph, query: str,
              f"{result.n_entities} nodes, {result.n_edges} edges) "
              f"— {len(nodes)} node(s) of {len(result.nodes)} ranked, "
              f"{len(result.edges)} edge(s), hops ≤ {hops}"]
+    if judge_note:
+        lines[-1] += f" {judge_note}"
     if lean:
         lines[-1] += f" {_LEAN_HEADER_TAG}"
     if not result.nodes:

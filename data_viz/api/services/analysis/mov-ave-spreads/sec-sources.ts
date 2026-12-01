@@ -5,6 +5,7 @@
  * Split out of the former monolithic mov-ave-spreads.ts.
  */
 import { LABEL_CODE } from "@api/services/infra/label-codes";
+import { HttpError } from "@api/lib/http";
 import type { MaSpreadSecType } from "@shared/types";
 
 const VALID_SEC_TYPES: ReadonlySet<MaSpreadSecType> = new Set(["etf", "index", "stock", "industry"]);
@@ -18,10 +19,16 @@ export function secTypeParam(st: MaSpreadSecType): number {
   return LABEL_CODE.sec_type[st];
 }
 
+/** An invalid sec_type is a CLIENT error (400 INVALID_PARAM), not a 500 —
+ *  the plain-Error throw used to land these as error cautions in the
+ *  Monitor Cautions tab (2026-11-28 sec_type=undefined rows). */
 export function normalizeSecType(raw: string | undefined | null): MaSpreadSecType {
   const v = (raw ?? "").trim().toLowerCase();
   if (!VALID_SEC_TYPES.has(v as MaSpreadSecType)) {
-    throw new Error(`Invalid sec_type: ${raw!}. Expected 'etf', 'index', 'stock', or 'industry'.`);
+    throw HttpError.invalidParam(
+      "sec_type",
+      `got '${raw ?? ""}'. Expected 'etf', 'index', 'stock', or 'industry'.`,
+    );
   }
   return v as MaSpreadSecType;
 }

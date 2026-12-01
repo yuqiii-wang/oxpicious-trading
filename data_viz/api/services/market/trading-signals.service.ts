@@ -896,6 +896,66 @@ export async function fetchPortfolioSignals(
 //  Feeds the portfolio history panel's expandable rows.
 // ----------------------------------------------------------------------------
 
+/** A DEBT-mode witness's event-day context (the hedge_pairs DEBT mode,
+ *  2026-11-29; null on every other member — the stored member_signals
+ *  records carry these keys only on the debt events): the index witness
+ *  carries the day's EQUITY-BOND PREMIUM reading, the yield witness its
+ *  trend reading — the yield level's z against the trailing 20-row mean,
+ *  the rally bar it cleared and the margin — and the day's yield level. */
+export interface PortfolioEventMemberContext {
+  /** The index's equity-bond premium that day (erp in pp, its rolling
+   *  3-year z and expanding percentile rank). */
+  erp_context?: {
+    erp: number;
+    z_756: number | null;
+    pct_rank: number | null;
+  } | null;
+  /** The yield leg's trend gauge that day: its yield level in σ units
+   *  against the trailing 20-row mean (negative = yields below their
+   *  mean = the bond rallying). */
+  yield_z?: number | null;
+  /** The event's rally bar in σ (negative — the z sat at or below it). */
+  yield_z_bar?: number | null;
+  /** The rally's margin in σ (the bar − the z; >= 0 on a rally rung). */
+  rally_margin_z?: number | null;
+  /** The cell REQUIRED the rally (its rally rung) — false on the
+   *  loosest at-least rung, where the z rides as context only
+   *  (the 2026-11-30 yield-level refactor). */
+  rally_required?: boolean | null;
+  /** The yield's bp ABOVE its trailing-year (252-row) low — the
+   *  level-veto reading (it cleared the cell's level_low_bp). */
+  yield_dlo_bp?: number | null;
+  /** The yield's bp BELOW its trailing-year high. */
+  yield_dhi_bp?: number | null;
+  /** The cell's level-veto rung in bp (the yield must sit above it). */
+  level_low_bp?: number | null;
+  /** The pair's SEE-SAW reading — the rolling corr of the index's
+   *  daily return with the yield leg's change (the Stock-Bond See-Saw
+   *  card's gauge; > 0 = the two legs actually hedge). */
+  seesaw_corr?: number | null;
+  seesaw_window?: number | null;
+  /** The yield leg's state word: yield_leg_rally (the wash's hedge on a
+   *  rally rung) / yield_leg_context (the none rung) /
+   *  yield_leaves_year_high (the hp_debt_yield_high turn). */
+  yield_state?: string | null;
+  /** hp_debt_yield_high: the HIGH streak's run — the rows the yield
+   *  spent above its year-high band before the turn. */
+  high_streak_run?: number | null;
+  /** hp_debt_yield_high: the index leg sat in its RSI tail at the event
+   *  (it joins the bond buy from its own tail). */
+  index_washed?: boolean | null;
+  /** The day's yield level of the pair's own yield leg (%). */
+  yield_pct?: number | null;
+  /** The yield's POSITION in its trailing-year (252-row) range that day
+   *  (0 = the year's low, 1 = its high). */
+  yield_range_pos?: number | null;
+  /** hp_debt_wash's BOND leg — the stance the position sets (the level
+   *  re-think, 2026-11-30): `sell` at or below the bottom third of the
+   *  range (the bond expensive — not bought; BUY index / SELL bond),
+   *  `buy` above it (held as the hedge). */
+  bond_stance?: string | null;
+}
+
 /** One member CELL-LEVEL action record inside a portfolio event's
  *  member association: a sourced component cell event fetched from
  *  signal history (through the event's cell_signals keys), or a
@@ -912,6 +972,56 @@ export interface PortfolioEventMember {
   signal_reference: number;
   /** Basis points — the member record's own scaled confidence. */
   confidence: number;
+  /** The DEBT-mode witnesses' event-day context (null otherwise). */
+  context?: PortfolioEventMemberContext | null;
+}
+
+/** The stored member snapshot's context keys, passed through when the
+ *  record carries any (the debt events' witnesses — the trend reading,
+ *  the yield LEVEL + the pair's SEE-SAW since the 2026-11-30 yield-level
+ *  refactor, and the high-yield turn's streak). */
+function memberContext(
+  m: Record<string, unknown>,
+): PortfolioEventMemberContext | null {
+  const erp = m.erp_context;
+  const erpContext = (erp && typeof erp === "object")
+    ? (erp as Record<string, unknown>) : null;
+  const has = erpContext != null || m.yield_z != null
+    || m.yield_pct != null || m.rally_margin_z != null
+    || m.yield_dlo_bp != null || m.seesaw_corr != null
+    || m.high_streak_run != null || m.index_washed != null
+    || m.bond_stance != null || m.yield_range_pos != null;
+  if (!has) return null;
+  const num = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) ? v : null;
+  const bool = (v: unknown): boolean | null =>
+    typeof v === "boolean" ? v : null;
+  const word = (v: unknown): string | null =>
+    typeof v === "string" && v ? v : null;
+  return {
+    erp_context: erpContext
+      ? {
+          erp: num(erpContext.erp) ?? 0,
+          z_756: num(erpContext.z_756),
+          pct_rank: num(erpContext.pct_rank),
+        }
+      : null,
+    yield_z: num(m.yield_z),
+    yield_z_bar: num(m.yield_z_bar),
+    rally_margin_z: num(m.rally_margin_z),
+    rally_required: bool(m.rally_required),
+    yield_dlo_bp: num(m.yield_dlo_bp),
+    yield_dhi_bp: num(m.yield_dhi_bp),
+    level_low_bp: num(m.level_low_bp),
+    seesaw_corr: num(m.seesaw_corr),
+    seesaw_window: num(m.seesaw_window),
+    yield_state: word(m.trend),
+    high_streak_run: num(m.high_streak_run),
+    index_washed: bool(m.index_washed),
+    bond_stance: word(m.bond_stance),
+    yield_range_pos: num(m.yield_range_pos),
+    yield_pct: num(m.yield_pct),
+  };
 }
 
 /** One PORTFOLIO EVENT (analysis_signals.portfolio_history_signals
@@ -1127,6 +1237,7 @@ export async function fetchPortfolioSignalHistory(
         signal: Number(m.signal ?? 0),
         signal_reference: Number(m.signal_reference ?? 0),
         confidence: Number(m.confidence ?? 0),
+        context: memberContext(m),
       });
     }
     return {
@@ -1283,6 +1394,7 @@ const AMP_SUB_VOCABULARIES: Record<string, Record<string, number>> = {
   ohlcv: LABEL_CODE.signal_amplifier,
   margin: LABEL_CODE.signal_amplifier_margin,
   news: LABEL_CODE.signal_amplifier_news,
+  erp: LABEL_CODE.signal_amplifier_erp,
 };
 
 /** Decode a sub label from its parent type label + the raw sub code

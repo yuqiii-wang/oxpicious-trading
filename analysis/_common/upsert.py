@@ -33,15 +33,20 @@ tuples in flight — bounded and small relative to the 8M-row input.
 from __future__ import annotations
 
 import asyncio
+import time
+
+import pandas as pd
 
 from _common.build_commons import copy_insert_async, copy_or_upsert_split_async
 from _common.db_commons import (
     csv_copy_from_frame_async,
-    DEFAULT_MAX_REPLICA_LAG_MB,
-    _throttle_between_chunks_async,
     DEFAULT_CHUNK_PAUSE_S,
-    _group_rows_by_key,
+    DEFAULT_COMMIT_CHUNK_ROWS,
+    DEFAULT_MAX_REPLICA_LAG_MB,
     _build_chunks,
+    _group_rows_by_key,
+    _throttle_between_chunks_async,
+    resolve_chunk_pause_s,
 )
 from _common.df_utils import host_array
 from _common.pre_check_and_load.missing_dates import (
@@ -53,10 +58,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-# Default target rows per upsert chunk. ~8.2M detail rows / ~1700 dates
-# ≈ 5000 rows/date; grouping ~20 dates per chunk gives ~100K rows/chunk
-# — small enough to keep memory bounded, large enough to amortize
-# transaction overhead.
+# Default target rows per upsert chunk (and per diff-write commit chunk).
+# ~8.2M detail rows / ~1700 dates ≈ 5000 rows/date; grouping ~20 dates per
+# chunk gives ~100K rows/chunk — small enough to keep memory bounded,
+# large enough to amortize transaction overhead.
 DEFAULT_CHUNK_TARGET_ROWS = 100_000
 
 # Default parallelism when a pool is supplied. Each connection is a
@@ -64,6 +69,253 @@ DEFAULT_CHUNK_TARGET_ROWS = 100_000
 # clients. 4 is a good default: it saturates CPU-bound WAL flushing
 # without overloading the connection pool.
 DEFAULT_MAX_CONCURRENT = 4
+
+
+# ============================================================================
+#  diff_write_scope_async — set-based diff write (upsert changed + delete
+#  vanished) shared by the wholesale-rebuild analysis steps
+# ============================================================================
+#
+#  A wholesale-rebuild step recomputes the FULL history every run (its
+#  values shift retroactively — episode spans, event outcomes, adj_close
+#  restatements), but the nightly WRITE only needs the rows the new day
+#  actually touched. The write is two-phase so the bulk-write rule holds
+#  whatever the diff turns out to be:
+#
+#    phase 1 (no WAL)  the computed frame is CSV-COPY'd into a TEMP table
+#                      (not WAL-logged) cast to the target's column types,
+#                      and the diff runs set-based in the database: the
+#                      CHANGED keys (new, or IS DISTINCT FROM the stored
+#                      row) and the VANISHED keys (scope rows with no frame
+#                      counterpart) land in two more temp tables, numbered
+#                      into commit chunks.
+#    phase 2 (WAL)     only those rows are written — each chunk one
+#                      statement (upsert its changed rows + delete its
+#                      vanished keys), one COMMIT, the standard between-
+#                      chunk throttle before it.
+#
+#  History rows whose values did not move are never rewritten, so the WAL
+#  volume and the number of throttled commits are proportional to the
+#  diff, not the table — and a diff that turns out to be the whole table
+#  degrades to exactly the chunked COPY-all cost, never worse.
+#
+#  Originated in analysis.mov_ave_spread._common.steps (the momentum
+#  step proved the single-statement insert-only form, 2026-11);
+#  generalized here so any analysis package can diff-write its wholesale
+#  tables. mov_ave_spread keeps a thin sec_type-label wrapper of the same
+#  name around this shared form.
+
+
+async def diff_write_scope_async(
+    conn,
+    *,
+    table: str,
+    frame: pd.DataFrame,
+    columns: list[str],
+    key_cols: tuple[str, ...],
+    scope_where_sql: str,
+    scope_params: list,
+    label: str,
+    insert_only: bool = False,
+    delete_vanished: bool = True,
+    tmp_name: str = "_analysis_diff_tmp",
+    chunk_target_rows: int = DEFAULT_CHUNK_TARGET_ROWS,
+    max_replica_lag_mb: float | None = DEFAULT_MAX_REPLICA_LAG_MB,
+    chunk_pause_s: float | None = DEFAULT_CHUNK_PAUSE_S,
+) -> tuple[int, int]:
+    """Set-based diff write: make ``table``'s scope rows exactly match
+    ``frame`` — upsert new/changed rows, optionally delete vanished PKs —
+    instead of the nightly purge-all + COPY-all.
+
+    Two-phase (see the section header): the frame is CSV-COPY'd into a
+    TEMP table cast to the target's column types (precision-safe:
+    NUMERIC/float rounding is identical on both sides of the comparison)
+    and the diff — CHANGED keys (new, or IS DISTINCT FROM the stored row)
+    and VANISHED keys (scope rows with no frame counterpart) — is computed
+    WAL-less and set-based; only those rows are then written, in
+    ``chunk_target_rows`` commit chunks with the standard between-chunk
+    throttle. An empty diff writes nothing and pauses nothing.
+
+    Args:
+      table: target table (schema-qualified). Must carry a PK/unique
+          constraint on ``key_cols`` (the ON CONFLICT target).
+      frame: the FULL computed emit frame for the scope (its ``columns``
+          are compared and written). An EMPTY frame is a no-op — a scope
+          that should now be empty is the caller's explicit purge.
+      columns: the frame's target-table column list (the comparison set;
+          every column the table's non-key values live in).
+      key_cols: the target's PK columns (subset of ``columns``).
+      scope_where_sql: the stored-side row scope this write owns, as a
+          condition on the alias ``s`` (e.g. ``s.sec_type = ANY($1)``);
+          ``$n`` placeholders bind ``scope_params``. Rows outside the
+          scope are never touched — a frame row whose stored twin lies
+          outside it is skipped, not rewritten. Unused (may be empty) in
+          ``insert_only`` mode.
+      scope_params: asyncpg parameters for ``scope_where_sql``.
+      label: log-line noun.
+      insert_only: frozen-lookback semantics — existing rows are NEVER
+          rewritten; only PK rows not yet in the table are inserted
+          (ON CONFLICT DO NOTHING, one statement) and nothing is deleted.
+          Historical rows keep their as-of-first-computation values;
+          restatements converge only via --force.
+      delete_vanished: when False, scope rows with no frame counterpart
+          are left in place (overwrite-only semantics — the caller
+          handles coverage separately).
+      tmp_name: base name of the session temp tables (unique per
+          concurrent use on one connection).
+      chunk_target_rows / max_replica_lag_mb / chunk_pause_s: the
+          bulk-write rule's knobs for phase 2 — defaults are the right
+          call (see the db-sql-write skill; never pass None).
+
+    Returns (inserted/upserted, deleted) row counts.
+    """
+    t0 = time.time()
+    if len(frame) == 0:
+        logger.info(f"    -> diff write ({label}): empty computed frame "
+              f"— nothing written")
+        return 0, 0
+    col_sql = ", ".join(f'"{c}"' for c in columns)
+    tmp_cols = ", ".join(f't."{c}"' for c in columns)
+    pk_join = " AND ".join(f's."{k}" = t."{k}"' for k in key_cols)
+    pk_not_exists = " AND ".join(
+        f't."{k}" = s."{k}"' for k in key_cols)
+    chg_join = " AND ".join(f't."{k}" = c."{k}"' for k in key_cols)
+    van_join = " AND ".join(f's."{k}" = v."{k}"' for k in key_cols)
+    stored_keys = ", ".join(f's."{k}"' for k in key_cols)
+    stored_cmp = ", ".join(f's."{c}"' for c in columns)
+    frame_cmp = ", ".join(f't."{c}"' for c in columns)
+    set_clause = ", ".join(
+        f'"{c}" = EXCLUDED."{c}"' for c in columns if c not in key_cols
+    )
+    chg, van = f"{tmp_name}_chg", f"{tmp_name}_van"
+    for tmp in (tmp_name, chg, van):
+        await conn.execute(f"DROP TABLE IF EXISTS {tmp}")
+    await conn.execute(
+        f"CREATE TEMP TABLE {tmp_name} AS TABLE {table} WITH NO DATA"
+    )
+    try:
+        # ---- Phase 0: the computed frame -> temp table (not WAL-logged),
+        # in commit-chunk-sized slices so the COPY guard stays quiet.
+        for lo in range(0, len(frame), DEFAULT_COMMIT_CHUNK_ROWS):
+            await csv_copy_from_frame_async(
+                conn, tmp_name,
+                frame.iloc[lo:lo + DEFAULT_COMMIT_CHUNK_ROWS],
+                columns=columns)
+        if insert_only:
+            n_ins = await conn.fetchval(f"""
+                WITH ins AS (
+                    INSERT INTO {table} ({col_sql})
+                    SELECT {tmp_cols}
+                    FROM {tmp_name} t
+                    ON CONFLICT ({", ".join(key_cols)}) DO NOTHING
+                    RETURNING 1
+                )
+                SELECT COUNT(*) FROM ins
+            """)
+            logger.info(
+                f"    -> insert-only write ({label}): {int(n_ins):,} new "
+                f"rows inserted, existing rows frozen "
+                f"[{len(frame):,} computed rows, {time.time() - t0:.1f}s]")
+            return int(n_ins), 0
+
+        # ---- Phase 1: the diff, set-based and WAL-less -------------------
+        # The twin lookup is on the PK alone (NOT scope-restricted): a
+        # frame row whose twin sits outside the scope must be skipped
+        # rather than mistaken for new and rewritten.
+        params = list(scope_params or [])
+        size_ph = f"${len(params) + 1}"
+
+        def _chunk_expr(alias: str) -> str:
+            """The key-ordered commit-chunk number of one diff temp
+            table (the window runs on the already-filtered diff rows,
+            never on the whole frame)."""
+            order = ", ".join(f'{alias}."{k}"' for k in key_cols)
+            return (f"((row_number() OVER (ORDER BY {order}) - 1) "
+                    f"/ {size_ph}::bigint)::int AS _chunk")
+
+        frame_keys = ", ".join(f't."{k}"' for k in key_cols)
+        await conn.execute(f"""
+            CREATE TEMP TABLE {chg} AS
+            SELECT {frame_keys}, {_chunk_expr('t')}
+            FROM {tmp_name} t
+            LEFT JOIN {table} s ON {pk_join}
+            WHERE (s."{key_cols[0]}" IS NULL
+                   OR ({stored_cmp}) IS DISTINCT FROM ({frame_cmp}))
+              AND (s."{key_cols[0]}" IS NULL OR ({scope_where_sql}))
+        """, *params, chunk_target_rows)
+        n_chg = int(await conn.fetchval(f"SELECT COUNT(*) FROM {chg}"))
+        n_van = 0
+        if delete_vanished:
+            await conn.execute(f"""
+                CREATE TEMP TABLE {van} AS
+                SELECT {stored_keys}, {_chunk_expr('s')}
+                FROM {table} s
+                WHERE ({scope_where_sql})
+                  AND NOT EXISTS (
+                    SELECT 1 FROM {tmp_name} t WHERE {pk_not_exists})
+            """, *params, chunk_target_rows)
+            n_van = int(await conn.fetchval(f"SELECT COUNT(*) FROM {van}"))
+        logger.info(
+            f"    -> diff ({label}): {n_chg:,} new/changed + {n_van:,} "
+            f"vanished of {len(frame):,} computed rows "
+            f"[{time.time() - t0:.1f}s]")
+
+        # ---- Phase 2: write only the diff, one statement + COMMIT per
+        # chunk, the bulk-write throttle before each.
+        n_chunks = 0
+        if n_chg:
+            n_chunks = max(n_chunks, int(await conn.fetchval(
+                f"SELECT MAX(_chunk) FROM {chg}")) + 1)
+        if n_van:
+            n_chunks = max(n_chunks, int(await conn.fetchval(
+                f"SELECT MAX(_chunk) FROM {van}")) + 1)
+        pause_s = resolve_chunk_pause_s(n_chunks, chunk_pause_s)
+        n_up = n_del = 0
+        for i in range(n_chunks):
+            await _throttle_between_chunks_async(
+                conn, max_replica_lag_mb, pause_s)
+            ctes: list[str] = []
+            if n_chg:
+                ctes.append(f"""
+                    ins AS (
+                        INSERT INTO {table} ({col_sql})
+                        SELECT {tmp_cols}
+                        FROM {tmp_name} t JOIN {chg} c ON {chg_join}
+                        WHERE c._chunk = $1
+                        ON CONFLICT ({", ".join(key_cols)})
+                        DO UPDATE SET {set_clause}
+                        RETURNING 1
+                    )""")
+            if n_van:
+                ctes.append(f"""
+                    del AS (
+                        DELETE FROM {table} s USING {van} v
+                        WHERE v._chunk = $1 AND {van_join}
+                        RETURNING 1
+                    )""")
+            counts = ", ".join(
+                f"(SELECT COUNT(*) FROM {name})"
+                for name in (("ins",) if n_chg else ())
+                + (("del",) if n_van else ()))
+            row = await conn.fetchrow(
+                f"WITH {','.join(ctes)} SELECT {counts}", i)
+            up = int(row[0]) if n_chg else 0
+            dl = int(row[-1]) if n_van else 0
+            n_up += up
+            n_del += dl
+            if n_chunks > 1:
+                logger.info(f"      {label} diff chunk {i + 1}/{n_chunks}: "
+                      f"upsert {up:,}, delete {dl:,} (cumulative "
+                      f"{n_up:,}/{n_del:,})")
+        logger.info(
+            f"    -> diff write ({label}): {n_up:,} upserted "
+            f"(new+changed), {n_del:,} vanished deleted "
+            f"[{len(frame):,} computed rows, {n_chunks} chunk(s), "
+            f"{time.time() - t0:.1f}s]")
+        return n_up, n_del
+    finally:
+        for tmp in (chg, van, tmp_name):
+            await conn.execute(f"DROP TABLE IF EXISTS {tmp}")
 
 
 def _group_rows_by_date(rows: list[dict]) -> list[tuple]:

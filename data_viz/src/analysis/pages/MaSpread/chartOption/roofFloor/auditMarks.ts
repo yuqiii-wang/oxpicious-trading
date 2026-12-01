@@ -22,7 +22,7 @@
  */
 import type { MovAveSpreadRoofFloorRebound } from "@shared/types";
 import type { SeriesList } from "../_common";
-import { ROOF_COLOR, FLOOR_COLOR } from "./colors";
+import { ROOF_COLOR, FLOOR_COLOR } from "@/shared/charts/roofFloor/colors";
 
 /** Marker size — larger than the 7px it replaced so the qualifying
  *  events read from a distance. */

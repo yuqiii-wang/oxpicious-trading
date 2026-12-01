@@ -6,7 +6,8 @@
  * each run click opens its log in the page-level LogViewerDialog). The
  * cells shown depend on the section variant (each section renders its
  * own matching table head); all three share the p95 run-duration cell
- * (the duration 95% of the last 20 completed runs finished within).
+ * (the duration 95% of the last 20 completed runs finished within) and
+ * the last completed run's duration cell.
  * A service the DATA PRE-CHECK arranged shows its reading instead of
  * the calendar boundary — the queue's why-due chip and the no-need
  * reason — with the absent / staged sessions in the tooltip.
@@ -139,6 +140,20 @@ export default function BoardRow({
       )}
     </TableCell>
   );
+  // The last completed run's duration cell (every section): how long the
+  // most recent run actually took (any exit) — the fresh counterpart to
+  // the p95's usual-shape stat. Em dash before the first completed run.
+  const lastRunCell = (
+    <TableCell>
+      {task.lastRunS != null ? (
+        <Tooltip title="the most recent completed run's duration">
+          <span>{fmtAge(Math.round(task.lastRunS))}</span>
+        </Tooltip>
+      ) : (
+        "—"
+      )}
+    </TableCell>
+  );
 
   return (
     <>
@@ -149,6 +164,7 @@ export default function BoardRow({
           <>
             {freqCell}
             {p95RunCell}
+            {lastRunCell}
             <TableCell>{task.pid ?? "—"}</TableCell>
             <TableCell>{fmtDateTimeShanghai(task.startedAt)}</TableCell>
             <TableCell>
@@ -163,6 +179,7 @@ export default function BoardRow({
             </TableCell>
             {freqCell}
             {p95RunCell}
+            {lastRunCell}
             <TableCell align="right">
               <Tooltip title="the service_config priority — downloads outrank non-downloads, then frequency (the give-way rank)">
                 <span>{task.priority}</span>
@@ -227,6 +244,7 @@ export default function BoardRow({
           <>
             {freqCell}
             {p95RunCell}
+            {lastRunCell}
             <TableCell>
               <Tooltip
                 title={
@@ -257,7 +275,7 @@ export default function BoardRow({
       </TableRow>
       <TableRow>
         <TableCell
-          colSpan={section === "queue" ? 9 : 7}
+          colSpan={section === "queue" ? 10 : 8}
           sx={{ py: 0, border: 0 }}
         >
           <Collapse in={open} unmountOnExit>

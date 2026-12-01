@@ -51,9 +51,9 @@ INSERT INTO llm.ai_prompts (prompt_key, prompt_sub_type, prompt_type, title, ver
      'matches nothing). LIVE: live.live_signals. Discipline: narrow '
      'aggregates, reads anchored on the target table''s keys, ONE '
      'extra year of warmup before a studied window (index history '
-     'starts 2020-01-01), and the study scope is the 10 indices '
-     '(000001, 931743, 931160, 931071, 000015, 930708, 931994, '
-     '931594, 000683, 000991) unless told otherwise. In the sandbox, '
+     'starts 2020-01-01), and a study''s scope is the codes the ask '
+     'names — every index code is in the analysis tables (never assume '
+     'a fixed index subset). In the sandbox, '
      'study_kit.db.fetch_daily_bars covers the daily views, and '
      'study_kit.db.fetch_spread_stats the detail table''s per-gap '
      'trailing pct_rank / zscore / verdict columns.',

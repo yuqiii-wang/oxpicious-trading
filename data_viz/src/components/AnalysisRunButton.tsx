@@ -14,6 +14,9 @@
  *   • hasData === false → BOLD highlight (accent border + bold "Build"
  *     label): the security has no analysis rows, so building them is the
  *     primary action for this panel.
+ *   • stale === true (rows exist but lag the analysis source — the
+ *     page's own freshness test) → the same bold highlight, labelled
+ *     "Update": the missing rows are the primary action here too.
  *   • running → spinner (disabled). The running state is also polled on
  *     mount via the process-id-tag registry, so a page refresh while a
  *     remote run continues puts the button straight back into its
@@ -43,6 +46,12 @@ interface Props {
    */
   hasData: boolean;
   /**
+   * true when the panel HAS rows but they lag the analysis source (the
+   * page's own freshness test) — bolds the button like the no-data
+   * state, labelled "Update". Ignored when hasData is false.
+   */
+  stale?: boolean;
+  /**
    * Called after a run completes (success OR failure) — the parent
    * invalidates its cache and refetches the panel data.
    */
@@ -60,6 +69,7 @@ export default function AnalysisRunButton({
   secType,
   code,
   hasData,
+  stale = false,
   onCompleted,
   size = "small",
 }: Props) {
@@ -74,7 +84,8 @@ export default function AnalysisRunButton({
 
   const tag = analysisRunTag(module, secType, code);
   const cmd = `python -m analysis.${module} --sec-type ${secType} --code ${code}`;
-  const missing = !hasData && !running;
+  // The bold "act on it" state: no rows at all, or rows lagging the source.
+  const highlight = (!hasData || stale) && !running;
 
   // ---- Mount: restore the spinner if this security's run is already ----
   // ---- in flight (page refresh / second tab), then poll until done. ----
@@ -122,13 +133,22 @@ export default function AnalysisRunButton({
 
   const tooltip = running
     ? `Running: ${cmd}…`
-    : missing
+    : !hasData
       ? `No analysis data for ${code} — click to run:${"\n"}${cmd}` +
         (error ? `${"\n"}Last run failed: ${error}` : "")
-      : `Rebuild analysis rows for this security:${"\n"}${cmd}` +
-        (error ? `${"\n"}Last run failed: ${error}` : "");
+      : stale
+        ? `Analysis rows for ${code} are behind the source — click to update:${"\n"}${cmd}` +
+          (error ? `${"\n"}Last run failed: ${error}` : "")
+        : `Rebuild analysis rows for this security:${"\n"}${cmd}` +
+          (error ? `${"\n"}Last run failed: ${error}` : "");
 
-  const label = size === "tiny" ? undefined : missing ? "Build" : undefined;
+  const label = size === "tiny"
+    ? undefined
+    : !hasData
+      ? "Build"
+      : stale
+        ? "Update"
+        : undefined;
 
   return (
     <Tooltip title={tooltip} arrow>
@@ -138,17 +158,17 @@ export default function AnalysisRunButton({
           onClick={handleClick}
           disabled={running}
           size="small"
-          color={missing ? "warning" : "primary"}
+          color={highlight ? "warning" : "primary"}
           sx={{
             bgcolor: "action.hover",
             "&:hover": { bgcolor: "action.selected" },
             borderRadius: 1,
             px: 0.75,
             py: 0.5,
-            ...(missing
+            ...(highlight
               ? {
                   // Bold highlight: thick accent border + bold label —
-                  // the security is missing its analysis data.
+                  // the security is missing analysis rows (or behind).
                   border: "2px solid",
                   borderColor: "warning.main",
                   bgcolor: "rgba(237, 108, 2, 0.12)",

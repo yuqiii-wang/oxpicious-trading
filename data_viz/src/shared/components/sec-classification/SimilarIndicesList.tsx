@@ -18,7 +18,7 @@
  * Collapsed by default to keep the nav compact.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { Alert, Box, Chip, CircularProgress, Stack, Typography } from "@mui/material";
+import { Alert, Box, Chip, CircularProgress, Stack, Tooltip, Typography } from "@mui/material";
 import { ExpandMore, Scale } from "@mui/icons-material";
 import { fetchSimilarIndices } from "@/lib/api-client";
 import { fmtDate } from "@/shared/datetime";
@@ -33,6 +33,11 @@ interface Props {
   chipFontSize: string;
   /** Called when a similar-index chip is clicked — selects that index code. */
   onSelectedCode: (code: string) => void;
+  /** The page's code scope (SecClassificationNav's item gate, optional): a
+   *  similar index outside it renders DISABLED with `disabledReason` as its
+   *  tooltip instead of a click that silently does nothing. */
+  isItemAllowed?: (code: string) => boolean;
+  disabledReason?: string;
 }
 
 export default function SimilarIndicesList({
@@ -40,6 +45,8 @@ export default function SimilarIndicesList({
   chipSize,
   chipFontSize,
   onSelectedCode,
+  isItemAllowed,
+  disabledReason,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -148,15 +155,15 @@ export default function SimilarIndicesList({
             <>
               {/* Row 1: Similar codes (all peers) */}
               <Label text="Similar Index" chipFontSize={chipFontSize} />
-              {renderRankCells(data.similars, 5, chipSize, chipFontSize, onSelectedCode)}
+              {renderRankCells(data.similars, 5, chipSize, chipFontSize, onSelectedCode, isItemAllowed, disabledReason)}
 
               {/* Row 2: Similar industry-classified peers */}
               <Label text="Similar Index (Industry)" chipFontSize={chipFontSize} />
-              {renderRankCells(data.similar_industries, 5, chipSize, chipFontSize, onSelectedCode)}
+              {renderRankCells(data.similar_industries, 5, chipSize, chipFontSize, onSelectedCode, isItemAllowed, disabledReason)}
 
               {/* Row 3: Dissimilar industry-classified peers */}
               <Label text="Distant Index" chipFontSize={chipFontSize} />
-              {renderRankCells(data.dissimilar_industries, 5, chipSize, chipFontSize, onSelectedCode)}
+              {renderRankCells(data.dissimilar_industries, 5, chipSize, chipFontSize, onSelectedCode, isItemAllowed, disabledReason)}
             </>
           )}
         </Box>
@@ -190,27 +197,43 @@ function renderRankCells(
   chipSize: "small" | "medium",
   chipFontSize: string,
   onSelectedCode: (code: string) => void,
+  isItemAllowed?: (code: string) => boolean,
+  disabledReason?: string,
 ) {
-  const cells: ReactNode[] = rows.map((s) => (
-    <Chip
-      key={s.rank}
-      label={`${s.code} ${s.name} (${s.sharing_weight_pct != null ? s.sharing_weight_pct.toFixed(1) : "—"}%)`}
-      size={chipSize}
-      variant="outlined"
-      onClick={() => onSelectedCode(s.code)}
-      title={`Rank ${s.rank} · click to select ${s.code}`}
-      sx={{
-        fontSize: chipFontSize,
-        width: "100%",
-        justifyContent: "flex-start",
-        cursor: "pointer",
-        borderColor: "divider",
-        "&:hover": {
-          bgcolor: "action.hover",
-        },
-      }}
-    />
-  ));
+  const cells: ReactNode[] = rows.map((s) => {
+    // the page's code scope: a refused similar index renders disabled with
+    // the reason as its tooltip (a disabled MUI chip has no hover events of
+    // its own — the wrapper span receives them)
+    const blocked = !!isItemAllowed && !isItemAllowed(s.code);
+    const chip = (
+      <Chip
+        key={s.rank}
+        label={`${s.code} ${s.name} (${s.sharing_weight_pct != null ? s.sharing_weight_pct.toFixed(1) : "—"}%)`}
+        size={chipSize}
+        variant="outlined"
+        disabled={blocked}
+        onClick={() => onSelectedCode(s.code)}
+        title={blocked ? undefined : `Rank ${s.rank} · click to select ${s.code}`}
+        sx={{
+          fontSize: chipFontSize,
+          width: "100%",
+          justifyContent: "flex-start",
+          cursor: "pointer",
+          borderColor: "divider",
+          "&:hover": {
+            bgcolor: "action.hover",
+          },
+        }}
+      />
+    );
+    return blocked ? (
+      <Tooltip key={s.rank} title={disabledReason ?? ""} arrow>
+        <span style={{ display: "block" }}>{chip}</span>
+      </Tooltip>
+    ) : (
+      chip
+    );
+  });
   for (let i = rows.length; i < maxRanks; i++) {
     cells.push(<Box key={`empty-${i}`} sx={{ width: "100%" }} />);
   }

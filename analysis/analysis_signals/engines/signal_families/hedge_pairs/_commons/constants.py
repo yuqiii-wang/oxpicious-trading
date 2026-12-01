@@ -47,11 +47,23 @@ HP_PORTFOLIO_SUBS: dict[int, tuple[int, str]] = {
     for sub, (ps, name) in cfg.HP_PORTFOLIO_SUB_TYPES.items()
 }
 TRIO_WASH_CODE = PORTFOLIO_SUB_TYPE_CODE["trio_wash"]
+DEBT_WASH_CODE = PORTFOLIO_SUB_TYPE_CODE["debt_wash"]
+# the DEBT mode's coordination KINDS (the subs' rule_params.bar_def.kind
+# + coordination.kind — the UI's bar decoders key on them; 2026-11-30
+# the yield-level refactor): the index wash under the yield-LEVEL veto +
+# the SEE-SAW, and the HIGH-yield TURN (BUY the bond as the yield turns
+# back below its trailing-year band high)
+DEBT_WASH_KIND = "debt_level_seesaw_wash"
+DEBT_HIGH_TURN_KIND = "debt_yield_high_turn"
 # the REGISTERED cells' TARGET PORTFOLIO RULES (the mapping the writer
 # resolves through the _sourced_member markers): the shared market
-# cells map to the trio_wash rules only (the spread disregards the
-# benchmark curve), a leg cell to EVERY rule whose subs witness the
-# legs (both witness them today)
+# cells map to the trio_wash rules ONLY — the DEBT-mode debt_wash rules
+# dropped the market witness in the 2026-11-29 two-leg refactor (the
+# rules are the pair's index + yield legs; the broad market that is
+# ALSO a debt flagship maps into its own debt pairs as the index LEG —
+# the register's dual-role marker), the spread disregards the benchmark
+# curve; a leg cell to EVERY rule whose subs witness the legs (all
+# witness them)
 SOURCED_MARKET_SUBS = (TRIO_WASH_CODE,)
 SOURCED_LEG_SUBS = tuple(sorted({ps for ps, _ in
                                  HP_PORTFOLIO_SUBS.values()}))

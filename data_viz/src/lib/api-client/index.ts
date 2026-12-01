@@ -22,6 +22,7 @@ export {
 } from "./_retry";
 
 export {
+  fetchDebtCredit,
   fetchDebtDaily,
   fetchPbocOmaAnnouncements,
 } from "./debt";
@@ -31,6 +32,12 @@ export {
 } from "./macro";
 
 export {
+  fetchUsTreasuryDaily,
+  fetchUsIndexDaily,
+} from "./usmacro";
+
+export {
+  NEWS_UNCLASSIFIED_ID,
   fetchNewsThemes,
   fetchNewsStrategyThemes,
   fetchNewsAuthors,
@@ -164,6 +171,24 @@ export {
 export type { VolatilitySecType } from "./analysis-volatility";
 
 export {
+  fetchDebtThemes,
+  fetchDebtBroadMarketFlagships,
+  fetchDebtCurveTenors,
+  fetchDebtCurveSeries,
+  fetchDebtEquityPremiumCodes,
+  fetchDebtEquityPremium,
+  fetchDebtStockBondSeesaw,
+  fetchDebtCurvePca,
+  fetchDebtCurvePcaLoadings,
+  fetchDebtCarry,
+  fetchDebtNcdPolicySpread,
+  fetchDebtCnUsSpread,
+  fetchDebtYieldStreaks,
+  fetchDebtRoofFloorRegistry,
+  fetchDebtRoofFloor,
+} from "./analysis-debt";
+
+export {
   fetchOracleCodes,
   fetchOracleSeries,
 } from "./analysis-oracle";
@@ -193,6 +218,7 @@ export {
   fetchMarketBetaStrategyThemes,
   fetchMarketBetaChart,
   fetchMarketBetaChartByCode,
+  fetchIndustryCurve,
   fetchIndustryCorrelations,
   runIndustryCorrelationsRefresh,
   INDUSTRY_CORR_RUN_TAG,
@@ -214,7 +240,7 @@ export {
   fetchNewsCoverageAudit,
   runNewsAuditRefresh,
   NEWS_AUDIT_RUN_TAG,
-} from "./analysis-news-audit";
+} from "./text-news-audit";
 
 export {
   fetchSignalAuditMeta,

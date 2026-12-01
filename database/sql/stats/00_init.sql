@@ -10,6 +10,7 @@
 \ir cross_stats_benchmark_weight_summary.sql
 \ir cross_stats_code_summary.sql
 \ir cross_stats_dates.sql
+\ir debt_calendar.sql
 \ir debt_identity.sql
 \ir etf_identity.sql
 \ir etf_intraday_5min.sql
@@ -36,11 +37,14 @@
 \ir stock_dividends.sql
 \ir stock_identity.sql
 \ir stock_intraday_5min.sql
+\ir us_macro_identity.sql
+\ir debt_credit_curve.sql
 \ir debt_lpr.sql
 \ir debt_mlf.sql
 \ir debt_omo.sql
 \ir debt_outright_repo.sql
 \ir debt_repo.sql
+\ir debt_repo_fixing.sql
 \ir debt_shibor.sql
 \ir debt_treasury.sql
 \ir etf_adjustment.sql
@@ -65,6 +69,8 @@
 \ir stock_liquidity_margin.sql
 \ir stock_margin.sql
 \ir stock_tech_stats.sql
+\ir us_index.sql
+\ir us_treasury.sql
 
 -- views / maintenance
 \ir 98_intraday_retention.sql

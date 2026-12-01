@@ -21,9 +21,25 @@
  *       /stream/runs below) PLUS every registered service that never ran
  *       (config-tree entries without a heartbeat row, status "never" —
  *       so the full-history catalog covers the whole registration).
+ *       Each row also carries its RESOURCE footprint (2026-11-27
+ *       resource monitor): `res` = the self-sampled CPU / RAM / VRAM of
+ *       the row's last beat (every registered process samples itself via
+ *       _common/service_metrics.py; per-process GPU memory is only
+ *       knowable from INSIDE a process under WSL) + the life's peaks +
+ *       `gpuActive`; `host` = the host-level snapshot (WSL VM memory,
+ *       machine-wide CPU, device-wide GPU) that the monitor area server
+ *       reports once per minute — null while its beat is stale.
  *
  *   GET /api/monitor/stream/runs?service=...&limit=10
- *     → run audit history of ONE pipeline process (monitor.service_audit).
+ *     → run audit history of ONE pipeline process (monitor.service_audit),
+ *       each run with its resource peaks (CPU / RAM / VRAM).
+ *
+ *   GET /api/monitor/stream/resources?service=...[&hours=24 | &since=ISO]
+ *     → the resource TREND of ONE service: its self-samples
+ *       (monitor.service_resource_audit, one per beat — oldest first)
+ *       over a trailing window (`hours`, default 24, clamped 1-168) or an
+ *       explicit start (`since` — a stopped pipeline's last run). The
+ *       curve every Service Monitor row's expansion mounts.
  *
  *   GET /api/monitor/stream/runs/daily?service=...&days=90
  *     → daily run counts of ONE service over the trailing window
@@ -43,8 +59,12 @@
  *       so a miss falls back to the legacy lookup: candidate component
  *       names parsed from the service's module source (DataPipeline
  *       `component` attrs + setup_logging(...) / setup_logger(...)
- *       names, __main__.py first;
- *       the dotted name's last segment as fallback), first that exists in
+ *       names, __main__.py first; then the same parse over each
+ *       ancestor package's flat modules — a -m package run whose first
+ *       import-time setup call lives in a parent-package module keyed
+ *       the legacy file outside its own tree, e.g. gov.news's
+ *       main_gov → gov_main.log; the dotted name's last segment as
+ *       final fallback), first that exists in
  *       the date's directory wins. found=false carries the candidates
  *       tried, for the UI's no-log-on-record state.
  *
@@ -75,9 +95,11 @@
  *       area (server_cluster/monitor POST /orchestration/run — the
  *       tier executor; the maintainer's nightly_pipeline chain drives
  *       these same runs at 16:00 China time on trading days): steps run
- *       in numeric key order — download tiers in diff-src-parallel
- *       waves (consecutive steps with distinct src_host run
- *       concurrently, the whole wave before the next) — through its job
+ *       on the monitor runner's PER-SOURCE schedule — a step starts
+ *       when its `after` dependencies have exited, its `not_before`
+ *       publish gate has passed and its src_host is free (steps without
+ *       src_host take the serial slot, one at a time in step order) —
+ *       through its job
  *       registry, each heartbeating onto Pipeline processes as it
  *       starts. GET /orchestration/runs/:tag polls step statuses;
  *       dryRun=true echoes the plan without executing (smoke only).
@@ -141,18 +163,20 @@
  *   GET /api/monitor/llm-host/models
  *     → the local-model host's admin list (server_cluster/llm, 8767):
  *       every configured local model with its GPU lifecycle state
- *       under `local` (loaded = weights on the GPU, offloaded = in RAM
- *       off the GPU, unloaded = next use cold-loads from disk).
+ *       under `local` (loaded = weights on the GPU, unloaded = offloaded
+ *       to disk, no weights in memory, next use cold-loads). The host has
+ *       no in-RAM state: after 600 s idle every model is offloaded to
+ *       disk outright.
  *
- *   POST /api/monitor/llm-host/models/offload-all
+ *   POST /api/monitor/llm-host/models/offload-all-to-disk
  *     → the manual save-memory action: every LOADED model's weights
- *       move GPU → CPU right now (already-offloaded models skipped, a
+ *       leave VRAM AND RAM right now (models holding nothing skipped, a
  *       failing model skipped so the rest still offload; the next
- *       request rehydrates transparently). The operator's one-call
- *       VRAM free before the GPU-hungry pipelines run.
+ *       request to each cold-loads from disk). The operator's one-call
+ *       VRAM + RAM free before the GPU-hungry pipelines run.
  *
  *   POST /api/monitor/llm-host/models/:id/:action
- *     → one model's admin lifecycle action (load | offload | unload).
+ *     → one model's admin lifecycle action (load | offload-to-disk).
  *
  *   POST /api/monitor/health-check
  *     → the monitor area's GET /health-check (database.monitoring's
@@ -233,14 +257,17 @@
  *       the config rows alongside the raw audit sample. resource_type
  *       arrives DECODED like the audit rows.
  *
- *   GET /api/monitor/src-data-audit?sec_type=index|etf|stock|all&q=&limit=
- *     → the per-security source-data coverage audit
- *       (monitor.src_data_audit — n_days / first_date per (sec_type, code),
- *       upserted by the classification + ETF builds; last_date re-derived
- *       per code from the stats source tables at query time so a refresh
- *       always reflects the data that actually arrived).
- *       Serves the Source Data tab's filterable table (sec_type dropdown +
- *       code/name search); name is JOINed in from stats.sec_classification.
+ *   GET /api/monitor/src-data-audit?src_type=index|etf|stock|news|ai_daily|all&q=&limit=
+ *     → the source-data coverage audit, one row per (src_type, code)
+ *       (monitor.src_data_audit — n_days / first_date per member: the
+ *       security rows upserted by the classification + ETF builds, the
+ *       news pipeline-source rows + the AI daily store rows by
+ *       builds.text; last_date re-derived per member from the source
+ *       tables at query time so a refresh always reflects the data that
+ *       actually arrived).
+ *       Serves the Source Data tab's filterable table (src_type dropdown +
+ *       code/name search); the display name is the row's own (news /
+ *       ai_daily) or JOINed in from stats.sec_classification.
  *
  *   GET /api/monitor/db/tables?hours=24&order=workload|recent&limit=500
  *                                     [&source=live|archive]
@@ -297,6 +324,22 @@
  *       write_flag STATE TRANSITION (raise / downgrade / clear) with
  *       severity + the tripping rate vs the threshold in effect.
  *       Severity arrives DECODED (db_write_flag; 0 ok = a clear).
+ *
+ *   GET /api/monitor/db/alerts?schema=...&table=...&hours=24&limit=50
+ *     → the FAMILY-FILTERED trail behind one row of the /db/alerts/top
+ *       aggregate: the given name (family root OR any member) resolves
+ *       to its root through the same pg_inherits rollup and the response
+ *       lists exactly the rows that aggregate counted (dropped
+ *       partitions included), newest first, echoing the family + window.
+ *
+ *   GET /api/monitor/db/alerts/top?hours=24&limit=50
+ *     → the trail AGGREGATED TO THE TOP TABLE: db_table_alert is written
+ *       per table (per partition when a partitioned family trips), so
+ *       this collapses the window's rows to ONE per family root (the
+ *       same one-hop pg_inherits rollup the workload panel uses;
+ *       dropped partitions' rows roll to themselves) — transition count,
+ *       distinct alerting tables, worst severity (DECODED), peak rate +
+ *       strictest threshold, latest transition; worst-first ordering.
  *
  *   GET /api/monitor/db/sql?order=total_ms|calls|recent|avg_ms&limit=100&q=
  *     → the SQL statement audit (monitor.sql_audit): one row per DISTINCT
@@ -368,6 +411,8 @@
 
 import { Router } from "express";
 import runsRouter from "./runs.js";
+import resourcesRouter from "./resources.js";
+import computerRouter from "./computer.js";
 import runGuardRouter from "./run-guard.js";
 import orchestrationRouter from "./orchestration.js";
 import orchestrationBoardRouter from "./orchestration-board.js";
@@ -385,6 +430,8 @@ import llmHostRouter from "./llm-host.js";
 const router = Router();
 
 router.use(runsRouter);
+router.use(resourcesRouter);
+router.use(computerRouter);
 router.use(runGuardRouter);
 router.use(orchestrationRouter);
 router.use(orchestrationBoardRouter);

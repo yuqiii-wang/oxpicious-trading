@@ -6,8 +6,8 @@
   "is_resident": false,
   "freq": "daily",
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 16:00 nightly chain (builds_daily loop order)",
-  "notes": "Loads the ai_daily artifacts (answers + reference hits → text.news, Q&A → llm.llm_qa + provenance).",
-  "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "schedule": "every A-share trading date, in the 16:00 nightly chain — the news_daily tier (after the zhihu / gov crawls, before analysis_daily); step 3, after both crawls",
+  "notes": "Loads the ai_daily artifacts (answers + reference hits → text.news, Q&A → llm.llm_qa + provenance) AND the zhihu / gov news crawls (loaders/zhihu.py, loaders/gov.py) — hence after both crawls. Left builds_daily (step 11) 2026-11-28 so the ten data builds no longer wait on the news crawls, while text.news still carries the night's articles before analysis_daily reads it.",
+  "source_ref": "scripts/orchestration/news_daily.json",
+  "updated_at": "2026-11-28T03:20:00.000000+00:00"
 }

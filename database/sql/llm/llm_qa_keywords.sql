@@ -11,14 +11,14 @@
 --  (upsert.rewrite_qa_keyword_rows) as a full rewrite per run over the
 --  ACTIVE rows — the corpus is small (10^2–10^3 posts) and answers can be
 --  rewritten in place (upsert_qa) or soft-deleted (is_active), so a full
---  rewrite is cheaper than staleness tracking (the same rationale as
---  recompute_keyword_stats). Never written by llm_agents.
+--  rewrite is cheaper than staleness tracking. Never written by llm_agents.
+--  Skipped while no Q&A changed since the last rewrite (2026-11-27).
 --
 --  The audit VIEW (plain, never stale — the underlying rows are only ever
 --  wholesale-rewritten by the build) rolls the rows up per (date,
 --  category_type, category_code) exactly like text.news_keyword_audit:
 --  qa_posts = posts mentioning the category's keywords, mentions = total
---  keyword occurrences. It feeds the composites/ai-market-qa Ask AI
+--  keyword occurrences. It feeds the text/ai-market-qa Ask AI
 --  insight metrics (occurrence counts read against the news audit for AI-
 --  vs-news tone divergence).
 -- ============================================================================
@@ -44,7 +44,7 @@ COMMENT ON TABLE llm.llm_qa_keywords IS
   'news audit (static.keyword_maps; negation-aware extraction by '
   'builds.text.upsert.rewrite_qa_keyword_rows — the only writer, full '
   'rewrite per run over ACTIVE rows). Feeds '
-  'llm.llm_qa_keyword_audit and the composites/ai-market-qa insight '
+  'llm.llm_qa_keyword_audit and the text/ai-market-qa insight '
   'metrics.';
 
 -- Re-apply = DROP + CREATE (a view definition change never propagates
@@ -67,4 +67,4 @@ COMMENT ON VIEW llm.llm_qa_keyword_audit IS
   'many ACTIVE QA posts mention the category''s keywords (qa_posts) and '
   'how many times they occur (mentions). A plain VIEW — the build '
   'wholesale-rewrites the underlying rows; feeds the '
-  'composites/ai-market-qa Ask AI insight metrics.';
+  'text/ai-market-qa Ask AI insight metrics.';

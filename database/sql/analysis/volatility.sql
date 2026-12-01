@@ -14,9 +14,13 @@
 --  identity table (the analysis.market_crowdedness precedent). Rows
 --  exist only where the security has a daily bar that day.
 --
---  RUN SCOPE (2026-11-18): index only — the 10 study indices
---  (STUDY_INDEX_CODES per the study-scope rule); widening = the
---  pipeline's ENABLED_SEC_TYPES + universe config, no schema change.
+--  RUN SCOPE: enabled sec_types index only (2026-11-18); WITHIN a
+--  sec_type the scope is never a constant in the pipeline — the passed
+--  --codes argument (_common.code_scope.CodeScope): every index code
+--  since 2026-11-29 (user-directed "the 10 indices are for test only,
+--  to do development, should include index of all"; the 10 study
+--  indices before), --codes test = the named test scope. Widening = the
+--  pipeline's ENABLED_SEC_TYPES, no schema change.
 --  Industry rows stay out of scope (pool grain, not a security).
 --
 --  POPULATION
@@ -198,7 +202,7 @@ CREATE INDEX IF NOT EXISTS idx_volatility_date
 CREATE INDEX IF NOT EXISTS idx_volatility_sec_type_date
     ON analysis.volatility (sec_type, date);
 
-COMMENT ON TABLE  analysis.volatility IS 'Per-(sec_type, code, date) realized-volatility panel (structured for all securities; run scope = the 10 study indices): close-to-close historical vol across 5/10/20/60/120/252-row windows, RiskMetrics EWMA vol (λ=0.94), the Parkinson / Garman-Klass / Rogers-Satchell / Yang-Zhang daily-OHLC estimators (20-row), the overnight-vs-intraday vol split, ATR(14)/NATR(14), Bollinger band width, vol-of-vol and short/long vol ratio, trailing-252-row percentile ranks and z-scores, and the 5-minute realized vol with bipower jump ratio where intraday bars exist. All *vol* columns are percent annualized (×√252×100) except atr_14 (price level). Built by analysis.volatility from stats.{etf,index,stock}_basic_stats + *_intraday_5min; all INSERTs in Python per project rule.';
+COMMENT ON TABLE  analysis.volatility IS 'Per-(sec_type, code, date) realized-volatility panel (structured for all securities; run scope = every code of the enabled sec_types with bars — the full index universe since 2026-11-29): close-to-close historical vol across 5/10/20/60/120/252-row windows, RiskMetrics EWMA vol (λ=0.94), the Parkinson / Garman-Klass / Rogers-Satchell / Yang-Zhang daily-OHLC estimators (20-row), the overnight-vs-intraday vol split, ATR(14)/NATR(14), Bollinger band width, vol-of-vol and short/long vol ratio, trailing-252-row percentile ranks and z-scores, and the 5-minute realized vol with bipower jump ratio where intraday bars exist. All *vol* columns are percent annualized (×√252×100) except atr_14 (price level). Built by analysis.volatility from stats.{etf,index,stock}_basic_stats + *_intraday_5min; all INSERTs in Python per project rule.';
 
 COMMENT ON COLUMN analysis.volatility.sec_type    IS 'Security-type label code (static.label_dim ''sec_type''): 0=etf 1=index 2=stock 3=industry. The pipeline''s run scope is index (1) only for now.';
 COMMENT ON COLUMN analysis.volatility.code        IS 'Security code (the sec_type''s identity format, e.g. 000001 上证指数).';

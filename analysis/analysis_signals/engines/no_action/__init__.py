@@ -29,39 +29,76 @@ from analysis.analysis_signals.engines.no_action.base import (
     NoActionCtx,
     NoActionRule,
     fired_day_key,
+    fired_row_key,
     materialize,
     positive_fired_rows,
 )
 from analysis.analysis_signals.engines.no_action.boll_rules import (
     BollBandwalkSell,
+    BollQuietSell,
     BollSqueezeBreakdown,
+)
+from analysis.analysis_signals.engines.no_action.crowd_rules import (
+    CrowdLoneSell,
+    CrowdLoneWashoutBuy,
+    CrowdQuietSell,
+    CrowdSqueezeBuy,
 )
 from analysis.analysis_signals.engines.no_action.fatigue import (
     FatigueFilter,
 )
 from analysis.analysis_signals.engines.no_action.macd_rules import (
     MacdChop,
+    MacdPanicSell,
+    MacdQuietSell,
+    MacdTinyCross,
 )
 from analysis.analysis_signals.engines.no_action.ma_rules import (
+    MaOrderlyBounceBuy,
+    MaQuietSell,
+    MaThinTurnoverBuy,
     MaWhipsaw,
+)
+from analysis.analysis_signals.engines.no_action.momentum_rules import (
+    MomentumLoneBuy,
+    MomentumLoneSell,
+    MomentumSqueezeBuy,
+)
+from analysis.analysis_signals.engines.no_action.rf_rules import (
+    RfFloorQuietBuy,
+    RfSqueezeBreak,
 )
 from analysis.analysis_signals.engines.no_action.rebound_rules import (
     ReboundPeDeadzone,
+    ReboundSqueezeBuy,
+    ReboundVolLullBuy,
 )
 from analysis.analysis_signals.engines.no_action.rsi_rules import (
     RsiBandwalkSell,
+    RsiChopSell,
+    RsiLoneBuy,
+    RsiQuietSell,
+    RsiSqueezeBuy,
 )
 
 logger = logging.getLogger(__name__)
 
 #: family label -> its invalidation rule classes (the FATIGUE
-#: filter joins every standalone family implicitly — cross-family)
+#: filter joins every standalone family implicitly — cross-family).
+#: Shipped + retired alike live here: the registry is the vocabulary,
+#: config NO_ACTION_ACTIVE_RULES decides what fires.
 NO_ACTION_RULES: dict[str, list[type[NoActionRule]]] = {
-    "mov_rsi": [RsiBandwalkSell],
-    "bollinger": [BollSqueezeBreakdown, BollBandwalkSell],
-    "ma_cross": [MaWhipsaw],
-    "rebound": [ReboundPeDeadzone],
-    "macd": [MacdChop],
+    "mov_rsi": [RsiBandwalkSell, RsiSqueezeBuy, RsiQuietSell, RsiChopSell,
+                RsiLoneBuy],
+    "bollinger": [BollSqueezeBreakdown, BollBandwalkSell, BollQuietSell],
+    "ma_cross": [MaWhipsaw, MaQuietSell, MaOrderlyBounceBuy,
+                 MaThinTurnoverBuy],
+    "rebound": [ReboundPeDeadzone, ReboundSqueezeBuy, ReboundVolLullBuy],
+    "macd": [MacdChop, MacdTinyCross, MacdQuietSell, MacdPanicSell],
+    "momentum": [MomentumSqueezeBuy, MomentumLoneBuy, MomentumLoneSell],
+    "rf_break": [RfSqueezeBreak, RfFloorQuietBuy],
+    "crowdedness": [CrowdSqueezeBuy, CrowdLoneSell, CrowdLoneWashoutBuy,
+                    CrowdQuietSell],
 }
 
 
@@ -101,8 +138,8 @@ def evaluate_family(label: str, frame, history_rows: list[dict]
         return [], {}
     ctx = NoActionCtx(frame)
     for r in fired:
-        ctx.fired_days[r["action"]].add(
-            fired_day_key(r["code"], r["date"]))
+        ctx.add_fired(r["code"], r["date"], r["action"])
+    ctx.n_codes = len({r["code"] for r in fired})
     try:
         for rule in rules:
             rule.attach(frame, ctx)
@@ -119,7 +156,7 @@ def evaluate_family(label: str, frame, history_rows: list[dict]
             for rule in rules:
                 if rule.matches(r, ctxv):
                     rows.append(materialize(r, rule))
-        digest = _audit_digest(frame, fired, rows, ctx)
+        digest = _audit_digest(frame, fired, rows, ctx, rules)
         return rows, digest
     finally:
         # every helper column this tier added starts with _na_ —
@@ -131,21 +168,26 @@ def evaluate_family(label: str, frame, history_rows: list[dict]
 
 
 def _audit_digest(frame, fired: list[dict], rows: list[dict],
-                  ctx: NoActionCtx) -> dict:
+                  ctx: NoActionCtx, rules: list[NoActionRule]) -> dict:
     """Each active rule's marked-vs-kept forward-blend contrast —
     the run-time separation check (a rule whose marked population
     stops measuring worse than its kept one is retired at the next
-    calibration pass; the measurement decides, not taste)."""
+    calibration pass; the measurement decides, not taste). The marked
+    cohort is the rule's OWN rows (keyed by the fired row's identity:
+    several rows share a fired day); the kept cohort is the fired
+    rows inside the rule's declared scope (its declined action, its
+    sub types when it names them) that it did not mark — the
+    families' same-side contract (a sell's forward blend is negated),
+    on the population the rule was measured on."""
     if "_blend" not in set(safe_columns(frame)):
         return {}
     blend = host_array(frame["_blend"])
-    # sign-aligned by the FIRED row's own action (the families'
-    # measurement contract: a sell's forward blend is negated)
-    marked: dict[str, set[tuple[str, int]]] = {}
+    marked: dict[str, set[tuple]] = {}
     for r in rows:
-        marked.setdefault(
-            str(r["rule_params"]["reason"]), set(),
-        ).add(fired_day_key(r["code"], r["date"]))
+        marked.setdefault(str(r["rule_params"]["reason"]),
+                          set()).add(fired_row_key(r))
+    scope = [(rule.REASON, set(rule.action_codes()), rule.sub_type_codes())
+             for rule in rules if rule.REASON in marked]
     acc = {reason: {"m": 0.0, "mn": 0, "k": 0.0, "kn": 0}
            for reason in marked}
     for r in fired:
@@ -155,16 +197,21 @@ def _audit_digest(frame, fired: list[dict], rows: list[dict],
         b = blend[i]
         if b is None or b != b:  # NaN — the 20d future not realized
             continue
+        # sign-aligned by the FIRED row's own action (the families'
+        # measurement contract: a sell's forward blend is negated)
         val = b * (1.0 if r["action"] == 0 else -1.0)
-        hit = [reason for reason, keys in marked.items()
-               if fired_day_key(r["code"], r["date"]) in keys]
-        for reason in acc:
-            if reason in hit:
-                acc[reason]["m"] += val
-                acc[reason]["mn"] += 1
+        key = fired_row_key(r)
+        for reason, own, subs in scope:
+            if r["action"] not in own or (
+                    subs is not None and r["signal_sub_type"] not in subs):
+                continue  # outside the rule's reference population
+            v = acc[reason]
+            if key in marked[reason]:
+                v["m"] += val
+                v["mn"] += 1
             else:
-                acc[reason]["k"] += val
-                acc[reason]["kn"] += 1
+                v["k"] += val
+                v["kn"] += 1
     return {
         reason: {
             "marked_n": v["mn"],

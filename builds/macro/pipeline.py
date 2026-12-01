@@ -1,9 +1,10 @@
-"""builds.macro.pipeline — Build the macro daily family (gold/silver) and
-upsert to the database.
+"""builds.macro.pipeline — Build the macro daily family (precious
+metals + energy + crypto) and upsert to the database.
 
 Reads the full-history per-instrument CSVs written by
 ``downloads.macro.gold_silver`` (temps/gold_silver/{sge_au99.99,
-sge_ag99.99,comex_gc,comex_si}.csv) and upserts the two macro tables:
+sge_ag99.99,comex_gc,comex_si,comex_ng,comex_cl,binance_btc,
+binance_eth}.csv) and upserts the two macro tables:
 
   1. stats.macro_identity    — one identity row per (code, date)
   2. stats.macro_basic_stats — daily OHLC + change + volume (FK to identity)
@@ -14,7 +15,7 @@ helper) — the sources carry no change fields and the UI stays a pure
 data surface (no derived indicators client-side).
 
 Missing-data detection flow (DB-first, per (code, date) pair):
-  1. Read the 4 CSVs (full history — the downloader rewrites them daily)
+  1. Read the 8 CSVs (full history — the downloader rewrites them daily)
   2. Compute change / change_pct per code over the full history
   3. Query stats.macro_identity for existing (code, date) pairs
   4. missing_pairs = available_pairs - existing_pairs
@@ -79,7 +80,8 @@ logger = logging.getLogger(__name__)
 
 BASIC_COLS = ["date", "code", "open", "high", "low", "close",
               "change", "change_pct", "volume"]
-IDENTITY_COLS = ["date", "code", "name", "metal_type", "unit", "source"]
+IDENTITY_COLS = ["date", "code", "name", "macro_type", "asset_class",
+                 "unit", "source"]
 
 
 class MacroPipeline:
@@ -156,7 +158,7 @@ class MacroPipeline:
 
         t0 = time.time()
         print_build_header(
-            "BUILD MACRO DAILY (GOLD/SILVER)  ·  missing-pairs-only → DATABASE",
+            "BUILD MACRO DAILY (METALS/ENERGY/CRYPTO)  ·  missing-pairs-only → DATABASE",
             **{
                 "Source dir": GOLD_SILVER_DIR,
                 "Instruments": ", ".join(inst.code for inst in INSTRUMENTS),
@@ -223,7 +225,8 @@ class MacroPipeline:
             inst = INSTRUMENT_BY_CODE[r["code"]]
             identity_rows.append({
                 "date": r["date"], "code": r["code"],
-                "name": inst.name, "metal_type": inst.metal_type,
+                "name": inst.name, "macro_type": inst.macro_type,
+                "asset_class": inst.class_code,
                 "unit": inst.unit, "source": inst.source,
             })
         logger.info(f"    {len(identity_rows):,} identity rows, "

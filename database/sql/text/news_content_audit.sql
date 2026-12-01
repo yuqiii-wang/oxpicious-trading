@@ -12,7 +12,7 @@
 --  text.news_provider_audit (see that file's header): 5 calendar-day
 --  non-overlapping windows anchored at DATE '2000-01-03', complete
 --  windows compute once, trailing partial + grace-period windows
---  recompute (analysis.news_audit).
+--  recompute (text.news_audit).
 --
 --  Keyword columns come from text.news_keywords (the
 --  builds.text KeywordTaxonomy extraction — the curated market/
@@ -86,4 +86,4 @@ COMMENT ON TABLE text.news_content_audit IS
   'keyword rollup (distinct_keywords, keyword_mentions, '
   'articles_with_keywords from text.news_keywords). Same window grid and '
   'incremental contract as text.news_provider_audit; built by '
-  'analysis.news_audit.';
+  'text.news_audit.';

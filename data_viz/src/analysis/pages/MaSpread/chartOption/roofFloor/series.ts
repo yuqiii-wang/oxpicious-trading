@@ -5,7 +5,7 @@
  */
 import type { SeriesList } from "../_common";
 import type { RoofFloorState } from "./state";
-import { ROOF_COLOR, FLOOR_COLOR } from "./colors";
+import { ROOF_COLOR, FLOOR_COLOR } from "@/shared/charts/roofFloor/colors";
 
 /** The rolling window bound envelope (dashed, subtle — visualizes the
  *  enabled period and bounds every bar in it), the roof/floor

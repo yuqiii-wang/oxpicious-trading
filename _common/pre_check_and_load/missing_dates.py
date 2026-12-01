@@ -6,7 +6,7 @@ Two tiers of missing-data detection:
    single identity table to learn which (date, code) pairs are already in
    the DB:
 
-     - find_missing_dates()     -- date-only PK tables (e.g. debt_identity)
+     - find_missing_dates()     -- date-only PK tables (e.g. debt_calendar)
      - find_missing_keys()       -- multi-column PK tables (e.g. (date, code))
 
 2. **Analyze scripts** compare dates already materialized in their result
@@ -49,7 +49,7 @@ async def find_missing_dates(
 ) -> Set[datetime.date]:
     """Return the subset of ``source_dates`` not already present in ``table``.
 
-    ``table`` must have a ``date`` column (the typical debt_identity /
+    ``table`` must have a ``date`` column (the typical debt_calendar /
     stock_identity / etf_identity / index_identity pattern).
 
     Returns an empty set if ``source_dates`` is empty or all dates are

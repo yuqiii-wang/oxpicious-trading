@@ -1,24 +1,23 @@
 """server_cluster.llm.manager — the model registry + lifecycle.
 
 The migrated + generalized management layer: what used to be the word
-segmenter's private lifecycle (lazy load, idle offload to CPU
-with weights kept in RAM, transparent GPU rehydrate, warm-up) is here
-ONE registry driving EVERY model uniformly:
+segmenter's private lifecycle (lazy load, idle offload, warm-up) is here
+ONE registry driving EVERY model uniformly — with ONE offload: to disk.
 
 * ``models`` — the configured backends (:meth:`build_backend` factory);
   construction is light, weights load lazily,
-* :meth:`load` / :meth:`offload` / :meth:`unload` — the admin API's
-  engine (idempotent, lock-serialized per model; sync — the server
-  routes run them via ``asyncio.to_thread`` so the event loop never
-  blocks); :meth:`offload_all` is the collection-level save-memory
-  action behind ``POST /v1/models/offload-all``,
+* the admin API's engine — per model :meth:`load` /
+  :meth:`offload_to_disk`, for every model at once
+  :meth:`offload_all_to_disk` (idempotent, lock-serialized per model;
+  sync — the server routes run them via ``asyncio.to_thread`` so the
+  event loop never blocks). Offload means OUT of VRAM and RAM alike:
+  only the disk copy remains, and the next request cold-loads. (The
+  GPU → RAM parking tier was removed 2026-11-27: the cold load is
+  seconds now, and the RAM copy sat on up to ~10 GiB per idle model.)
 * :meth:`start` — ONE idle-watchdog daemon thread sweeping every
-  ``check_s`` (``max(1, min(30, min_policy_age/10))``) driving the
-  TWO-tier idle policy per model: a ``loaded`` model idle past its
-  ``idle_offload_s`` (10 min by default) offloads GPU → CPU, and an
-  ``offloaded`` model a further ``idle_unload_s`` (20 min by default)
-  past that drops its RAM weights entirely (the next use cold-loads
-  from disk),
+  ``check_s`` (``max(1, min(30, min_idle_offload_s/10))``): a
+  ``loaded`` model idle past its ``idle_offload_s`` (10 min by
+  default) is offloaded to disk,
 * :meth:`warmup_all` — the startup warm-up pass (background thread):
   each ``warmup``-enabled model loads onto the GPU and runs a tiny
   inference, so first real requests never pay cold-start. A failed
@@ -33,7 +32,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Optional
 
 from .backends import ModelBackend, build_backend
 from .config import HostConfig, ModelBackendSpec
@@ -56,7 +54,7 @@ class ModelManager:
         self._models: dict[str, ModelBackend] = {}
         for spec in config.enabled_models():
             self._models[spec.model_id] = build_backend(
-                spec, config.idle_offload_s, config.idle_unload_s)
+                spec, config.idle_offload_s)
         # Request counters per model (stamped by the server routes).
         self._stats: dict[str, dict] = {
             mid: {"requests": 0, "errors": 0} for mid in self._models}
@@ -86,10 +84,8 @@ class ModelManager:
         """Start the idle-policy watchdog (idempotent)."""
         if self._watchdog is not None:
             return
-        ages = ([b.idle_offload_s for b in self._models.values()]
-                + [b.idle_unload_s for b in self._models.values()])
-        min_age = min(ages, default=min(self._config.idle_offload_s,
-                                        self._config.idle_unload_s))
+        min_age = min((b.idle_offload_s for b in self._models.values()),
+                      default=self._config.idle_offload_s)
         check_s = max(1.0, min(30.0, min_age / 10.0))
         self._watchdog = threading.Thread(
             target=self._idle_watchdog_loop, args=(check_s,),
@@ -133,41 +129,39 @@ class ModelManager:
         backend.load()
         return backend.status()
 
-    def offload(self, model_id: str) -> ModelStatus:
+    def offload_to_disk(self, model_id: str) -> ModelStatus:
+        """``POST /v1/models/{id}/offload-to-disk``: the weights out of
+        VRAM and RAM alike — only the disk copy remains, and the next
+        request cold-loads."""
         backend = self.get(model_id)
-        backend.offload()
+        backend.offload_to_disk()
         return backend.status()
 
-    def offload_all(self) -> list[ModelStatus]:
-        """Offload EVERY loaded model's weights GPU → CPU now — the
-        manual save-memory action behind ``POST /v1/models/offload-all``
-        (an operator freeing VRAM for the GPU-hungry pipelines; the
-        idle watchdog's tier-1 policy on demand). Models not currently
-        ``loaded`` are skipped, and one model's offload failure is
-        logged + skipped so the rest still offload; the answer lists
-        only models that actually reached ``offloaded`` (the dummy
-        simulation's no-op offload stays off it). The next request to
-        an offloaded model rehydrates it onto the GPU transparently."""
+    def offload_all_to_disk(self) -> list[ModelStatus]:
+        """``POST /v1/models/offload-all-to-disk`` — the manual
+        save-memory action (an operator, or the orchestrator's pre-tier
+        reclaim, freeing VRAM AND RAM for the GPU-hungry pipelines):
+        every LOADED model's weights leave memory, and the next request
+        to each cold-loads from disk. Models holding nothing are
+        skipped, and one model's failure is logged + skipped so the
+        rest still offload; the answer lists only models that actually
+        reached ``unloaded`` (the dummy simulation's no-op offload stays
+        off it)."""
         out: list[ModelStatus] = []
         for model_id, backend in self._models.items():
             if backend.state != "loaded":
                 continue
             try:
-                backend.offload()
+                backend.offload_to_disk()
             except Exception:  # noqa: BLE001 — logged, keep the rest
                 logger.exception(
-                    "local model host: manual offload failed for %s "
+                    "local model host: offload-to-disk failed for %s "
                     "(skipped)", model_id)
                 continue
             status = backend.status()
-            if status.state == "offloaded":
+            if status.state == "unloaded":
                 out.append(status)
         return out
-
-    def unload(self, model_id: str) -> ModelStatus:
-        backend = self.get(model_id)
-        backend.unload()
-        return backend.status()
 
     # -------------------------------------------------------------- status
     def status_all(self) -> list[ModelStatus]:
@@ -202,30 +196,19 @@ class ModelManager:
 
     # ------------------------------------------------------------- watchdog
     def _idle_watchdog_loop(self, check_s: float) -> None:
-        """The two-tier idle policy, per model: sweep; tier 1 offloads a
-        model idle past its ``idle_offload_s`` to CPU (weights kept in
-        RAM), tier 2 drops an offloaded model's RAM weights after a
-        further ``idle_unload_s`` of no use."""
+        """The idle policy, per model: a ``loaded`` model idle past its
+        ``idle_offload_s`` is offloaded to disk — neither RAM nor VRAM
+        keeps it, and the next use cold-loads."""
         while not self._halt.wait(check_s):
             for model_id, backend in self._models.items():
-                state = backend.state
-                if state == "loaded":
-                    idle = backend.idle_for_s
-                    if idle is None or idle < backend.idle_offload_s:
-                        continue
-                    try:
-                        backend.offload()
-                    except Exception:  # noqa: BLE001 — logged, retried next sweep
-                        logger.exception(
-                            "local model host: idle offload failed for %s",
-                            model_id)
-                elif state == "offloaded":
-                    cpu_idle = backend.offloaded_for_s
-                    if cpu_idle is None or cpu_idle < backend.idle_unload_s:
-                        continue
-                    try:
-                        backend.unload()
-                    except Exception:  # noqa: BLE001 — logged, retried next sweep
-                        logger.exception(
-                            "local model host: idle unload failed for %s",
-                            model_id)
+                if backend.state != "loaded":
+                    continue
+                idle = backend.idle_for_s
+                if idle is None or idle < backend.idle_offload_s:
+                    continue
+                try:
+                    backend.offload_to_disk()
+                except Exception:  # noqa: BLE001 — logged, retried next sweep
+                    logger.exception(
+                        "local model host: idle offload-to-disk failed for "
+                        "%s", model_id)

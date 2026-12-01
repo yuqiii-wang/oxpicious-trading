@@ -12,19 +12,44 @@ from __future__ import annotations
 
 import numpy as np
 
-from _common.df_utils import host_array
+from _common.df_utils import column_subset, host_array
 
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.fetch.inputs._hedge_pairs import bar_suffix
+from analysis.analysis_signals.fetch.inputs._hedge_pairs_debt import (
+    level_columns,
+    rsi_level_columns,
+    seesaw_columns,
+    yield_trend_columns,
+)
+
+# the DEBT-mode context columns a debt chunk frame may carry (the event
+# members read the premium reading + the pair's OWN yield-leg level, its
+# TREND gauges, its LEVEL gauges, its RSI gauges — the logic-anchor's
+# recently-high/low determination, 2026-11-30 — and the pair's SEE-SAW
+# reading off the grid); absent on the industry chunks — nothing is
+# added there. The yield-leg gauges join the pair frame keyed by its
+# leg B (the yield leg) and carry the _b suffix like every leg-B gauge;
+# the see-saw is a pair-level column
+DEBT_CONTEXT_COLUMNS: tuple[str, ...] = (
+    "erp", "erp_z", "erp_pct", "yld",
+    *(f"{c}_b" for c in yield_trend_columns()),
+    *(f"{c}_b" for c in level_columns()),
+    *(f"{c}_b" for c in rsi_level_columns()),
+    *seesaw_columns(),
+)
 
 
 def pair_grids(frame) -> dict[str, dict]:
     """Per pair code the host lookup grid: sorted dates + the
     event-resolution columns as plain host arrays (ONE unwrap per
     column; the event loop's date lookups are host searchsorted on
-    the sorted array). Carries the dd gauges, the trough lens, and
-    the per-role RSI / bars / breach bools the witness records
-    read."""
+    the sorted array). Carries the dd gauges, the trough lens, the
+    per-role RSI / bars / breach bools the witness records read, and
+    — on the DEBT-mode chunks — the premium / yield-level context
+    columns, the yield leg's trend + level gauges and the pair's
+    see-saw reading (column_subset adds only the columns the frame
+    carries)."""
     roles = ("a", "b", "m")
     cols = ["date", "trough20", "dd_value", "dd_a", "dd_b"]
     for w in cfg.HP_LEG_RSI_WINDOWS:
@@ -36,6 +61,7 @@ def pair_grids(frame) -> dict[str, dict]:
         cols += [f"bar_{side}{pct}{suf}_{r}" for r in roles
                  for side in ("b", "s")
                  for pct in sorted(cfg.HP_LEG_TAIL_PCTS)]
+    cols += column_subset(frame, DEBT_CONTEXT_COLUMNS)
     grids: dict[str, dict] = {}
     parts = {c: host_array(frame[c]) for c in cols}
     codes = host_array(frame["code"]).tolist()

@@ -18,6 +18,12 @@ never pins a stale key for long. Fail-soft: any problem — table
 missing, DB down, undecryptable blob — logs a warning and returns
 None (the caller raises its own no-key error).
 
+Two reads per (secret_type, provider): the KEY (``get_secret`` —
+every BaseLlmProvider's key fallback) and the MODEL
+(``get_default_model`` — the chat providers' no-model default since
+2026-11-27: the registry, not a class constant, names the model; an
+explicitly passed model still wins).
+
 Ciphertext format (shared with data_viz/api/services/secret-box.service,
 which encrypts on UI save): ``v1:<b64 iv>.<b64 ciphertext||tag>``,
 AES-256-GCM under the 32-byte ``LLM_SECRET_KEY`` from database/.env.
@@ -121,51 +127,77 @@ SELECT c.api_key_enc
  LIMIT 1
 """
 
+# The default MODEL a chat provider resolves when no model is passed:
+# the newest active secret row OF ITS OWN provider label — the row's
+# model_name is the provider's model (is_default first on a tie: the
+# family's THE-default row outranks a newer plain row of the same
+# provider). The chat model is not hardcoded anywhere since
+# 2026-11-27; every provider resolves it here (an explicit ctor/call
+# model still wins upstream).
+_DEFAULT_MODEL_SELECT_SQL = """
+SELECT c.model_name
+  FROM static.secret_config c
+  JOIN static.label_dim st ON st.domain = 'secret_type' AND st.code = c.secret_type
+  JOIN static.label_dim ld ON ld.domain = 'ext_llm_provider'
+       AND ld.code = c.provider
+ WHERE c.is_active
+   AND st.label = %s
+   AND ld.label = %s
+   AND c.model_name IS NOT NULL
+ ORDER BY c.is_default DESC, c.updated_at DESC
+ LIMIT 1
+"""
+
 class SecretRegistry:
     """The credential registry reader (2026-11-07 — the former module
     ``_CACHE`` global): one TTL cache per process, keyed
-    (secret_type_label, provider_label). Sync (provider construction is
-    sync context), fail-soft (returns None with a warning), TTL-cached
-    per pair so construction bursts cost one DB read per ttl window; a
-    decryption miss is cached too, so a broken key doesn't re-query per
-    construction."""
+    (secret_type_label, provider_label, kind) with kind 'key' |
+    'model'. Sync (provider construction is sync context), fail-soft
+    (returns None with a warning), TTL-cached per pair so construction
+    bursts cost one DB read per ttl window; a decryption miss is cached
+    too, so a broken key doesn't re-query per construction."""
 
     def __init__(self) -> None:
-        # (secret_type_label, provider_label) -> (monotonic expiry, key
-        # or None)
-        self._cache: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
+        # (secret_type_label, provider_label, kind) -> (monotonic
+        # expiry, key/model or None)
+        self._cache: dict[tuple[str, str, str], tuple[float, Optional[str]]] = {}
 
     def get(self, provider_label: str, secret_type_label: str,
             *, ttl_sec: float = DEFAULT_TTL_SEC) -> Optional[str]:
         """The active credential's DECRYPTED key for one
         (secret_type, provider) — the newest updated_at row wins — or
         None."""
-        cache_key = (secret_type_label, provider_label)
+        return self._cached_read("key", provider_label, secret_type_label,
+                                 self._load_key, ttl_sec)
+
+    def get_default_model(self, provider_label: str,
+                          secret_type_label: str = "llm",
+                          *, ttl_sec: float = DEFAULT_TTL_SEC
+                          ) -> Optional[str]:
+        """The active credential's MODEL for one (secret_type,
+        provider) — the newest updated_at row wins (the family's
+        is_default row outranks it on the same provider) — or None.
+        The chat providers' no-model default (the hardcoded
+        DEFAULT_MODEL constants' successor)."""
+        return self._cached_read("model", provider_label, secret_type_label,
+                                 self._load_model, ttl_sec)
+
+    def _cached_read(self, kind: str, provider_label: str,
+                     secret_type_label: str, loader, ttl_sec: float
+                     ) -> Optional[str]:
+        cache_key = (secret_type_label, provider_label, kind)
         now = time.monotonic()
         cached = self._cache.get(cache_key)
         if cached is not None and cached[0] > now:
             return cached[1]
-        key = self._load(provider_label, secret_type_label)
-        self._cache[cache_key] = (now + ttl_sec, key)
-        return key
+        value = loader(provider_label, secret_type_label)
+        self._cache[cache_key] = (now + ttl_sec, value)
+        return value
 
-    def _load(self, provider_label: str,
-              secret_type_label: str) -> Optional[str]:
-        try:
-            from _common.db_commons import get_db_connection
-
-            conn = get_db_connection()
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(_SELECT_SQL,
-                                (secret_type_label, provider_label))
-                    row = cur.fetchone()
-            finally:
-                conn.close()
-        except Exception as exc:  # noqa: BLE001 — fail-soft by contract
-            logger.warning("secret_config load failed for %s/%s: %s",
-                           secret_type_label, provider_label, exc)
-            return None
+    def _load_key(self, provider_label: str,
+                  secret_type_label: str) -> Optional[str]:
+        row = self._fetch_row(_SELECT_SQL, provider_label,
+                              secret_type_label, "api_key")
         if row is None or not row[0]:
             return None
         try:
@@ -175,6 +207,29 @@ class SecretRegistry:
                            "%s/%s: %s", secret_type_label, provider_label,
                            exc)
             return None
+
+    def _load_model(self, provider_label: str,
+                    secret_type_label: str) -> Optional[str]:
+        return self._fetch_row(_DEFAULT_MODEL_SELECT_SQL, provider_label,
+                               secret_type_label, "model_name")[0]
+
+    def _fetch_row(self, sql: str, provider_label: str,
+                   secret_type_label: str, what: str) -> tuple:
+        try:
+            from _common.db_commons import get_db_connection
+
+            conn = get_db_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(sql, (secret_type_label, provider_label))
+                    row = cur.fetchone()
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 — fail-soft by contract
+            logger.warning("secret_config %s load failed for %s/%s: %s",
+                           what, secret_type_label, provider_label, exc)
+            return (None,)
+        return row if row is not None else (None,)
 
 
 # The process-wide registry.
@@ -187,3 +242,14 @@ def get_secret(provider_label: str, secret_type_label: str,
     export every provider's key fallback uses."""
     return SECRET_REGISTRY.get(provider_label, secret_type_label,
                                ttl_sec=ttl_sec)
+
+
+def get_default_model(provider_label: str, secret_type_label: str = "llm",
+                      *, ttl_sec: float = DEFAULT_TTL_SEC) -> Optional[str]:
+    """Module-level delegate over
+    :meth:`SECRET_REGISTRY.get_default_model` — the export every chat
+    provider's no-model default uses (the hardcoded DEFAULT_MODEL
+    constants' successor: the model comes from the registry, an
+    explicitly passed model still wins)."""
+    return SECRET_REGISTRY.get_default_model(
+        provider_label, secret_type_label, ttl_sec=ttl_sec)

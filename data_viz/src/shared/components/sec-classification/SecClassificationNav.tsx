@@ -1,11 +1,21 @@
 /**
  * SecClassificationNav — shared two-column security classification navigator.
  *
+ * SCOPE / SELECTION rows (2026-11-30 consolidation, user-directed "migrate
+ * mode to scope, for mode it should be single/pair/multi selection"; the
+ * grain row renamed mode → selection): the nav opens with a Scope row
+ * (WHICH UNIVERSE — the shell's sec-type group plus page scope groups; each
+ * option carries its tree shape, see ./navScope) and a Selection row (the
+ * SELECTION GRAIN: Single / Pair / Multi); both rows hide when the page
+ * offers a single option. A page passing neither gets the plain full-tree
+ * navigator.
+ *
  * LEFT column:  L1 sector  → L2 industry  (is_industry_not_strategy=TRUE)
  * RIGHT column: L1 strategy → L2 theme    (is_industry_not_strategy=FALSE)
  *
- * The two columns are PARALLEL and MUTUALLY EXCLUSIVE: selecting a chip in
- * one column clears the selection in the other.
+ * The two columns are PARALLEL; their exclusivity follows the grain —
+ * single keeps the classic mutual exclusion, pair and multi(pick "both")
+ * let both columns contribute to one merged view.
  *
  * When `strategies` is omitted/empty, the RIGHT column is hidden and the
  * component renders as a single-column (sector/industry only) navigator.
@@ -14,24 +24,49 @@
  *   - `sx`        — MUI sx prop for the outer Stack container
  *   - `chipSize`  — "small" | "medium" (default "small")
  *   - `density`   — "compact" | "comfortable" (controls row spacing)
- *   - `showExchange` — show/hide the exchange filter row (default true)
- *   - `mode`      — selection grain: "tree" (default) is the full
- *                 drill-down navigator; "sector" is the L1-aggregate
- *                 variant (Sector / Strategy rows only, no exchange row,
- *                 one L1 pick IS the scope — see the mode prop below)
- *   - `allMode`   — ALL scope: only the locked (all-selected, unclickable)
- *                   Exchange row renders; no tree columns, no L3 row
+ *   - `showExchange` — show/hide the exchange filter row (default true;
+ *                 the scope option's `hideExchange` wins when set)
  *
- * Optional L3 security-level row: when `itemKind` is set, renders one chip
- * per individual Index/ETF/Stock under the active industry/theme, paginated.
+ * Tree shapes (the scope option's `tree`):
+ *   - "full"          — the drill-down navigator + exchange row + L3 items
+ *   - "l1"            — the L1-aggregate variant (Sector / Strategy rows
+ *                       only; ONE L1 pick in either column IS the leaf
+ *                       scope through onSectorChange)
+ *   - "text"          — the TEXT-CORPUS tree: chips count corpus rows
+ *                       (articles / QA) per industry / theme; no exchange
+ *                       row, no L3 row, and each L1 row leads with an
+ *                       "All (N)" tag — the unscoped pick that clears both
+ *                       columns and stays filled while neither holds an L1
+ *                       pick (an L1 chip cannot be un-picked by re-clicking,
+ *                       so without the tag the corpus scope could never
+ *                       return to the unscoped view)
+ *   - "exchange-only" — ONE Exchange row (the plotted entities ARE the
+ *                       exchanges — Margin Trends), options overridable
+ *                       via `exchangeOptions`
+ *   - "none"          — tree-less: only the toggle rows (+ the locked
+ *                       Exchange row when the scope wants it — the "all"
+ *                       sec_type's market-wide read)
+ *
+ * THIRD PANEL (`corpusPanel`, text tree): the corpus classification (e.g.
+ * the news origin cascade — NewsClassificationPanel) rendered inside the
+ * nav BENEATH the Sector/Strategy trees — the trees are never folded
+ * (2026-11-30, user-directed "do not fold sector nor strategy, but add
+ * scope to do filter": the page's Scope row picks which classification
+ * family does the filtering instead).
+ *
+ * THE PICK GATE (`isNodeAllowed` + the L3 shorthand `isItemAllowed`): a
+ * refused node renders DISABLED with `itemDisabledReason` as its tooltip
+ * (position-aware in the pair selection — `at.slot` is the leg the click
+ * would fill); an L1 whose every child is refused renders muted but stays
+ * clickable (browsing is always allowed — picking is not).
  *
  * Split (2026-10-20, >900-line split): the labeled chip row lives in
  * ./ChipRow, the default-selection logic in ./useNavDefaults, the L3 item
  * collection in ./navItems, and the page-size/default tables in
  * ./constants — re-assembled here unchanged.
  */
-import { useEffect, useMemo, useState } from "react";
-import { Box, Chip, CircularProgress, Pagination, Stack, Typography, type SxProps } from "@mui/material";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Box, Chip, CircularProgress, Pagination, Stack, Tooltip, Typography, type SxProps } from "@mui/material";
 import type { SectorNode, StrategyNode } from "@shared/types";
 import { PRIMARY_EXCHANGE_OPTIONS, SECONDARY_EXCHANGE_OPTIONS, EXCHANGE_OPTIONS } from "@/shared/utils/classify";
 import SimilarIndicesList from "./SimilarIndicesList";
@@ -39,14 +74,25 @@ import { ChipRow } from "./ChipRow";
 import { ITEMS_PAGE_SIZE } from "./constants";
 import { collectActiveItems } from "./navItems";
 import { useNavDefaults } from "./useNavDefaults";
+import NavToggleGroup from "./NavToggleGroup";
+import {
+  NAV_SELECTION_LABELS,
+  scopeRowVisible,
+  type NavSelection,
+  type NavPick,
+  type NavScopeGroup,
+  type NavTree,
+} from "./navScope";
+import { pickAllowed, type NavNodeGate } from "./navGate";
 
 // ---------------------------------------------------------------------------
-// Pair mode (opt-in — only pages that pass `pairModeAvailable` render it)
+// PAIR selection (opt-in — pages that pass selectionOptions with "pair" +
+// the pair data channel render it)
 // ---------------------------------------------------------------------------
-/** One picked entry of the nav's PAIR mode — an L2 industry (LEFT column)
- *  or L2 theme (RIGHT column; both carry an industry_id) in pick order
- *  (oldest first). The mode caps the list at TWO: a 3rd pick auto-forgets
- *  the oldest entry. */
+/** One picked entry of the nav's PAIR selection — an L2 industry (LEFT
+ *  column) or L2 theme (RIGHT column; both carry an industry_id) in pick
+ *  order (oldest first). The grain caps the list at TWO: a 3rd pick
+ *  auto-forgets the oldest entry. */
 export interface PairNavEntry {
   industryId: string;
   label: string;
@@ -77,8 +123,9 @@ interface Props {
 
   exchange: string | null;
 
-  /** Multi-select mode (optional). See ThemeSelector docs for details. */
-  multiSelect?: boolean;
+  /** The multi selection's L2 pick state (selection "multi"): the ticked
+   *  industry slugs. Single-select L2 state rides industrySlug/
+   *  onIndustryChange. */
   selectedIndustrySlugs?: string[];
   onMultiIndustryChange?: (slugs: string[]) => void;
 
@@ -92,28 +139,18 @@ interface Props {
    *  pass it keep the exact legacy behavior ("All" = clear). */
   onAllPick?: (l1Id: string) => void;
 
-  /** Optional L3 security-level row. */
-  itemKind?: "Index" | "ETF" | "Stock" | "Industry";
+  /** Optional L3 security-level row. In the multi selection the L3 chips
+   *  toggle membership in `selectedItemCodes` instead of replacing a single
+   *  `selectedItemCode` ("All" clears — for pick "items" only the codes
+   *  visible in this row). */
+  itemKind?: "Index" | "ETF" | "Stock" | "Industry" | "Debt";
   selectedItemCode?: string | null;
   onItemSelected?: (code: string) => void;
   onClearItemSelection?: () => void;
 
-  /** Optional L3 multi-select mode (parallel to L2 multiSelect). When true,
-   *  L3 chips toggle membership in `selectedItemCodes` instead of replacing
-   *  a single `selectedItemCode`. "All" clears the selection (no filter =
-   *  show all items). */
-  multiSelectItems?: boolean;
+  /** The multi pick's L3 state (selection "multi"). */
   selectedItemCodes?: string[];
   onMultiItemSelected?: (codes: string[]) => void;
-
-  /** When TRUE (requires multiSelect + multiSelectItems), renders an
-   *  "All <industry>" chip per selected industry (in the active sector) at
-   *  the start of the L3 row. Each chip mirrors the L2 industry selection —
-   *  it is always filled (selected) because the industry is active. Clicking
-   *  it REMOVES the industry from the L2 multi-select (unselects the
-   *  industry). Used by Market Beta so users can drop a whole
-   *  industry directly from the L3 row without scrolling back to L2. */
-  showAllIndustryChips?: boolean;
 
   // ---- Style customization ----
   /** MUI sx prop applied to the outer Stack container. */
@@ -122,31 +159,36 @@ interface Props {
   chipSize?: "small" | "medium";
   /** Row spacing density. "compact" = 0.75, "comfortable" = 1.5. */
   density?: "compact" | "comfortable";
-  /** Show/hide the exchange filter row (default true). Ignored in sector
-   *  mode — the L1 aggregate is exchange-independent, so the row never
-   *  renders there. */
+  /** Show/hide the exchange filter row (default true). Ignored in the
+   *  sector (l1) scope — the L1 aggregate is exchange-independent, so the
+   *  row never renders there. */
   showExchange?: boolean;
 
-  /** Selection grain. "tree" (default): the full drill-down navigator —
-   *  sector → industry LEFT, strategy → theme RIGHT, exchange filter; the
-   *  two columns keep their own selection channels with the mutual
-   *  exclusivity below. "sector": the L1-AGGREGATE variant — only the
-   *  Sector / Strategy L1 chip rows render (no industry/theme drill-down,
-   *  no exchange row), and ONE L1 chip pick in EITHER column IS the leaf
-   *  scope: it is reported through onSectorChange, with sectorId carrying
-   *  the active id whichever tree it belongs to (the column is resolved
-   *  from the trees internally — strategyId/themeSlug are ignored). Used
-   *  by pages whose scope is an L1 aggregate (e.g. News Text States'
-   *  sector mode — the kind-3 L1 rollup IS the scope). */
-  mode?: "tree" | "sector";
+  /** The active selection grain (the Selection row's value; see
+   *  NavSelection). Default "single". */
+  selection?: NavSelection;
 
-  /** ALL mode: the classification tree is replaced by ONE locked Exchange
-   *  row — every exchange chip rendered selected (filled) WITHOUT a click
-   *  handler, so the scope reads "all exchanges in scope, nothing can be
-   *  unticked". No sector/industry/strategy/theme columns and no L3 row.
-   *  Used by pages whose "All" sec_type means market-wide (e.g. the AI
-   *  summary scope picker) — those pages pass no tree data in this mode. */
-  allMode?: boolean;
+  /** The TEXT tree's third panel — the corpus classification (e.g. the
+   *  news origin cascade: NewsClassificationPanel). When set (with a text
+   *  scope active) the panel renders BENEATH the always-visible
+   *  Sector/Strategy trees (never folded — 2026-11-30, user-directed "do
+   *  not fold sector nor strategy"; the page's Scope row picks which
+   *  classification family does the filtering). Ignored outside the text
+   *  tree. */
+  corpusPanel?: ReactNode;
+
+  /** Opt-in ITEM GATE — the page's CODE SCOPE (useSecNav's isCodeAllowed;
+   *  2026-11-29, user-directed "only broadmarket indexes are included,
+   *  disable other index" on the Debt tab's debt-equity pages): when set,
+   *  an L3 item chip whose code fails the predicate renders DISABLED with
+   *  `itemDisabledReason` as its tooltip, and the chip click + the
+   *  Similar-Indices jump refuse it (a refused similar index renders
+   *  disabled too; the page's own searchCode / onItemSelected guard stays
+   *  the page's). Unset = every item allowed — no other page changes. */
+  isItemAllowed?: (code: string) => boolean;
+  /** The disabled chip's tooltip (default: a generic "not available in
+   *  this scope"). */
+  itemDisabledReason?: string;
 
   /** When TRUE, shows a small inline spinner at the right end of the Exchange
    *  row to indicate the classification tree (sectors/strategies) is being
@@ -161,17 +203,43 @@ interface Props {
    *  selections into one view (e.g. Market Beta). */
   mutuallyExclusive?: boolean;
 
-  // ---- PAIR mode (opt-in; currently only the signals Hedge Pairs page) ----
-  /** When TRUE, renders the "Mode" row with the Pair toggle. Pages that
-   *  don't pass it never see the feature (default false). */
-  pairModeAvailable?: boolean;
-  /** Controlled Pair-mode state (only meaningful with pairModeAvailable).
-   *  When TRUE, L2 industry + theme chips pick into the ordered
-   *  `pairEntries` list (max TWO — a 3rd pick auto-forgets the oldest)
-   *  instead of the normal multi/single selection paths, and the mass
-   *  "All (N)" chips are hidden. */
-  pairMode?: boolean;
-  onPairModeChange?: (on: boolean) => void;
+  // ---- Scope / Selection rows (2026-11-30 consolidation — the new API) ----
+  /** The nav's SCOPE row: one or more exclusive button groups describing
+   *  WHICH UNIVERSE the nav navigates (the shell's sec-type group is #1;
+   *  pages append their own). Each option carries the tree shape it loads
+   *  and whether the Exchange row applies. The row renders only when the
+   *  groups offer more than one option in total (hide-when-single). */
+  scope?: readonly NavScopeGroup[];
+  /** Which selections the page OFFERS — the Selection row renders only
+   *  when this lists more than one (hide-when-single). The ACTIVE grain is
+   *  the `selection` prop. */
+  selectionOptions?: readonly NavSelection[];
+  /** Selection change (controlled; only with `selection`). */
+  onSelectionChange?: (s: NavSelection) => void;
+  /** What a multi selection's pick accumulates: "both" = L2 nodes + L3
+   *  items (the merged multi-select views), "items" = L3 items only while
+   *  the L2 chips stay a single-select browse context (the AI Summary
+   *  subject list). Default "items". */
+  pick?: NavPick;
+  /** Page rows rendered INSIDE the nav, after the L3 row (e.g. Hedge
+   *  Pairs' yield-leg row) — so a scope/selection picker never has to live
+   *  outside the nav again. */
+  navRows?: ReactNode;
+
+  /** The PICK GATE — node level (L1/L2 chips; the position-aware general of
+   *  `isItemAllowed`): a refused node renders DISABLED with
+   *  `itemDisabledReason` as its tooltip and its click does nothing. In
+   *  the pair selection `at.slot` is the pair leg the click would fill
+   *  (0 = subject, 1 = benchmark). An L1 whose every child is refused
+   *  renders muted but stays clickable (browsing is always allowed —
+   *  picking is not). */
+  isNodeAllowed?: NavNodeGate;
+
+  /** Exchange options for the `exchange-only` tree shape (default: the
+   *  full primary list) — e.g. Margin Trends' two margin exchanges. */
+  exchangeOptions?: ReadonlyArray<{ value: string; label: string }>;
+
+  // ---- PAIR data channel (active while the selection grain is "pair") ----
   /** The controlled pair list — pick order, oldest first (see PairNavEntry). */
   pairEntries?: PairNavEntry[];
   onPairEntriesChange?: (entries: PairNavEntry[]) => void;
@@ -193,7 +261,6 @@ export default function SecClassificationNav({
   onStrategyChange,
   onThemeChange,
   exchange,
-  multiSelect = false,
   selectedIndustrySlugs = [],
   onMultiIndustryChange,
   onAllPick,
@@ -201,23 +268,26 @@ export default function SecClassificationNav({
   selectedItemCode = null,
   onItemSelected,
   onClearItemSelection,
-  multiSelectItems = false,
   selectedItemCodes = [],
   onMultiItemSelected,
-  showAllIndustryChips = false,
   sx,
   chipSize = "small",
   density = "compact",
   showExchange = true,
-  mode = "tree",
-  allMode = false,
-  mutuallyExclusive = true,
+  selection,
+  corpusPanel,
+  isItemAllowed,
+  itemDisabledReason = "Not available in this scope",
   loading = false,
-  pairModeAvailable = false,
-  pairMode = false,
-  onPairModeChange,
   pairEntries = [],
   onPairEntriesChange,
+  scope,
+  selectionOptions,
+  onSelectionChange,
+  pick,
+  navRows,
+  isNodeAllowed,
+  exchangeOptions,
 }: Props) {
   const hasStrategyColumn = !!strategies && strategies.length > 0;
   const activeSector = sectors.find((s) => s.sector_id === sectorId) ?? null;
@@ -225,24 +295,100 @@ export default function SecClassificationNav({
     ? (strategies!.find((s) => s.sector_id === strategyId) ?? null)
     : null;
 
-  // --- Sector mode (mode="sector") ---
+  // --- Scope / Selection derivation (2026-11-30 consolidation) ---
+  // The nav's shape comes from ONE descriptor: the `scope` groups' active
+  // option decides the TREE shape + exchange visibility, `selection` the
+  // SELECTION grain. A page passing neither gets the full tree in the
+  // single grain with no toggle rows (e.g. the Opposite-Industry page's
+  // fixed universe).
+  const activeScopeOption =
+    (scope ?? [])
+      .map((g) => g.options.find((o) => o.value === g.value) ?? null)
+      .find((o) => o !== null) ?? null;
+
+  // TREE shape.
+  const navTree: NavTree = activeScopeOption?.tree ?? "full";
+  const isTreeless = navTree === "none";
+  const isExchangeOnly = navTree === "exchange-only";
+  const isL1Tree = navTree === "l1";
+  const isTextTree = navTree === "text";
+  // Exchange row visibility (a yield curve / a corpus row has no listing
+  // venue).
+  const hideExchange = activeScopeOption?.hideExchange ?? false;
+
+  // SELECTION grain + what a multi pick accumulates.
+  const navSelection: NavSelection = selection ?? "single";
+  const navPick: NavPick = pick ?? "items";
+  const isPair = navSelection === "pair";
+  const isNodesMulti = navSelection === "multi" && navPick === "both";
+  const isItemsMulti = navSelection === "multi";
+  const columnsExclusive =
+    navSelection === "single" ||
+    (navSelection === "multi" && navPick === "items");
+  const allIndustryChipsOn = isNodesMulti;
+
+  // THE PICK GATE — one predicate for every click (L2 nodes + L3 items;
+  // see navGate). An unset gate admits everything.
+  const gate = pickAllowed(isItemAllowed, isNodeAllowed);
+  const nodeAllowed = (industryId: string, slot = 0): boolean =>
+    gate({ kind: "node", industryId }, { selection: navSelection, slot });
+
+  // --- L1-aggregate tree (ex the sector scope) ---
   // ONE scope channel: the picked L1 id resolves against the strategy tree
   // first — the unified classification id space means only one tree can
   // match, so the column holding the scope follows from the id itself.
-  const isSectorMode = mode === "sector";
   const scopeIsStrategy =
-    isSectorMode && !!sectorId &&
+    isL1Tree && !!sectorId &&
     (strategies?.some((s) => s.sector_id === sectorId) ?? false);
-  // The strategy column's active chip: the picked scope id in sector mode
-  // (null when the scope lives in the sector tree), the classic channel in
-  // tree mode.
-  const strategyActiveId = isSectorMode
+  // The strategy column's active chip: the picked scope id in the sector
+  // scope (null when the scope lives in the sector tree), the classic
+  // channel in the full tree.
+  const strategyActiveId = isL1Tree
     ? (scopeIsStrategy ? sectorId : null)
     : strategyId;
 
   const activeColumn = sectorId ? "industry" : (strategyId ? "strategy" : "industry");
   const rowSpacing = density === "compact" ? 0.75 : 1.5;
   const chipFontSize = chipSize === "small" ? "0.7rem" : "0.8rem";
+
+  // --- The nav's toggle rows (Scope above Selection; both hide when the
+  //     page offers a single option). The tree-loading spinner lives at the
+  //     end of the first visible toggle row — never a silent reload. ---
+  const loadingSpinner = loading ? (
+    <Box sx={{ display: "inline-flex", alignItems: "center", ml: "auto", pl: 1 }}>
+      <CircularProgress size={14} sx={{ color: "text.secondary" }} />
+    </Box>
+  ) : null;
+  const scopeRowShown = scope !== undefined && scopeRowVisible(scope);
+  const scopeRow = scopeRowShown ? (
+    <ChipRow label="Scope" chipSize={chipSize} endAdornment={loadingSpinner}>
+      {scope!.map((g) => (
+        <NavToggleGroup
+          key={g.key}
+          value={g.value}
+          options={g.options}
+          onChange={g.onChange}
+          disabled={g.disabled}
+          ariaLabel={`scope ${g.key}`}
+        />
+      ))}
+    </ChipRow>
+  ) : null;
+  const selectionRowShown = (selectionOptions?.length ?? 0) > 1;
+  const selectionRow = selectionRowShown ? (
+    <ChipRow
+      label="Selection"
+      chipSize={chipSize}
+      endAdornment={!scopeRowShown ? loadingSpinner : undefined}
+    >
+      <NavToggleGroup
+        value={navSelection}
+        options={(selectionOptions ?? []).map((s) => ({ value: s, label: NAV_SELECTION_LABELS[s] }))}
+        onChange={(s) => onSelectionChange?.(s)}
+        ariaLabel="selection"
+      />
+    </ChipRow>
+  ) : null;
 
   // L3 items pagination
   const [itemPage, setItemPage] = useState(1);
@@ -252,9 +398,10 @@ export default function SecClassificationNav({
 
   // --- Default selection per sec_type (see useNavDefaults) ---
   useNavDefaults({
-    itemKind,
-    multiSelect,
-    multiSelectItems,
+    // The text tree has no L3 row, so no item default applies there.
+    itemKind: isTextTree ? undefined : itemKind,
+    multiSelect: isNodesMulti,
+    multiSelectItems: isItemsMulti,
     sectors,
     strategies,
     sectorId,
@@ -262,6 +409,7 @@ export default function SecClassificationNav({
     themeSlug,
     industrySlug,
     selectedItemCode,
+    isItemAllowed,
     onSectorChange,
     onIndustryChange,
     onStrategyChange,
@@ -275,20 +423,26 @@ export default function SecClassificationNav({
   // row is opt-in.
   const [showCrossBorder, setShowCrossBorder] = useState(false);
 
-  const activeItems = useMemo(
-    () =>
-      collectActiveItems({
-        activeColumn,
-        activeSector,
-        activeStrategy,
-        industrySlug,
-        themeSlug,
-        multiSelect,
-        selectedIndustrySlugs,
-        mutuallyExclusive,
-      }),
-    [activeColumn, activeSector, activeStrategy, industrySlug, themeSlug, multiSelect, selectedIndustrySlugs, mutuallyExclusive],
-  );
+  const activeItems = useMemo(() => {
+    const items = collectActiveItems({
+      activeColumn,
+      activeSector,
+      activeStrategy,
+      industrySlug,
+      themeSlug,
+      multiSelect: isNodesMulti,
+      selectedIndustrySlugs,
+      mutuallyExclusive: columnsExclusive,
+    });
+    // With a pick gate, ALLOWED items surface first — the page's valid
+    // picks (e.g. Hedge Pairs Debt's flagship indices) open on page 1 of
+    // the L3 row instead of hiding behind pages of disabled chips.
+    if (!isItemAllowed) return items;
+    return [
+      ...items.filter((it) => isItemAllowed(it.code)),
+      ...items.filter((it) => !isItemAllowed(it.code)),
+    ];
+  }, [activeColumn, activeSector, activeStrategy, industrySlug, themeSlug, isNodesMulti, selectedIndustrySlugs, columnsExclusive, isItemAllowed]);
 
   const totalItemPages = Math.max(1, Math.ceil(activeItems.length / ITEMS_PAGE_SIZE));
   const itemPageClamped = Math.min(itemPage, totalItemPages);
@@ -299,10 +453,10 @@ export default function SecClassificationNav({
 
   // --- Industry helpers ---
   const isIndustrySelected = (slug: string): boolean =>
-    multiSelect ? selectedIndustrySlugs.includes(slug) : industrySlug === slug;
+    isNodesMulti ? selectedIndustrySlugs.includes(slug) : industrySlug === slug;
 
   const handleIndustryClick = (slug: string) => {
-    if (multiSelect) {
+    if (isNodesMulti) {
       const current = selectedIndustrySlugs;
       const next = current.includes(slug)
         ? current.filter((s) => s !== slug)
@@ -314,7 +468,7 @@ export default function SecClassificationNav({
   };
 
   const handleAllClick = () => {
-    if (!multiSelect) { onIndustryChange(null); return; }
+    if (!isNodesMulti) { onIndustryChange(null); return; }
     if (!activeSector) return;
     const sectorSlugs = activeSector.industries.map((i) => i.industry_slug);
     const allSelected = sectorSlugs.every((s) => selectedIndustrySlugs.includes(s));
@@ -325,7 +479,7 @@ export default function SecClassificationNav({
     }
   };
 
-  // --- PAIR mode picking (see PairNavEntry) ---
+  // --- PAIR selection picking (see PairNavEntry) ---
   // L2 chips of BOTH columns (industry / theme — both carry an industry_id)
   // toggle membership in the ordered pair list; a 3rd DISTINCT pick evicts
   // the oldest entry (FIFO cap 2). Clicking a picked chip removes it.
@@ -338,12 +492,12 @@ export default function SecClassificationNav({
   const isPairPicked = (slug: string): boolean =>
     pairEntries.some((e) => e.slug === slug);
 
-  const allChipSelected = multiSelect && activeSector
+  const allChipSelected = isNodesMulti && activeSector
     ? activeSector.industries.every((i) => selectedIndustrySlugs.includes(i.industry_slug))
     : industrySlug === null;
 
   const selectedCountBySector = new Map<string, number>();
-  if (multiSelect) {
+  if (isNodesMulti) {
     for (const s of sectors) {
       let n = 0;
       for (const ind of s.industries) {
@@ -354,40 +508,60 @@ export default function SecClassificationNav({
   }
 
   // --- Mutual exclusivity handlers ---
-  // Sector MODE: the single scope channel — an L1 pick in EITHER column
-  // lands on onSectorChange; no cross-clears are needed (the highlight
-  // resolves from the picked id itself, so picking one column inherently
-  // clears the other). Tree mode keeps the two-channel contract: clicking
-  // a sector chip clears any strategy-column selection, and vice versa.
+  // L1-AGGREGATE tree: the single scope channel — an L1 pick in EITHER
+  // column lands on onSectorChange; no cross-clears are needed (the
+  // highlight resolves from the picked id itself, so picking one column
+  // inherently clears the other). The full tree keeps the two-channel
+  // contract: clicking a sector chip clears any strategy-column selection,
+  // and vice versa — unless the SELECTION joins the columns (pair / multi
+  // both).
   // When strategies is empty, the strategy-clear calls are no-ops.
-  // When `mutuallyExclusive` is FALSE, both columns can be selected
-  // simultaneously — cross-column clears are skipped.
   const handleSectorClick = (id: string | null) => {
-    if (isSectorMode) { onSectorChange(id); return; }
+    if (isL1Tree) { onSectorChange(id); return; }
     onSectorChange(id);
-    if (id && mutuallyExclusive) {
+    if (id && columnsExclusive) {
       onStrategyChange?.(null);
       onThemeChange?.(null);
     }
   };
 
   const handleStrategyClick = (id: string | null) => {
-    if (isSectorMode) { onSectorChange(id); return; }
+    if (isL1Tree) { onSectorChange(id); return; }
     onStrategyChange?.(id);
-    if (id && mutuallyExclusive) {
+    if (id && columnsExclusive) {
       onSectorChange(null);
       onIndustryChange(null);
     }
   };
 
-  // --- ALL mode render: ONLY the locked Exchange row. Placed after every
-  //     hook so the hook order stays identical when the mode flips. Chips
-  //     are filled+primary (the row's selected look) with NO onClick — an
-  //     MUI Chip without a handler renders non-interactive (no ripple, no
-  //     pointer), which IS the "cannot unclick" contract. The full
-  //     EXCHANGE_OPTIONS list (incl. cross-border) shows in one row — the
-  //     ▼ toggle is meaningless when nothing can be unticked. ---
-  if (allMode) {
+  // --- TEXT corpus: the L1 rows' "All (N)" tag (see the TEXT-CORPUS tree
+  //     in the header). Filled while NEITHER column holds an L1 pick — that
+  //     empty state IS the tag's scope (unscoped). Every pick channel is
+  //     cleared explicitly: a null-id L1 clear does not imply the L2 clear
+  //     in the handlers. ---
+  const l1AllActive = sectorId == null && strategyId == null;
+  const sectorTotal = sectors.reduce((sum, s) => sum + s.count, 0);
+  const strategyTotal = (strategies ?? []).reduce((sum, s) => sum + s.count, 0);
+  const handleAllTagClick = () => {
+    onSectorChange(null);
+    onIndustryChange(null);
+    onStrategyChange?.(null);
+    onThemeChange?.(null);
+    if (isNodesMulti) onMultiIndustryChange?.([]);
+  };
+
+  // --- TREELESS render (tree "none", ex the `all` sec_type scope): the
+  //     Scope/Selection rows plus ONLY the locked Exchange row — every
+  //     exchange chip rendered selected (filled) WITHOUT a click handler,
+  //     so the scope reads "all exchanges in scope, nothing can be
+  //     unticked". No tree columns and no L3 row.
+  //     Placed after every hook so the hook order stays identical when the
+  //     tree flips. Chips are filled+primary (the row's selected look) with
+  //     NO onClick — an MUI Chip without a handler renders non-interactive
+  //     (no ripple, no pointer), which IS the "cannot unclick" contract.
+  //     The full EXCHANGE_OPTIONS list (incl. cross-border) shows in one
+  //     row — the ▼ toggle is meaningless when nothing can be unticked. ---
+  if (isTreeless) {
     return (
       <Stack
         spacing={rowSpacing}
@@ -401,7 +575,9 @@ export default function SecClassificationNav({
           ...sx,
         }}
       >
-        {showExchange && (
+        {scopeRow}
+        {selectionRow}
+        {showExchange && !hideExchange && (
           <ChipRow label="Exchange" chipSize={chipSize}>
             {EXCHANGE_OPTIONS.map((opt) => (
               <Chip
@@ -413,49 +589,75 @@ export default function SecClassificationNav({
                 sx={{ fontSize: chipFontSize, cursor: "default" }}
               />
             ))}
-            {loading && (
-              <Box sx={{ display: "inline-flex", alignItems: "center", ml: "auto", pl: 1 }}>
-                <CircularProgress size={14} sx={{ color: "text.secondary" }} />
-              </Box>
-            )}
+            {!scopeRowShown && !selectionRowShown && loadingSpinner}
             <Typography variant="caption" color="text.secondary" sx={{ fontSize: chipFontSize }}>
               all exchanges in scope — locked
             </Typography>
           </ChipRow>
         )}
+        {navRows}
       </Stack>
     );
   }
 
+  // --- Render: the L1 rows' "All (N)" tag (the text corpus only) ---
+  const renderAllTag = (total: number) => (
+    <Chip
+      key="l1-all"
+      label={`All (${total})`}
+      size={chipSize}
+      color={l1AllActive ? "primary" : "default"}
+      variant={l1AllActive ? "filled" : "outlined"}
+      onClick={handleAllTagClick}
+      sx={{ fontSize: chipFontSize }}
+    />
+  );
+
   // --- Render: sector chips (LEFT column L1) ---
-  const renderSectorChips = () => sectors.map((s) => {
-    const isActive = s.sector_id === sectorId;
-    const selectedCount = selectedCountBySector.get(s.sector_id) ?? 0;
-    const hasSelections = multiSelect && selectedCount > 0;
-    const label = hasSelections && !isActive
-      ? `${s.sector_label} (${s.count}) · ${selectedCount}`
-      : `${s.sector_label} (${s.count})`;
-    return (
-      <Chip
-        key={s.sector_id}
-        label={label}
-        size={chipSize}
-        color={isActive ? "primary" : hasSelections ? "secondary" : "default"}
-        variant={isActive ? "filled" : "outlined"}
-        onClick={() => handleSectorClick(s.sector_id)}
-        sx={{ fontSize: chipFontSize, ...(hasSelections && !isActive ? { borderWidth: 2 } : {}) }}
-      />
-    );
-  });
+  const renderSectorChips = () => {
+    const pairSlot = isPair ? pairEntries.length : 0;
+    return [
+      ...(isTextTree ? [renderAllTag(sectorTotal)] : []),
+      ...sectors.map((s) => {
+        const isActive = s.sector_id === sectorId;
+        const selectedCount = selectedCountBySector.get(s.sector_id) ?? 0;
+        const hasSelections = isNodesMulti && selectedCount > 0;
+        const label = hasSelections && !isActive
+          ? `${s.sector_label} (${s.count}) · ${selectedCount}`
+          : `${s.sector_label} (${s.count})`;
+        // The pick gate: an L1 whose every child is refused renders MUTED
+        // but stays clickable — browsing is always allowed, picking is not.
+        const muted = !isTextTree &&
+          s.industries.length > 0 &&
+          !s.industries.some((ind) => nodeAllowed(ind.industry_id, pairSlot));
+        return (
+          <Chip
+            key={s.sector_id}
+            label={label}
+            size={chipSize}
+            color={isActive ? "primary" : hasSelections ? "secondary" : "default"}
+            variant={isActive ? "filled" : "outlined"}
+            onClick={() => handleSectorClick(s.sector_id)}
+            sx={{
+              fontSize: chipFontSize,
+              ...(hasSelections && !isActive ? { borderWidth: 2 } : {}),
+              ...(muted ? { opacity: 0.45 } : {}),
+            }}
+          />
+        );
+      }),
+    ];
+  };
 
   // --- Render: industry chips (LEFT column L2) ---
   const renderIndustryChips = () => {
     if (!activeSector) return null;
+    const pairSlot = isPair ? pairEntries.length : 0;
     return (
-      <ChipRow label={`Industry${multiSelect ? " · multi" : ""}`} chipSize={chipSize}>
-        {/* Mass "All" hidden in pair mode — selecting a whole sector has no
-            meaning for a two-entry pair. */}
-        {!pairMode && (
+      <ChipRow label={`Industry${isNodesMulti ? " · multi" : ""}`} chipSize={chipSize}>
+        {/* Mass "All" hidden in the pair selection — selecting a whole
+            sector has no meaning for a two-entry pair. */}
+        {!isPair && (
           <Chip
             label={`All (${activeSector.count})`}
             size={chipSize}
@@ -468,18 +670,24 @@ export default function SecClassificationNav({
           />
         )}
         {activeSector.industries.map((ind) => {
-          const selected = pairMode
+          const selected = isPair
             ? isPairPicked(ind.industry_slug)
             : isIndustrySelected(ind.industry_slug);
-          return (
+          // The pick gate (position-aware in the pair selection): a refused
+          // node renders disabled with its reason as the tooltip — a
+          // disabled MUI chip has no hover events of its own, so the
+          // wrapper span receives them.
+          const allowed = nodeAllowed(ind.industry_id, pairSlot);
+          const chip = (
             <Chip
               key={ind.industry_id}
               label={`${ind.industry_label.split("  ")[0] ?? ind.industry_label} (${ind.count})`}
               size={chipSize}
               color={selected ? "secondary" : "default"}
               variant={selected ? "filled" : "outlined"}
+              disabled={!allowed}
               onClick={() =>
-                pairMode
+                isPair
                   ? handlePairPick({
                       industryId: ind.industry_id,
                       label: ind.industry_label,
@@ -490,34 +698,49 @@ export default function SecClassificationNav({
               sx={{ fontSize: chipFontSize }}
             />
           );
+          return allowed ? chip : (
+            <Tooltip key={ind.industry_id} title={itemDisabledReason} arrow>
+              <span style={{ display: "inline-flex" }}>{chip}</span>
+            </Tooltip>
+          );
         })}
       </ChipRow>
     );
   };
 
   // --- Render: strategy chips (RIGHT column L1) ---
-  const renderStrategyChips = () => strategies!.map((s) => {
-    const isActive = s.sector_id === strategyActiveId;
-    return (
-      <Chip
-        key={s.sector_id}
-        label={`${s.sector_label} (${s.count})`}
-        size={chipSize}
-        color={isActive ? "primary" : "default"}
-        variant={isActive ? "filled" : "outlined"}
-        onClick={() => handleStrategyClick(s.sector_id)}
-        sx={{ fontSize: chipFontSize }}
-      />
-    );
-  });
+  const renderStrategyChips = () => {
+    const pairSlot = isPair ? pairEntries.length : 0;
+    return [
+      ...(isTextTree ? [renderAllTag(strategyTotal)] : []),
+      ...strategies!.map((s) => {
+        const isActive = s.sector_id === strategyActiveId;
+        const muted = !isTextTree &&
+          s.industries.length > 0 &&
+          !s.industries.some((ind) => nodeAllowed(ind.industry_id, pairSlot));
+        return (
+          <Chip
+            key={s.sector_id}
+            label={`${s.sector_label} (${s.count})`}
+            size={chipSize}
+            color={isActive ? "primary" : "default"}
+            variant={isActive ? "filled" : "outlined"}
+            onClick={() => handleStrategyClick(s.sector_id)}
+            sx={{ fontSize: chipFontSize, ...(muted ? { opacity: 0.45 } : {}) }}
+          />
+        );
+      }),
+    ];
+  };
 
   // --- Render: theme chips (RIGHT column L2) ---
   const renderThemeChips = () => {
     if (!activeStrategy) return null;
+    const pairSlot = isPair ? pairEntries.length : 0;
     return (
       <ChipRow label="Theme" chipSize={chipSize}>
-        {/* Mass "All" hidden in pair mode (see the Industry row). */}
-        {!pairMode && (
+        {/* Mass "All" hidden in the pair selection (see the Industry row). */}
+        {!isPair && (
           <Chip
             label={`All (${activeStrategy.count})`}
             size={chipSize}
@@ -530,18 +753,20 @@ export default function SecClassificationNav({
           />
         )}
         {activeStrategy.industries.map((th) => {
-          const selected = pairMode
+          const selected = isPair
             ? isPairPicked(th.industry_slug)
             : themeSlug === th.industry_slug;
-          return (
+          const allowed = nodeAllowed(th.industry_id, pairSlot);
+          const chip = (
             <Chip
               key={th.industry_id}
               label={`${th.industry_label} (${th.count})`}
               size={chipSize}
               color={selected ? "secondary" : "default"}
               variant={selected ? "filled" : "outlined"}
+              disabled={!allowed}
               onClick={() =>
-                pairMode
+                isPair
                   ? handlePairPick({
                       industryId: th.industry_id,
                       label: th.industry_label,
@@ -552,6 +777,11 @@ export default function SecClassificationNav({
               sx={{ fontSize: chipFontSize }}
             />
           );
+          return allowed ? chip : (
+            <Tooltip key={th.industry_id} title={itemDisabledReason} arrow>
+              <span style={{ display: "inline-flex" }}>{chip}</span>
+            </Tooltip>
+          );
         })}
       </ChipRow>
     );
@@ -559,32 +789,32 @@ export default function SecClassificationNav({
 
   // --- Render: L3 security-level chips ---
   const renderItems = () => {
-    if (!itemKind || activeItems.length === 0) return null;
-    // In multi-select mode, "All" is selected (filled) when NO codes are
-    // picked (no filter = show all). In single-select mode, "All" is selected
-    // when `selectedItemCode` is null.
-    const allSelected = multiSelectItems
+    if (navTree !== "full" || !itemKind || activeItems.length === 0) return null;
+    // Suffix-insensitive code key (000001.SZ ≙ 000001 — matches
+    // useSecNav's normCode and the pages' subjectKey): a suffixed chip
+    // toggles its bare twin's pick instead of duplicating it.
+    const codeKey = (c: string) =>
+      c.toUpperCase().replace(/\.(SS|SZ|SH|BJ|HK)$/i, "");
+    // In the multi selection, "All" is selected (filled) when NO codes are
+    // picked (no filter = show all). In the single selection, "All" is
+    // selected when `selectedItemCode` is null.
+    const allSelected = isItemsMulti
       ? selectedItemCodes.length === 0
       : !selectedItemCode;
-    // Per-code selection check (mode-aware).
+    // Per-code selection check (selection-aware, suffix-insensitive).
     const isCodeSelected = (code: string) =>
-      multiSelectItems
-        ? selectedItemCodes.some(
-            (c) => c.toUpperCase() === code.toUpperCase(),
-          )
-        : !!selectedItemCode &&
-          selectedItemCode.toUpperCase() === code.toUpperCase();
-    // Per-code click handler (mode-aware). Multi-select toggles membership;
+      isItemsMulti
+        ? selectedItemCodes.some((c) => codeKey(c) === codeKey(code))
+        : !!selectedItemCode && codeKey(selectedItemCode) === codeKey(code);
+    // Per-code click handler (selection-aware). Multi-select toggles
+    // membership (keeping the FIRST spelling already in the list);
     // single-select replaces.
     const handleCodeClick = (code: string) => {
-      if (multiSelectItems) {
-        const upper = code.toUpperCase();
-        const next = selectedItemCodes.some(
-          (c) => c.toUpperCase() === upper,
-        )
-          ? selectedItemCodes.filter(
-              (c) => c.toUpperCase() !== upper,
-            )
+      if (isItemAllowed && !isItemAllowed(code)) return;   // the item gate
+      if (isItemsMulti) {
+        const hit = selectedItemCodes.find((c) => codeKey(c) === codeKey(code));
+        const next = hit
+          ? selectedItemCodes.filter((c) => codeKey(c) !== codeKey(code))
           : [...selectedItemCodes, code];
         onMultiItemSelected?.(next);
       } else {
@@ -592,8 +822,19 @@ export default function SecClassificationNav({
       }
     };
     const handleItemsAllClick = () => {
-      if (multiSelectItems) {
-        onMultiItemSelected?.([]);
+      if (isItemsMulti) {
+        // pick "items" (the AI-Summary subject list): the row's All chip
+        // clears ONLY the codes visible in this row — subjects picked from
+        // other rows/sectors stay. pick "both" (the merged views) clears
+        // the whole L3 filter.
+        if (navPick === "items") {
+          const visible = new Set(activeItems.map((it) => codeKey(it.code)));
+          onMultiItemSelected?.(
+            selectedItemCodes.filter((c) => !visible.has(codeKey(c))),
+          );
+        } else {
+          onMultiItemSelected?.([]);
+        }
       } else {
         onClearItemSelection?.();
       }
@@ -604,7 +845,7 @@ export default function SecClassificationNav({
     // the L2 multi-select (unselects the industry). Re-selecting is done from
     // the L2 industry row.
     const allIndustryChips =
-      showAllIndustryChips && multiSelect && multiSelectItems && activeSector
+      allIndustryChipsOn && isNodesMulti && isItemsMulti && activeSector
         ? activeSector.industries.filter((ind) =>
             selectedIndustrySlugs.includes(ind.industry_slug),
           )
@@ -619,13 +860,13 @@ export default function SecClassificationNav({
         <Box sx={{ display: "flex", gap: 0.5, alignItems: "center", flexWrap: "wrap" }}>
           <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 56, fontSize: chipFontSize }}>
             {itemKind}
-            {multiSelectItems ? " · multi" : ""}
+            {isItemsMulti ? " · multi" : ""}
           </Typography>
           {/* "All (N)" chip: clears the L3 individual-index filter. HIDDEN when
-              showAllIndustryChips is on (Market Beta) — there the L3
-              row uses per-industry "All <industry> (N)" chips instead, and the
-              generic All is redundant. */}
-          {!showAllIndustryChips && (
+              the per-industry "All <industry> (N)" chips are on (Market Beta) —
+              there the L3 row uses those instead, and the generic All is
+              redundant. */}
+          {!allIndustryChipsOn && (
             <Chip
               label={`All (${activeItems.length})`}
               size={chipSize}
@@ -646,7 +887,7 @@ export default function SecClassificationNav({
               sx={{ fontSize: chipFontSize }}
             />
           ))}
-          {multiSelectItems && selectedItemCodes.length > 0 && (
+          {isItemsMulti && selectedItemCodes.length > 0 && (
             <Typography variant="caption" color="text.secondary" sx={{ fontSize: chipFontSize }}>
               {selectedItemCodes.length} selected
             </Typography>
@@ -681,13 +922,18 @@ export default function SecClassificationNav({
         >
           {pagedItems.map((it) => {
             const isSel = isCodeSelected(it.code);
-            return (
+            // the opt-in item gate: a refused code renders disabled with
+            // its reason as the tooltip (a disabled MUI chip has no hover
+            // events of its own — the wrapper span receives them)
+            const blocked = !!isItemAllowed && !isItemAllowed(it.code);
+            const chip = (
               <Chip
                 key={it.code}
                 label={`${it.code} ${it.name}`}
                 size={chipSize}
                 color={isSel ? "primary" : "default"}
                 variant={isSel ? "filled" : "outlined"}
+                disabled={blocked}
                 onClick={() => handleCodeClick(it.code)}
                 sx={{
                   fontSize: chipFontSize,
@@ -702,6 +948,13 @@ export default function SecClassificationNav({
                 }}
               />
             );
+            return blocked ? (
+              <Tooltip key={it.code} title={itemDisabledReason} arrow>
+                <span style={{ display: "block" }}>{chip}</span>
+              </Tooltip>
+            ) : (
+              chip
+            );
           })}
         </Box>
       </>
@@ -710,12 +963,13 @@ export default function SecClassificationNav({
 
   // --- Similar Indices (L3 expansion, Index only) ---
   // Shown beneath the Index chips when exactly one index is selected. In
-  // multi-select mode, only when a single code is picked (similar indices are
-  // per-subject; ambiguous for a multi-code selection). Clicking a similar
-  // chip selects that index (replaces the selection in both modes).
+  // the multi selection, only when a single code is picked (similar indices
+  // are per-subject; ambiguous for a multi-code selection). Clicking a
+  // similar chip selects that index (replaces the selection under both
+  // grains).
   const similarCode =
-    itemKind === "Index"
-      ? (multiSelectItems
+    itemKind === "Index" && navTree === "full"
+      ? (isItemsMulti
           ? (selectedItemCodes.length === 1 ? selectedItemCodes[0] : null)
           : selectedItemCode)
       : null;
@@ -749,25 +1003,28 @@ export default function SecClassificationNav({
   };
 
   const handleSimilarSelect = (code: string) => {
+    // the opt-in item gate refuses a code the page disallows
+    if (isItemAllowed && !isItemAllowed(code)) return;
     // Jump the L1/L2 nav to the clicked index's sector/industry FIRST, so the
-    // user sees where it belongs. Only in single-select mode (multi-select L2
-    // manages an array — clobbering it would discard the user's selection).
+    // user sees where it belongs. Only in the single selection (the multi
+    // selection's L2 manages an array — clobbering it would discard the
+    // user's selection).
     // NOTE: parent handlers (e.g. IndexPage) clear the selected item code on
     // sector/industry change, so onItemSelected must be called LAST to win.
-    if (!multiSelect) {
+    if (!isNodesMulti) {
       const loc = findCodeLocation(code);
       if (loc) {
         if (loc.isStrategy) {
           onStrategyChange?.(loc.sectorId);
           onThemeChange?.(loc.industrySlug);
-          if (mutuallyExclusive) {
+          if (columnsExclusive) {
             onSectorChange(null);
             onIndustryChange(null);
           }
         } else {
           onSectorChange(loc.sectorId);
           onIndustryChange(loc.industrySlug);
-          if (mutuallyExclusive) {
+          if (columnsExclusive) {
             onStrategyChange?.(null);
             onThemeChange?.(null);
           }
@@ -777,12 +1034,55 @@ export default function SecClassificationNav({
 
     // Select the code LAST (after sector/industry) so it survives the parent's
     // setSearchCode(null) in its sector/industry change handlers.
-    if (multiSelectItems) {
-      onMultiItemSelected?.([code]);
+    if (isItemsMulti) {
+      // pick "items": the jump APPENDS the code to the subject list (the
+      // list spans rows/sectors — replacing it would discard the user's
+      // picks). pick "both": the jump narrows to that one code, as before.
+      if (navPick === "items") {
+        const key = (c: string) => c.toUpperCase().replace(/\.(SS|SZ|SH|BJ|HK)$/i, "");
+        const next = selectedItemCodes.filter((c) => key(c) !== key(code));
+        onMultiItemSelected?.([...next, code]);
+      } else {
+        onMultiItemSelected?.([code]);
+      }
     } else {
       onItemSelected?.(code);
     }
   };
+
+  // The Sector row (both layouts below). The TEXT tree carries the
+  // tree-loading spinner at its end — the Exchange row that hosts it in the
+  // security scopes is not rendered there, and a refetch keeps the stale
+  // chips on screen (never a silent reload). When a toggle row is visible
+  // the spinner lives there instead.
+  const sectorRow = (
+    <ChipRow label="Sector" chipSize={chipSize}>
+      {renderSectorChips()}
+      {isTextTree && !scopeRowShown && !selectionRowShown && loadingSpinner}
+    </ChipRow>
+  );
+
+  // The two-column classification tree (both layouts). The text tree with a
+  // third panel renders this behind the fold row below instead.
+  const treesBlock = hasStrategyColumn ? (
+    <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" }, gap: 2 }}>
+      {/* LEFT: Sector → Industry */}
+      <Stack spacing={rowSpacing}>
+        {sectorRow}
+        {!isL1Tree && renderIndustryChips()}
+      </Stack>
+      {/* RIGHT: Strategy → Theme */}
+      <Stack spacing={rowSpacing}>
+        <ChipRow label="Strategy" chipSize={chipSize}>{renderStrategyChips()}</ChipRow>
+        {!isL1Tree && renderThemeChips()}
+      </Stack>
+    </Box>
+  ) : (
+    <Stack spacing={rowSpacing}>
+      {sectorRow}
+      {!isL1Tree && renderIndustryChips()}
+    </Stack>
+  );
 
   // --- Main render ---
   return (
@@ -798,25 +1098,15 @@ export default function SecClassificationNav({
         ...sx,
       }}
     >
-      {/* PAIR mode toggle — opt-in (pairModeAvailable); currently only the
-          signals Hedge Pairs page passes it. */}
-      {pairModeAvailable && (
-        <ChipRow label="Mode" chipSize={chipSize}>
-          <Chip
-            label="Pair"
-            size={chipSize}
-            color={pairMode ? "secondary" : "default"}
-            variant={pairMode ? "filled" : "outlined"}
-            onClick={() => onPairModeChange?.(!pairMode)}
-            sx={{ fontSize: chipFontSize }}
-          />
-          <Typography variant="caption" color="text.secondary" sx={{ fontSize: chipFontSize }}>
-            {pairMode
-              ? "pair — pick two industries/themes; a 3rd pick drops the oldest"
-              : "free multi-select"}
-          </Typography>
-        </ChipRow>
-      )}
+      {/* SCOPE row — which universe the nav navigates (the shell's sec-type
+          group is #1; pages append their own). Hidden when the page offers
+          a single option; hosts the tree-loading spinner at its end. */}
+      {scopeRow}
+
+      {/* SELECTION row — the selection grain (Single / Pair / Multi).
+          Hidden when only single is offered. */}
+      {selectionRow}
+
 
       {/* Exchange filter — TWO rows mirroring the DB-derived
           `is_primary_exchange` flag (see classify.ts).
@@ -827,9 +1117,11 @@ export default function SecClassificationNav({
           drive the same single `exchange` filter state. "All (primary)" is the
           DEFAULT (value="PRIMARY") — matches SS/STAR/SZ/GEM/BJ, excluding
           cross-border so HK/Overseas securities are opt-in.
-          Sector mode never renders the row (the L1 aggregate spans every
-          exchange — see the mode prop). */}
-      {showExchange && !isSectorMode && (
+          The sector (l1) scope never renders the row (the L1 aggregate
+          spans every exchange — see the scope option), nor the debt scope
+          (a yield curve has no listing venue), nor the text scope (an
+          article has none — see the TEXT-CORPUS tree in the header). */}
+      {showExchange && !hideExchange && (
         <>
           <ChipRow
             label="Exchange"
@@ -854,7 +1146,10 @@ export default function SecClassificationNav({
               </Box>
             }
           >
-            {PRIMARY_EXCHANGE_OPTIONS.map((opt) => (
+            {(isExchangeOnly && exchangeOptions
+              ? exchangeOptions
+              : PRIMARY_EXCHANGE_OPTIONS
+            ).map((opt) => (
               <Chip
                 key={opt.label}
                 label={opt.label}
@@ -866,13 +1161,9 @@ export default function SecClassificationNav({
               />
             ))}
             {/* Inline loading spinner — shown while the classification tree
-                is (re)fetched (initial mount or exchange change). Pushed to
-                the right end of the row so it sits after all exchange chips. */}
-            {loading && (
-              <Box sx={{ display: "inline-flex", alignItems: "center", ml: "auto", pl: 1 }}>
-                <CircularProgress size={14} sx={{ color: "text.secondary" }} />
-              </Box>
-            )}
+                is (re)fetched (initial mount or exchange change) when no
+                toggle row hosts it. Pushed to the right end of the row. */}
+            {!scopeRowShown && !selectionRowShown && loadingSpinner}
           </ChipRow>
           {showCrossBorder && (
             <Box sx={{ pl: 3.5 }}>
@@ -894,30 +1185,28 @@ export default function SecClassificationNav({
         </>
       )}
 
-      {/* Classification columns — sector mode drops the L2 drill-down rows
-          (Industry / Theme); the L1 chips are the leaf scope. */}
-      {hasStrategyColumn ? (
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" }, gap: 2 }}>
-          {/* LEFT: Sector → Industry */}
-          <Stack spacing={rowSpacing}>
-            <ChipRow label="Sector" chipSize={chipSize}>{renderSectorChips()}</ChipRow>
-            {!isSectorMode && renderIndustryChips()}
-          </Stack>
-          {/* RIGHT: Strategy → Theme */}
-          <Stack spacing={rowSpacing}>
-            <ChipRow label="Strategy" chipSize={chipSize}>{renderStrategyChips()}</ChipRow>
-            {!isSectorMode && renderThemeChips()}
-          </Stack>
-        </Box>
-      ) : (
-        <Stack spacing={rowSpacing}>
-          <ChipRow label="Sector" chipSize={chipSize}>{renderSectorChips()}</ChipRow>
-          {!isSectorMode && renderIndustryChips()}
-        </Stack>
+      {/* Classification columns — the L1-AGGREGATE tree drops the L2
+          drill-down rows (Industry / Theme); the L1 chips are the leaf
+          scope. The TEXT tree renders the Sector/Strategy trees ALWAYS
+          (never folded — 2026-11-30, user-directed "do not fold sector nor
+          strategy, but add scope to do filter": the page's Scope row picks
+          which classification family does the filtering), with the corpus
+          panel (when set) beneath them. The EXCHANGE-ONLY tree renders no
+          tree at all. */}
+      {isExchangeOnly ? null : (
+        <>
+          {treesBlock}
+          {isTextTree && corpusPanel}
+        </>
       )}
 
       {/* L3 security-level chips */}
       {renderItems()}
+
+      {/* Page rows rendered inside the nav (after the L3 row) — a page's
+          scope-specific picker rows (e.g. Hedge Pairs' yield leg) live here
+          instead of above the nav. */}
+      {navRows}
 
       {/* Similar Indices — expandable top-5 by mutual shared composition
           weight, shown beneath the Index chips when one index is selected.
@@ -930,6 +1219,8 @@ export default function SecClassificationNav({
             chipSize={chipSize}
             chipFontSize={chipFontSize}
             onSelectedCode={handleSimilarSelect}
+            isItemAllowed={isItemAllowed}
+            disabledReason={itemDisabledReason}
           />
         </Box>
       )}

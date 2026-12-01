@@ -63,7 +63,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from _common.df_utils import safe_columns
+from _common.df_utils import host_array, py_date_array, safe_columns
 
 from strategy._trading.engine import (
     run_backtest as _run_backtest_engine,
@@ -287,17 +287,35 @@ class AlgoSignalCollector:
             algo_params = algo.build_params(overrides)
             df_algo = algo.apply_signals(df_algo.copy(), algo_params)
             col = f"sig_{algo_name}"
-            sig = df_algo[["code", "date", "signal_confidence"]].rename(
-                columns={"signal_confidence": col}
-            )
+            # The sig frame materializes through the REAL pandas ctor
+            # (host boundary — the rows_to_df convention). The former
+            # slice+rename kept a cudf.pandas proxy whose axes re-unwrap
+            # to raw cudf indexes inside the merge's slow path, and
+            # pandas' concat then rejected them with
+            # "TypeError: all inputs must be Index" (000015, 2026-11-26).
+            # A real-pandas sig keeps the merge on the host fast path for
+            # both real-pandas and proxy left sides (3 columns, one host
+            # pass per family — negligible next to the backtest compute).
+            sig = pd.DataFrame._fsproxy_slow({
+                "code": host_array(df_algo["code"]),
+                "date": host_array(df_algo["date"]),
+                col: host_array(df_algo["signal_confidence"]),
+            })
             sig_frames.append(sig)
             algo_names.append(algo_name)
             if "hist_confidence" in df_algo.columns:
                 sub = df_algo[df_algo["hist_confidence"].notna()]\
                     [["code", "date", "hist_confidence"]]
+                # Stash keys carry python dates (host-array pass): the
+                # frame's date column is datetime64[us] and the comb
+                # policies' lookups speak datetime.date — mixed key types
+                # hash differently and miss silently.
+                codes_h = host_array(sub["code"]).tolist()
+                dates_h = py_date_array(sub["date"])
+                vals_h = host_array(sub["hist_confidence"]).tolist()
                 bp_stash[algo_name] = {
-                    (r.code, r.date): float(r.hist_confidence)
-                    for r in sub.itertuples()
+                    (c, d): float(v)
+                    for c, d, v in zip(codes_h, dates_h, vals_h)
                 }
 
         if not sig_frames:
@@ -328,10 +346,13 @@ class AlgoSignalCollector:
                         continue
                     sub = df_algo[df_algo["rej_action"].notna()][
                         ["code", "date", "rej_action", "rej_confidence"]]
+                    codes_h = host_array(sub["code"]).tolist()
+                    dates_h = py_date_array(sub["date"])
+                    acts_h = host_array(sub["rej_action"]).tolist()
+                    confs_h = host_array(sub["rej_confidence"]).tolist()
                     rej_stash[algo_name] = {
-                        (r.code, r.date): (float(r.rej_action),
-                                           float(r.rej_confidence))
-                        for r in sub.itertuples()
+                        (c, d): (float(a), float(v))
+                        for c, d, a, v in zip(codes_h, dates_h, acts_h, confs_h)
                     }
             # No-action overlay evidence stash ({family: {(code, date):
             # (na_action, na_bp)}} — the marks on FIRED positive days)
@@ -344,10 +365,13 @@ class AlgoSignalCollector:
                         continue
                     sub = df_algo[df_algo["na_action"].notna()][
                         ["code", "date", "na_action", "na_confidence"]]
+                    codes_h = host_array(sub["code"]).tolist()
+                    dates_h = py_date_array(sub["date"])
+                    acts_h = host_array(sub["na_action"]).tolist()
+                    confs_h = host_array(sub["na_confidence"]).tolist()
                     na_stash[algo_name] = {
-                        (r.code, r.date): (float(r.na_action),
-                                           float(r.na_confidence))
-                        for r in sub.itertuples()
+                        (c, d): (float(a), float(v))
+                        for c, d, a, v in zip(codes_h, dates_h, acts_h, confs_h)
                     }
             # Signal-amplification evidence stash ({family: {(code,
             # date): (buy_bp_sum, sell_bp_sum)}} — the amplifier tier's
@@ -366,13 +390,16 @@ class AlgoSignalCollector:
                     sub = df_algo[df_algo["amp_bp_buy"].notna()
                                   | df_algo["amp_bp_sell"].notna()][
                         ["code", "date", "amp_bp_buy", "amp_bp_sell"]]
+                    codes_h = host_array(sub["code"]).tolist()
+                    dates_h = py_date_array(sub["date"])
+                    buys_h = host_array(sub["amp_bp_buy"]).tolist()
+                    sells_h = host_array(sub["amp_bp_sell"]).tolist()
                     entries = {}
-                    for r in sub.itertuples():
-                        b = float(r.amp_bp_buy) \
-                            if r.amp_bp_buy == r.amp_bp_buy else 0.0
-                        s = float(r.amp_bp_sell) \
-                            if r.amp_bp_sell == r.amp_bp_sell else 0.0
-                        entries[(r.code, r.date)] = (b, s)
+                    for c, d, b_raw, s_raw in zip(
+                            codes_h, dates_h, buys_h, sells_h):
+                        b = float(b_raw) if b_raw == b_raw else 0.0
+                        s = float(s_raw) if s_raw == s_raw else 0.0
+                        entries[(c, d)] = (b, s)
                     amp_stash[algo_name] = entries
             df = CombPipeline(comb).blend(
                 df, algo_names, bp_stash,

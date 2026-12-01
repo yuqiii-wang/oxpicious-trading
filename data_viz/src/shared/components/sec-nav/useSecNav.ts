@@ -16,6 +16,18 @@
  * A page only supplies its own themes endpoints per sec_type:
  *   const nav = useSecNav({ themesSources: THEMES_SOURCES, ... });
  * then renders <SecNavShell nav={nav} ...>{content}</SecNavShell>.
+ *
+ * The "debt" sec_type is a scope (see SecNavSecType), not a security type:
+ * its source serves the ChinaBond yield-curve classification tree, and the
+ * exchange filter does not apply to it (a curve has no listing venue).
+ *
+ * The CODE SCOPE (isCodeAllowed, opt-in): a page whose analysis covers only
+ * part of its tree — the Debt tab's Equity-Bond Premium reads the
+ * broad-market flagship indices alone — gates the nav to that universe.
+ * The gate runs HERE, once: a refused L3 chip renders disabled
+ * (SecClassificationNav's isItemAllowed, forwarded by SecNavShell), and the
+ * three ways around the chips — the code search, an item pick, an external
+ * code jump — are refused with `refusal` (the current pick stands).
  */
 import { useEffect, useMemo, useState } from "react";
 import { findCodeInThemes, findCodeInStrategyThemes } from "@/components/CodeSearchBar";
@@ -33,7 +45,10 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     defaultSecType = "index",
     dataLabel = "classification",
     onInvalidateCache,
-    mutuallyExclusive = true,
+    isCodeAllowed,
+    codeRefusedMessage = "Outside this page's scope",
+    selection,
+    pick,
   } = options;
 
   const [secType, setSecTypeState] = useState<SecNavSecType>(defaultSecType);
@@ -46,8 +61,21 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
   const [sectors, setSectors] = useState<SectorNode[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [searchCode, setSearchCode] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const isDebt = secType === "debt";
+  const isText = secType === "text";
+
+  /** The code scope: a code passes when the page sets no gate or the
+   *  predicate admits it. */
+  const codeAllowed = (code: string): boolean =>
+    !isCodeAllowed || isCodeAllowed(code);
+  /** Refuse a code the scope excludes — reported as `refusal` (never as a
+   *  load `error`: the page's current pick and content stand). */
+  const refuseCode = (code: string): void => {
+    setRefusal(`${codeRefusedMessage}: ${code}`);
+  };
 
   // ---- Reset selection when secType changes -------------------------------
   // Wipes the trees + selection so the user never sees stale data from the
@@ -65,6 +93,7 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     setSectors([]);
     setStrategies([]);
     setError(null);
+    setRefusal(null);
     setSectorId(null);
     setIndustrySlug(null);
     setExchange("PRIMARY");
@@ -90,7 +119,11 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    Promise.all([source.themes(exchange), source.strategyThemes(exchange)])
+    // The yield-curve tree has no listing venue (its exchange row is
+    // hidden), so the debt source is always asked for the unfiltered tree —
+    // same for the text corpus (an article has no listing venue either).
+    const treeExchange = isDebt || isText ? null : exchange;
+    Promise.all([source.themes(treeExchange), source.strategyThemes(treeExchange)])
       .then(([t, st]) => {
         if (cancelled) return;
         setSectors(t);
@@ -122,10 +155,18 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
   //      and the strategy tree (RIGHT column). If found in the industry tree,
   //      sector/industry highlights are set; if found in the strategy tree,
   //      strategy/theme highlights are set. Shows an error if not found.
+  //      The scope gate runs on the MATCHED TREE ITEM's code — a typed
+  //      suffixed form ("000300.SS") is tested as the bare item it resolved
+  //      to, exactly like the chip.
   const handleSearch = (code: string) => {
     const foundIndustry = findCodeInThemes(sectors, code);
     if (foundIndustry) {
+      if (!codeAllowed(foundIndustry.code)) {
+        refuseCode(foundIndustry.code);
+        return;
+      }
       setError(null);
+      setRefusal(null);
       setStrategyId(null);
       setThemeSlug(null);
       setSectorId(foundIndustry.sectorId);
@@ -135,7 +176,12 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     }
     const foundStrategy = findCodeInStrategyThemes(strategies, code);
     if (foundStrategy) {
+      if (!codeAllowed(foundStrategy.code)) {
+        refuseCode(foundStrategy.code);
+        return;
+      }
       setError(null);
+      setRefusal(null);
       setSectorId(null);
       setIndustrySlug(null);
       setStrategyId(foundStrategy.strategyId);
@@ -147,27 +193,42 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     setSearchCode(null);
   };
 
+  // Clearing the search also clears a scope refusal (the chip's "x" is the
+  // way back from a refused lookup while a pick is still active).
   const handleClearSearch = () => {
     setSearchCode(null);
+    setRefusal(null);
   };
 
   /** Set the active code DIRECTLY, without classification-tree
    *  resolution — for external jumps (e.g. a search that
    *  resolves a code which exists in the data universe but not in the
    *  nav trees; the chart / table panels key on the code alone). Clears
-   *  the nav error; leaves the tree highlights untouched. */
+   *  the nav error; leaves the tree highlights untouched. A code outside
+   *  the page's scope is refused like a searched one. */
   const handleCodeJump = (code: string) => {
+    if (!codeAllowed(code)) {
+      refuseCode(code);
+      return;
+    }
     setError(null);
+    setRefusal(null);
     setSearchCode(code);
   };
 
   // Mutual exclusivity: selecting in the LEFT column clears the RIGHT column
-  // (and vice versa) unless mutuallyExclusive is off. Clicking a chip exits
-  // search mode and browses normally.
+  // (and vice versa) — unless the SELECTION joins the columns (`pair` and
+  // `multi`+`pick:"both"` let both contribute to one merged view). Unset
+  // selection = "single" (the classic exclusive columns). Clicking a chip
+  // exits search mode and browses normally.
+  const crossClears =
+    selection === undefined ||
+    selection === "single" ||
+    (selection === "multi" && pick === "items");
   const handleSectorChange = (id: string | null) => {
     setSearchCode(null);
     setSectorId(id);
-    if (id && mutuallyExclusive) {
+    if (id && crossClears) {
       setStrategyId(null);
       setThemeSlug(null);
     }
@@ -180,7 +241,7 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     setSearchCode(null);
     setStrategyId(id);
     if (!id) setThemeSlug(null);
-    if (id && mutuallyExclusive) {
+    if (id && crossClears) {
       setSectorId(null);
       setIndustrySlug(null);
     }
@@ -195,7 +256,11 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
   };
 
   const onItemSelected = (code: string) => {
+    // A chip outside the code scope is already disabled — this covers the
+    // handlers that reach it another way (a default pick, a stale chip).
+    if (!codeAllowed(code)) return;
     setError(null);
+    setRefusal(null);
     setSearchCode(code);
   };
   const onClearItemSelection = () => {
@@ -204,6 +269,7 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
 
   const refresh = () => {
     onInvalidateCache?.();
+    themesSources[secType]?.invalidate?.();
     setRefreshKey((k) => k + 1);
   };
 
@@ -251,6 +317,9 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     strategies,
     loading,
     error,
+    refusal,
+    isCodeAllowed,
+    codeRefusedMessage,
     secType,
     sectorId,
     industrySlug,

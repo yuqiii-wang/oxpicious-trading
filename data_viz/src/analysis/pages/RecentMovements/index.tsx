@@ -29,12 +29,27 @@
  *   ETF   → /api/etf-margin/themes + /api/etf-margin/strategy-themes
  *   Index → /api/index/themes + /api/index/strategy-themes
  *   Stock → /api/stock/themes + /api/stock/strategy-themes
+ *   Debt  → /api/analysis/debt/themes (the ChinaBond yield-curve tree —
+ *     L1 risk class → L2 curve family → the rating curve; 2026-11-30,
+ *     user-directed "in analysis signals by short term to run signal
+ *     rule for one curve"): picking ONE CURVE in the debt scope runs
+ *     the SHORT-TERM SIGNAL RULE on it (DebtCurveSignalPanel — the
+ *     pipeline's recent-high determination: Wilder RSI(30) of the
+ *     yield vs its shifted-252-row top-2% bar — recently high = BUY
+ *     the bond, otherwise SELL), replacing the equity branch's
+ *     OHLC/trend panel (curves have no OHLC of their own). Bond
+ *     indices / ETFs ride as ordinary index / etf items under sector
+ *     债券, as before.
  */
-import { Box, Typography } from "@mui/material";
-import { SecNavShell, useSecNav } from "@/shared/components/sec-nav";
-import type { CodeTrendSecType } from "@/ui/OhlcChart/codeTrendTypes";
+import { useEffect, useMemo, useState } from "react";
+import { Box, Chip, Typography } from "@mui/material";
+import { SecNavShell, useSecNav, DEBT_NAV_SOURCE } from "@/shared/components/sec-nav";
 import type { SecNavSecType, SecNavThemesSource } from "@/shared/components/sec-nav";
+import { ChipRow } from "@/shared/components/sec-classification/ChipRow";
+import { useChartData } from "@/shared/charts/base-chart";
+import type { CodeTrendSecType } from "@/ui/OhlcChart/codeTrendTypes";
 import SignalTrendPanel from "./SignalTrendPanel";
+import DebtCurveSignalPanel from "./DebtCurveSignalPanel";
 import {
   fetchThemes as fetchEtfThemes,
   fetchEtfStrategyThemes,
@@ -42,14 +57,17 @@ import {
   fetchIndexStrategyThemes,
   fetchStockThemes,
   fetchStockStrategyThemes,
+  fetchDebtRoofFloorRegistry,
   invalidateCacheForPrefix,
 } from "@/lib/api-client";
+import { DEBT_ANALYTICS_API_PREFIX } from "../Debt/constants";
 
 /** Nav trees endpoints per sec_type (baseline classification registries).
  *  Industry is excluded — the registry endpoints are classification-tree
  *  sources and industry entities sit above that taxonomy; "all" has no
- *  tree either (locked exchange-only nav). */
-const THEMES_SOURCES: Record<Exclude<SecNavSecType, "industry" | "all">, SecNavThemesSource> = {
+ *  tree either (locked exchange-only nav), and "text" is not offered here
+ *  (Partial — the page lists only etf / index / stock / debt). */
+const THEMES_SOURCES: Partial<Record<SecNavSecType, SecNavThemesSource>> = {
   etf: {
     themes: (exchange) => fetchEtfThemes(exchange),
     strategyThemes: (exchange) => fetchEtfStrategyThemes(exchange),
@@ -62,12 +80,17 @@ const THEMES_SOURCES: Record<Exclude<SecNavSecType, "industry" | "all">, SecNavT
     themes: (exchange) => fetchStockThemes(exchange),
     strategyThemes: (exchange) => fetchStockStrategyThemes(exchange),
   },
+  // The debt scope: the ChinaBond yield-curve tree (no strategy column,
+  // no exchange row — the source ignores the exchange arg) — the pick
+  // IS the curve the rule runs on.
+  debt: DEBT_NAV_SOURCE,
 };
 
-const CACHE_PREFIXES: Record<Exclude<SecNavSecType, "industry" | "all">, string[]> = {
+const CACHE_PREFIXES: Partial<Record<SecNavSecType, string[]>> = {
   etf: ["/api/etf-margin/themes", "/api/etf-margin/strategy-themes"],
   index: ["/api/index/themes", "/api/index/strategy-themes"],
   stock: ["/api/stock/themes", "/api/stock/strategy-themes"],
+  debt: [DEBT_ANALYTICS_API_PREFIX],
 };
 
 export default function RecentMovementsPage() {
@@ -84,6 +107,53 @@ export default function RecentMovementsPage() {
     },
   });
 
+  // ---- The debt scope's TENOR next-level row (2026-12-01, user-directed
+  //      "move Tenor to classification nav debt scope as the next level
+  //      filter"): the picked curve's registry tenors as chips under the
+  //      nav's Debt row; the picked tenor drives the curve signal panel
+  //      (the panel's own chip row is gone). The registry is a light
+  //      fetch; the page Refresh's debt-prefix invalidation drops its
+  //      cache entry, so it rides nav.refreshKey. ----
+  const isDebt = nav.secType === "debt";
+  const registry = useChartData(
+    () => (isDebt ? fetchDebtRoofFloorRegistry() : Promise.resolve(null)),
+    [isDebt, nav.refreshKey],
+  );
+  const curveTenors = useMemo(() => {
+    if (!isDebt || nav.searchCode == null) return [];
+    const seen: string[] = [];
+    for (const r of registry.data?.rows ?? []) {
+      if (r.curve === nav.searchCode && !seen.includes(r.tenor)) {
+        seen.push(r.tenor);
+      }
+    }
+    return seen;
+  }, [isDebt, nav.searchCode, registry.data]);
+  const [pickedTenor, setPickedTenor] = useState<string | null>(null);
+  // A curve switch invalidates the pick (a different registry axis).
+  useEffect(() => {
+    setPickedTenor(null);
+  }, [nav.searchCode]);
+  const effTenor =
+    pickedTenor ?? (curveTenors.includes("10y") ? "10y" : curveTenors[0]);
+  const tenorRow =
+    isDebt && curveTenors.length > 0 ? (
+      <ChipRow label="Tenor" chipSize="small">
+        {curveTenors.map((t) => (
+          <Chip
+            key={t}
+            label={t}
+            size="small"
+            clickable
+            color={effTenor === t ? "primary" : "default"}
+            variant={effTenor === t ? "filled" : "outlined"}
+            onClick={() => setPickedTenor(effTenor === t ? null : t)}
+            sx={{ fontSize: "0.7rem", height: 22 }}
+          />
+        ))}
+      </ChipRow>
+    ) : undefined;
+
   return (
     <SecNavShell
       nav={nav}
@@ -92,19 +162,28 @@ export default function RecentMovementsPage() {
       backLabel="back to signals"
       subtitle="Per-security recent price-movement signals — pick a security via
             the classification nav or code search to see its signal-marked
-            price trend (buy/sell markers over the full signal history)."
-      secTypes={["etf", "index", "stock"]}
+            price trend (buy/sell markers over the full signal history).
+            In the Debt scope the pick is a yield CURVE: the short-term
+            signal rule runs on it (recently-high-yield buy / sell); the
+            tenor rides the nav's Tenor row."
+      secTypes={["etf", "index", "stock", "debt"]}
       refreshTooltip="Refresh the classification trees (bypass cache)"
       errorPrefix="classification data"
+      navRows={tenorRow}
     >
       {nav.searchCode ? (
-        <SignalTrendPanel
-          // The toggle above offers only etf/index/stock — industry never
-          // reaches the code-trend panel (it has no OHLC source there).
-          secType={nav.secType as CodeTrendSecType}
-          code={nav.searchCode}
-          name={nav.findItemName(nav.searchCode)}
-        />
+        nav.secType === "debt" ? (
+          <DebtCurveSignalPanel curve={nav.searchCode} tenor={effTenor} />
+        ) : (
+          <SignalTrendPanel
+            // The toggle above offers etf/index/stock for the code-trend
+            // panel — industry never reaches it (no OHLC source there),
+            // and the debt scope branches to the curve signal rule above.
+            secType={nav.secType as CodeTrendSecType}
+            code={nav.searchCode}
+            name={nav.findItemName(nav.searchCode)}
+          />
+        )
       ) : (
         <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
           <Typography variant="body2" color="text.secondary">

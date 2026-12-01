@@ -61,10 +61,24 @@ export interface DebtDailyRow {
   shibor_3m: number | null;
   shibor_6m: number | null;
   shibor_1y: number | null;
+  /** ChinaMoney repo fixing rates 回购定盘利率 (%) — the CFETS 11:30 fixings:
+   *  FR = 银行间 (whole interbank market), FDR = 银银间 (depositary
+   *  institutions only, the DR-side fixing). */
+  fr_001: number | null;
+  fr_007: number | null;
+  fr_014: number | null;
+  fdr_001: number | null;
+  fdr_007: number | null;
+  fdr_014: number | null;
   cb_1y: number | null;
   cb_5y: number | null;
   cb_10y: number | null;
   cb_30y: number | null;
+  /** Treasury term spreads (期限利差): cb_<tenor> − cb_1y in % (x100 = bp)
+   *  — the treasury counterpart of the credit curves' spread over CGB. */
+  term_spread_5y: number | null;
+  term_spread_10y: number | null;
+  term_spread_30y: number | null;
   lpr_1y: number | null;
   lpr_5y: number | null;
   /** Overnight reverse-repo rate (%) — same PBoC bulletins as omo_rate;
@@ -83,22 +97,495 @@ export interface DebtDailyResponse {
 }
 
 // ----------------------------------------------------------------------------
-// Macro (precious metals — SGE Au99.99/Ag99.99 spot + COMEX GC/SI main
-// continuous)
+// ChinaBond credit-bond yield curves (stats.debt_credit_curve — LONG grain)
+//   One row per (date, curve) for ONE curve family x ONE tenor: the Debt
+//   page credit panels' fetch (GET /api/debt/credit). curve is the
+//   static.label_dim 'credit_curve' label (e.g. "t2_aa_plus" — the API
+//   decodes the SMALLINT code through the label index); yield_pct and
+//   spread_pct are % (spread_pct x100 = bp).
+// ----------------------------------------------------------------------------
+export interface DebtCreditRow {
+  date: string;
+  curve: string;
+  yield_pct: number | null;
+  spread_pct: number | null;
+}
+
+export interface DebtCreditResponse {
+  rows: DebtCreditRow[];
+}
+
+// ----------------------------------------------------------------------------
+// ChinaBond yield-curve classification + ONE curve's series (the
+//   classification statics static.debt_classification linked to the
+//   curve tables; GET /api/analysis/debt/yield-curve*). A curve's code
+//   is its classification key: 'cgb' (the treasury curve — the wide
+//   stats.debt_treasury) or a 'credit_curve' label ('mtn_aaa' … — the
+//   long stats.debt_credit_curve). Yields in %, spreads in percentage
+//   points (x100 = bp).
+// ----------------------------------------------------------------------------
+/** What a curve's spread_pct measures: "credit" = curve yield − the
+ *  same-tenor CGB yield (a credit curve); "term" = tenor yield − the 1Y
+ *  CGB yield (the treasury curve; null at or below 1Y). */
+export type DebtCurveSpreadKind = "credit" | "term";
+
+/** One session of a curve's yield series. */
+export interface DebtCurveSeriesRow {
+  date: string;
+  yield_pct: number | null;
+  spread_pct: number | null;
+}
+
+/** GET /api/analysis/debt/yield-curve/tenors — the standard tenors one
+ *  curve publishes (bond_tenor labels, ascending maturity). */
+export interface DebtCurveTenorsResponse {
+  code: string;
+  name: string;
+  tenors: string[];
+}
+
+/** GET /api/analysis/debt/yield-curve?code=&tenor= — one curve's full
+ *  yield + spread series at one tenor (the UI slices via dataZoom). */
+export interface DebtCurveSeriesResponse {
+  code: string;
+  name: string;
+  /** Risk class (利率债 / 信用债) and curve family (国债 / 中短期票据 …). */
+  sector_label: string;
+  industry_label: string;
+  /** The bond_tenor label the series is read at. */
+  tenor: string;
+  spread_kind: DebtCurveSpreadKind;
+  rows: DebtCurveSeriesRow[];
+}
+
+/** GET /api/analysis/debt/themes/broad-market-flagships — the broad-market
+ *  FLAGSHIP indices (the benchmark_broadmarket tag, 宽基基准) with their
+ *  display names: the classification-nav scope of the debt-EQUITY pages
+ *  (Equity-Bond Premium, Stock-Bond See-Saw) — only these index items are
+ *  enabled there, every other index chip renders disabled. */
+export interface DebtBroadMarketFlagshipsResponse {
+  items: Array<{ code: string; name: string }>;
+}
+
+// ----------------------------------------------------------------------------
+// Debt analytics (the analysis.debt_* tables behind the Analysis app's
+//   "Debt" tab, built by analysis.debt_analytics; GET /api/analysis/debt/*).
+//   Yields, rates and spreads in % (percentage points; x100 = bp); the PCA
+//   scores are cumulative percentage points since the curve's first date;
+//   variance shares in %.
+// ----------------------------------------------------------------------------
+/** analysis.debt_equity_premium — one index's equity-bond risk premium
+ *  (earnings yield 100/PE − 10Y CGB yield) with its rolling 756-row
+ *  channel and expanding percentile rank (0..1). The channel / rank are
+ *  NULL until 250 observations. */
+export interface DebtEquityPremiumRow {
+  date: string;
+  code: string;
+  pe: number | null;
+  earnings_yield: number | null;
+  cb_10y: number | null;
+  erp: number | null;
+  erp_mean_756: number | null;
+  erp_std_756: number | null;
+  erp_z_756: number | null;
+  erp_pct_rank: number | null;
+}
+
+export interface DebtEquityPremiumResponse {
+  code: string;
+  name: string;
+  rows: DebtEquityPremiumRow[];
+  /** The series' last row date (null = no rows for the index). */
+  last_date: string | null;
+  /** The latest date the index's PE source could build a premium row
+   *  (null = no usable index PE on record). No rows, or last_date
+   *  earlier than this, = not built / not up to date → the page's
+   *  on-demand build button. */
+  source_last_date: string | null;
+}
+
+export interface DebtEquityPremiumCode {
+  code: string;
+  name: string;
+  first_date: string | null;
+  last_date: string | null;
+  n_dates: number | null;
+}
+
+export interface DebtEquityPremiumCodesResponse {
+  codes: DebtEquityPremiumCode[];
+}
+
+/** The CGB tenors the stock-bond see-saw correlates the index return
+ *  against (1Y the policy-anchored end, 10Y the headline, 30Y the long
+ *  end), and its rolling windows in sessions. */
+export type DebtSeesawTenor = "1y" | "5y" | "10y" | "30y";
+export type DebtSeesawWindow = "20" | "60" | "120";
+
+/** Rolling stats of the trailing window: corr_<tenor>_<window> and
+ *  beta_<tenor>_<window> (bp of yield change per 1% of index return). */
+type DebtStockBondSeesawRolling = {
+  [K in `corr_${DebtSeesawTenor}_${DebtSeesawWindow}`
+    | `beta_${DebtSeesawTenor}_${DebtSeesawWindow}`]: number | null;
+};
+
+/** Expanding corr since the index's first row (>= 120 pairs) and the
+ *  corr inside the calendar year through the row (>= 20 pairs). */
+type DebtStockBondSeesawCumulative = {
+  [K in `exp_corr_${DebtSeesawTenor}` | `ytd_corr_${DebtSeesawTenor}`]: number | null;
+};
+
+/** analysis.debt_stock_bond_seesaw — one index's stock-bond see-saw
+ *  (股债跷跷板): the index close and the 1Y / 5Y / 10Y / 30Y CGB yields,
+ *  the index return (%) and each tenor's yield change (bp), the rolling
+ *  correlation / beta per tenor per window, the expanding and the
+ *  year-to-date correlation. POSITIVE corr = the see-saw (stocks up →
+ *  yields up); NEGATIVE = stocks and bonds up together. The first
+ *  differences are NULL on an index's first row; a rolling stat until
+ *  half its window has pairs. */
+export interface DebtStockBondSeesawRow
+  extends DebtStockBondSeesawRolling, DebtStockBondSeesawCumulative {
+  date: string;
+  code: string;
+  close: number | null;
+  cb_1y: number | null;
+  cb_5y: number | null;
+  cb_10y: number | null;
+  cb_30y: number | null;
+  ret_pct: number | null;
+  dy_1y_bp: number | null;
+  dy_5y_bp: number | null;
+  dy_10y_bp: number | null;
+  dy_30y_bp: number | null;
+}
+
+export interface DebtStockBondSeesawResponse {
+  code: string;
+  name: string;
+  rows: DebtStockBondSeesawRow[];
+  /** The series' last row date (null = no rows for the index). */
+  last_date: string | null;
+  /** The latest date the index's close source could build a see-saw row
+   *  (its latest close that also carries a published 10Y CGB yield; null
+   *  = no usable index close on record). No rows, or last_date earlier
+   *  than this, = not built / not up to date → the page's on-demand
+   *  build button. */
+  source_last_date: string | null;
+}
+
+/** analysis.debt_curve_pca — the treasury curve's level / slope /
+ *  curvature PCA factor scores (cumulative pp since 2020-01-02) and each
+ *  factor's share of the daily yield-change variance (%). */
+export interface DebtCurvePcaRow {
+  date: string;
+  level: number | null;
+  slope: number | null;
+  curvature: number | null;
+  var_share_level: number | null;
+  var_share_slope: number | null;
+  var_share_curvature: number | null;
+  var_share_top3: number | null;
+}
+
+export interface DebtCurvePcaResponse {
+  rows: DebtCurvePcaRow[];
+}
+
+/** analysis.debt_curve_pca_loadings on ONE date — tenor is the
+ *  static.label_dim 'bond_tenor' label (decoded at the API). */
+export interface DebtCurvePcaLoadingsRow {
+  tenor: string;
+  level_load: number | null;
+  slope_load: number | null;
+  curvature_load: number | null;
+}
+
+export interface DebtCurvePcaLoadingsResponse {
+  as_of: string | null;
+  rows: DebtCurvePcaLoadingsRow[];
+}
+
+/** analysis.debt_carry — each CGB tenor's carry (yield − DR007 fixing),
+ *  one-year roll-down and their sum, percentage points per year. No 1Y
+ *  roll-down (a one-year bond has no 0Y curve point to roll to). */
+export interface DebtCarryRow {
+  date: string;
+  funding_rate: number | null;
+  carry_1y: number | null;
+  carry_2y: number | null;
+  carry_3y: number | null;
+  carry_5y: number | null;
+  carry_7y: number | null;
+  carry_10y: number | null;
+  carry_15y: number | null;
+  carry_20y: number | null;
+  carry_30y: number | null;
+  rolldown_2y: number | null;
+  rolldown_3y: number | null;
+  rolldown_5y: number | null;
+  rolldown_7y: number | null;
+  rolldown_10y: number | null;
+  rolldown_15y: number | null;
+  rolldown_20y: number | null;
+  rolldown_30y: number | null;
+  excess_return_1y: number | null;
+  excess_return_2y: number | null;
+  excess_return_3y: number | null;
+  excess_return_5y: number | null;
+  excess_return_7y: number | null;
+  excess_return_10y: number | null;
+  excess_return_15y: number | null;
+  excess_return_20y: number | null;
+  excess_return_30y: number | null;
+}
+
+export interface DebtCarryResponse {
+  rows: DebtCarryRow[];
+}
+
+/** analysis.debt_ncd_policy_spread — the 1Y NCD yields by rating against
+ *  the MLF and 7D OMO policy-rate steps. mlf_rate is NULL before the
+ *  first single-rate tender and from 2025-04-29 on (MLF is a multiple-
+ *  price tender since 2025-03 — no single rate exists). */
+export interface DebtNcdPolicySpreadRow {
+  date: string;
+  ncd_aaa_1y: number | null;
+  ncd_aa_plus_1y: number | null;
+  ncd_aa_1y: number | null;
+  mlf_rate: number | null;
+  omo_rate_7d: number | null;
+  ncd_spread_mlf_aaa: number | null;
+  ncd_spread_mlf_aa_plus: number | null;
+  ncd_spread_mlf_aa: number | null;
+  ncd_spread_omo_aaa: number | null;
+  ncd_spread_omo_aa_plus: number | null;
+  ncd_spread_omo_aa: number | null;
+}
+
+export interface DebtNcdPolicySpreadResponse {
+  rows: DebtNcdPolicySpreadRow[];
+}
+
+/** analysis.debt_cn_us_spread — the matched CGB / US Treasury yields at
+ *  2Y / 5Y / 10Y / 30Y and the CGB−UST spreads (中美利差, percentage
+ *  points). Rows exist only where BOTH curves are published (the US side
+ *  rides the US banking-day calendar). */
+export interface DebtCnUsSpreadRow {
+  date: string;
+  cb_2y: number | null;
+  cb_5y: number | null;
+  cb_10y: number | null;
+  cb_30y: number | null;
+  us_2y: number | null;
+  us_5y: number | null;
+  us_10y: number | null;
+  us_30y: number | null;
+  spread_2y: number | null;
+  spread_5y: number | null;
+  spread_10y: number | null;
+  spread_30y: number | null;
+}
+
+export interface DebtCnUsSpreadResponse {
+  rows: DebtCnUsSpreadRow[];
+}
+
+/** analysis.debt_yield_streaks — one band-break excursion STREAK of one
+ *  ChinaBond yield series (treasury + credit curves): the yield stayed
+ *  above (side "high" — yields historically HIGH) or below ("low") its
+ *  own month-anchored trailing percentile band for the span, per
+ *  (window, tightness) combo. All yields in %; band_high / band_low are
+ *  the END month's band legs (the side decider). */
+export interface DebtYieldStreaksRow {
+  curve: string;
+  curve_name: string;
+  family: string;
+  tenor: string;
+  period: number;
+  pct_type: number;
+  side: "high" | "low";
+  start_date: string;
+  end_date: string;
+  start_value: number;
+  end_value: number;
+  max_value: number;
+  min_value: number;
+  band_high: number;
+  band_low: number;
+  day_count: number;
+  std_dev: number;
+}
+
+export interface DebtYieldStreaksResponse {
+  rows: DebtYieldStreaksRow[];
+}
+
+/** One row of the roof/floor REGISTRY (GET /api/analysis/debt/roof-
+ *  floor/registry): every (curve, tenor) series the roof/floor stack
+ *  builds — the yield-streaks registry — with the curve's display name
+ *  + family. The Short-Term Movements page's nav scope + the curve
+ *  signal panel's tenor chips read it. */
+export interface DebtRoofFloorRegistryRow {
+  curve: string;
+  curve_name: string;
+  family: string;
+  tenor: string;
+}
+
+export interface DebtRoofFloorRegistryResponse {
+  rows: DebtRoofFloorRegistryRow[];
+}
+
+// ----------------------------------------------------------------------------
+// Debt Roof/Floor Trendlines (analysis.debt_roof_floor_lines + _estimates —
+//   the Short-Term Movements page's Roof/Floor card): the MA-Spread
+//   roof/floor stack on the ChinaBond yield series. Every level is a YIELD
+//   level (%; a yield has no intraday range — the kernel's high = low =
+//   price): the roof is resistance on the YIELD (rates stretched high = the
+//   bond at its year-LOW price = the debt BUY polarity).
+// ----------------------------------------------------------------------------
+/** The roof/floor windows in published sessions (the roof/floor set —
+ *  no 20d: its top + 2nd anchors nearly coincide, degenerating the
+ *  lines). Mirrors ROOF_FLOOR_ESTIMATE_WINDOWS. */
+export type DebtRfLineWindow = 60 | 120 | 252 | 504 | 756 | 1260;
+
+/** One row of the roof/floor LINES pivot (metrics=lines): the picked
+ *  series' anchor lines per window — the window's top + 2nd yield highs
+ *  (the roof trendline's two points, with its per-session slope) and
+ *  the mirror lows, plus the move and session distance from each side's
+ *  LAST anchor. Field names mirror MovAveSpreadOhlcRow's per-window
+ *  suffixes (minus open_*d — a yield has no intraday range). NULL where
+ *  a side's anchors do not determine a line. The PERIOD-INVARIANT
+ *  SHORT-TERM SIGNAL RULE fields ride every row (one value per date,
+ *  the roof/floor lines table's rule columns + the read-time in-high-
+ *  streak flag): the trailing-year range position and bp extreme
+ *  distances, and per Wilder RSI window (30 primary / 25 secondary)
+ *  the yield-RSI, its shifted top-2% bar and the recent-high state
+ *  (1 = the yield recently high = the bond at its year-low price = BUY
+ *  the bond) — NULL / 0 before their windows warm up. */
+export type DebtRoofFloorLinesRow = {
+  date: string;
+  yield_pct: number;
+  range_pos_252: number | null;
+  dist_high_252_bp: number | null;
+  dist_low_252_bp: number | null;
+  yrsi_30: number | null;
+  yrsi_bar_30: number | null;
+  recent_high_30: number | null;
+  yrsi_25: number | null;
+  yrsi_bar_25: number | null;
+  recent_high_25: number | null;
+  /** 1 when the session sits inside a (252, 1) band-break HIGH streak
+   *  episode of the curve's own yield-streaks registry (derived at
+   *  read time — the flag always agrees with the episodes). */
+  in_high_streak: number | null;
+} & Record<
+    | `${("high" | "high_2nd" | "low" | "low_2nd")}_${DebtRfLineWindow}d`
+    | `high_line_slope_${DebtRfLineWindow}d`
+    | `low_line_slope_${DebtRfLineWindow}d`
+    | `change_since_last_${"high" | "low"}_${DebtRfLineWindow}d`
+    | `days_since_last_${"high" | "low"}_${DebtRfLineWindow}d`,
+    number | null
+  > &
+  Record<
+    `high_date_${DebtRfLineWindow}d` | `low_date_${DebtRfLineWindow}d`,
+    string | null
+  >;
+
+/** The roof/floor card's response (GET /api/analysis/debt/roof-floor):
+ *  both panels pivoted per date off the lines table's own dates —
+ *  index-aligned with each other (the curve signal panel reads the
+ *  SAME fetch: `lines` carries the rule columns its state composes
+ *  from). The estimates rows reuse the MA-Spread shape (the same
+ *  roof/floor/breached per method × window fields). */
+export interface DebtRoofFloorResponse {
+  lines: DebtRoofFloorLinesRow[];
+  estimates: MovAveSpreadRoofFloorEstimateRow[];
+}
+
+// ----------------------------------------------------------------------------
+// US Macro (US Treasury daily par yield curve + US equity index daily bars)
+//   stats.us_* family loaded by builds.us_macro from temps/us_treasury +
+//   temps/us_index CSVs (downloads.macro.ustreasury / downloads.macro.us_index).
+//   The treasury face is date-grain (stats.v_us_treasury_daily — one row per
+//   US banking day), the index face is (code, date)-grain (stats.us_index).
+//   All yields/spreads in %, spreads long−short (10Y−2Y / 10Y−3M). The index
+//   set is the closed three-code set SPX / IXIC / DJI (RUT deferred — no
+//   reachable source).
+// ----------------------------------------------------------------------------
+export interface UsTreasuryDailyRow {
+  date: string;
+  /** Published tenors, par yields in % (null = not published that day,
+   *  e.g. us_4m only exists from 2022-10). */
+  us_1m: number | null;
+  us_2m: number | null;
+  us_3m: number | null;
+  us_4m: number | null;
+  us_6m: number | null;
+  us_1y: number | null;
+  us_2y: number | null;
+  us_3y: number | null;
+  us_5y: number | null;
+  us_7y: number | null;
+  us_10y: number | null;
+  us_20y: number | null;
+  us_30y: number | null;
+  /** Market-standard term spreads in % points (x100 = bp), long − short:
+   *  2s10s = us_10y − us_2y (the recession watch), 3m10s = us_10y − us_3m. */
+  term_spread_2s10s: number | null;
+  term_spread_3m10s: number | null;
+}
+
+export interface UsTreasuryDailyResponse {
+  dates: string[];
+  rows: UsTreasuryDailyRow[];
+  minDate: string;
+  maxDate: string;
+}
+
+export interface UsIndexDailyRow {
+  date: string;
+  /** Closed set: "SPX" (S&P 500), "IXIC" (NASDAQ Composite), "DJI" (Dow). */
+  code: string;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  close: number | null;
+  /** Change vs the previous trading-day close — computed in builds.us_macro. */
+  change: number | null;
+  /** Percentage change vs the previous close, in %. */
+  change_pct: number | null;
+  /** Composite volume as published by the source (null when absent). */
+  volume: number | null;
+}
+
+export interface UsIndexDailyResponse {
+  rows: UsIndexDailyRow[];
+}
+
+// ----------------------------------------------------------------------------
+// Macro (daily bars by asset class — precious metals: SGE Au99.99/Ag99.99
+// spot + COMEX GC/SI main continuous; energy: NYMEX NG/CL main continuous;
+// crypto: Binance-mirror BTC/ETH)
 //   Daily bars per instrument: one row per (code, date) from
 //   stats.v_macro_daily (macro_identity + macro_basic_stats), loaded by
 //   builds.macro from temps/gold_silver/*.csv (downloads.macro.gold_silver).
 //   Units are per-instrument (macro_identity.unit): Au99.99 CNY/克,
-//   Ag99.99 CNY/kg, GC/SI USD/ozt — never convert client-side.
+//   Ag99.99 CNY/kg, GC/SI USD/ozt, NG USD/MMBtu, CL USD/bbl, BTC/ETH USD
+//   — never convert client-side.
 // ----------------------------------------------------------------------------
 export interface MacroDailyRow {
   date: string;
   code: string;
   name: string;
-  /** static.label_dim 'macro_metal' decode of metal_type (0 gold / 1 silver). */
-  metal_label: string;
+  /** static.label_dim 'macro_type' decode of macro_type
+   *  (0 gold / 1 silver / 2 nat_gas / 3 crude_oil / 4 btc / 5 eth). */
+  type_label: string;
+  /** static.label_dim 'asset_class' decode of asset_class
+   *  (0 precious_metal / 1 energy / 2 crypto). */
+  class_label: string;
   unit: string;
-  /** Data source slug ("sge" | "sina"). */
+  /** Data source slug ("sge" | "sina" | "binance"). */
   source: string;
   open: number | null;
   high: number | null;
@@ -107,7 +594,7 @@ export interface MacroDailyRow {
   /** vs the instrument's previous trading-day close (computed in builds.macro). */
   change: number | null;
   change_pct: number | null;
-  /** COMEX klines only (lots); null for the SGE spot bars. */
+  /** Binance klines carry real volume; sina rows ~0 and SGE spot bars null. */
   volume: number | null;
 }
 
@@ -2254,7 +2741,7 @@ export interface MarketCrowdednessChartResponse {
 }
 
 /** One row of the News Text States chart (text.news_text_daily — built
- *  by analysis.news_text_daily): the day's news-text state panel for one
+ *  by text.news_text_daily): the day's news-text state panel for one
  *  scope, with the security's close read live from stats for price
  *  context. Metric fields NULL on dates with no defined row (the
  *  n>=3-scored guard / window warm-up); industry-kind rows exist only
@@ -2262,8 +2749,8 @@ export interface MarketCrowdednessChartResponse {
  *  state, not a direction call; sent_ema10 is contrarian at the monthly
  *  tail; flow_af is the abnormal-coverage risk flag (negative forward
  *  IC). The sentiment_z/sentiment_ma5/flow_z/kw_tone tail is the RAW
- *  mood layer LEFT JOINed from analysis.text_metrics_daily (built by
- *  analysis.text_metrics — the merged-in Text Sentiment Metrics page's
+ *  mood layer LEFT JOINed from text.text_metrics_daily (built by
+ *  text.text_metrics — the merged-in Text Sentiment Metrics page's
  *  LLM-only Tetlock z family): '' (broad market) for the market scopes,
  *  the scope's industry_id for industry scopes, always NULL for sector
  *  scopes (no raw rows). */
@@ -2305,7 +2792,7 @@ export interface NewsTextStatesChartRow {
   /** TRUE when n_scored < 3 — no reliable reading that day. */
   low_coverage: boolean;
   /** RAW layer — Tetlock (2007) abnormal sentiment from
-   *  analysis.text_metrics_daily: the day's LLM-only mean deviation
+   *  text.text_metrics_daily: the day's LLM-only mean deviation
    *  from its trailing 60-article-day history, in std units. */
   sentiment_z: number | null;
   /** RAW layer — sentiment_z smoothed over 5 article-days. */
@@ -2319,7 +2806,7 @@ export interface NewsTextStatesChartRow {
   kw_tone: number | null;
 }
 
-/** Response for GET /api/analysis/news-text-states/chart. */
+/** Response for GET /api/text/news-text-states/chart. */
 export interface NewsTextStatesChartResponse {
   /** The requested scope kind ('news_scope_kind' code). */
   scope_kind: number;
@@ -2349,7 +2836,7 @@ export interface NewsTextStatesScopeRow {
   max_date: string;
 }
 
-/** Response for GET /api/analysis/news-text-states/scopes. */
+/** Response for GET /api/text/news-text-states/scopes. */
 export interface NewsTextStatesScopesResponse {
   rows: NewsTextStatesScopeRow[];
 }
@@ -2373,7 +2860,7 @@ export interface NewsTextStatesEventRow {
   low_coverage: boolean;
 }
 
-/** Response for GET /api/analysis/news-text-states/events. */
+/** Response for GET /api/text/news-text-states/events. */
 export interface NewsTextStatesEventsResponse {
   rows: NewsTextStatesEventRow[];
 }
@@ -2389,7 +2876,7 @@ export interface NewsTextStatesDisagreementRow {
   disagree_count: number;
 }
 
-/** Response for GET /api/analysis/news-text-states/disagreement. */
+/** Response for GET /api/text/news-text-states/disagreement. */
 export interface NewsTextStatesDisagreementResponse {
   rows: NewsTextStatesDisagreementRow[];
 }
@@ -2411,7 +2898,7 @@ export interface NewsTextStatesStrongNegEventRow {
   low_coverage: boolean;
 }
 
-/** Response for GET /api/analysis/news-text-states/strong-neg-events. */
+/** Response for GET /api/text/news-text-states/strong-neg-events. */
 export interface NewsTextStatesStrongNegEventsResponse {
   rows: NewsTextStatesStrongNegEventRow[];
 }
@@ -2438,7 +2925,7 @@ export interface NewsTextStatesRecentLevelRow {
   low_coverage: boolean;
 }
 
-/** Response for GET /api/analysis/news-text-states/recent-levels. */
+/** Response for GET /api/text/news-text-states/recent-levels. */
 export interface NewsTextStatesRecentLevelsResponse {
   rows: NewsTextStatesRecentLevelRow[];
 }
@@ -2749,10 +3236,13 @@ export interface OracleSeriesResponse {
 }
 
 /** One row of the Oracle codes list (the codes with decisions — the
- *  10 study indices for now). */
+ *  full index universe + the debt curves). DEBT rows (sec_type 4) carry
+ *  `tenors`: the curve's oracle-registered tenor tokens (the panel's
+ *  tenor chips — the nav's pick is the curve, the tenor is page-owned). */
 export interface OracleCodeRow {
   code: string;
   name: string;
+  tenors?: string[];
 }
 
 /** Response for GET /api/analysis/oracle/codes. */
@@ -3150,6 +3640,31 @@ export interface MarketBetaChartResponse {
   benchmarks: MarketBetaIndex[];
 }
 
+/** One trading day's point of an industry's composite curve
+ *  (GET /api/analysis/market-beta/industry-curve). */
+export interface IndustryCurveRow {
+  date: string;
+  /** The industry composite level: stats.industry_basic_stats.mean_close of
+   *  the 'all' pool slice — the member indices' mean close rebased to 100 at
+   *  history start (the series the repo dates industry moves by). */
+  mean_close: number | null;
+  /** Member indices with close data contributing to the composite on this
+   *  date. */
+  index_count: number | null;
+}
+
+/** Response for GET /api/analysis/market-beta/industry-curve?industry_id=...
+ *  ONE industry's composite curve and nothing else — the light read for a
+ *  page that needs only the industry's own curve (the News page's trend
+ *  card): no member-index series, no benchmarks, no pool-slice
+ *  aggregation, unlike MarketBetaChartResponse. Rows are date-ascending;
+ *  empty when the industry has no composite rows. */
+export interface IndustryCurveResponse {
+  industry_id: string;
+  industry_label: string;
+  rows: IndustryCurveRow[];
+}
+
 // ----------------------------------------------------------------------------
 //  Industry Correlations — windowed pairwise Pearson correlation between
 //  two industries' MA curves of mean_close (stats.industry_basic_stats.
@@ -3341,7 +3856,7 @@ export interface IndustryCorrOffsetIndustriesResponse {
 
 // ----------------------------------------------------------------------------
 //  News Audit (composite analysis) — the 5-day window audits of the news
-//  corpus built by `python -m analysis.news_audit`:
+//  corpus built by `python -m text.news_audit`:
 //    text.news_provider_audit — one row per window per ORIGIN (source +
 //      author; author "" is the provider-level row), with items /
 //      digested / fake share / avg sentiment / avg word count / industry
@@ -3403,7 +3918,7 @@ export interface NewsProviderAuditRow {
   computed_at: string;
 }
 
-/** Response for GET /api/analysis/news-audit/providers?limit=&source= */
+/** Response for GET /api/text/news-audit/providers?limit=&source= */
 export interface NewsProviderAuditResponse {
   /** Clamped number of most recent distinct windows returned. */
   limit_windows: number;
@@ -3437,7 +3952,7 @@ export interface NewsContentAuditRow {
   computed_at: string;
 }
 
-/** Response for GET /api/analysis/news-audit/content?limit=&industry_id= */
+/** Response for GET /api/text/news-audit/content?limit=&industry_id= */
 export interface NewsContentAuditResponse {
   limit_windows: number;
   /** Industry filter applied ("" = all). */
@@ -3447,7 +3962,7 @@ export interface NewsContentAuditResponse {
 }
 
 /** One coverage-audit row — ONE TRADING DAY's coverage counts for one
- *  industry (text.news_coverage_audit, built by analysis.news_audit's
+ *  industry (text.news_coverage_audit, built by text.news_audit's
  *  CoverageAuditStep; the 2026-11-22 coverage migration's daily grain).
  *  industry_id '000001' = the WHOLE-MARKET rollup row; "" = untagged. */
 export interface NewsCoverageAuditRow {
@@ -3468,7 +3983,7 @@ export interface NewsCoverageAuditRow {
   n_industries: number | null;
 }
 
-/** Response for GET /api/analysis/news-audit/coverage?limit_days= */
+/** Response for GET /api/text/news-audit/coverage?limit_days= */
 export interface NewsCoverageAuditResponse {
   limit_days: number;
   enable_filters: boolean;
@@ -4798,8 +5313,22 @@ export interface NewsSearchResponse {
   author: string | null;
   /** Items kept (after the optional author filter). */
   total: number;
-  /** Items the API returned before any filtering. */
+  /** Items the API returned before any filtering (summed over the query
+   *  variants). */
   total_returned: number;
+  /** Items dropped as fake dates — EditTime after today (scheduled/wrong
+   *  stamps would otherwise ride into the dated corpus). */
+  dropped_future?: number;
+  /** Query variants the pool spans (raw question + segmented keyword
+   *  forms — the API caps one query at 10 items and cannot paginate). */
+  queries?: string[];
+  /** True when the API submitted the zhihu builds.text ingestion after the
+   *  search (fire-and-forget; null when nothing was searched successfully). */
+  build_submitted?: boolean | null;
+  /** True when the submitted build deduped onto an already-running one —
+   *  this search's artifact is picked up by the NEXT build (nightly or the
+   *  next search), not the run then in flight. */
+  build_already_running?: boolean | null;
   /** Artifact path the response was stored under (temps/zhihu_news/…). */
   out_file: string | null;
   items: NewsSearchItem[];

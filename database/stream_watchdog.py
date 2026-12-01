@@ -168,6 +168,32 @@ STALE_TERM_GRACE_S = 15.0
 # kills the service under the developer's hands. service → disk hash.
 _STALE_SEEN: dict[str, str] = {}
 
+# CHAIN DEFERRAL (2026-11-28): the monitor carries the nightly chain's
+# run table and runner threads — a stale-code SIGTERM under an in-flight
+# pass kills the pass (2026-11-27: 21 monitor boots between 18:00 and
+# midnight, the 16:00 chain aborted with 13 tiers never run). While the
+# maintainer reports a pass running, the stale restart of a
+# chain-holding service is DEFERRED to the next scan (_STALE_SEEN stays
+# set, so the retry skips the first-sighting ALERT and fires as soon as
+# the pass ends). The same rule defers the MAINTAINER's own stale
+# restart in the area supervisors (ResidentSupervisor._check_staleness).
+_CHAIN_HOLDING = frozenset(
+    s for s in _SUPERVISED if s == "server_cluster.monitor")
+_CHAIN_DEFERRED: set[str] = set()
+
+
+def _chain_pass_in_flight() -> bool:
+    """Whether the maintainer reports a chain pass running (the chain
+    deferral's signal — server_cluster._common.maintainer_client.
+    pipeline_pass_in_flight, never raising). The import stays lazy so
+    the watchdog's module graph is untouched at import time."""
+    from server_cluster._common.maintainer_client import (
+        pipeline_pass_in_flight,
+    )
+
+    return pipeline_pass_in_flight()
+
+
 _STOP = threading.Event()
 
 _HEARTBEATS_SQL = f"""
@@ -642,6 +668,7 @@ def _check_stale_code(
         return 0
     if disk_fingerprint == row_fingerprint:
         _STALE_SEEN.pop(module, None)
+        _CHAIN_DEFERRED.discard(module)
         return 0
     if _STALE_SEEN.get(module) != disk_fingerprint:
         _STALE_SEEN[module] = disk_fingerprint
@@ -662,6 +689,24 @@ def _check_stale_code(
         if not dry_run:
             _crash_loop_alert(module, n_recent)
         return 1
+    if module in _CHAIN_HOLDING and _chain_pass_in_flight():
+        # The chain deferral: this restart would kill an in-flight pass.
+        # _STALE_SEEN keeps the drifted hash, so the next scan after the
+        # pass ends restarts without the first-sighting ALERT; logged
+        # once per deferral episode, and never an alert count — a
+        # designed hold, not a fault. A dry run reports the hold a live
+        # scan would take (it no longer says "WOULD restart" here).
+        if module not in _CHAIN_DEFERRED:
+            _CHAIN_DEFERRED.add(module)
+            logger.warning(
+                "[ALERT] %s: stale-process restart DEFERRED — a nightly "
+                "chain pass is in flight (its run table lives in this "
+                "process); pid %d keeps serving; retrying next scan once "
+                "the pass ends.",
+                module, pid,
+            )
+        return 0
+    _CHAIN_DEFERRED.discard(module)
     _STALE_SEEN.pop(module, None)
     if dry_run:
         logger.warning(

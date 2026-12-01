@@ -1,7 +1,9 @@
 /**
  * GET /stream — the resident (always-on) processes' heartbeat/watchdog
  * status + the batch pipeline process rows (last-run state + never-run
- * registrations). Full route docs: see index.ts.
+ * registrations), each with its RESOURCE footprint (2026-11-27: the
+ * self-sampled CPU / RAM / VRAM + the life's peaks), plus the host-level
+ * snapshot (`host`). Full route docs: see index.ts.
  */
 
 import { Router, type Request, type Response } from "express";
@@ -15,7 +17,15 @@ import {
   readServiceConfig,
   serviceConfigLooseFor,
 } from "../../services/infra/static-config.service.js";
-import { FREQ_PERIOD_MS, SERVICE_CATALOG, STALE_AFTER_S, WATCHDOG_SERVICE } from "./_shared.js";
+import {
+  FREQ_PERIOD_MS,
+  HOST_REPORTER_SERVICE,
+  SERVICE_CATALOG,
+  STALE_AFTER_S,
+  WATCHDOG_SERVICE,
+  type HostResource,
+  parseHostSample,
+} from "./_shared.js";
 
 const router = Router();
 
@@ -41,6 +51,50 @@ interface BeatRow {
   progress_age_s: number | null;
   progress_phase_label: string | null;
   progress_state_label: string | null;
+  /** The resource footprint (2026-11-27 resource monitor): the row's
+   *  LAST self-sample (written by the beat — _common/service_metrics.py)
+   *  and the life's peaks (the view's LATERAL max() over
+   *  monitor.service_resource_audit). null = not sampled. */
+  cpu_pct: number | null;
+  rss_bytes: number | null;
+  vram_bytes: number | null;
+  peak_cpu_pct: number | null;
+  peak_rss_bytes: number | null;
+  peak_vram_bytes: number | null;
+}
+
+/** One row's `host_sample` carrier (the host reporter's heartbeat row —
+ *  host_resource.sql). */
+interface HostSampleRow {
+  service: string;
+  beat_at: Date;
+  stop_reason: string | null;
+  host_sample: unknown;
+}
+
+/** One service's self-sampled resource footprint. Per-process GPU
+ *  memory is only knowable from INSIDE a process under WSL, so every
+ *  number is the process's own report. */
+export interface ServiceResource {
+  /** Process CPU over the last beat window (~60s) as a percent of the
+   *  WHOLE machine (0-100 = every logical core busy); the process itself
+   *  only — children are their own registered services. */
+  cpuPct: number | null;
+  /** Resident set size in bytes (pinned / CPU-offloaded model memory
+   *  included). */
+  rssBytes: number | null;
+  /** Allocator-reported device memory in bytes (torch reserved + RMM
+   *  tracked + CuPy pool). null = the process loaded no GPU allocator
+   *  module. Excludes the fixed CUDA-context baseline. */
+  vramBytes: number | null;
+  /** Peaks of the life on the row — run-to-date while it runs, the last
+   *  run's once it stopped (monitor.service_resource_audit). */
+  peakCpuPct: number | null;
+  peakRssBytes: number | null;
+  peakVramBytes: number | null;
+  /** The row's pid held GPU memory at the host reporter's last sample
+   *  (nvidia-smi's compute-app list, ~60s old). */
+  gpuActive: boolean;
 }
 
 /** A watchdog restart, read from the merged trail: the dead life's row in
@@ -85,6 +139,9 @@ export interface ResidentProcessStatus {
   progressState: string | null;
   progressAt: string | null;
   progressAgeS: number | null;
+  /** The resource footprint (2026-11-27): null = never sampled (the
+   *  row's last beat predates the resource monitor / a never-run row). */
+  res: ServiceResource | null;
 }
 
 /** Non-resident pipeline process (batch builds / downloads / analyses /
@@ -130,6 +187,10 @@ export interface ProcessStatus {
   progressState: string | null;
   progressAt: string | null;
   progressAgeS: number | null;
+  /** The LAST run's resource footprint (2026-11-27): cpuPct / rssBytes /
+   *  vramBytes are its last sample, peak* its peaks; null = never
+   *  sampled. */
+  res: ServiceResource | null;
 }
 
 export interface MonitorStreamResponse {
@@ -143,6 +204,11 @@ export interface MonitorStreamResponse {
    *  (it gets its own row below). */
   services: ResidentProcessStatus[];
   processes: ProcessStatus[];
+  /** The host-level snapshot (WSL VM memory, machine-wide CPU,
+   *  device-wide GPU) from the host reporter's heartbeat row — null
+   *  while the reporter has not beaten since the resource monitor landed
+   *  or its beat is stale (a dead reporter's old numbers would lie). */
+  host: HostResource | null;
   recentRestarts: Array<{
     service: string;
     scope: string | null;
@@ -155,10 +221,40 @@ export interface MonitorStreamResponse {
   }>;
 }
 
+/** One beat row's resource footprint + peaks (the view's columns), with
+ *  `gpuActive` from the host reporter's pid list — null when nothing
+ *  was ever sampled (the row's last beat predates the resource
+ *  monitor). */
+function toResource(
+  r: BeatRow,
+  gpuPids: ReadonlySet<number>,
+): ServiceResource | null {
+  const sampled =
+    r.cpu_pct != null ||
+    r.rss_bytes != null ||
+    r.vram_bytes != null ||
+    r.peak_cpu_pct != null ||
+    r.peak_rss_bytes != null ||
+    r.peak_vram_bytes != null;
+  if (!sampled) {
+    return null;
+  }
+  return {
+    cpuPct: r.cpu_pct,
+    rssBytes: r.rss_bytes,
+    vramBytes: r.vram_bytes,
+    peakCpuPct: r.peak_cpu_pct,
+    peakRssBytes: r.peak_rss_bytes,
+    peakVramBytes: r.peak_vram_bytes,
+    gpuActive: gpuPids.has(r.pid),
+  };
+}
+
 function toStatus(
   expected: { service: string; scope: string; subScope: string | null },
   beat: BeatRow | undefined,
   restarts24h: Map<string, number>,
+  gpuPids: ReadonlySet<number>,
 ): ResidentProcessStatus {
   if (!beat) {
     return {
@@ -180,6 +276,7 @@ function toStatus(
       progressState: null,
       progressAt: null,
       progressAgeS: null,
+      res: null,
     };
   }
   const status: ResidentProcessStatus["status"] =
@@ -207,6 +304,7 @@ function toStatus(
     progressState: beat.progress_state_label,
     progressAt: beat.progress_at ? beat.progress_at.toISOString() : null,
     progressAgeS: beat.progress_age_s,
+    res: toResource(beat, gpuPids),
   };
 }
 
@@ -245,9 +343,26 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
     counts.rows.map((r) => [r.service, Number(r.restarts_24h)]),
   );
   const byService = new Map(beats.rows.map((r) => [r.service, r]));
+  // The host-level snapshot rides the host reporter's own heartbeat row
+  // (one extra read; the LATERAL peaks ride the beats view). A reporter
+  // beat older than the stale threshold — or a STOPPED reporter (its
+  // beat_at is fresh but the snapshot no longer is) — drops the
+  // snapshot: its GPU / RAM numbers describe a moment that has passed.
+  const hostView = renderSqlView("data_viz/api/routes/monitor/host_resource", {
+    host_reporter: HOST_REPORTER_SERVICE,
+  });
+  const hostRows = await pool.query<HostSampleRow>(hostView.sql, hostView.params);
+  const reporter = hostRows.rows[0];
+  const reporterAgeMs = reporter ? Date.now() - reporter.beat_at.getTime() : Infinity;
+  const parsedHost =
+    reporter && reporter.stop_reason == null && reporterAgeMs <= STALE_AFTER_S * 1000
+      ? parseHostSample(reporter.host_sample, reporter.beat_at)
+      : null;
+  const host: HostResource | null = parsedHost ? parsedHost.host : null;
+  const gpuPids: ReadonlySet<number> = parsedHost ? parsedHost.gpuPids : new Set();
 
   const statuses = SERVICE_CATALOG.map((c) =>
-    toStatus(c, byService.get(c.service), restarts24h),
+    toStatus(c, byService.get(c.service), restarts24h, gpuPids),
   );
 
   // Batch pipelines: heartbeat rows outside the resident catalog —
@@ -290,6 +405,7 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
         progressState: r.progress_state_label,
         progressAt: r.progress_at ? r.progress_at.toISOString() : null,
         progressAgeS: r.progress_age_s,
+        res: toResource(r, gpuPids),
       };
     });
   // Registered services that NEVER ran: config-tree entries without any
@@ -326,6 +442,7 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
       progressState: null,
       progressAt: null,
       progressAgeS: null,
+      res: null,
     });
   }
   processes.sort((a, b) => {
@@ -345,6 +462,7 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
       statuses.find((s) => s.service === WATCHDOG_SERVICE) ?? null,
     services: statuses.filter((s) => s.service !== WATCHDOG_SERVICE),
     processes,
+    host,
     recentRestarts: restarts.rows.map((r) => ({
       service: r.service,
       scope: r.scope,

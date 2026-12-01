@@ -10,6 +10,10 @@
  * pick a security via the classification nav or code search; the
  * AmplificationPanel renders the binding-config RULES panel + the
  * amplifier-day RECORDS table (the original record keeper).
+ *
+ * (The nav's debt MODE — ChinaBond yield curves, no OHLC of their own —
+ * is not offered here; bond indices / ETFs ride as ordinary index / etf
+ * items under sector 债券.)
  */
 import { Box, Typography } from "@mui/material";
 import { SecNavShell, useSecNav } from "@/shared/components/sec-nav";
@@ -25,7 +29,8 @@ import {
 } from "@/lib/api-client";
 import AmplificationPanel from "./AmplificationPanel";
 
-const THEMES_SOURCES: Record<Exclude<SecNavSecType, "industry" | "all">, SecNavThemesSource> = {
+// Text is not offered here (Partial — the page lists only etf / index / stock).
+const THEMES_SOURCES: Partial<Record<SecNavSecType, SecNavThemesSource>> = {
   etf: {
     themes: (exchange) => fetchEtfThemes(exchange),
     strategyThemes: (exchange) => fetchEtfStrategyThemes(exchange),
@@ -40,7 +45,7 @@ const THEMES_SOURCES: Record<Exclude<SecNavSecType, "industry" | "all">, SecNavT
   },
 };
 
-const CACHE_PREFIXES: Record<Exclude<SecNavSecType, "industry" | "all">, string[]> = {
+const CACHE_PREFIXES: Partial<Record<SecNavSecType, string[]>> = {
   etf: ["/api/etf-margin/themes", "/api/etf-margin/strategy-themes"],
   index: ["/api/index/themes", "/api/index/strategy-themes"],
   stock: ["/api/stock/themes", "/api/stock/strategy-themes"],
@@ -64,10 +69,12 @@ export default function SignalAmplificationPage() {
       backPath="/analysis/signals"
       backLabel="back to signals"
       subtitle="The day-level amplifiers — OHLCV anatomy (intraday gaps,
-            wicks and volume shapes) and the margin level (融资余额 vs its
-            own trailing bars) — that amplify (or discount) the close-only
-            signal families' claims. Pick a security to see its binding
-            rules and amplifier-day records."
+            wicks and volume shapes), the margin level (融资余额 vs its
+            own trailing bars), the news-text market state and the
+            equity-bond premium state (股债性价比 of 沪深300) — that
+            amplify (or discount) the close-only signal families' claims.
+            Pick a security to see its binding rules and amplifier-day
+            records."
       secTypes={["etf", "index", "stock"]}
       refreshTooltip="Refresh the classification trees (bypass cache)"
       errorPrefix="classification data"

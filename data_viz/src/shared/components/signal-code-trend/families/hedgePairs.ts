@@ -33,6 +33,19 @@ const RECORD_WORDS: Record<string, string> = {
   hp_rsi_witness_mkt: "rsi·witness mkt",
   hp_rsi_witness_leg_a: "rsi·witness legA",
   hp_rsi_witness_leg_b: "rsi·witness legB",
+  // the DEBT mode (2026-11-29; the two-leg rule the same day,
+  // user-directed "refactor the rule that there should be two legs";
+  // the yield-LEVEL refactor 2026-11-30): hp_debt_wash = a broad-market
+  // index in its own RSI capitulation tail while its ChinaBond yield
+  // leg rallies, only while the yield is NOT approaching its all-year
+  // low (the bond at its all-year high is a sell, never a hedge to
+  // buy) and the stock-bond see-saw is on; hp_debt_yield_high = BUY the
+  // bond as the yield turns back below its year-high band; the two
+  // witness records = the yield leg on either rule's events
+  hp_debt_wash: "debt·wash",
+  hp_debt_yield_high: "debt·yield hi",
+  hp_debt_witness_yield: "yield·rally",
+  hp_debt_witness_level: "yield·level",
   // the retired vocabulary (old history rows only)
   hp_entry_legs_rsi: "legs·rsi",
   hp_entry_rsi_legs: "rsi·legs",

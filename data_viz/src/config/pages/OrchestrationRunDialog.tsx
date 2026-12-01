@@ -115,7 +115,7 @@ export default function RunOrchestrationDialog({
         <Typography variant="caption" color="text.secondary">
           {target?.kind === "step"
             ? "fire-and-forget: the run shows up as “running” in the Pipeline processes table within ~60s (heartbeat) and lands in its run history on exit."
-            : `runs the file's ${target?.steps ?? 0} step${(target?.steps ?? 0) === 1 ? "" : "s"} one by one, strictly serially (the monitor area's tier runner — a manual run, no trading-day gate); each step heartbeats onto Pipeline processes as it starts.`}
+            : `runs the file's ${target?.steps ?? 0} step${(target?.steps ?? 0) === 1 ? "" : "s"} on the monitor area's tier runner (a step starts once its dependencies have exited, its publish gate has passed and its source host is free; steps without a host run one at a time in step order) — a manual run, no trading-day gate; each step heartbeats onto Pipeline processes as it starts.`}
         </Typography>
         <FormControlLabel
           sx={{ alignSelf: "flex-start" }}

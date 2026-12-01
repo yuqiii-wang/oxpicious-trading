@@ -31,8 +31,26 @@
 --  mailbox command, Phase 4 of the 2026-11-21 control unification
 --  plan), monitor.service_heartbeat.progress_phase /
 --  progress_state (progress_phase / progress_state — the child-
---  reported phase machine + run state at its safe checkpoints).
+--  reported phase machine + run state at its safe checkpoints),
+--  monitor.src_data_audit (src_type — which source dataset a
+--  coverage-audit row covers: the etf / index / stock identity datasets
+--  and the news / ai_daily text datasets).
 -- ============================================================================
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- src_type: monitor.src_data_audit.src_type — WHICH source dataset a
+    -- coverage-audit row covers (the Source Data Audit's type axis). 0..2
+    -- are the three SECURITY datasets, carrying the numbers and labels
+    -- the audit's type column held while it was sec_type (it moved onto
+    -- its own domain 2026-11-28); 3 news = one row per news pipeline
+    -- source (builds.text.loaders), 4 ai_daily = the AI daily flow's
+    -- stores. The text datasets are NOT security classes — they never
+    -- join sec_type.
+    ('src_type', 0, 'etf',      0),
+    ('src_type', 1, 'index',    1),
+    ('src_type', 2, 'stock',    2),
+    ('src_type', 3, 'news',     3),
+    ('src_type', 4, 'ai_daily', 4);
 
 INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- ext_resource: monitor.external_resource_audit.resource_type — the
@@ -67,6 +85,13 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- SGE 上海黄金交易所 (downloads.macro.gold_silver): the sge.com.cn
     -- daily spot bars backend.
     ('ext_http_source', 17, 'sge',       17),
+    -- Binance public market-data mirror (downloads.macro.gold_silver):
+    -- data-api.binance.vision — the BTC/ETH daily klines backend.
+    ('ext_http_source', 18, 'binance',   18),
+    -- ChinaMoney 中国货币网 (downloads.bond.chinamoney): the CFETS
+    -- money-market portal — the FrrHis repo-fixing (回购定盘利率 FR/FDR)
+    -- backend. The shibor site is chinamoney-built but a separate host.
+    ('ext_http_source', 19, 'chinamoney', 19),
     ('ext_http_source', 99, 'other',     99),
     -- ext_llm_provider: sub_type when resource_type = 1 — the provider
     -- name (RetryingJsonClient's owning BaseLlmProvider.name); 99 fallback
@@ -85,6 +110,15 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- Registry-only like dummy — the audit records the transport's own
     -- name (ZhipuChatProvider.name = zhipu).
     ('ext_llm_provider',  2, 'local',  2),
+    -- tencent = the Tencent TokenHub unified MaaS gateway's
+    -- OpenAI-compatible chat surface
+    -- (https://tokenhub.tencentmaas.com/v1/chat/completions — the hy4
+    -- chat models, e.g. hy4-flash): the seeded DEFAULT llm
+    -- secret_config row's provider label (is_default — the general
+    -- chat lane's credential). The transport is the shared
+    -- OpenAI-compatible chat provider family
+    -- (TencentChatProvider / TencentLlmAskProvider).
+    ('ext_llm_provider',  3, 'tencent', 3),
     ('ext_llm_provider', 99, 'other', 99),
     -- secret_type: static.secret_config.secret_type — the credential
     -- family a secret row serves. Its PROVIDER column's domain is
@@ -257,10 +291,42 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- secret_sub_type pattern). 0 text = plain text in/out; 1
     -- text+vision = the model also accepts images (the VLM case —
     -- glm-5.3-flash); 2 text+image-gen = it also GENERATES images;
-    -- 3 audio = audio in/out; 99 other. DEFAULT 0 — an unspecified
-    -- modality is plain text.
+    -- 3 audio = audio in/out; 4 image = IMAGES ONLY in (no text
+    -- part — the OCR lane: paddleocr-vl-1.6); 99 other. DEFAULT 0 —
+    -- an unspecified modality is plain text.
     ('llm_modality', 0,  'text',           0),
     ('llm_modality', 1,  'text+vision',    1),
     ('llm_modality', 2,  'text+image-gen', 2),
     ('llm_modality', 3,  'audio',          3),
+    ('llm_modality', 4,  'image',          4),
     ('llm_modality', 99, 'other',          99);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- cache_watchdog_state: monitor.host_health.watchdog_state — the root
+    -- cache-watermark watchdog's state at sample time (the 75%/65%
+    -- page-cache drop loop scripts/wsl_cache_watchdog.sh runs in the WSL
+    -- boot hook, the Computer tab's watchdog strip). Code order = the
+    -- loop's health order, best -> worst: 0 ok (below the high watermark
+    -- or resting after a reclaim), 1 reclaiming (a memory.reclaim pass
+    -- ran this interval — vmmemWSL is being handed back to Windows),
+    -- 2 degraded (the reclaim write failed — sampling continues, alert
+    -- once), 3 stale (the status jsonb is missing / older than 3x the
+    -- watchdog interval — the root loop died; the resident raises one
+    -- deduplicated caution row). NULL column = the watchdog never wrote
+    -- a status (feature predates the row / fresh install before the
+    -- boot-hook line's first deploy).
+    ('cache_watchdog_state', 0, 'ok',         0),
+    ('cache_watchdog_state', 1, 'reclaiming', 1),
+    ('cache_watchdog_state', 2, 'degraded',   2),
+    ('cache_watchdog_state', 3, 'stale',      3);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- host_health_mode: monitor.host_health.mode — which mode a host
+    -- sample row carries (the Computer tab's feed, 2026-12): 0 intraday
+    -- = the resident's per-pass hardware sample (~one/min, the live
+    -- feed); 1 archive = the maintainer's COMPUTED daily aggregate
+    -- (database/host_health_archive.py, the 03:30 shared pass — one row
+    -- per (UTC day, host), the intraday table is the source of truth).
+    -- is_archive is the row's filter twin of mode = 1.
+    ('host_health_mode', 0, 'intraday', 0),
+    ('host_health_mode', 1, 'archive',  1);

@@ -5,16 +5,24 @@
  *   • SecNavShell — header (title + Refresh) + loading/error + page content.
  *     The sec_type toggle and code search are OFF: news is not a security
  *     type (the old header keyword bar moved into the question bar's 本地).
- *   • navSlot — provider filter chips (DB-driven: every DISTINCT
- *     text.news.source, ordered by the curated static.news_prestige rank
- *     then count — the pipeline providers first, the LLM-query reference
- *     downloads' media names after; collapsed to the top chips with a
- *     更多 expander, never all ~570 at once) + the shared
- *     SecClassificationNav in its
- *     full TWO-COLUMN form (same as the security pages): LEFT sector →
- *     industry, RIGHT strategy → theme (BROAD/STRAT macro themes live here),
- *     mutually exclusive, no exchange row, no L3 security chips. Directly
- *     beneath the nav the QuestionSearchBar with TWO buttons sharing one
+ *   • navSlot — the shared SecClassificationNav in its TEXT corpus tree
+ *     (2026-11-30; was the news mode) carrying the nav's Scope row PLUS
+ *     the THREE filter blocks: the Scope row picks the FILTER FAMILY —
+ *     All / Industry / Strategy / News (2026-11-30, user-directed "do not
+ *     fold sector nor strategy, but add scope to do filter"; the trees are
+ *     never folded). All composes every family's pick (the legacy tree ∧
+ *     origin behavior); a specific family makes ONLY that family's pick
+ *     filter and clears the other families' picks. The blocks themselves
+ *     stay rendered on every value: the Sector/Strategy tree over ARTICLE
+ *     counts (LEFT sector → industry, RIGHT strategy → theme, mutually
+ *     exclusive; each L1 row leads with an "All (N)" tag — the unscoped
+ *     pick that clears both columns, so the feed returns to 全部行业),
+ *     and the news classification as the third panel
+ *     (NewsClassificationPanel — the origin cascade L1 cell
+ *     (provider_type × news_type) → L2 provider → L3 author, migrated
+ *     into the nav 2026-11-30; the page keeps the data fetches +
+ *     pick-coupling effects). Directly beneath the nav the
+ *     QuestionSearchBar with TWO buttons sharing one
  *     input: 本地 naive-tokenizes the question into taxonomy keywords and
  *     drives the SAME keyword-search API as the old bar (search_mode=any,
  *     composed with the scope/source/author filters); 在线 runs the live
@@ -22,9 +30,11 @@
  *     non-enabled source chips disable while the bar has input). Below it
  *     the shared DateEventStrip (the PBoC OMA date-event component): one
  *     dot per date that has news, co-filtered by scope + keyword + source.
- *     When the scope is a SINGLE industry, an industry trend card sits
- *     directly ABOVE the strip (CodeTrendChart industryId mode): one raw
- *     close-price line per member index of the industry.
+ *     When the scope is a SINGLE industry, an industry curve card sits
+ *     directly ABOVE the strip (IndustryCurveChart): the picked industry's
+ *     composite curve — ONE line (its member indices' mean close, the
+ *     stats.industry_basic_stats composite), not one line per member
+ *     index — so the news dots read against the industry's price context.
  *   • NewsFeedPage (shared) — social-media-style post feed matching
  *     (classification scope ∧ keyword ∧ source ∧ picked date); click a post
  *     to expand its full content and its threaded comments. Swapped for
@@ -36,12 +46,24 @@
  * and source apply to both (and to the nav tree counts themselves).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Chip, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, Chip, Stack, Typography } from "@mui/material";
 import { SecNavShell, useSecNav } from "@/shared/components/sec-nav";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
+import {
+  SEC_TYPE_SHAPE,
+  type NavScopeGroup,
+} from "@/shared/components/sec-classification/navScope";
+import NewsClassificationPanel from "@/shared/components/sec-classification/NewsClassificationPanel";
+import {
+  CELL_KEY,
+  newsCellLabel,
+  type NewsOriginChip,
+  type OriginCell,
+} from "@/shared/components/sec-classification/newsOrigin";
 import DateEventStrip, { type DateEvent } from "@/shared/components/date-events/DateEventStrip";
 import { fmtDate } from "@/shared/datetime";
 import {
+  NEWS_UNCLASSIFIED_ID,
   fetchNewsAuthors,
   fetchNewsCalendar,
   fetchNewsItems,
@@ -60,9 +82,19 @@ import type {
   NewsSearchResponse,
 } from "@shared/types";
 import NewsFeedPage, { PAGE_SIZE } from "@/shared/components/news/NewsFeedPage";
-import { CodeTrendChart } from "@/ui/OhlcChart";
+import { IndustryCurveChart } from "@/shared/charts/industry-curve";
 import QuestionSearchBar, { QUESTION_SEARCH_ENABLED_SOURCES } from "./QuestionSearchBar";
 import NewsSearchResults from "./NewsSearchResults";
+
+/** The nav's Scope row values — WHICH FILTER FAMILY scopes the feed
+ *  (2026-11-30, user-directed "do not fold sector nor strategy, but add
+ *  scope to do filter"): "all" composes every family's pick (tree picks ∧
+ *  origin pick — the legacy behavior); a specific family makes ONLY that
+ *  family's pick filter, and switching clears the other families' picks
+ *  (the chips always show what is applied). The trees + the origin cascade
+ *  stay rendered on every value — the row drives the FILTER, not the
+ *  layout. */
+type NewsFilterFamily = "all" | "industry" | "strategy" | "news";
 
 /** Pipeline providers produced by downloads.macro.* (mirrors
  *  builds/text/loaders.py) — the FALLBACK chip list for when the
@@ -70,25 +102,6 @@ import NewsSearchResults from "./NewsSearchResults";
  *  truth (every DISTINCT text.news.source, prestige-ordered); this also
  *  keeps the ONLINE-search enablement check decoupled from the fetch. */
 const NEWS_SOURCES = ["gov", "ndrc", "pboc_lpr", "pboc_omo", "pboc_oma", "zhihu"] as const;
-
-/** Chips visible before the 更多 expander — never render the ~570
- *  providers / 60 authors at once. */
-const PROVIDER_COLLAPSED_COUNT = 12;
-const AUTHOR_COLLAPSED_COUNT = 8;
-
-/** One chip row entry (provider or author) — prestige is the
- *  static.news_prestige payload (rank/tier/label) when curated, else null. */
-interface NewsOriginChip {
-  name: string;
-  count: number;
-  prestige: Record<string, unknown> | null;
-}
-
-/** The chip tooltip's prestige display label (prestige.label when it is a
- *  string — the curated Chinese tier label), else null. */
-function prestigeLabel(prestige: Record<string, unknown> | null): string | null {
-  return prestige && typeof prestige.label === "string" ? prestige.label : null;
-}
 
 /** Default scope per product spec: zhihu answers for the 上证 broad theme.
  *  Applied once when the strategy tree first loads (user can change it). */
@@ -98,14 +111,32 @@ const DEFAULT_THEME_SLUG = "broad_sse";
 
 export default function NewsPage() {
   // Source / author filters — narrow the nav counts, the date strip AND the
-  // list. Both chip rows render BELOW the Industry row in the nav.
+  // list. Both chip rows render in the classification nav's third panel
+  // (the news classification, NewsClassificationPanel).
   const [source, setSource] = useState<string | null>(DEFAULT_SOURCE);
   const [author, setAuthor] = useState<string | null>(null);
   // Big-market-move only (text.news.is_big_fluctuation): keep only articles
   // whose mapped industry had a big move on the article's date. Same
   // co-filtering contract as source/author (strip + list, not the nav
-  // counts). Toggle chip renders in its own Filter row below Author.
+  // counts). Toggle chip renders in its own Filter row below the nav.
   const [bigMvOnly, setBigMvOnly] = useState(false);
+  // Origin menu — the merged cell cascade (the nav's third panel; the UI
+  // lives in NewsClassificationPanel, the page owns the state): L1 =
+  // (provider_type × news_type) cell chips (a cell click filters the corpus
+  // to the family AND expands its providers, dropping a picked source
+  // outside the cell), L2 = the cell's provider chips (a provider click
+  // loads only that provider and re-anchors the cell), L3 = the Author row
+  // under the picked provider (registry-type narrowed + server-side author
+  // search). The cell level is the cascade's own axis — it is NOT sent to
+  // the providers fetch (which must return every provider to group); the
+  // other fetches receive both codes through scopeParams.
+  const [activeCell, setActiveCell] = useState<OriginCell | null>(null);
+
+  // The nav's Scope row — the active FILTER FAMILY (see NewsFilterFamily).
+  // "all" composes every family's pick; a specific family makes ONLY that
+  // family's pick filter (the switch clears the other families' picks, so
+  // a cross-family pick made while focused stays dormant until All).
+  const [family, setFamily] = useState<NewsFilterFamily>("all");
 
   // ---- Question bar (beneath the classification nav): two search paths ----
   // • ONLINE — live zhihu content search; the page's source + author are sent
@@ -195,28 +226,31 @@ export default function NewsPage() {
     setLocalEmpty(false);
   }, []);
 
-  // Nav trees: both columns, counts scoped to the active source + author.
-  // themesSources is rebuilt per render so a source/author change is picked
-  // up by the reload that nav.refresh() below triggers.
+  // Nav trees: both columns, counts scoped to the active source + author +
+  // registry-type filters — the TEXT corpus scope (2026-11-30 rename; the
+  // tree was previously served under the borrowed "index" key).
+  // themesSources is rebuilt per render so a filter change is picked up by
+  // the reload that nav.refresh() below triggers.
   const themesSources = useMemo(
     () => ({
-      index: {
-        themes: () => fetchNewsThemes(source, author),
-        strategyThemes: () => fetchNewsStrategyThemes(source, author),
+      text: {
+        themes: () => fetchNewsThemes(source, author, activeCell?.ptype ?? null, activeCell?.ntype ?? null),
+        strategyThemes: () => fetchNewsStrategyThemes(source, author, activeCell?.ptype ?? null, activeCell?.ntype ?? null),
       },
     }),
-    [source, author],
+    [source, author, activeCell],
   );
 
   const nav = useSecNav({
     themesSources,
-    defaultSecType: "index",
+    defaultSecType: "text",
     dataLabel: "news",
     onInvalidateCache: () => invalidateCacheForPrefix("/api/news/"),
   });
 
-  // Source change → reload the trees (and, via refreshKey, strip + list).
-  // Skipped on mount — the hook's initial load already covers the default.
+  // Source / author / origin-type changes → reload the trees (and, via
+  // refreshKey, strip + list). Skipped on mount — the hook's initial load
+  // already covers the default.
   const mountedRef = useRef(false);
   useEffect(() => {
     if (!mountedRef.current) {
@@ -225,14 +259,17 @@ export default function NewsPage() {
     }
     nav.refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, author]);
+  }, [source, author, activeCell]);
 
   // Default scope (zhihu / 宽基 / 上证): applied ONCE when the strategy tree
   // first loads, so the page opens on the same view the product defaults to.
   // Only fills an untouched selection — changing filters afterwards is free.
+  // Held back while a non-All filter family holds (the auto-default is an
+  // "all families" view; an explicit family switch consumes it below).
   const defaultAppliedRef = useRef(false);
   useEffect(() => {
     if (defaultAppliedRef.current) return;
+    if (family !== "all") return;
     if (nav.strategies.length === 0) return;
     if (nav.strategyId || nav.themeSlug) {
       defaultAppliedRef.current = true; // user (or a restore) picked already
@@ -248,7 +285,37 @@ export default function NewsPage() {
     nav.handleStrategyChange(DEFAULT_STRATEGY_ID);
     nav.handleThemeChange(DEFAULT_THEME_SLUG);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nav.strategies]);
+  }, [nav.strategies, family]);
+
+  // Filter-family switch: ONLY the active family's pick filters — clear the
+  // other families' picks so the chips always show what is applied (family
+  // "all" keeps every pick; a switch also consumes the auto-applied default
+  // scope — an explicit family interaction, like any other pick).
+  useEffect(() => {
+    if (family === "all") return;
+    defaultAppliedRef.current = true;
+    // The trees: "industry" keeps the LEFT picks and clears the RIGHT;
+    // "strategy" the reverse; "news" clears both columns.
+    if (family === "industry") {
+      nav.handleStrategyChange(null); // clears the theme too
+    }
+    if (family === "strategy" || family === "news") {
+      nav.handleSectorChange(null);
+      nav.handleIndustryChange(null);
+    }
+    if (family === "news") {
+      nav.handleStrategyChange(null); // clears the theme too
+    }
+    // The origin cascade (cell/provider/author) filters only under
+    // "news" (and "all") — cleared when a tree family holds.
+    if (family === "industry" || family === "strategy") {
+      setActiveCell(null);
+      setSource(null);
+      setAuthor(null);
+      setAuthorSearch(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [family]);
 
   // Selected date + pagination for the corpus list (local search state lives
   // with the question-bar block above).
@@ -257,7 +324,8 @@ export default function NewsPage() {
 
   // Classification scope across BOTH columns: L2 chip → its canonical
   // industry_id; L1-only → the whole sector (the API expands sector_id → its
-  // industry_ids via the catalog); none → unscoped.
+  // industry_ids via the catalog); none → unscoped (the initial state, and
+  // the state the news-mode nav's All tag returns to).
   const slugToIndustryId = useMemo(() => {
     const m = new Map<string, string>();
     for (const tree of [nav.sectors, nav.strategies]) {
@@ -268,37 +336,95 @@ export default function NewsPage() {
     return m;
   }, [nav.sectors, nav.strategies]);
   const scope = useMemo(() => {
-    if (nav.industrySlug || nav.themeSlug) {
+    // Family "news": the origin cascade (cell/provider/author, riding in
+    // scopeParams below) IS the filter — the trees contribute nothing.
+    if (family === "news") return {};
+    // Family "industry": only the LEFT tree pick applies; "strategy": only
+    // the RIGHT tree pick; "all": both trees compose (the legacy behavior).
+    // (The family switch usually cleared the excluded picks already — this
+    // guard keeps the composition correct if any pick survived.)
+    const industrySlug = family === "strategy" ? null : nav.industrySlug;
+    const themeSlug = family === "industry" ? null : nav.themeSlug;
+    const sectorId = family === "strategy" ? null : nav.sectorId;
+    const strategyId = family === "industry" ? null : nav.strategyId;
+    if (industrySlug || themeSlug) {
       const industryId =
-        slugToIndustryId.get(nav.industrySlug ?? "") ??
-        slugToIndustryId.get(nav.themeSlug ?? "") ??
+        slugToIndustryId.get(industrySlug ?? "") ??
+        slugToIndustryId.get(themeSlug ?? "") ??
         null;
       if (industryId) return { industry_id: industryId };
     }
-    if (nav.sectorId) return { sector_id: nav.sectorId };
-    if (nav.strategyId) return { sector_id: nav.strategyId };
+    if (sectorId) return { sector_id: sectorId };
+    if (strategyId) return { sector_id: strategyId };
     return {};
-  }, [nav.industrySlug, nav.themeSlug, nav.sectorId, nav.strategyId, slugToIndustryId]);
+  }, [family, nav.industrySlug, nav.themeSlug, nav.sectorId, nav.strategyId, slugToIndustryId]);
   const scopeKey = JSON.stringify(scope);
   /** The picked industry's id when the scope is a SINGLE industry (L2 chip
-   *  or strategy theme) — null for sector-only / unscoped picks. Drives the
-   *  industry trend chart above the date strip. */
-  const industryScopeId = "industry_id" in scope ? scope.industry_id : null;
+   *  or strategy theme) — null for sector-only / unscoped picks, and for the
+   *  tree's Unclassified bucket (not a real industry: no composite curve).
+   *  Drives the industry trend chart above the date strip. */
+  const industryScopeId =
+    "industry_id" in scope && scope.industry_id !== NEWS_UNCLASSIFIED_ID
+      ? scope.industry_id
+      : null;
   const scopeParams = useMemo(
-    () => ({ ...scope, search: searchTerm, search_mode: searchTerm ? searchMode : null, source, author, is_big_fluctuation: bigMvOnly || null }),
-    [scopeKey, searchTerm, searchMode, source, author, bigMvOnly], // eslint-disable-line react-hooks/exhaustive-deps -- scopeKey is the canonical scope identity
+    () => ({
+      ...scope,
+      search: searchTerm,
+      search_mode: searchTerm ? searchMode : null,
+      source,
+      author,
+      is_big_fluctuation: bigMvOnly || null,
+      // The active cell's two registry codes filter the corpus (validated
+      // against label_dim by the route); null = unfiltered.
+      provider_type: activeCell?.ptype ?? null,
+      news_type: activeCell?.ntype ?? null,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scopeKey is the canonical scope identity
+    [scopeKey, searchTerm, searchMode, source, author, bigMvOnly, activeCell],
   );
 
-  // Scope/search/provider changes reset the day pick + pagination + author
-  // pick + the chip expanders (the provider/author lists themselves are
-  // scoped by everything except their own pick).
+  // Scope/search/origin-filter changes reset the day pick + pagination +
+  // author pick + the chip expanders (the provider/author lists themselves
+  // are scoped by everything except their own pick).
   useEffect(() => {
     setSelectedDate(null);
     setPage(1);
     setAuthor(null);
-    setProvidersExpanded(false);
     setAuthorsExpanded(false);
-  }, [scopeKey, searchTerm, source, bigMvOnly]);
+    setAuthorSearch(null);
+    setProvidersExpanded(false);
+  }, [scopeKey, searchTerm, source, bigMvOnly, activeCell]);
+
+  // ---- Origin-menu pick handlers ------------------------------------------
+  // The page's AUTO-applied default scope (BROAD / broad_sse) hides every
+  // gov-family row (none carry the theme tag) — drop it the moment an
+  // origin filter becomes active and the user has not picked a scope of
+  // their own yet. Picking/clearing back to the zhihu default is a no-op
+  // and keeps the default scope.
+  const resetDefaultScopeIfUntouched = useCallback(() => {
+    if (nav.strategyId === DEFAULT_STRATEGY_ID && nav.themeSlug === DEFAULT_THEME_SLUG) {
+      nav.handleStrategyChange(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav.strategyId, nav.themeSlug]);
+
+  const pickCell = useCallback((cell: OriginCell) => {
+    setActiveCell((cur) => (cur !== null && CELL_KEY(cur) === CELL_KEY(cell) ? null : cell));
+    resetDefaultScopeIfUntouched();
+  }, [resetDefaultScopeIfUntouched]);
+
+  const pickProvider = useCallback((name: string | null) => {
+    setSource(name);
+    if (name && name !== DEFAULT_SOURCE) resetDefaultScopeIfUntouched();
+  }, [resetDefaultScopeIfUntouched]);
+
+  const clearOriginFilters = useCallback(() => {
+    setSource(null);
+    setAuthor(null);
+    setActiveCell(null);
+    setAuthorSearch(null);
+  }, []);
 
   // Provider chips — DB-driven: every DISTINCT text.news.source with its
   // count, ordered by the curated static.news_prestige rank then count
@@ -314,10 +440,19 @@ export default function NewsPage() {
       search: searchTerm,
       search_mode: searchTerm ? searchMode : null,
       author,
+      // Deliberately NO registry-type filter: this fetch must return every
+      // provider for the menu's L1 grouping (the cell level is the menu's
+      // own axis, not a fetch scope).
     })
       .then((p) => {
         if (!cancelled) {
-          setProviders(p.map((d) => ({ name: d.provider, count: d.count, prestige: d.prestige })));
+          setProviders(p.map((d) => ({
+            name: d.provider,
+            count: d.count,
+            prestige: d.prestige,
+            ptype: d.provider_type_label ?? "web",
+            ntype: d.news_type_label ?? "news_article",
+          })));
         }
       })
       .catch(() => {
@@ -326,10 +461,23 @@ export default function NewsPage() {
     return () => { cancelled = true; };
   }, [scopeKey, searchTerm, searchMode, author]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Top authors for the filter chips (scoped by everything except author),
+  // A cell pick drops a picked source OUTSIDE the new cell (its family AND
+  // the source would intersect to an empty corpus); a provider inside the
+  // cell re-anchors the cell from the provider's own registry codes.
+  useEffect(() => {
+    if (!activeCell || !source) return;
+    const inCell = providers.some(
+      (p) => p.name === source && p.ptype === activeCell.ptype && p.ntype === activeCell.ntype,
+    );
+    if (!inCell && providers.length > 0) setSource(null);
+  }, [activeCell, source, providers]);
+
+  // Top authors for the filter chips (scoped by everything except author,
+  // plus the active cell's registry codes + the author-search box),
   // prestige-ordered the same way as the providers.
   const [authors, setAuthors] = useState<NewsOriginChip[]>([]);
   const [authorsExpanded, setAuthorsExpanded] = useState(false);
+  const [authorSearch, setAuthorSearch] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     fetchNewsAuthors({
@@ -337,6 +485,9 @@ export default function NewsPage() {
       search: searchTerm,
       search_mode: searchTerm ? searchMode : null,
       source,
+      provider_type: activeCell?.ptype ?? null,
+      news_type: activeCell?.ntype ?? null,
+      author_search: authorSearch,
     })
       .then((a) => {
         if (!cancelled) {
@@ -347,7 +498,7 @@ export default function NewsPage() {
         if (!cancelled) setAuthors([]);
       });
     return () => { cancelled = true; };
-  }, [scopeKey, searchTerm, searchMode, source]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [scopeKey, searchTerm, searchMode, source, activeCell, authorSearch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [calendar, setCalendar] = useState<NewsCalendarResponse | null>(null);
   const [calendarLoading, setCalendarLoading] = useState(false);
@@ -415,61 +566,39 @@ export default function NewsPage() {
       : "全部行业";
 
   // Chip rows: providers from the DB (fetch failure → the pipeline six,
-  // no counts), authors from the DB; each row collapses to its top N
-  // chips with the ACTIVE chip swapped in when it falls outside the head
-  // — `hidden` is ALWAYS the tail beyond the head: collapsed it only
-  // feeds the 更多 (N) expander label, expanded the scrollable cloud
-  // below renders it.
+  // no counts), authors from the DB — the display-side derivations (cell
+  // totals, collapse splits, prestige tooltips) live in the nav's
+  // NewsClassificationPanel.
   const providerChips: NewsOriginChip[] =
     providers.length > 0
       ? providers
-      : NEWS_SOURCES.map((s) => ({ name: s, count: 0, prestige: null }));
+      : NEWS_SOURCES.map((s) => ({ name: s, count: 0, prestige: null, ptype: "web", ntype: "news_article" }));
   const authorChips: NewsOriginChip[] = authors;
-  const collapseChips = (
-    chips: NewsOriginChip[],
-    collapsedCount: number,
-    active: string | null,
-  ): { visible: NewsOriginChip[]; hidden: NewsOriginChip[] } => {
-    const head = chips.slice(0, collapsedCount);
-    if (active && !head.some((c) => c.name === active)) {
-      const activeChip = chips.find((c) => c.name === active);
-      if (activeChip) head[head.length - 1] = activeChip;
-    }
-    return { visible: head, hidden: chips.slice(collapsedCount) };
-  };
-  const providerSplit = collapseChips(providerChips, PROVIDER_COLLAPSED_COUNT, source);
-  const authorSplit = collapseChips(authorChips, AUTHOR_COLLAPSED_COUNT, author);
 
-  /** One provider/author chip: label carries the article count; the
-   *  tooltip shows the curated prestige label when one exists. */
-  const renderOriginChip = (
-    chip: NewsOriginChip,
-    active: string | null,
-    onPick: (name: string | null) => void,
-    searchEnabled: boolean,
-  ) => {
-    const tier = prestigeLabel(chip.prestige);
-    return (
-      <Tooltip key={chip.name} title={tier ?? chip.name} disableHoverListener={!tier}>
-        <Chip
-          label={chip.count > 0 ? `${chip.name} (${chip.count})` : chip.name}
-          size="small"
-          color={active === chip.name ? "primary" : "default"}
-          variant={active === chip.name ? "filled" : "outlined"}
-          onClick={() => onPick(active === chip.name ? null : chip.name)}
-          disabled={(onlineHover || onlineActive) && !searchEnabled}
-          sx={{
-            fontSize: "0.7rem",
-            "& .MuiChip-label": {
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              maxWidth: 220,
-            },
-          }}
-        />
-      </Tooltip>
-    );
+  // ---- The nav's Scope row — the FILTER FAMILY (2026-11-30, user-directed
+  //      "do not fold sector nor strategy, but add scope to do filter") ----
+  // All composes every family's pick; a specific family makes ONLY that
+  // family's pick filter (the switch clears the other families' picks).
+  // Every option loads the SAME TEXT corpus tree — the row drives the
+  // filter, not the tree shape: the trees + the origin cascade stay
+  // rendered on every value.
+  const filterFamilyScopeGroup: NavScopeGroup<NewsFilterFamily> = {
+    key: "family",
+    options: (
+      [
+        { value: "all", label: "All" },
+        { value: "industry", label: "Industry" },
+        { value: "strategy", label: "Strategy" },
+        { value: "news", label: "News" },
+      ] as const
+    ).map((o) => ({
+      value: o.value,
+      label: o.label,
+      tree: SEC_TYPE_SHAPE.text.tree,
+      hideExchange: SEC_TYPE_SHAPE.text.hideExchange,
+    })),
+    value: family,
+    onChange: setFamily,
   };
 
   return (
@@ -480,12 +609,20 @@ export default function NewsPage() {
       subtitle={`${scopeLabel}${selectedDate ? ` · ${fmtDate(selectedDate)}` : " · 全部日期"} — 点选日期圆点筛选当日新闻`}
       showSearch={false}
       // Replace the shell's default security nav with the news variant:
-      // full two-column classification (sector/industry vs strategy/theme —
-      // mutually exclusive, no exchange row, no L3 chips) + question search
-      // bar + source chips + the shared date-event strip underneath.
+      // the Scope row (the filter family All/Industry/Strategy/News) plus
+      // the three filter blocks — the ALWAYS-VISIBLE Sector/Strategy trees
+      // (over article counts, the L1 rows' All tag = unscoped; never
+      // folded) and the news classification (NewsClassificationPanel:
+      // cell → provider → author origin cascade, migrated into the nav
+      // 2026-11-30) — plus the question search bar and the shared
+      // date-event strip underneath.
       navSlot={
         <Box sx={{ mb: 1.5 }}>
           <SecClassificationNav
+            // The Scope row: the filter family (see filterFamilyScopeGroup).
+            // Every option carries the TEXT tree shape, so the nav stays on
+            // the corpus tree (no exchange row) on every value.
+            scope={[filterFamilyScopeGroup]}
             sectors={nav.sectors}
             sectorId={nav.sectorId}
             industrySlug={nav.industrySlug}
@@ -497,9 +634,33 @@ export default function NewsPage() {
             themeSlug={nav.themeSlug}
             onStrategyChange={nav.handleStrategyChange}
             onThemeChange={nav.handleThemeChange}
-            exchange={null}
-            showExchange={false}
+            // The text tree renders no exchange row — the value is never read.
+            exchange={nav.exchange}
             loading={nav.loading}
+            // The news classification (origin cascade) as the nav's third
+            // panel — the page owns its data + pick-coupling effects, the
+            // panel owns the rows.
+            corpusPanel={
+              <NewsClassificationPanel
+                providerChips={providerChips}
+                authorChips={authorChips}
+                activeCell={activeCell}
+                source={source}
+                author={author}
+                authorSearch={authorSearch}
+                providersExpanded={providersExpanded}
+                authorsExpanded={authorsExpanded}
+                disableUnsearchable={onlineHover || onlineActive}
+                isSearchEnabled={(name) => QUESTION_SEARCH_ENABLED_SOURCES.includes(name)}
+                onAllOrigin={clearOriginFilters}
+                onCellPick={pickCell}
+                onProviderPick={pickProvider}
+                onAuthorPick={setAuthor}
+                onProvidersExpandedChange={setProvidersExpanded}
+                onAuthorsExpandedChange={setAuthorsExpanded}
+                onAuthorSearchChange={setAuthorSearch}
+              />
+            }
             sx={{ mb: 1 }}
           />
           {/* Question search bar — directly beneath the classification nav.
@@ -522,87 +683,9 @@ export default function NewsPage() {
             localEmpty={localEmpty}
             active={searchResult !== null}
           />
-          {/* Provider + Author rows — directly below the Industry row, same
-              chip style as the classification rows. Both narrow the nav
-              counts, the date strip and the list — and travel with the
-              question search request. Providers come from the DB (every
-              DISTINCT text.news.source, prestige-ordered by
-              static.news_prestige — the pipeline providers first, the
-              LLM-query reference downloads' media names after); both rows
-              collapse to their top chips with a 更多 expander (the active
-              chip always stays visible; expanding reveals the rest in a
-              scrollable cloud — never the whole ~570-provider list at
-              once). Chips without question-search support render disabled
-              only while the Online button is hovered or an online search
-              is active — never on typing. A chip's tooltip shows its
-              curated prestige label (政府官网, 财经媒体, …). */}
-          <Stack direction="row" spacing={0.5} sx={{ flexWrap: "wrap", gap: 0.5, mb: 0.75 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 56, fontSize: "0.75rem" }}>
-              Provider
-            </Typography>
-            <Chip
-              label="All"
-              size="small"
-              color={source === null ? "primary" : "default"}
-              variant={source === null ? "filled" : "outlined"}
-              onClick={() => setSource(null)}
-              sx={{ fontSize: "0.7rem" }}
-            />
-            {providerSplit.visible.map((c) =>
-              renderOriginChip(c, source, setSource, QUESTION_SEARCH_ENABLED_SOURCES.includes(c.name)),
-            )}
-            {providerSplit.hidden.length > 0 && (
-              <Chip
-                label={providersExpanded ? "收起 ▴" : `更多 (${providerSplit.hidden.length})`}
-                size="small"
-                color="default"
-                variant="outlined"
-                onClick={() => setProvidersExpanded((v) => !v)}
-                sx={{ fontSize: "0.7rem" }}
-              />
-            )}
-          </Stack>
-          {providersExpanded && providerSplit.hidden.length > 0 && (
-            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, maxHeight: 180, overflowY: "auto", mb: 0.75, pl: "64px" }}>
-              {providerSplit.hidden.map((c) =>
-                renderOriginChip(c, source, setSource, QUESTION_SEARCH_ENABLED_SOURCES.includes(c.name)),
-              )}
-            </Box>
-          )}
-          {authorChips.length > 0 && (
-            <Stack direction="row" spacing={0.5} sx={{ flexWrap: "wrap", gap: 0.5, mb: 0.75 }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 56, fontSize: "0.75rem" }}>
-                Author
-              </Typography>
-              <Chip
-                label="All"
-                size="small"
-                color={author === null ? "primary" : "default"}
-                variant={author === null ? "filled" : "outlined"}
-                onClick={() => setAuthor(null)}
-                sx={{ fontSize: "0.7rem" }}
-              />
-              {authorSplit.visible.map((c) => renderOriginChip(c, author, setAuthor, false))}
-              {authorSplit.hidden.length > 0 && (
-                <Chip
-                  label={authorsExpanded ? "收起 ▴" : `更多 (${authorSplit.hidden.length})`}
-                  size="small"
-                  color="default"
-                  variant="outlined"
-                  onClick={() => setAuthorsExpanded((v) => !v)}
-                  sx={{ fontSize: "0.7rem" }}
-                />
-              )}
-            </Stack>
-          )}
-          {authorsExpanded && authorSplit.hidden.length > 0 && (
-            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, maxHeight: 180, overflowY: "auto", mb: 0.75, pl: "64px" }}>
-              {authorSplit.hidden.map((c) => renderOriginChip(c, author, setAuthor, false))}
-            </Box>
-          )}
           {/* Big-move filter — single toggle chip in its own Filter row (same
-              chip idiom as Provider/Author). ON keeps only articles whose
-              mapped industry had a big market move that day
+              chip idiom as the nav's Provider/Author rows). ON keeps only
+              articles whose mapped industry had a big market move that day
               (is_big_fluctuation); co-filters the date strip AND the list. */}
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mb: 0.75 }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 56, fontSize: "0.75rem" }}>
@@ -617,21 +700,17 @@ export default function NewsPage() {
               sx={{ fontSize: "0.7rem" }}
             />
           </Stack>
-          {/* Industry trend — one raw close-price line per member index of
-              the picked industry (L2 industry chip or strategy theme),
-              above the date strip so the news dots read against the
-              industry's price context. Sector-only / unscoped picks have no
-              single industry, so no chart. Fetches the shared
-              market-beta chart endpoint through CodeTrendChart's
-              industryId mode. */}
+          {/* Industry curve — the picked industry's (L2 industry chip or
+              strategy theme) composite close as ONE line, above the date
+              strip so the news dots read against the industry's price
+              context. Sector-only / unscoped picks have no single industry,
+              so no chart. Its own light endpoint returns only the industry's
+              composite (the stats.industry_basic_stats mean close) — not
+              every member index's series, which the old CodeTrendChart
+              industry mode loaded. */}
           {industryScopeId && (
             <Box sx={{ mb: 1 }}>
-              <CodeTrendChart
-                secType="index"
-                code=""
-                industryId={industryScopeId}
-                height={280}
-              />
+              <IndustryCurveChart industryId={industryScopeId} height={280} />
             </Box>
           )}
           <DateEventStrip
@@ -674,7 +753,7 @@ export default function NewsPage() {
           onPageChange={setPage}
           loading={itemsLoading}
           error={itemsError}
-          scopeLabel={`${scopeLabel}${selectedDate ? ` · ${fmtDate(selectedDate)}` : ""}${searchTerm ? ` · “${searchTerm}”` : ""}${source ? ` · ${source}` : ""}${author ? ` · ${author}` : ""}${bigMvOnly ? " · On Big Fluctuations" : ""}`}
+          scopeLabel={`${scopeLabel}${selectedDate ? ` · ${fmtDate(selectedDate)}` : ""}${searchTerm ? ` · “${searchTerm}”` : ""}${source ? ` · ${source}` : ""}${author ? ` · ${author}` : ""}${activeCell ? ` · ${newsCellLabel(activeCell)}` : ""}${bigMvOnly ? " · On Big Fluctuations" : ""}`}
         />
       )}
     </SecNavShell>

@@ -16,16 +16,24 @@ echo "Applying schema files to 'oxpicious-stats' database..."
 # shared partition util (public.create_hash_partitions) — stats tables hash-partition
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/00_partition_utils.sql
 
-# stats schema subset: debt family (identity first — satellites FK it)
+# stats schema subset: debt family (session calendar first — the leaves and
+# the per-curve identity FK it; debt_identity carries no cross-schema FK)
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_calendar.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_identity.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_omo.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_repo.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_outright_repo.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_mlf.sql
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_repo_fixing.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_shibor.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_treasury.sql
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_credit_curve.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/debt_lpr.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/pboc_oma.sql
+# us macro family (identity first — satellites FK it)
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/us_macro_identity.sql
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/us_index.sql
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/us_treasury.sql
 # etf family
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/etf_identity.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/etf_basic_stats.sql
@@ -67,6 +75,11 @@ psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/static/label_d
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/static/label_dim/06_monitoring_infra.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/static/label_dim/07_text_llm.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/static/label_dim/08_keyword_maps.sql
+
+# static debt classification (the ChinaBond yield curves' debt-type tree; rows
+# land only via this seed — names stats.debt_identity's curves)
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/static/debt_classification/debt_classification.sql
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/static/debt_classification/10_chinabond_curves.sql
 
 # static news provider prestige (the curated chip ordering for the News page)
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/static/news_prestige/news_prestige.sql

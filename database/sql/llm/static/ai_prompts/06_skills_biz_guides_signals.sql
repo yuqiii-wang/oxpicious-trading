@@ -131,7 +131,19 @@ INSERT INTO llm.ai_prompts (prompt_key, prompt_sub_type, prompt_type, title, ver
      'top-decile faded weak on heavy amount — SELL exit), '
      'exhaustion_gap 高开低走竭尽 (up open + red body — SELL exit), '
      'dry_rebound 缩量弱反弹 (up close on SHRINKING amount — BUY '
-     'DISCOUNT, negative bp). amplify_bp sign semantics: > 0 '
+     'DISCOUNT, negative bp). The same two-level axis (parent '
+     'type + sub type) carries three more parent types with the '
+     'identical bp semantics: margin (融资余额 vs its trailing '
+     'bars — margin_washout BUY / margin_crowding SELL), news '
+     '(the news-text MARKET state — deep-negative states on the '
+     'drop leg BUY, the weekly tone recovery SELL) and erp (the '
+     'EQUITY-BOND PREMIUM 股债性价比 of the 沪深300 source '
+     'index, analysis.debt_equity_premium, 2026-11-29 — erp_cheap '
+     '(z >= +1: equities cheap vs bonds) and erp_rising (above '
+     'its 60-row mean) strengthen BUY, erp_rich (z <= -1) the '
+     'momentum SELL; the premium is a valuation STATE that '
+     'amplifies — as a stand-alone trigger it has no edge at the '
+     '20-day horizon). amplify_bp sign semantics: > 0 '
      'STRENGTHENS the bound family''s claim that day, < 0 '
      'DISCOUNTS it (the fade-prone rebound); the day''s per-family '
      'sum maps linearly to a factor, 1 + sum/2000 clamped to '
@@ -145,9 +157,12 @@ INSERT INTO llm.ai_prompts (prompt_key, prompt_sub_type, prompt_type, title, ver
      'observational, is_valid FALSE — not disproven); every '
      'amplifier day is recorded whether or not a bound family '
      'fired — the anatomy fact is the record. Decode SMALLINT '
-     'codes via static.label_dim (signal_amplifier / signal_type / '
+     'codes via static.label_dim (signal_amplifier_type / '
+     'signal_amplifier / signal_amplifier_margin / '
+     'signal_amplifier_news / signal_amplifier_erp / signal_type / '
      'action); the extended per-day stats the amplifiers read live '
-     'in analysis.ohlcv_ext.',
+     'in analysis.ohlcv_ext (the news / erp states ride the history '
+     'rows'' amplifier_params.facts).',
      'How to read the signal amplification pair — the OHLCV-anatomy amplifiers (gap/wick/volume day shapes) bound to the signal families, their measured evidence and the per-day amplify_bp.',
      'The signals scope''s OHLCV-anatomy strengthener (rules + history pair).',
      ARRAY['信号放大', 'amplification', '量价确认'],

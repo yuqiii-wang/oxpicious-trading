@@ -94,6 +94,32 @@ bindings) joined to the label mirrors:
                      within the lookback — the ONE sell side that
                      cleared the bar (exit timing).
 
+  erp (3) — the EQUITY-BOND PREMIUM market-state sub types
+  ('signal_amplifier_erp'; the premium 股债性价比 = 100/PE − the 10Y CGB
+  yield of the broad-market SOURCE index — the 沪深300 flagship,
+  analysis.debt_equity_premium — merged per DATE onto every code,
+  erp_anatomy.ErpAnatomy; 2026-11-29, user-directed "study if it could
+  get used as signal amplification". A valuation STATE, never a trigger:
+  as a stand-alone trigger the premium has no edge at the 20-day
+  horizon, as an amplifier of the fired families it does — study
+  temp_scripts/erp_signal_vs_amplifier_study_2026-11-29.py):
+
+    erp_cheap        (0, 股债性价比高位, BUY): erp_z_756 >= +1.0 —
+                     equities cheap vs bonds inside the premium's
+                     rolling 3-year channel; lifts the BUY signals
+                     (rf_break +1.47pp t=4.75, mov_rsi +0.71pp t=3.30,
+                     momentum +0.70pp t=3.07, crowdedness +0.98pp
+                     t=2.75), deepening with the z.
+    erp_rising       (1, 性价比回升, BUY): the premium above its own
+                     trailing-60-row mean — cheapening in progress
+                     (CITIC's trend-confirmed pivot); lifts rf_break
+                     (+0.59pp) / bollinger (+0.78pp) / mov_rsi — the
+                     most time-robust state (6 of 6 years positive).
+    erp_rich         (2, 股债性价比低位, SELL exit): erp_z_756 <= -1.0 —
+                     equities expensive vs bonds; lifts the momentum
+                     family's SELL only (+0.60pp t=4.75) — the RICH
+                     regime does NOT discount buys (measured flat).
+
 DEPTH — the per-amplifier confidence-scale input (the CellGate
 convention: base * (1 + factor * min(depth, cap))), in each
 amplifier's own normalizer units: wick amplifiers scale in
@@ -102,7 +128,8 @@ amplifiers in the code's trailing return-sigma units, dry_rebound in
 dryness fraction (bar - ratio)/bar, margin amplifiers in the balance's
 fraction beyond its own quantile bar, news amplifiers in the state
 metric's own units past its bar (z units; the fraction beyond for the
-count bars; the wt value for the recovery).
+count bars; the wt value for the recovery), erp amplifiers in the
+premium's channel-sigma units past the bar / over its trend mean.
 
 Layout: whole-frame elementwise ops only — every mask is a fillna'd
 Series comparison chain (the cudf dtype contract: pure bool after
@@ -125,6 +152,7 @@ from _common.labels import (
     SIGNAL_AMPLIFIER_CODE,
     SIGNAL_AMPLIFIER_MARGIN_CODE,
     SIGNAL_AMPLIFIER_NEWS_CODE,
+    SIGNAL_AMPLIFIER_ERP_CODE,
     SIGNAL_AMPLIFIER_TYPE_CODE,
     SIGNAL_TYPE_CODE,
 )
@@ -178,6 +206,8 @@ def _sub_vocabulary(parent_label: str) -> dict[str, int]:
         return SIGNAL_AMPLIFIER_MARGIN_CODE
     if parent_label == "news":
         return SIGNAL_AMPLIFIER_NEWS_CODE
+    if parent_label == "erp":
+        return SIGNAL_AMPLIFIER_ERP_CODE
     raise ValueError(
         f"amplifier parent type '{parent_label}' has no sub-type "
         f"vocabulary wired in amplifiers._sub_vocabulary")
@@ -228,6 +258,7 @@ _AMP_T = SIGNAL_AMPLIFIER_TYPE_CODE
 _AMP_OHLCV = (_AMP_T["ohlcv"],)
 _AMP_MARGIN = (_AMP_T["margin"],)
 _AMP_NEWS = (_AMP_T["news"],)
+_AMP_ERP = (_AMP_T["erp"],)
 
 # the constant bar definitions (stored on every rules row's amplifiers[]
 # bar_def and every history row's amplifier_params.bar_def — the UI
@@ -346,6 +377,24 @@ AMPLIFIER_BAR_DEFS: dict[tuple[int, int], dict] = {
         "weekly_window": cfg.AMP_NEWS_WEEKLY_WINDOW,
         "recovery_lookback": cfg.AMP_NEWS_WEEKLY_TONE_REC_LOOKBACK,
     },
+    # the ERP amplifier bars (the broad-market equity-bond premium state
+    # — z bars carry op "above"/"below", the trend one the mean window;
+    # source_index = the flagship whose premium is the market state)
+    (_AMP_ERP + (SIGNAL_AMPLIFIER_ERP_CODE["erp_cheap"],)): {
+        "kind": "erp_state", "axis": "erp_z_756", "op": "above",
+        "bar": cfg.AMP_ERP_CHEAP_Z, "channel_window": 756,
+        "source_index": cfg.AMP_ERP_SOURCE_CODE,
+    },
+    (_AMP_ERP + (SIGNAL_AMPLIFIER_ERP_CODE["erp_rising"],)): {
+        "kind": "erp_trend", "axis": "erp", "vs": "trailing_mean",
+        "ma_window": cfg.AMP_ERP_TREND_WINDOW,
+        "source_index": cfg.AMP_ERP_SOURCE_CODE,
+    },
+    (_AMP_ERP + (SIGNAL_AMPLIFIER_ERP_CODE["erp_rich"],)): {
+        "kind": "erp_state", "axis": "erp_z_756", "op": "below",
+        "bar": cfg.AMP_ERP_RICH_Z, "channel_window": 756,
+        "source_index": cfg.AMP_ERP_SOURCE_CODE,
+    },
 }
 
 # the history-day frame's column vocabulary
@@ -420,7 +469,26 @@ class AmplifierEngine:
             )
         if "sent_z" in cols:
             masks.update(self._news_masks())
+        if "erp_z" in cols:
+            masks.update(self._erp_masks())
         return masks
+
+    # -- the ERP amplifier masks (NaN-safe state comparisons — a NULL
+    #    premium day never qualifies) ------------------------------------
+    def _erp_masks(self) -> dict[tuple[int, int], pd.Series]:
+        f = self.frame
+        erp = SIGNAL_AMPLIFIER_ERP_CODE
+        return {
+            _AMP_ERP + (erp["erp_cheap"],): (
+                f["erp_z"] >= cfg.AMP_ERP_CHEAP_Z
+            ).fillna(False),
+            _AMP_ERP + (erp["erp_rising"],): (
+                f["erp_gap_z"] > 0.0
+            ).fillna(False),
+            _AMP_ERP + (erp["erp_rich"],): (
+                f["erp_z"] <= cfg.AMP_ERP_RICH_Z
+            ).fillna(False),
+        }
 
     # -- the news amplifier masks (NaN-safe state comparisons AND the
     #    bool drop-leg column — a NULL state day never qualifies) -----
@@ -517,7 +585,7 @@ class AmplifierEngine:
             # the balance's fraction ABOVE its q90 bar (>= 0 on the mask)
             bar = f["margin_bar_high"]
             return (f["margin_balance"] - bar) / bar.where(bar > 1e-12)
-        # the news amplifiers: the state metric's breach past its bar
+        # news amplifiers: the state metric's breach past its bar
         # in its OWN units (z units below/above; the fraction beyond
         # for the count bars; the wt value for the recovery). Depth
         # rides the SENTIMENT leg's breach on the interaction pair —
@@ -548,6 +616,16 @@ class AmplifierEngine:
             return f["lex_tone_z"] - cfg.AMP_NEWS_POS_TONE_BAR
         if label == "week_tone_recovery":
             return f["wt"].fillna(0.0)
+        # the erp amplifiers: the premium's breach past its bar in
+        # channel-sigma units (>= 0 on each mask; the deeper the cheap /
+        # rich regime, or the wider the gap over the trend mean, the
+        # stronger the amplify)
+        if label == "erp_cheap":
+            return f["erp_z"] - cfg.AMP_ERP_CHEAP_Z
+        if label == "erp_rising":
+            return f["erp_gap_z"]
+        if label == "erp_rich":
+            return cfg.AMP_ERP_RICH_Z - f["erp_z"]
         raise KeyError(label)
 
     # -- the margin amplifiers' qualifying fact: the balance vs the sub

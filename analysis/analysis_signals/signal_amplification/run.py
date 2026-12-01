@@ -52,6 +52,9 @@ from analysis.analysis_signals.signal_amplification.amplifiers import (
     AMPLIFY_DAY_COLUMNS,
     AmplifierEngine,
 )
+from analysis.analysis_signals.signal_amplification.erp_anatomy import (
+    ErpAnatomy,
+)
 from analysis.analysis_signals.signal_amplification.margin_anatomy import (
     MarginAnatomy,
 )
@@ -77,14 +80,17 @@ RULE_ENTRY = "AmplifierEngine"
 # day's extra facts (beyond the common fact columns; the margin columns
 # are NULL for codes without margin data — the MarginAnatomy attach;
 # the news state columns NULL outside the panel's coverage — the
-# NewsAnatomy attach)
+# NewsAnatomy attach; the erp premium columns NULL before the source
+# index's premium channel exists — the ErpAnatomy attach)
 _MARGIN_FACT_COLUMNS = ["margin_balance", "margin_bar_low",
                         "margin_bar_high"]
 _NEWS_FACT_COLUMNS = ["sent_z", "lex_tone_z", "flow_af", "flow_neg",
                       "disp_z", "wz", "wfn", "wt"]
+_ERP_FACT_COLUMNS = ["erp", "erp_z", "erp_pct"]
 _PARAM_FACT_COLUMNS = ["gap_oc", "ret_1d", "close_vs_prev_high",
                        "close_vs_prev_low", "amt_ratio_252",
-                       *_MARGIN_FACT_COLUMNS, *_NEWS_FACT_COLUMNS]
+                       *_MARGIN_FACT_COLUMNS, *_NEWS_FACT_COLUMNS,
+                       *_ERP_FACT_COLUMNS]
 
 # the bound families' signal_type codes (the config matrix's targets)
 _BOUND_SIGNAL_TYPES = sorted(
@@ -278,6 +284,9 @@ async def run_amplification(conn, sec_type: str, codes: list[str],
     #    codes without margin data keep NULL columns, no margin days)
     #    + the news anatomy attach (the 'news' parent type's source —
     #    the market state panel merged per DATE, NULL outside coverage)
+    #    + the erp anatomy attach (the 'erp' parent type's source — the
+    #    broad-market equity-bond premium merged per DATE, NULL before
+    #    the source index's premium channel exists)
     builder = OhlcvExtBuilder(conn, sec_type, codes, force=force)
     anatomy = await builder.build()
     if anatomy.empty:
@@ -286,6 +295,7 @@ async def run_amplification(conn, sec_type: str, codes: list[str],
         return 0, 0
     anatomy = await MarginAnatomy(conn, sec_type, codes).attach(anatomy)
     anatomy = await NewsAnatomy(conn, sec_type, codes).attach(anatomy)
+    anatomy = await ErpAnatomy(conn).attach(anatomy)
 
     # 2. the amplifier days (the extra anatomy facts ride along for the
     # history rows' amplifier_params payload)

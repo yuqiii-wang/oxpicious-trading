@@ -1,0 +1,26 @@
+[
+  {
+    "service": "downloads.macro.ustreasury",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 10,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 120,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": 600,
+    "settle_sleep_sec": null,
+    "urls": {
+      "treasury_rates_csv": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{year}/all",
+      "treasury_rates_page": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/typing-interest-rates"
+    },
+    "notes": "US Treasury daily par yield curve (stats.us_treasury): one CSV GET per year over home.treasury.gov (13 published tenors 1 Mo..30 Yr as par yields in %, one row per US banking day; 4 Mo only from 2022-10). Base sleep 10 s — a .gov host, ~7 year-requests per run (2026-11-28).",
+    "source_ref": "downloads/macro/ustreasury/__main__.py; downloads/macro/ustreasury/_endpoints.py",
+    "updated_at": "2026-11-28T00:00:00.000000+00:00"
+  }
+]

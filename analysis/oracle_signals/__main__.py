@@ -5,7 +5,12 @@ Run via ``python -m analysis.oracle_signals``.
 Oracle Signals — the hindsight ORACLE tier (see
 database/sql/analysis/oracle_signals.sql for the decision grammar):
 per-(sec_type, code, date) perfect-foresight actions at the LOCAL
-EXTREMES for the 10 study indices — the v7 grammar (2026-11-20):
+EXTREMES for every code of the enabled sec_types (index — every index
+code since the 2026-11-28 widening, user-directed "for all index codes
+... run for signals and oracle as well"; until then the 10 study
+indices; debt — the ChinaBond yield curves, 2026-11-30, the series
+inverted 1/y into the engine so the stored action is the BOND action) —
+the v7 grammar (2026-11-20):
 local extremes detected with a 1-DAY STRIDE over the 5-BAR WINDOW
 [i-2, i+2] (v3.1 — v2's +-5 windows are gone), the 5D ONE-ACTION RULE
 PER SIDE (consecutive same-side actions >= 5 traded rows apart; the
@@ -63,9 +68,28 @@ Serves the Signals → Oracle page (/analysis/signals/oracle) through
 GET /api/analysis/oracle/*.
 
 STRUCTURED for the security sec_types (etf / index / stock —
-per-sec_type source mapping in config.SEC_TYPE_SOURCES), but the RUN
-SCOPE is index-only for now (config.ENABLED_SEC_TYPES; index = the 10
-study indices). --sec-type selects one enabled sec_type.
+per-sec_type source mapping in config.SEC_TYPE_SOURCES) and the DEBT
+domain (sec_type 4, config.ENABLED_SEC_TYPES = (index, debt) since the
+2026-11-30 widening, user-directed "in oracle ... compute for debt as
+well"). Within a sec_type the universe is data-driven — every code with
+close data in the sec_type's own basic-stats table (the index run was
+the 10 study indices until the 2026-11-28 widening); the DEBT universe
+is every ChinaBond curve x standard-tenor yield series with published
+rows (config.DEBT_* — the yield-streaks universe), its code the
+'cgb_10y'-shape curve x tenor key and its SERIES the yield itself: the
+pipeline feeds the engine the INVERTED yield (1/y — the level-fraction
+grammar is sign-asymmetric and 1/y flips the polarity while keeping
+every bar a fraction of the yield level) so the v7 grammar's local-min
+buy / local-max sell land in BOND terms per the house debt axiom (buy
+at a yield local HIGH — the bond cheap; sell at a yield local LOW — the
+bond rich), with ext_price inverted back to the positive yield at the
+write boundary.
+--sec-type selects one enabled sec_type; --codes narrows the run scope
+(_common.code_scope.CodeScope: no --codes / 'all' = the sec_type's
+full universe, 'test' = the 10 named test indices (index only — a
+narrowed sec_type loop SKIPS every sec_type the test scope does not
+define, it does not abort the run), or explicit codes; mutually
+exclusive with --code).
 
 Modes:
   incremental (default): the engine re-decides each code's FULL
@@ -98,6 +122,7 @@ bootstrap_runtime()
 import datetime
 import time
 
+from _common.code_scope import CodeScope, TEST_INDEX_CODES
 from _common.labels import SEC_TYPE_CODE
 from _common.log_setup import setup_logging
 
@@ -124,8 +149,13 @@ logger = setup_logging("oracle_signals")
 TABLE = "analysis.oracle_signals"
 ANALYSIS_NAME = "oracle_signals"
 ANALYSIS_DESCRIPTION = (
-    "Hindsight oracle actions at the local extremes for the 10 study "
-    "indices: every local min of the 5-bar window (2 rows each side) "
+    "Hindsight oracle actions at the local extremes for every index "
+    "code (the data-driven universe since the 2026-11-28 widening — "
+    "the 10 study indices before) and, since 2026-11-30, for the "
+    "ChinaBond yield curves (sec_type debt — every curve x standard "
+    "tenor with published rows; the series is the yield, inverted (1/y) into "
+    "the engine so the stored action is in BOND terms: buy at a yield "
+    "local high, sell at a yield local low): every local min of the 5-bar window (2 rows each side) "
     "takes a buy, every local max a sell, consecutive same-side "
     "actions >= 5 traded rows apart — a 5-row window holds one buy "
     "AND one sell (the per-side one-action window); each side then "
@@ -186,7 +216,7 @@ class OracleAnalysis(DataAnalysis):
     tier, one decision row per (sec_type, code, decision date)."""
 
     title = ("ANALYZE ORACLE SIGNALS — hindsight oracle decisions "
-             "(index scope)")
+             "(index + the ChinaBond debt curves)")
     component = "oracle_signals"
     sec_types = config.ENABLED_SEC_TYPES
 
@@ -194,13 +224,20 @@ class OracleAnalysis(DataAnalysis):
         self.add_force_arg(parser)
         self.add_sec_type_arg(parser)
         self.add_code_arg(parser)
+        CodeScope.add_arg(parser)
 
     def apply_args(self) -> None:
-        pass
+        self.scope = CodeScope.parse(self.args.codes)
+        if self.args.code and self.scope.is_narrowed:
+            self.parser.error(
+                "--code and --codes are mutually exclusive: a single-"
+                "code recompute IS the narrowed scope (pass one or the "
+                "other, not both)")
 
     def header_fields(self) -> dict:
         return {
             "tables": TABLE,
+            "scope": self.scope.describe(),
             "mode": ("FORCE (scoped delete + full recompute)"
                      if self.args.force
                      else ("single-code recompute" if self.args.code
@@ -214,10 +251,10 @@ class OracleAnalysis(DataAnalysis):
         sec_types = self.resolve_sec_types()
 
         logger.info("=" * 78)
-        logger.info("  ORACLE SIGNALS  (%s mode)  sec_types=%s",
+        logger.info("  ORACLE SIGNALS  (%s mode)  scope=%s  sec_types=%s",
                     "FORCE" if force else ("single-code" if self.args.code
                                            else "incremental"),
-                    ",".join(sec_types))
+                    self.scope.describe(), ",".join(sec_types))
         logger.info("=" * 78)
 
         n_total = 0
@@ -229,13 +266,38 @@ class OracleAnalysis(DataAnalysis):
                     "(%.1fs).", f"{n_total:,}", len(sec_types),
                     time.time() - t0)
 
+    async def _resolve_codes(self, sources: OracleSources,
+                             sec_type: str) -> list[str]:
+        """The run's codes for one sec_type: --code (single-code
+        recompute), else the parsed scope — narrowed through CodeScope
+        (explicit codes / the test scope), 'all' through the sec_type's
+        own data-driven universe view."""
+        if self.args.code:
+            return [self.args.code]
+        if not self.scope.is_all:
+            # 'test' never reaches a non-index sec_type (the guard in
+            # _run_sec_type skips it first — the test scope is the 10
+            # named indices, index only); explicit codes pass.
+            return sorted(await self.scope.resolve(self.conn, sec_type))
+        if sec_type == "debt":
+            return await sources.resolve_debt_universe()
+        return await sources.resolve_universe()
+
     async def _run_sec_type(self, sec_type: str, t0: float) -> int:
         """One sec_type's slice: gate → universe → fetch + decide →
         scope → write. Returns the rows written."""
+        if self.scope.is_test and sec_type != "index":
+            # The test scope is the 10 named indices (index only) —
+            # skip the sec_type the scope does not define instead of
+            # letting CodeScope.resolve raise through the whole run
+            # (2026-11-30: a --codes test run died on the debt leg).
+            logger.info("[%s] the test scope is the index-only %d-code "
+                        "list — skipping this sec_type.",
+                        sec_type, len(TEST_INDEX_CODES))
+            return 0
         sec_code = SEC_TYPE_CODE[sec_type]
         sources = OracleSources(self.conn, sec_type, codes=[])
-        codes = ([self.args.code] if self.args.code
-                 else await sources.resolve_universe())
+        codes = await self._resolve_codes(sources, sec_type)
         sources.codes = codes
         if not codes:
             logger.info("[%s] no codes with close data — skipping.",
@@ -244,13 +306,40 @@ class OracleAnalysis(DataAnalysis):
         tag = f"oracle:{sec_type}"
 
         # ---- fetch + decide --------------------------------------------
-        closes = await sources.fetch_daily_closes()
+        closes = await (sources.fetch_debt_yields() if sec_type == "debt"
+                        else sources.fetch_daily_closes())
         logger.info("[%s] %s close row(s).", tag, f"{len(closes):,}")
         if closes.empty:
             logger.info("[%s] no closes — nothing to compute.", tag)
             return 0
-        engine = OracleDecisionEngine(closes, sec_code)
+        engine_frame = closes
+        window_sides = one_action_span = None   # the security 5-bar grammar
+        if sec_type == "debt":
+            # INVERTED yield into the engine (1/y — config's debt block):
+            # the level-fraction grammar is sign-asymmetric (its ratios
+            # assume a positive series), so the polarity flip rides a
+            # positive monotone transform: a local min of 1/y is a local
+            # max of the yield, and every bar reads as a fraction of the
+            # YIELD LEVEL with flipped sign (d(1/y)/(1/y) = -dy/y) — the
+            # engine's local-min buy / local-max sell land in BOND terms
+            # (buy at a yield local high — the bond cheap; sell at a
+            # yield local low — the bond rich); ext_price inverts back
+            # below. The WINDOW rides the debt pair too (config's debt
+            # block — the low-vol curves' 20-row density cap,
+            # user-directed "the signals are too dense for debt ... 5d
+            # to 20d").
+            engine_frame = closes.assign(close=1.0 / closes["close"])
+            window_sides = config.DEBT_WINDOW_SIDES
+            one_action_span = config.DEBT_ONE_ACTION_SPAN
+        engine = OracleDecisionEngine(
+            engine_frame, sec_code,
+            window_sides=window_sides,
+            one_action_span=one_action_span,
+        )
         frame = engine.build()
+        if sec_type == "debt" and not frame.empty:
+            # ext_price back to the positive yield for storage/display
+            frame["ext_price"] = 1.0 / frame["ext_price"]
         logger.info("[%s]        -> %s decision row(s) (%.1fs)",
                     tag, f"{len(frame):,}", time.time() - t0)
         if frame.empty:

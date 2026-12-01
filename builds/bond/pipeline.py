@@ -1,6 +1,6 @@
 """builds.bond.pipeline — Build debt-market daily and insert to database.
 
-Aggregates daily-frequency data sources into the 8 debt_* tables:
+Aggregates daily-frequency data sources into the 10 debt/pboc tables:
 
   1. PBoC OMO (Open Market Operations) daily reverse-repo announcements
      → debt_omo table (incl. the overnight variety 隔夜逆回购 as
@@ -13,24 +13,45 @@ Aggregates daily-frequency data sources into the 8 debt_* tables:
   6. China bond (中债国债) daily yield-curve data       → debt_treasury table
   7. PBoC LPR (Loan Prime Rate) monthly announcements   → debt_lpr table
   8. PBoC Open Market Announcements policy notices      → pboc_oma table
+  9. ChinaBond credit-bond yield curves (12 curves × tenors, long format
+     + same-tenor treasury spreads)                     → debt_credit_curve
+     (step 2c — OWN-KEY incremental against its own PK, immune to the
+     calendar early exit; the other 7 date-keyed debt_* tables key
+     their missing-data detection on the shared session calendar)
+  10. ChinaMoney repo fixing rates 回购定盘利率 (FR/FDR × O/N·1W·2W)
+     → debt_repo_fixing table
 
-Missing-data detection flow (DB-first):
-  1. Glob source files (filenames only — no reading)
-  2. Read instruments CSV + LPR CSV (single files, fast) to discover
-     available dates
-  3. Query stats.debt_identity by index for existing dates
-  4. missing_dates = available_dates - existing_dates
-  5. If no missing dates: exit early (DB is up to date)
-  6. Read OMO (full history for repo cumulative) + outright + MLF from
-     instruments CSV; read LPR from lpr_combined.csv
-  7. Filter SHIBOR/China bond yearly files to only those overlapping with
-     missing dates' years, then read them
-  8. After reading, check for additional dates from SHIBOR/China bond not
-     in the instruments CSV
-  9. Filter all frames to missing dates and bulk upsert into the 8 debt_* tables
+Missing-data detection flow (DB-first, PER LEAF TABLE — see
+builds/bond/incremental.py for why the unit is the leaf's own dates and
+not the shared stats.debt_calendar date set):
+  1. Glob source files; read every source frame whole (the family is
+     ~1.7k rows per source — the OMO frame over the FULL history, the repo
+     cumulative needs it; the other builders honor --start-date/--end-date)
+  2. identity: the sessions no stats.debt_calendar row holds yet (every
+     source's dates — instruments, LPR, the credit curves, each leaf
+     frame; the repo lifecycle's DERIVED maturity-leg dates excepted: a
+     leg lands on a calendar date, holidays and weekends included, and is
+     not a session) — plus, since 2026-11-29, the yield-curve identity
+     stats.debt_identity: the (curve, session) pairs the two curve frames
+     carry that the table lacks, each named off the debt-type
+     classification (builds/bond/curve_identity.py)
+  3. Each leaf table: missing_dates = its own frame dates − the dates the
+     table already holds — interior holes AND the frontier alike. A date
+     that rode into the calendar through another source is no longer a
+     reason to skip it (that gate left stats.debt_shibor without
+     2026-11-27 while the calendar held it)
+  4. Path-dependent leaves (stats.debt_repo, stats.debt_omo): an INTERIOR
+     backfill restates forward to the end of the frame
+  5. If the calendar, the curve identity, the credit curves and every leaf
+     have nothing missing: exit early (DB is up to date)
+  6. Insert order: stats.debt_calendar FIRST (the FK parent of every
+     debt_* leaf), then the credit curves, each leaf's scoped rows, and
+     LAST the yield-curve identity stats.debt_identity (it FKs the
+     calendar and only records the curves' coverage — no leaf depends on
+     it)
 
-With --force: truncate all 8 debt_* tables first, so all source dates are
-treated as missing.
+With --force: truncate all debt tables first, so every source date is
+missing (all rows go through the conflict-free COPY path).
 
 With --date YYYY-MM-DD: build ONLY that single date and bypass the DB
 missing-date skip — the date is (re)built even if already present (existing
@@ -45,32 +66,29 @@ Usage:
   python -m builds.bond --date 2026-07-14
   python -m builds.bond --force
 
-Prerequisite:
-  Run `python download_pboc_repo_news.py --reparse` first to (re)generate
-  temp_data/analysis_output/pboc_repo_news/instruments_combined.csv.
-  Run `python download_pboc_lpr_news.py` first to (re)generate
-  temps/pboc_lpr_news/lpr_combined.csv.
-  Run `python download_pboc_oma.py` first to (re)generate
-  temps/pboc_oma_news/oma_combined.csv.
+Prerequisite (the downloads tier of the nightly chain):
+  python -m downloads.macro.pboc.repo_news  → instruments_combined.csv
+  python -m downloads.macro.pboc.lpr_news   → lpr_combined.csv
+  python -m downloads.macro.pboc.oma        → oma_combined.csv
+  python -m downloads.bond.{shibor,chinabond,chinamoney} → the temps/ files
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import os
-import re
 import time
-from datetime import datetime
+from datetime import date
 
 import numpy as np
 import pandas as pd
 
-from builds._commons.row_emission import dates_as_date_list, records_from_frame
+from builds._commons.row_emission import records_from_frame
 
 
 def _host(df):
     """Unwrap a cudf-backed frame to host pandas ONCE before numpy
-    extraction (dates_as_date_list / records_from_frame). Frames stay
+    extraction (_frame_dates / records_from_frame). Frames stay
     cudf-dispatched through all processing — host conversion happens
     only at this final boundary."""
     return df.to_pandas() if hasattr(df, "to_pandas") else df
@@ -92,8 +110,15 @@ from _common.build_commons import (
 from builds.bond.chinabond import (
     assert_chinabond_converted,
     build_chinabond_df,
-    read_chinabond_csv,
 )
+from builds.bond.credit_curve import CreditCurveBuilder, assert_credit_curve_converted
+from builds.bond.curve_identity import CALENDAR_TABLE, IDENTITY_TABLE, CurveIdentityBuilder
+from builds.bond.data_definitions import DebtCalendarRow, DebtCurveIdentityRow
+from builds.bond.frr import (
+    assert_frr_converted,
+    build_frr_df,
+)
+from builds.bond.incremental import LeafScope
 from builds.bond.instruments import load_pboc_instruments_df
 from builds.bond.pboc_lpr import build_lpr_df
 from builds.bond.pboc_oma import build_oma_df
@@ -104,6 +129,7 @@ from builds.bond.pboc_omo import (
 )
 from builds.bond.paths import (
     CHINABOND_DIR,
+    CHINAMONEY_DIR,
     PBOC_INSTRUMENTS_CSV,
     PBOC_LPR_CSV,
     PBOC_OMA_CSV,
@@ -113,7 +139,6 @@ from builds.bond.repo_lifecycle import build_repo_lifecycle_df
 from builds.bond.shibor import (
     assert_shibor_converted,
     build_shibor_df,
-    read_shibor_csv,
 )
 
 import logging
@@ -121,98 +146,41 @@ logger = logging.getLogger(__name__)
 
 
 # ============================================================================
-# Source-file discovery helpers (pure — stay module-level)
+# The frame-fed leaf tables, in insert order. The flag marks a leaf whose
+# later stored rows depend on earlier source rows (builds/bond/incremental
+# .LeafScope): the repo cumulative is a running sum over the whole OMO
+# history, and the overnight rate on a zero-7d-op day reads the running
+# 7-day policy rate — an interior backfill there restates forward.
+# stats.debt_credit_curve rides its own (date, credit_curve, tenor) key
+# diff in CreditCurveBuilder; stats.pboc_oma is a truncate+reload.
 # ============================================================================
-def filter_files_by_missing_years(files, missing_dates):
-    """Filter yearly files to those overlapping with missing dates' years.
-
-    SHIBOR files: shibor_his_YYYY0101_YYYY1231.csv
-    China bond files: chinabond_bzqx_treasury_bond_YYYY.csv
-
-    Extracts 4-digit year tokens from filenames and keeps files whose years
-    overlap with the set of years in missing_dates.
-    """
-    if not missing_dates:
-        return []
-    missing_years = {d.year for d in missing_dates}
-    out = []
-    for f in files:
-        basename = os.path.basename(f)
-        years_in_name = set(int(y) for y in re.findall(r'\d{4}', basename))
-        if years_in_name & missing_years:
-            out.append(f)
-    return out
+LEAF_SPECS: tuple[tuple[str, bool], ...] = (
+    ("stats.debt_omo",            True),
+    ("stats.debt_repo",           True),
+    ("stats.debt_outright_repo",  False),
+    ("stats.debt_mlf",            False),
+    ("stats.debt_lpr",            False),
+    ("stats.debt_shibor",         False),
+    ("stats.debt_repo_fixing",    False),
+    ("stats.debt_treasury",       False),
+)
 
 
-def latest_file_by_date_token(files, token_index=1):
-    """Find the file whose filename contains the max YYYYMMDD date token.
-
-    SHIBOR files are named shibor_his_YYYYMMDD_YYYYMMDD.csv; the second
-    date token is the (inclusive) end date. Returns the file with the
-    latest end date, or None if no file has a parseable token.
-    """
-    best = None
-    best_end = None
-    for f in files:
-        tokens = re.findall(r'(\d{8})', os.path.basename(f))
-        if len(tokens) <= token_index:
-            continue
-        try:
-            end_dt = datetime.strptime(tokens[token_index], "%Y%m%d")
-        except ValueError:
-            continue
-        if best_end is None or end_dt > best_end:
-            best_end = end_dt
-            best = f
-    return best
-
-
-def latest_file_by_year(files):
-    """Find the file whose filename contains the max 4-digit year token.
-
-    China bond files are named chinabond_bzqx_treasury_bond_YYYY.csv.
-    """
-    best = None
-    best_year = -1
-    for f in files:
-        for y in re.findall(r'(\d{4})', os.path.basename(f)):
-            yi = int(y)
-            if 1990 <= yi <= 2100 and yi > best_year:
-                best_year = yi
-                best = f
-    return best
-
-
-def discover_dates_from_latest_files(shibor_files, chinabond_files, verbose=False):
-    """Read the latest SHIBOR + China bond files to discover available dates.
-
-    Returns a set of datetime.date. This augments the available-dates set
-    BEFORE the missing-dates check so the early-exit does not fire when
-    SHIBOR/China bond source files have newer dates than the instruments/LPR
-    CSVs (which are the only sources the check otherwise considers).
-    """
-    dates = set()
-    shibor_latest = latest_file_by_date_token(shibor_files)
-    if shibor_latest:
-        df = read_shibor_csv(shibor_latest)
-        if df is not None and len(df) > 0:
-            # ONE numpy pass on the host frame — Series .dt.date on a
-            # cudf-backed frame is a slow path per element
-            d_list = dates_as_date_list(_host(df)["日期"])
-            dates |= set(d_list)
-            if verbose and d_list:
-                logger.info(f"    [SHIBOR] latest file {os.path.basename(shibor_latest)}: "
-                      f"max date={max(d_list)}")
-    chinabond_latest = latest_file_by_year(chinabond_files)
-    if chinabond_latest:
-        df = read_chinabond_csv(chinabond_latest)
-        if df is not None and len(df) > 0:
-            d_list = dates_as_date_list(_host(df)["日期"])
-            dates |= set(d_list)
-            if verbose and d_list:
-                logger.info(f"    [CHINABOND] latest file {os.path.basename(chinabond_latest)}: "
-                      f"max date={max(d_list)}")
-    return dates
+def _frame_dates(df, start: str | None, end: str | None,
+                 date_col: str = "date") -> set[date]:
+    """A frame's ``date`` values as Python dates (ONE host unwrap + ONE
+    numpy pass — Series .dt.date on a cudf-backed frame is a slow path per
+    element), clipped to the CLI window. The path-dependent frames span the
+    full history by design (the repo cumulative needs it); the window clip
+    keeps a ranged run's SCOPE inside the requested dates."""
+    if df is None or len(df) == 0:
+        return set()
+    days = np.asarray(_host(df)[date_col]).astype("datetime64[D]")
+    if start:
+        days = days[days >= np.datetime64(start, "D")]
+    if end:
+        days = days[days <= np.datetime64(end, "D")]
+    return set(days.astype(object).tolist())
 
 
 # ============================================================================
@@ -223,9 +191,10 @@ class BondPipeline:
 
     ``__init__`` parses sys.argv exactly as the former ``main()`` did (the
     BondBuild delegate passes no namespace — ``allow_unknown_args`` keeps
-    the pipeline the sys.argv owner); ``run`` holds the former ``main()``
-    body unchanged (``args`` → ``self.args``). The pure file-discovery
-    helpers stay module-level above. ``insert_rows`` keeps its ``conn``
+    the pipeline the sys.argv owner); ``run`` holds the flow (``args`` →
+    ``self.args``). The per-table scope it resolves is
+    :class:`builds.bond.incremental.LeafScope`; ``scoped_rows`` is the
+    frame → row-dicts boundary. ``insert_rows`` keeps its ``conn``
     parameter — the pipeline's connection is a ``run()`` local
     (get_db_or_exit), not an ``__init__`` input.
     """
@@ -246,6 +215,24 @@ class BondPipeline:
               "upsert"
         logger.info(f"    [DB] Inserted {total:,} rows into {table} via {via}{suffix}")
 
+    @staticmethod
+    def scoped_rows(df, scope: LeafScope, upper: date | None = None) -> list[dict]:
+        """The frame rows one leaf's scope writes — the frame stays
+        cudf-dispatched through processing; the host unwrap happens ONCE
+        here, the scope's mask is host numpy over the date column, and
+        records_from_frame emits datetime.date + NaN→None at the DB
+        boundary (no .dt.date object-date column, no to_dict("records")
+        per-row extraction). ``upper`` caps a forward restatement at a CLI
+        ``--end-date``."""
+        if df is None or len(df) == 0 or scope.is_empty:
+            return []
+        host = _host(df)
+        days = np.asarray(host["date"]).astype("datetime64[D]")
+        host = host.loc[scope.mask(days, upper)]
+        if len(host) == 0:
+            return []
+        return records_from_frame(host, np.asarray(host.columns).tolist())
+
     async def run(self) -> None:
         # --date / --force are mutually exclusive; parse the forced date early.
         enforce_date_force_exclusion(self.args)
@@ -260,6 +247,7 @@ class BondPipeline:
             self.args.start_date = self.args.end_date = forced.isoformat()
 
         t0 = time.time()
+        credit_builder = CreditCurveBuilder()
         print_build_header(
             "BUILD DEBT MARKET BASELINE  ·  missing-dates-only → DATABASE",
             **{
@@ -268,6 +256,7 @@ class BondPipeline:
                 "PBoC OMA CSV":   PBOC_OMA_CSV,
                 "SHIBOR dir":     SHIBOR_DIR,
                 "China bond dir": CHINABOND_DIR,
+                "ChinaMoney dir": CHINAMONEY_DIR,
                 "Date range":     f"{self.args.start_date or '(all)'} → {self.args.end_date or '(all)'}",
                 "Today":          TODAY_STR,
             }
@@ -279,7 +268,7 @@ class BondPipeline:
             # Non-fatal: OMA reload can still proceed. The debt_* tables just
             # won't get new dates from the instruments CSV.
             logger.warning(f"\n  [WARN] {PBOC_INSTRUMENTS_CSV} not found — debt_* tables will "
-                  f"not be updated. Run `python download_pboc_repo_news.py --reparse` "
+                  f"not be updated. Run `python -m downloads.macro.pboc.repo_news` "
                   f"to enable debt loading. Continuing with OMA-only reload.")
 
         # ------------------------------------------------------------------
@@ -288,12 +277,19 @@ class BondPipeline:
         logger.info("\n[1/5] Discovering source files …")
         shibor_files_all = glob_source_files(SHIBOR_DIR, "shibor_his_*.csv")
         chinabond_files_all = glob_source_files(CHINABOND_DIR, "chinabond_bzqx_treasury_bond_*.csv")
+        frr_files_all = glob_source_files(CHINAMONEY_DIR, "frr_his_*.csv")
+        credit_files_all = credit_builder.credit_files_all()
         # CSV ONLY — an xlsx whose canonical CSV was never converted is a
         # downloads bug: fail loudly here instead of silently skipping dates.
         assert_shibor_converted()
         assert_chinabond_converted()
+        assert_credit_curve_converted()
+        assert_frr_converted()
         logger.info(f"    → SHIBOR: {len(shibor_files_all)} yearly files")
         logger.info(f"    → China bond: {len(chinabond_files_all)} yearly files")
+        logger.info(f"    → Repo fixings: {len(frr_files_all)} yearly files")
+        logger.info(f"    → Credit curves: {len(credit_files_all)} yearly files "
+              f"({len(credit_builder.credit_files_by_curve())} curves)")
 
         # ------------------------------------------------------------------
         # (2) Connect to DB and find missing dates
@@ -306,12 +302,14 @@ class BondPipeline:
                 logger.info("    [DB] Force mode: truncating existing tables")
                 for tbl in ("stats.pboc_oma",
                             "stats.debt_lpr", "stats.debt_treasury", "stats.debt_shibor",
+                            "stats.debt_repo_fixing",
                             "stats.debt_mlf", "stats.debt_outright_repo", "stats.debt_repo",
-                            "stats.debt_omo", "stats.debt_identity"):
+                            "stats.debt_omo", "stats.debt_credit_curve",
+                            IDENTITY_TABLE, CALENDAR_TABLE):
                     await truncate_table_async(conn, tbl)
 
             # ------------------------------------------------------------------
-            # (2b) Always reload PBoC OMA (small dataset, no FK to debt_identity)
+            # (2b) Always reload PBoC OMA (small dataset, no FK to debt_calendar)
             # ------------------------------------------------------------------
             logger.info("\n[2b/5] Reloading PBoC OMA announcements (always truncate+insert) …")
             # --date mode keeps the CLI range here (full reload by default) so
@@ -334,149 +332,200 @@ class BondPipeline:
                 logger.info(f"    [DB] No OMA rows to insert into stats.pboc_oma")
 
             # ------------------------------------------------------------------
-            # Discover available dates & find missing dates for debt_* tables
+            # (2c) ChinaBond credit curves — OWN-KEY incremental. The credit
+            # table's keys are (date, credit_curve, tenor): a date-grain
+            # scope would stay empty after the first load and the curves
+            # would never backfill. Every run reads the (small) source
+            # files whole and diffs against the table's own key set.
+            # --date scopes to the forced date; --force starts from the
+            # truncate above (empty table = all keys missing). The INSERT
+            # is deferred to step 5 in EVERY mode: fk_debt_credit_curve_date
+            # needs the stats.debt_calendar row of a brand-new session first,
+            # and a session's curves reach this step BEFORE step 5 has ever
+            # inserted that row — the incremental twin of the --force FK
+            # crash of 2026-11-28 (inserting here crashed the build on
+            # every run that carried a new session, and a crashed step 5
+            # never wrote the row that would let the next run past it).
             # ------------------------------------------------------------------
-            # Discover available dates from the instruments CSV + LPR CSV (fast)
-            inst_df = load_pboc_instruments_df(verbose=True)
-            all_available_dates = set()
-            if inst_df is not None and len(inst_df) > 0:
-                all_available_dates.update(dates_as_date_list(_host(inst_df)["pub_date"]))
-
-            # LPR announcements are monthly — their dates must also be present
-            # in debt_identity for the FK to hold.
-            lpr_dates_only_df = build_lpr_df(verbose=False)
-            if lpr_dates_only_df is not None and len(lpr_dates_only_df) > 0:
-                all_available_dates.update(
-                    dates_as_date_list(_host(lpr_dates_only_df)["date"]))
-
-            # Augment available dates with the latest SHIBOR + China bond file
-            # dates. Without this, the early-exit below would fire whenever the
-            # instruments/LPR CSVs are caught up — even if SHIBOR/China bond
-            # source files have newer dates — and the freshest debt data would
-            # never be loaded (the extra-dates merge at step 5 is unreachable
-            # once the early-exit fires).
-            file_dates = discover_dates_from_latest_files(
-                shibor_files_all, chinabond_files_all, verbose=True)
-            if file_dates:
-                all_available_dates |= file_dates
-
+            logger.info("\n[2c/5] Loading ChinaBond credit curves (own-key incremental) …")
+            credit_df = credit_builder.build(
+                start_date=self.args.start_date, end_date=self.args.end_date, verbose=True)
+            credit_rows = credit_builder.to_rows(credit_df)
             if forced is not None:
-                # --date mode: bypass the DB missing-date skip — the forced date
-                # is ALWAYS processed (existing rows refresh via the upsert path
-                # below; no truncation, no deletes). The default discovery only
-                # reads the LATEST SHIBOR/China bond yearly file, so augment the
-                # discovered dates with the forced year's files first — otherwise
-                # a historical date would be reported as having no source data.
-                all_available_dates |= discover_dates_from_latest_files(
-                    filter_files_by_missing_years(shibor_files_all, {forced}),
-                    filter_files_by_missing_years(chinabond_files_all, {forced}),
-                )
-                missing_dates = forced_date_scope(all_available_dates, forced)
-                existing_dates_set = set()
-            elif self.args.force:
-                existing_dates_set = set()
-                missing_dates = all_available_dates
+                credit_rows = [r for r in credit_rows if r["date"] == forced]
             else:
-                existing_rows = await conn.fetch("SELECT DISTINCT date FROM stats.debt_identity")
-                existing_dates_set = {r["date"] for r in existing_rows}
-                missing_dates = all_available_dates - existing_dates_set
-            logger.info(f"    [DB] {len(missing_dates)} dates missing from stats.debt_identity")
-
-            if not missing_dates:
-                logger.info("    [INFO] Database is up to date — no new debt dates to insert "
-                      "(OMA already reloaded above)")
-                print_wall_time(t0)
-                return
+                existing_credit_keys = await CreditCurveBuilder.missing_keys(conn)
+                credit_rows = [
+                    r for r in credit_rows
+                    if (r["date"], r["credit_curve"], r["tenor"]) not in existing_credit_keys
+                ]
+            credit_summary = {
+                "rows": len(credit_rows),
+                "max_date": max((r["date"] for r in credit_rows), default=None),
+            }
 
             # ------------------------------------------------------------------
             # (3) Read OMO (full history for repo cumulative) + build outright/MLF/LPR
             # ------------------------------------------------------------------
             logger.info("\n[3/5] Building PBoC OMO + outright + MLF + LPR (full history for repo cumulative) …")
             # NOTE: OMO is read WITHOUT date filtering so the repo lifecycle
-            # cumulative balance is computed over the full history. Only the
-            # INSERT step filters to missing dates.
+            # cumulative balance is computed over the full history. The
+            # per-table scope below (never the read) decides what is written.
             omo_df = build_pboc_omo_df(verbose=True)
             outright_df = build_pboc_outright_repo_df(self.args.start_date, self.args.end_date, verbose=True)
             mlf_df = build_pboc_mlf_df(self.args.start_date, self.args.end_date, verbose=True)
             lpr_df = build_lpr_df(self.args.start_date, self.args.end_date, verbose=True)
 
             # ------------------------------------------------------------------
-            # (4) Read SHIBOR + China bond (filtered to missing years) + repo lifecycle
+            # (4) Read SHIBOR + China bond + repo fixings + repo lifecycle —
+            # EVERY source file. The per-table scope needs each leaf's whole
+            # date set: an interior hole can sit in any year, and the old
+            # "read only the years with a missing identity date" filter was
+            # blind to exactly those (the family is ~1.7k rows per source —
+            # reading it whole costs well under a second).
             # ------------------------------------------------------------------
-            logger.info("\n[4/5] Building SHIBOR + repo lifecycle + China bond (missing years only) …")
-
-            # Filter yearly files to only those overlapping with missing dates
-            missing_shibor_files = filter_files_by_missing_years(shibor_files_all, missing_dates)
-            missing_chinabond_files = filter_files_by_missing_years(chinabond_files_all, missing_dates)
-            logger.info(f"    → SHIBOR: {len(missing_shibor_files)} files to read "
-                  f"(out of {len(shibor_files_all)} total)")
-            logger.info(f"    → China bond: {len(missing_chinabond_files)} files to read "
-                  f"(out of {len(chinabond_files_all)} total)")
-
+            logger.info("\n[4/5] Building SHIBOR + repo lifecycle + China bond (every source file) …")
             shibor_df = build_shibor_df(self.args.start_date, self.args.end_date, verbose=True,
-                                             files=missing_shibor_files)
+                                             files=shibor_files_all)
+            frr_df = build_frr_df(self.args.start_date, self.args.end_date, verbose=True,
+                                  files=frr_files_all)
             repo_lifecycle_df = build_repo_lifecycle_df(omo_df)
             if len(repo_lifecycle_df):
                 logger.info(f"    [REPO-LIFECYCLE] {len(repo_lifecycle_df)} daily records, "
                       f"peak cumulative: {repo_lifecycle_df['repo_cumulative'].max():,.0f} 亿元")
             chinabond_df = build_chinabond_df(self.args.start_date, self.args.end_date, verbose=True,
-                                               files=missing_chinabond_files)
-
-            # After reading SHIBOR/China bond, check for additional dates not in
-            # the instruments CSV (e.g., trading days with SHIBOR data but no OMO).
-            # --date mode pins the scope to the forced date — no extra dates.
-            if forced is None:
-                for df in [shibor_df, chinabond_df]:
-                    if df is not None and len(df) > 0:
-                        extra_dates = set(
-                            dates_as_date_list(_host(df)["date"])) - existing_dates_set
-                        if extra_dates:
-                            missing_dates = missing_dates | extra_dates
-                            logger.info(f"    → Found {len(extra_dates)} additional missing dates "
-                                  f"from SHIBOR/China bond (not in instruments CSV)")
+                                               files=chinabond_files_all)
 
             # ------------------------------------------------------------------
-            # (5) Filter to missing dates and insert
+            # Per-table missing-date scope (builds/bond/incremental.py): each
+            # leaf diffs its OWN frame dates against its OWN table, so a
+            # session that another source already rode into the calendar
+            # is still written where it is missing. The calendar takes every
+            # source's dates — an instruments-only date (a bulletin with no
+            # reverse-repo / overnight leg) stays a debt_calendar row.
             # ------------------------------------------------------------------
-            logger.info("\n[5/5] Inserting data to database (missing dates only) …")
+            start, end = self.args.start_date, self.args.end_date
+            frames = {
+                "stats.debt_omo":            omo_df,
+                "stats.debt_repo":           repo_lifecycle_df,
+                "stats.debt_outright_repo":  outright_df,
+                "stats.debt_mlf":            mlf_df,
+                "stats.debt_lpr":            lpr_df,
+                "stats.debt_shibor":         shibor_df,
+                "stats.debt_repo_fixing":    frr_df,
+                "stats.debt_treasury":       chinabond_df,
+            }
+            frame_dates = {tbl: _frame_dates(df, start, end)
+                           for tbl, df in frames.items()}
+            # The repo-lifecycle frame is DERIVED: its maturity legs fall on
+            # calendar dates (date + tenor), holidays and weekends included
+            # — 126 of them over 2020-2026. They are not sessions: kept out
+            # of stats.debt_calendar (one row per trading day, the x-axis of
+            # every Debt panel) and out of the stored repo table, exactly as
+            # the calendar gate always left them. The stored
+            # repo_cumulative is still computed over the FULL leg set (the
+            # frame is), so a dropped holiday leg shows as a step in the
+            # stored series — where the leg belongs is a semantics call
+            # (calendar date vs rolled to the next session) that also binds
+            # the UI's JS port; it is not made here.
+            session_dates: set[date] = set()
+            for tbl, dates in frame_dates.items():
+                if tbl != "stats.debt_repo":
+                    session_dates |= dates
+            session_dates |= _frame_dates(credit_df, start, end)
+            session_dates |= _frame_dates(load_pboc_instruments_df(verbose=False),
+                                           start, end, "pub_date")
+            frame_dates["stats.debt_repo"] &= session_dates
 
-            # Insert new identities for missing dates only
-            identity_rows = [{"date": d} for d in sorted(missing_dates)]
-            await self.insert_rows(conn, "stats.debt_identity", identity_rows, ["date"])
+            if forced is not None:
+                # --date mode bypasses the DB missing-date skip below: the
+                # forced date is ALWAYS written (existing rows refresh
+                # through the upsert path; no truncation, no deletes). A
+                # forced date no source holds is fatal.
+                forced_date_scope(session_dates, forced)
 
-            # Helper: filter a frame to missing dates, convert to rows for insert.
-            # Frames stay cudf-dispatched through processing; the host unwrap
-            # happens ONCE here before numpy filtering, and records_from_frame
-            # emits datetime.date + NaN→None at the DB boundary (no .dt.date
-            # object-date column, no to_dict("records") per-row extraction).
-            def df_to_missing_rows(df, date_col="date"):
-                if df is None or len(df) == 0:
-                    return []
-                df = _host(df)
-                missing_d64 = np.asarray(sorted(missing_dates), dtype="datetime64[D]")
-                d = np.asarray(df[date_col]).astype("datetime64[D]")
-                df = df.loc[np.isin(d, missing_d64)]
-                if len(df) == 0:
-                    return []
-                return records_from_frame(df, np.asarray(df.columns).tolist())
+            # The two identity tables each diff their OWN keys
+            # (builds/bond/curve_identity.py): the session calendar its
+            # dates, the yield-curve identity the (curve, session) pairs
+            # of the two curve frames — every curve named off the
+            # debt-type classification.
+            curves = await CurveIdentityBuilder.load_curves(conn)
+            identity_scope = await CurveIdentityBuilder(start, end).resolve(
+                conn, session_dates=session_dates,
+                treasury_df=chinabond_df, credit_df=credit_df,
+                curves=curves, forced=forced)
+            scopes: dict[str, LeafScope] = {}
+            for tbl, path_dependent in LEAF_SPECS:
+                scopes[tbl] = await LeafScope.resolve(
+                    conn, tbl, frame_dates[tbl],
+                    path_dependent=path_dependent, forced=forced)
 
-            # Insert each source table, filtered to missing dates
-            table_source_pairs = [
-                ("stats.debt_omo",            omo_df),
-                ("stats.debt_repo",           repo_lifecycle_df),
-                ("stats.debt_outright_repo",  outright_df),
-                ("stats.debt_mlf",            mlf_df),
-                ("stats.debt_lpr",            lpr_df),
-                ("stats.debt_shibor",         shibor_df),
-                ("stats.debt_treasury",       chinabond_df),
-            ]
-            for tbl, df in table_source_pairs:
-                rows = df_to_missing_rows(df)
+            logger.info(f"    [DB] {len(identity_scope.calendar_dates)} sessions missing from "
+                        f"{CALENDAR_TABLE}; {len(identity_scope.curve_rows)} (curve, session) rows "
+                        f"missing from {IDENTITY_TABLE}")
+            for tbl, _ in LEAF_SPECS:
+                scope = scopes[tbl]
+                n_source = len(frame_dates[tbl])
+                if scope.is_empty:
+                    logger.info(f"    [DB] {tbl}: up to date ({n_source:,} source dates)")
+                    continue
+                line = (f"    [DB] {tbl}: {len(scope.missing_dates)} missing of "
+                        f"{n_source:,} source dates "
+                        f"({min(scope.missing_dates)} → {max(scope.missing_dates)})")
+                if scope.restate_from is not None:
+                    line += (f"; INTERIOR backfill — restating every row from "
+                             f"{scope.restate_from} on")
+                logger.info(line)
+
+            if (identity_scope.is_empty and not credit_rows
+                    and all(scope.is_empty for scope in scopes.values())):
+                logger.info("    [INFO] Database is up to date — no missing debt rows to insert "
+                      "(OMA already reloaded above)")
+                print_wall_time(t0)
+                return
+
+            # ------------------------------------------------------------------
+            # (5) Insert — the session calendar FIRST (the FK parent of
+            # every leaf and of the yield-curve identity), then the credit
+            # curves, each leaf's scoped rows, and LAST the yield-curve
+            # identity (no leaf depends on it)
+            # ------------------------------------------------------------------
+            logger.info("\n[5/5] Inserting data to database (missing rows only) …")
+
+            calendar_rows = CurveIdentityBuilder.calendar_rows(identity_scope)
+            if calendar_rows:
+                await self.insert_rows(conn, CALENDAR_TABLE, calendar_rows,
+                                       DebtCalendarRow.KEY_COLUMNS)
+
+            if credit_rows:
+                n_credit_copied, n_credit_upserted = await CreditCurveBuilder.insert_missing(
+                    conn, credit_rows)
+                logger.info(
+                    f"    [DB] Inserted {n_credit_copied + n_credit_upserted:,} rows into "
+                    f"stats.debt_credit_curve via "
+                    f"{'COPY' if n_credit_copied and not n_credit_upserted else 'COPY+upsert' if n_credit_copied else 'upsert'}"
+                    f" (missing keys only, post-calendar)")
+
+            upper = date.fromisoformat(end) if end else None
+            for tbl, _ in LEAF_SPECS:
+                scope = scopes[tbl]
+                rows = self.scoped_rows(frames[tbl], scope, upper)
                 if rows:
-                    await self.insert_rows(conn, tbl, rows, ["date"],
-                                      suffix=f" (filtered to {len(missing_dates)} missing dates)")
+                    suffix = f" ({len(scope.missing_dates)} missing dates"
+                    if scope.restate_from is not None:
+                        suffix += f" + forward restatement from {scope.restate_from}"
+                    await self.insert_rows(conn, tbl, rows, ["date"], suffix=suffix + ")")
                 else:
                     logger.info(f"    [DB] No new rows to insert into {tbl}")
+
+            # LAST the yield-curve identity: every session it names is a
+            # calendar row by now, and no leaf depends on it.
+            curve_identity_rows = CurveIdentityBuilder.identity_rows(identity_scope)
+            if curve_identity_rows:
+                await self.insert_rows(conn, IDENTITY_TABLE, curve_identity_rows,
+                                       DebtCurveIdentityRow.KEY_COLUMNS)
+            else:
+                logger.info(f"    [DB] No new rows to insert into {IDENTITY_TABLE}")
 
         finally:
             await conn.close()
@@ -500,8 +549,14 @@ class BondPipeline:
         if shibor_df is not None and len(shibor_df) > 0:
             n = int(shibor_df["shibor_o_n"].notna().sum())
             logger.info(f"    · SHIBOR O/N          : {n:>5d} days")
+        if frr_df is not None and len(frr_df) > 0:
+            n = int(frr_df["fr_007"].notna().sum())
+            logger.info(f"    · Repo fixing FR007   : {n:>5d} days")
         if chinabond_df is not None and len(chinabond_df) > 0:
             n = int(chinabond_df["cb_1y"].notna().sum())
             logger.info(f"    · China bond 1Y yield  : {n:>5d} days")
+        if credit_summary["rows"]:
+            logger.info(f"    · Credit curves        : {credit_summary['rows']:>5d} new rows "
+                  f"(latest {credit_summary['max_date']})")
 
         print_wall_time(t0)

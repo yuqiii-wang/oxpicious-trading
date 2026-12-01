@@ -100,6 +100,7 @@ const PROVIDER_OPTIONS: Record<SecretType, Array<{ code: number; label: string }
   llm: [
     { code: 0, label: "zhipu" },
     { code: 2, label: "local" },
+    { code: 3, label: "tencent" },
     { code: 99, label: "other" },
   ],
   jev: [
@@ -154,6 +155,7 @@ const MODALITY_OPTIONS = [
   { value: "text+vision", hint: "also accepts images (the VLM case — glm-5.3-flash)" },
   { value: "text+image-gen", hint: "also generates images" },
   { value: "audio", hint: "audio in/out" },
+  { value: "image", hint: "images only in, no text part (the OCR lane)" },
   { value: "other", hint: "other modality profile" },
 ];
 
@@ -176,6 +178,7 @@ interface SecretForm {
   apiUrl: string;
   apiKey: string;
   isActive: boolean;
+  isDefault: boolean;
   notes: string;
 }
 
@@ -191,6 +194,7 @@ function emptyForm(type: SecretType): SecretForm {
     apiUrl: "",
     apiKey: "",
     isActive: true,
+    isDefault: false,
     notes: "",
   };
 }
@@ -207,6 +211,7 @@ function toForm(e: SecretEntry): SecretForm {
     apiUrl: e.apiUrl ?? "",
     apiKey: e.hasApiKey ? API_KEY_MASK : "",
     isActive: e.isActive,
+    isDefault: e.isDefault,
     notes: e.notes ?? "",
   };
 }
@@ -333,6 +338,7 @@ export default function SecretsPage() {
       apiUrl: urlOrNull(form.apiUrl),
       apiKey,
       isActive: form.isActive,
+      isDefault: form.isDefault,
       notes: form.notes === "" ? null : form.notes,
     };
     setSaving(true);
@@ -434,7 +440,7 @@ export default function SecretsPage() {
       <ConfigServiceTable
         name="Credentials"
         rows={tableRows}
-        searchText={(r) => `${r.secretType} ${r.provider} ${r.subType} ${r.inputModality} ${r.outputModality} ${r.modelName ?? ""} ${r.apiUrl ?? ""}`}
+        searchText={(r) => `${r.secretType} ${r.provider} ${r.subType} ${r.inputModality} ${r.outputModality} ${r.modelName ?? ""} ${r.apiUrl ?? ""} ${r.isDefault ? "default" : ""}`}
         filters={[
           { label: "Type", rowValue: (r) => r.secretType },
           { label: "Provider", rowValue: (r) => r.provider },
@@ -457,6 +463,7 @@ export default function SecretsPage() {
                 <TableCell>API URL</TableCell>
                 <TableCell>API key</TableCell>
                 <TableCell>Active</TableCell>
+                <TableCell>Default</TableCell>
                 <TableCell>Notes</TableCell>
                 <TableCell>Updated</TableCell>
                 <TableCell align="right">Actions</TableCell>
@@ -528,6 +535,17 @@ export default function SecretsPage() {
                       <Chip size="small" label="retired" color="default" />
                     )}
                   </TableCell>
+                  <TableCell>
+                    {r.isDefault ? (
+                      <Tooltip title="THE credential of its type — the general lanes resolve here first when nothing is explicitly passed">
+                        <Chip size="small" label="default" color="primary" />
+                      </Tooltip>
+                    ) : (
+                      <Typography variant="caption" color="text.disabled">
+                        —
+                      </Typography>
+                    )}
+                  </TableCell>
                   <TableCell>{r.notes ?? "—"}</TableCell>
                   <TableCell>{fmtDateTimeShanghai(r.updatedAt)}</TableCell>
                   <TableCell align="right">
@@ -553,7 +571,7 @@ export default function SecretsPage() {
               ))}
               {rows != null && visible.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={11} align="center">
+                  <TableCell colSpan={14} align="center">
                     <Typography variant="caption" color="text.secondary" sx={{ my: 2, display: "inline-block" }}>
                       {rows.length === 0
                         ? "No credential rows yet — add one (providers fall back to their built-in constants)"
@@ -753,6 +771,17 @@ export default function SecretsPage() {
               />
             }
             label="Active (the startup loaders only read active rows)"
+          />
+          <FormControlLabel
+            control={
+              <Checkbox
+                checked={form?.isDefault === true}
+                onChange={(e) =>
+                  setForm((f) => (f == null ? f : { ...f, isDefault: e.target.checked }))
+                }
+              />
+            }
+            label="Default credential of its type (the general lanes resolve here first when no model is explicitly passed; saving demotes the previous holder)"
           />
           <RuleTextField
             rule={FREE_TEXT_OR_NULL}

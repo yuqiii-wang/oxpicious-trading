@@ -45,8 +45,15 @@
  *     Interactive ONLINE question search (the News page's question bar):
  *     spawns the source's downloader in one-off question mode via the shared
  *     WSL py-runner, WAITS for it to exit, parses the marker-prefixed JSON
- *     envelope from stdout and returns the raw items. Only sources in
- *     NEWS_SEARCH_ENABLED_SOURCES are accepted (currently zhihu).
+ *     envelope from stdout and returns the raw items. The downloader pools
+ *     the question's segmented query variants (the API caps one query at 10
+ *     items and cannot paginate), drops future-dated items and dedupes the
+ *     pool by ContentID. A successful search then SUBMITS the zhihu-scoped
+ *     builds.text ingestion fire-and-forget (stable process-id-tag — repeat
+ *     searches dedupe onto one run) so the corpus refreshes without waiting
+ *     for the nightly build; build_submitted carries the submit verdict.
+ *     Only sources in NEWS_SEARCH_ENABLED_SOURCES are accepted (currently
+ *     zhihu).
  */
 import { Router, type Request, type Response } from "express";
 import { boolParam, HttpError, intParam, sendError, wrapAsync } from "../lib/http.js";
@@ -61,7 +68,8 @@ import {
   listNewsThemes,
 } from "../services/market/news.service.js";
 import { segmentSearchTerms } from "../services/infra/search-query.service.js";
-import { runPythonModule } from "../services/infra/py-runner.service.js";
+import { runPythonModule, submitPythonModule } from "../services/infra/py-runner.service.js";
+import { LABEL_CODE } from "../services/infra/label-codes.js";
 import type { NewsSearchItem } from "../../shared/types.js";
 
 /** Word cap for the /search-tokens fallback list — enough OR terms for
@@ -107,6 +115,24 @@ function exclusions(req: Request): { includeFake: boolean; includeBlocked: boole
   };
 }
 
+/** Registry-type filter params — provider_type / news_type LABELS
+ *  ('prc_gov', 'social_media', …), validated against LABEL_CODE so the
+ *  service's integer param is always a real code. Absent = no filter. */
+function registryTypeParams(req: Request): { providerType: string | null; newsType: string | null } {
+  const pick = (param: string, domain: "provider_type" | "news_type"): string | null => {
+    const v = str(req.query[param]);
+    if (!v) return null;
+    if (!(v in LABEL_CODE[domain])) {
+      throw HttpError.invalidParam(param, `unknown ${domain} label '${v}'`);
+    }
+    return v;
+  };
+  return {
+    providerType: pick("provider_type", "provider_type"),
+    newsType: pick("news_type", "news_type"),
+  };
+}
+
 /** Sources that support the interactive question search — the News page
  *  disables every other source chip while the question bar has input.
  *  Mirrored UI-side (NewsPage QUESTION_SEARCH_ENABLED_SOURCES). */
@@ -117,18 +143,24 @@ const NEWS_SEARCH_ENABLED_SOURCES = new Set<string>(["zhihu"]);
 const SEARCH_RESULT_MARKER = "@@NEWS_SEARCH_JSON@@";
 
 router.get("/themes", wrapAsync(async (req: Request, res: Response) => {
+  const types = registryTypeParams(req);
   res.json(await listNewsThemes(
     str(req.query.source) ?? null,
     str(req.query.author) ?? null,
     exclusions(req),
+    types.providerType,
+    types.newsType,
   ));
 }));
 
 router.get("/strategy-themes", wrapAsync(async (req: Request, res: Response) => {
+  const types = registryTypeParams(req);
   res.json(await listNewsStrategyThemes(
     str(req.query.source) ?? null,
     str(req.query.author) ?? null,
     exclusions(req),
+    types.providerType,
+    types.newsType,
   ));
 }));
 
@@ -140,8 +172,9 @@ router.get("/authors", wrapAsync(async (req: Request, res: Response) => {
       search: str(req.query.search) ?? null,
       searchAny: searchMode(req.query.search_mode) === "any",
       source: str(req.query.source) ?? null,
+      ...registryTypeParams(req),
       ...exclusions(req),
-    }),
+    }, str(req.query.author_search) ?? null),
   );
 }));
 
@@ -158,6 +191,7 @@ router.get("/providers", wrapAsync(async (req: Request, res: Response) => {
       search: str(req.query.search) ?? null,
       searchAny: searchMode(req.query.search_mode) === "any",
       author: strKeepEmpty(req.query.author) ?? null,
+      ...registryTypeParams(req),
       ...exclusions(req),
     }),
   );
@@ -176,6 +210,7 @@ router.get("/calendar", wrapAsync(async (req: Request, res: Response) => {
       bigFluctuationOnly: boolParam(req, "is_big_fluctuation") ?? false,
       start: str(req.query.start) ?? null,
       end: str(req.query.end) ?? null,
+      ...registryTypeParams(req),
       ...exclusions(req),
     }),
   );
@@ -194,6 +229,7 @@ router.get("/items", wrapAsync(async (req: Request, res: Response) => {
       // filter, not a missing param (the News Audit origin expansion).
       author: strKeepEmpty(req.query.author) ?? null,
       bigFluctuationOnly: boolParam(req, "is_big_fluctuation") ?? false,
+      ...registryTypeParams(req),
       date: str(req.query.date) ?? null,
       dateFrom: str(req.query.date_from) ?? null,
       dateTo: str(req.query.date_to) ?? null,
@@ -293,10 +329,12 @@ router.get("/search-tokens", wrapAsync(async (req: Request, res: Response) => {
   }
   const words: string[] = [];
   for (const tokens of segmented) {
-    for (const w of (tokens ?? "").split(/\s+/)) {
+    // tokens are to_tsquery PREDICATES now (quoted lexemes over & | —
+    // search-query.service): the OR chip wants the LEXEMES themselves
+    for (const m of (tokens ?? "").matchAll(/'([^']+?)'/g)) {
       // Single-character words are segmentation noise in an OR search
       // (六代机 -> 六/代/机 floods the results with 机) — keep >= 2 chars.
-      if (w.length >= 2 && !words.includes(w)) words.push(w);
+      if (m[1].length >= 2 && !words.includes(m[1])) words.push(m[1]);
     }
   }
   res.json({ tokens: words.slice(0, SEARCH_TOKENS_MAX_WORDS) });
@@ -348,6 +386,8 @@ router.post("/search", wrapAsync(async (req: Request, res: Response) => {
     success?: boolean;
     total_returned?: number;
     returned?: number;
+    dropped_future?: number;
+    queries?: string[];
     out_file?: string;
     items?: NewsSearchItem[];
   } | null = null;
@@ -360,6 +400,26 @@ router.post("/search", wrapAsync(async (req: Request, res: Response) => {
     }
   }
 
+  // Fire-and-forget ingestion: the artifact only joins text.news via
+  // builds.text, so a successful search submits the zhihu-scoped build
+  // right away instead of waiting for the nightly run. The STABLE tag
+  // dedupes repeat searches (and a build already in flight) onto one run;
+  // a submit refusal never fails the search response (the artifact still
+  // ingests on the next scheduled build either way).
+  let buildSubmitted: boolean | null = null;
+  let buildAlreadyRunning: boolean | null = null;
+  if (result.success && payload?.success === true && (payload.items?.length ?? 0) > 0) {
+    const submit = await submitPythonModule(
+      "builds.text", ["--sources", "zhihu"],
+      { processIdTag: "builds-text-news-search" },
+    );
+    buildSubmitted = submit.accepted;
+    buildAlreadyRunning = submit.already_running;
+    if (!submit.accepted) {
+      console.warn(`[news/search] builds.text submit refused: ${submit.error}`);
+    }
+  }
+
   res.json({
     success: result.success && payload?.success === true,
     already_running: result.already_running === true,
@@ -368,6 +428,10 @@ router.post("/search", wrapAsync(async (req: Request, res: Response) => {
     author: author || null,
     total: payload?.returned ?? 0,
     total_returned: payload?.total_returned ?? 0,
+    dropped_future: payload?.dropped_future ?? 0,
+    queries: payload?.queries ?? [],
+    build_submitted: buildSubmitted,
+    build_already_running: buildAlreadyRunning,
     out_file: payload?.out_file ?? null,
     items: payload?.items ?? [],
     stdout_tail: result.stdout.slice(-2000),

@@ -7,9 +7,10 @@ A strategy package provides two callables:
 and this runner handles the rest:
   - discovering all codes (when --codes omitted / --all given)
   - batching large code sets (BATCH_SIZE) to bound peak memory
+  - the INCREMENTAL plan: which codes need work at all (see below)
   - inserting ONE strategy_seq PER CODE (pure identity row) + its 1:1
     strategy_results row (run RESULTS: dates, total_buy_cost, first-buy
-    normalization anchor, P&L summary)
+    normalization anchor, P&L summary) — or extending the code's LIVE run
   - bulk-inserting that code's decisions under its own seq_id (each decision
     carries normalized_fill_price, base = 100 at the first BUY fill)
   - consistent logging
@@ -19,10 +20,27 @@ Money uses shares = total_qty / 100; cash = cumulative (qty/100) × norm_price;
 total_buy_cost = peak capital deployed = (max(total_qty_after)/100) ×
 normalized_mean_buy_price. Total Return = final_cash / total_buy_cost.
 
+INCREMENTAL MISSING-DATE RUN (2026-11-28) — one live run per (strategy,
+sec_type, code, config), extended in place. ``run_one_sec_type`` first
+gives every code a verdict (:class:`strategy._common.incremental.
+IncrementalPlanner`): a code whose live run already covers its bars (and
+has its risk row) is skipped BEFORE any fetch; the others are recomputed
+whole (the signal sources revise history, so that is the only exact
+way), the stored rows before the live run's end_date are verified
+against the recompute (:class:`HeadDiff`), and only the missing /
+changed dates are written (:class:`TailWriter`). A head whose position
+path differs → the run is rebuilt in place; head decisions whose
+EVIDENCE text drifted → refreshed with a two-column UPDATE; a changed
+config (fingerprint) → a new run, the old one kept as inactive history;
+``--force`` → rebuild in place. A live run whose recompute decides
+nothing (the strategy's signals no longer fire for that code) is
+deactivated and kept. The returned :class:`RunOutcome` carries the
+touched seq ids — the risk pass recomputes exactly those, never the
+superseded history.
+
 ``run_one_sec_type`` / ``discover_and_run`` are methods of the conn-scoped
-:class:`StrategyRunner` (code motion of the former conn-first module
-functions — same bodies, ``conn`` became ``self.conn``); the pure helpers
-``_compute_total_buy_cost`` / ``_compute_info_fields`` stay module-level.
+:class:`StrategyRunner`; the pure helpers ``_compute_total_buy_cost`` /
+``_compute_info_fields`` stay module-level.
 """
 from __future__ import annotations
 
@@ -30,12 +48,28 @@ import time
 from collections import defaultdict
 from typing import Any, Callable, Dict, List, Optional
 
+import numpy as np
+
+from _common.df_utils import host_array
 from _common.labels import SEC_TYPE_CODE
 from strategy._common.constants import BATCH_SIZE
 from strategy._common.db import print_build_header, print_wall_time
 from strategy._common.fetch import discover_available_codes
+from strategy._common.incremental import (
+    ExtendWrite,
+    HeadDiff,
+    HeadVerdict,
+    IncrementalPlanner,
+    RunOutcome,
+    RunResults,
+    StoredRun,
+    StoredRunLoader,
+    TailWriter,
+    Verdict,
+)
 from strategy._common.upsert import (
-    upsert_strategy_seq, insert_strategy_results, insert_decisions,
+    assign_decision_no, upsert_strategy_seq, insert_strategy_results,
+    insert_decisions,
     insert_daily_rows,
 )
 
@@ -97,12 +131,25 @@ def _compute_info_fields(
     }
 
 
+def _results_row(
+    code_start, code_end, info: Dict[str, Any],
+) -> RunResults:
+    """The whole-run strategy_results carrier from the info fields."""
+    return RunResults(
+        start_date=code_start, end_date=code_end,
+        total_buy_cost=info["total_buy_cost"],
+        first_buy_date=info["first_buy_date"],
+        first_buy_fill_price=info["first_buy_fill_price"],
+        total_realized_pnl=info["total_realized_pnl"],
+        total_abs_pnl=info["total_abs_pnl"],
+        n_sells=info["n_sells"], n_buys=info["n_buys"],
+    )
+
+
 class StrategyRunner:
     """Conn-scoped orchestrator for the batched fetch→backtest→upsert
     pipeline (one asyncpg connection).
 
-    Code motion of the former module-level conn-first functions: each keeps
-    its name, sequencing, and log lines — ``conn`` became ``self.conn``.
     ``__init__`` absorbs ONLY the state that is constant across every
     run_one_sec_type call within one process run (force / seq_no / dry_run /
     t0 — threaded unchanged from the CLI at all call sites, binary and
@@ -138,25 +185,40 @@ class StrategyRunner:
         fetch_signal_fn: Callable,
         backtest_fn: Callable,
         daily_fn: Optional[Callable] = None,
-    ) -> None:
-        """Fetch + backtest + upsert one sec_type's worth of codes.
+    ) -> RunOutcome:
+        """Fetch + backtest + write one sec_type's worth of codes,
+        incrementally.
 
-        For large code sets (> BATCH_SIZE), fetches and backtests in batches to
-        avoid loading millions of rows into memory at once. Each code's
-        decisions are written under their OWN strategy_seq row (one seq per
-        code, with total_buy_cost = sum of all BUY costs for that code).
+        [0/4] every code gets a verdict BEFORE any fetch: a live run whose
+        period already covers the code's bars is skipped outright, so a
+        re-run on an unchanged horizon costs two small queries. The codes
+        that need work are fetched and backtested in batches (BATCH_SIZE)
+        to bound peak memory — each code's whole run is recomputed, exactly
+        as a full rebuild would.
+
+        [3/4] writes go by verdict: a stored head the recompute reproduces
+        → only dates from the live run's end_date on are rewritten (the
+        stored last bar's provisional LAST DAY SELL plus the bars that
+        arrived), with a two-column refresh of any head decision whose
+        EVIDENCE text drifted; a head whose position path the recompute
+        no longer reproduces → in-place rebuild through the bulk helpers;
+        no live run / a changed config → a new seq.
+
+        Returns the :class:`RunOutcome` — its ``touched_seq_ids`` scope
+        the risk pass.
         """
-        n_batches = (len(codes) + BATCH_SIZE - 1) // BATCH_SIZE
+        all_codes = list(codes)
+        outcome = RunOutcome(strategy_name=strategy_name, sec_types=[sec_type])
 
         print_build_header(
             f"STRATEGY · {strategy_name.upper()} [{sec_type}]",
             **{
                 "sec_type": sec_type,
-                "n_codes": str(len(codes)),
+                "n_codes": str(len(all_codes)),
                 "buy_notional": f"{params.get('buy_notional', 0):,.0f}",
                 "mode": "DRY-RUN" if self.dry_run
                         else f"seq_no={'auto' if self.seq_no is None else self.seq_no}"
-                             f"{' (force)' if self.force else ''}",
+                             f"{' (force)' if self.force else ' (incremental)'}",
             }
         )
 
@@ -175,6 +237,23 @@ class StrategyRunner:
         )
         if horizon is not None:
             logger.info(f"    -> analysis horizon cap: {horizon}")
+
+        # ---- 0. Incremental plan --------------------------------------
+        plan = await IncrementalPlanner(
+            self.conn, strategy_name=strategy_name, sec_type=sec_type,
+            params=params, horizon=horizon, force=self.force,
+        ).plan(all_codes)
+        outcome.n_codes = len(all_codes)
+        outcome.n_up_to_date = plan.counts().get(Verdict.UP_TO_DATE, 0)
+        outcome.n_no_data = plan.counts().get(Verdict.NO_DATA, 0)
+        logger.info(f"    -> incremental plan: {plan.summary()}")
+        codes = plan.codes(Verdict.EXTEND, Verdict.REBUILD, Verdict.NEW)
+        if not codes:
+            logger.info("\n    -> every code is up to date — nothing to fetch, "
+                  "backtest or write.")
+            return outcome
+
+        n_batches = (len(codes) + BATCH_SIZE - 1) // BATCH_SIZE
 
         # ---- 1-2. Fetch + backtest (batched for large code sets) --------
         # Group decisions by code so we can write one seq per code.
@@ -197,8 +276,11 @@ class StrategyRunner:
                 continue
             # Trim to the analysis horizon (vectorized boolean mask) so the
             # backtest never runs past the dates the chart can render.
+            # np.datetime64 scalar: cudf-native comparison (the frame's
+            # date column is datetime64[us]; a python date scalar is an
+            # invalid comparison there).
             if horizon is not None:
-                df = df[df["date"] <= horizon]
+                df = df[df["date"] <= np.datetime64(horizon, "us")]
                 if df.empty:
                     logger.info(f"    -> batch {bi+1}: no rows within the analysis "
                           f"horizon; skipping.")
@@ -225,9 +307,29 @@ class StrategyRunner:
                 logger.info(f"    -> batch {bi+1}: {len(decisions)} decisions "
                       f"(running codes: {len(decisions_by_code)})")
 
+        # A live run whose recompute decides NOTHING (the strategy's
+        # signals no longer fire for that code upstream) is deactivated —
+        # kept in the history, never deleted — whatever the other codes
+        # did. Judged per code, right where the run was scheduled.
+        silenced = [
+            c for c in codes
+            if plan.plans[c].verdict in (Verdict.EXTEND, Verdict.REBUILD)
+            and c not in decisions_by_code
+        ]
+        if silenced:
+            for c in silenced:
+                logger.warning(
+                    f"    [incremental] {c}: the recompute decides nothing "
+                    f"for '{strategy_name}' — live run "
+                    f"{plan.plans[c].live.seq_id} deactivated (kept)")
+            if not self.dry_run:
+                await TailWriter(self.conn).deactivate(
+                    [plan.plans[c].live.seq_id for c in silenced])
+            outcome.n_deactivated = len(silenced)
+
         if not decisions_by_code:
             logger.info("\n    -> no decisions generated; skipping this sec_type.")
-            return
+            return outcome
 
         total_n_buys = sum(
             1 for ds in decisions_by_code.values() for d in ds if d["side"] == "BUY"
@@ -258,45 +360,104 @@ class StrategyRunner:
                 logger.info(f"    {d['exec_date']} {d['side']:4s} {d['code']} "
                       f"qty={d['qty']:.6f} @ {d['fill_price']:.4f} "
                       f"realized={d['realized_pnl']:.2f} | {d['signal_reason']}")
-            return
+            return outcome
 
-        # ---- 3-4. Write to DB: one strategy_seq + strategy_results per code -
-        logger.info(f"\n[3/4] Inserting one strategy_identity + strategy_results per code "
-              f"({len(decisions_by_code)} codes)...")
-        # seq_no is a display counter shared across codes in one run when given
-        # via --seq-no; otherwise auto-computed per strategy_name inside
-        # upsert_strategy_seq. The natural key (with the OHLC period) decides
-        # skip/insert — NOT seq_no.
+        # ---- 3-4. Write by verdict -------------------------------------
+        # One write unit per code: extend / rebuild in place / new run.
+        logger.info(f"\n[3/4] Writing {len(decisions_by_code)} code(s) by verdict "
+              f"(extend tail / rebuild in place / new run)...")
+        writer = TailWriter(self.conn)
+        stored: Dict[int, StoredRun] = {}
+        extend_ids = sorted({
+            plan.plans[c].live.seq_id for c in decisions_by_code
+            if plan.plans[c].verdict == Verdict.EXTEND
+        })
+        if extend_ids:
+            stored = await StoredRunLoader(self.conn).load(extend_ids)
 
-        n_seqs_inserted = 0
-        n_seqs_skipped = 0
+        tail_writes: List[ExtendWrite] = []
         n_decisions_inserted = 0
         n_daily_inserted = 0
+        n_seqs_skipped = 0
         for code, code_decisions in decisions_by_code.items():
             # Per-code OHLC period = the date range the strategy is run over.
+            # Host-array min/max (the per-code Series.min/max proxies log
+            # a transfer-blocked fallback each) — python dates for the
+            # asyncpg natural-key params.
             code_df = df_by_code.get(code)
             if code_df is None or code_df.empty:
                 continue  # no OHLC slice (shouldn't happen — decisions came from it)
-            code_start = code_df["date"].min()
-            code_end = code_df["date"].max()
+            d_arr = host_array(code_df["date"].to_numpy())
+            code_start = d_arr.min().astype("datetime64[D]").item()
+            code_end = d_arr.max().astype("datetime64[D]").item()
 
-            # strategy_seq = pure identity row on the natural key. Returns None
-            # when this (strategy, sec_type, code, period) was already backtested
-            # (skip-if-already-found); with --force the existing row is replaced.
-            seq_id = await upsert_strategy_seq(
-                self.conn, strategy_name=strategy_name, sec_type=sec_type, code=code,
-                start_date=code_start, end_date=code_end, params=params,
-                force=self.force, seq_no=self.seq_no,
-            )
-            if seq_id is None:
-                n_seqs_skipped += 1
-                continue
+            cp = plan.plans[code]
+            verdict = cp.verdict
 
-            # strategy_results = 1:1 results row (dates, total_buy_cost, first-buy
-            # anchor, P&L summary). Dates mirror the identity row: the code's
-            # OHLC period (code_start/code_end), NOT the first/last decision —
-            # the position is typically held after the last trade, so the run's
-            # end must be the last DATA date.
+            # -- extend: verify the stored head, write only the tail ----
+            if verdict == Verdict.EXTEND:
+                live = cp.live
+                # The whole recomputed run, numbered over its full length
+                # (the daily rows' decision links need the numbering).
+                ordered = assign_decision_no(list(code_decisions))
+                info = _compute_info_fields(ordered)
+                daily_all = (
+                    daily_fn(df_by_code[code], ordered,
+                             info["first_buy_fill_price"])
+                    if daily_fn is not None else []
+                )
+                st = stored.get(live.seq_id)
+                if st is not None and st.decisions:
+                    verdict = HeadDiff.compare(st, ordered, daily_all,
+                                               live.end_date)
+                else:
+                    verdict = HeadVerdict(matches=False,
+                                          first_divergence=live.end_date)
+                if verdict.matches:
+                    tail_writes.append(TailWriter.build_extend(
+                        live=live, sec_type=sec_type, decisions=ordered,
+                        daily_rows=daily_all, stored=st,
+                        results=_results_row(code_start, code_end, info),
+                        evidence_updates=verdict.evidence_updates,
+                    ))
+                    outcome.n_extended += 1
+                    outcome.n_evidence_updated += len(verdict.evidence_updates)
+                    if live.seq_id not in outcome.touched_seq_ids:
+                        outcome.touched_seq_ids.append(live.seq_id)
+                    continue
+                # the recompute no longer reproduces the stored position
+                # path (a source revised history) → rebuild the run in place
+                logger.info(f"    [incremental] {code}: stored run differs "
+                      f"from the recompute before {live.end_date} "
+                      f"(first divergence {verdict.first_divergence}) "
+                      f"— rebuilding in place")
+                verdict = Verdict.REBUILD
+
+            # -- rebuild in place / new run: bulk helpers ---------------
+            if verdict == Verdict.REBUILD:
+                seq_id = cp.live.seq_id
+                await writer.purge(seq_id)
+                outcome.n_rebuilt += 1
+            else:
+                # NEW: natural key (strategy, sec_type, code, period).
+                # Returns None when that key already exists (a run of
+                # another config over the identical period) — skipped, as
+                # before this refactor; with --force that row is replaced.
+                seq_id = await upsert_strategy_seq(
+                    self.conn, strategy_name=strategy_name, sec_type=sec_type,
+                    code=code, start_date=code_start, end_date=code_end,
+                    params=params, force=self.force, seq_no=self.seq_no,
+                )
+                if seq_id is None:
+                    n_seqs_skipped += 1
+                    continue
+                outcome.n_new += 1
+
+            # strategy_results = 1:1 results row (dates, total_buy_cost,
+            # first-buy anchor, P&L summary). Dates mirror the identity row:
+            # the code's OHLC period (code_start/code_end), NOT the first/last
+            # decision — the position is typically held after the last trade,
+            # so the run's end must be the last DATA date.
             info = _compute_info_fields(code_decisions)
             await insert_strategy_results(
                 self.conn, seq_id, sec_type, code,
@@ -310,27 +471,36 @@ class StrategyRunner:
                 n_sells=info["n_sells"],
                 n_buys=info["n_buys"],
             )
-            # insert_decisions calls assign_decision_no in place, so code_decisions
-            # now carries decision_no — needed for daily-row linkage.
+            # insert_decisions calls assign_decision_no in place, so
+            # code_decisions now carries decision_no — needed for the
+            # daily-row linkage.
             n_ins = await insert_decisions(self.conn, seq_id, code_decisions)
 
-            # Compute + insert daily portfolio state (unrealized_pnl = P&L if all
-            # remaining position sold at the day's close). Requires the code's
-            # OHLC df + the numbered decisions + the first-buy anchor price.
+            # Compute + insert daily portfolio state (unrealized_pnl = P&L
+            # if all remaining position sold at the day's close). Requires the
+            # code's OHLC df + the numbered decisions + the first-buy anchor.
             if daily_fn is not None and code in df_by_code:
                 anchor_price = info["first_buy_fill_price"]
                 daily_rows = daily_fn(df_by_code[code], code_decisions, anchor_price)
-                n_daily = await insert_daily_rows(self.conn, seq_id, daily_rows)
-                n_daily_inserted += n_daily
+                n_daily_inserted += await insert_daily_rows(self.conn, seq_id, daily_rows)
 
-            n_seqs_inserted += 1
+            if verdict == Verdict.REBUILD:
+                await writer.finish_rebuild(seq_id, code_start, code_end)
+            if seq_id not in outcome.touched_seq_ids:
+                outcome.touched_seq_ids.append(seq_id)
             n_decisions_inserted += n_ins
 
-        skip_msg = f" (skipped {n_seqs_skipped} already-present)" if n_seqs_skipped else ""
-        logger.info(f"\n[4/4] Inserted {n_seqs_inserted} strategy_identity + strategy_results "
-              f"rows + {n_decisions_inserted:,} trade_decision rows"
-              + (f" + {n_daily_inserted:,} strategy_daily rows" if daily_fn else "")
+        # -- the verified tails: one small transaction per group ---------
+        await writer.extend(tail_writes)
+        n_tail_decisions = sum(len(w.decisions) for w in tail_writes)
+        n_tail_daily = sum(len(w.daily_rows) for w in tail_writes)
+
+        outcome.n_decisions_written = n_decisions_inserted + n_tail_decisions
+        outcome.n_daily_written = n_daily_inserted + n_tail_daily
+        skip_msg = f" (skipped {n_seqs_skipped} period already present)" if n_seqs_skipped else ""
+        logger.info(f"\n[4/4] {strategy_name} [{sec_type}]: {outcome.summary()}"
               + skip_msg)
+        return outcome
 
     async def discover_and_run(
         self,
@@ -343,14 +513,16 @@ class StrategyRunner:
         backtest_fn: Callable,
         daily_fn: Optional[Callable] = None,
         discovery: bool,
-    ) -> None:
+    ) -> RunOutcome:
         """Top-level driver: for each sec_type, either use explicit codes or
-        discover them, then call run_one_sec_type.
+        discover them, then call run_one_sec_type. Returns the folded
+        :class:`RunOutcome` of every sec_type.
 
         Shared by every strategy's __main__.py so the CLI parsing is the only
         strategy-specific part of the entry point.
         """
         t0 = time.time()
+        outcome = RunOutcome(strategy_name=strategy_name, sec_types=[])
         for st in sec_types:
             if discovery:
                 logger.info(f"\n>>> Discovering available codes for sec_type={st} "
@@ -363,7 +535,7 @@ class StrategyRunner:
             else:
                 codes = codes_by_st[st]
 
-            await self.run_one_sec_type(
+            outcome.merge(await self.run_one_sec_type(
                 strategy_name=strategy_name,
                 sec_type=st,
                 codes=codes,
@@ -371,4 +543,7 @@ class StrategyRunner:
                 fetch_signal_fn=fetch_signal_fn,
                 backtest_fn=backtest_fn,
                 daily_fn=daily_fn,
-            )
+            ))
+        if len(sec_types) > 1:
+            logger.info(f"\n    -> {strategy_name}: {outcome.summary()}")
+        return outcome

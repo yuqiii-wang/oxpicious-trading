@@ -38,9 +38,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+import numpy as np
 import pandas as pd
 
-from _common.df_utils import host_array
+from _common.df_utils import (
+    grouped_shift, host_array, py_date_scalar, safe_columns,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -75,33 +78,57 @@ def _stress_ohlc_directional(
 
     stressed = df.copy()
 
-    # |Δclose| per code (first row per code is NaN → fill 0).
+    # |Δclose| per code (first row per code is NaN → fill 0). The shared
+    # grouped_shift helper (the repo's GPU-fast grouped layout) — the
+    # naked groupby().diff().abs().fillna() chain logged a fallback per
+    # stress pass and demoted the frame for every later op in it.
+    grouped_shift(stressed, "code", "close_price",
+                  out_names=["_delta_close"], periods=1)
     stressed["_delta_close"] = (
-        stressed.groupby("code")["close_price"].diff().abs().fillna(0.0)
+        stressed["_delta_close"].abs().fillna(0.0)
     )
 
-    # Build a (code, date) → side lookup from baseline decisions.
-    dec_rows = [
-        {"code": d["code"], "date": d["exec_date"], "_side": d["side"]}
+    # Decision-day flag via ONE vectorized host pair-set pass. (The
+    # former merge against an externally-built dec frame puts a REAL
+    # pandas side into the cudf merge chain — the list-of-dicts ctor
+    # lands object/[us]-mismatched date columns and the merge crashes
+    # with "all inputs must be Index".) int64 key = code-id << 40 |
+    # day-ordinal — exact for midnight dates, no per-row python.
+    codes_h = host_array(stressed["code"])
+    dates_h = host_array(stressed["date"])
+    codes_u, codes_inv = np.unique(codes_h, return_inverse=True)
+    code_id = {c: i for i, c in enumerate(codes_u.tolist())}
+    days_h = dates_h.astype("datetime64[D]").view("int64")
+    frame_key = (codes_inv.astype(np.int64) << 40) | days_h
+    dec_pairs = [
+        (code_id.get(d["code"]),
+         np.datetime64(d["exec_date"], "D").view("int64"))
         for d in decisions
     ]
-    dec_df = pd.DataFrame(dec_rows)
-
-    # Merge to flag decision rows.
-    stressed = stressed.merge(dec_df, on=["code", "date"], how="left")
+    dec_pairs = [(i, day) for i, day in dec_pairs if i is not None]
+    if dec_pairs:
+        dec_key = np.array(
+            [(i << 40) | day for i, day in dec_pairs], dtype=np.int64,
+        )
+        dec_flag = np.isin(frame_key, dec_key)
+    else:
+        dec_flag = np.zeros(len(stressed), dtype=bool)
+    stressed["_is_dec"] = dec_flag
 
     # Uniform shift on all decision dates (direction determines sign).
-    stressed["_stress_shift"] = 0.0
-    dec_mask = stressed["_side"].notna()
-    stressed.loc[dec_mask, "_stress_shift"] = (
-        direction * ft * stressed.loc[dec_mask, "_delta_close"]
-    )
-
+    # Series.where (native) instead of the .loc boolean-mask setitem —
+    # non-decision rows keep a 0.0 shift, so the OHLC add is a no-op
+    # there (identical values, no per-op cudf fallback).
+    shift = (direction * ft) * stressed["_delta_close"].where(
+        stressed["_is_dec"], 0.0)
     for col in ("open_price", "high_price", "low_price", "close_price"):
-        if col in stressed.columns:
-            stressed[col] = stressed[col] + stressed["_stress_shift"]
+        if col in safe_columns(stressed):
+            stressed[col] = stressed[col] + shift
 
-    return stressed.drop(columns=["_delta_close", "_side", "_stress_shift"])
+    # ``_stress_shift`` left the frame with the vectorized ``shift``
+    # Series (2026-11-26) — dropping it here raised
+    # KeyError "['_stress_shift'] not found in axis" on every stress pass.
+    return stressed.drop(columns=["_is_dec", "_delta_close"])
 
 
 # ---------------------------------------------------------------------------
@@ -118,8 +145,11 @@ def _build_conf_lookup(stressed_df: pd.DataFrame) -> Dict[tuple, float]:
         return {}
     sub = stressed_df[["code", "date", "signal_confidence"]].dropna(
         subset=["signal_confidence"])
+    # Keys carry the date as python date (py_date_scalar) — the decision
+    # side of attach_ft_stressed_conf speaks python dates; mixed key
+    # types hash differently and miss silently.
     return {
-        (code, date): float(val)
+        (code, py_date_scalar(date)): float(val)
         for code, date, val in zip(
             host_array(sub["code"]),
             host_array(sub["date"]),

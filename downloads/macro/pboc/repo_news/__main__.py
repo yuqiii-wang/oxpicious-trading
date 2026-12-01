@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field, asdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import requests
 from bs4 import BeautifulSoup
@@ -26,12 +26,13 @@ from bs4 import BeautifulSoup
 from downloads._common import (
     COMMON_BASE_HEADERS,
     DEFAULT_START_DATE,
+    EMPTY_MARKER_RETRY_DAYS,
+    RE_DATEKEY_YYYYMMDD_DASH,
     AntiBotProxy,
     DownloadJob,
     setup_logger,
     resolve_out_dir,
     parse_date_window,
-    scan_present_dates_with_pattern,
     build_default_session,
     RunStats,
     business_days,
@@ -65,6 +66,16 @@ PBOC_BASE = URLS["site"]
 
 SLEEP_SEC = sleep_sec_for(SERVICE)
 EMPTY_PLACEHOLDER_SUFFIX = "_empty.md"
+
+# The PBoC posts the day's 公开市场业务交易公告 around 09:00 — the cached
+# files' URL slugs stamp 08:50-09:14 (one at 13:45). A "no announcement"
+# marker therefore proves nothing before this hour on its own date: the
+# bulletin did not exist yet when the marker was written. The 07:15 morning
+# backfill pass runs before it, and every pending day it marked was then
+# skipped by the 16:00 chain for good — on 2026-11-28 six November sessions
+# sat behind such markers, three inside a serial gap (#217 on 11-10, #222 on
+# 11-17, #225 on 11-20 were never fetched; debt_omo stopped at 11-23).
+PUBLISH_HOUR = 10
 
 RE_PUBDATE_META = re.compile(r"(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}")
 
@@ -105,12 +116,104 @@ def _norm_num(s: str) -> str:
 
 
 def create_empty_placeholder(out_dir: Path, category: str, d: date) -> None:
+    """Write (or validate) a day's ``_empty.md`` "no announcement" marker.
+
+    A marker that already records a post-publication confirmation keeps
+    its timestamp: that timestamp is where the retry clock starts (see
+    PUBLISH_HOUR). A pre-publication marker — the morning pass wrote it
+    before the bulletin existed — is rewritten now that a clean walk
+    after the hour confirmed the day is really empty."""
     prefix = CATEGORY_CONFIGS[category]["file_prefix"]
-    fname = f"{prefix}_{d.strftime('%Y-%m-%d')}_empty.md"
+    fname = f"{prefix}_{d.strftime('%Y-%m-%d')}{EMPTY_PLACEHOLDER_SUFFIX}"
     fpath = out_dir / fname
-    if not fpath.exists():
-        content = f"---\ncategory: {category}\npub_date: {d.strftime('%Y-%m-%d')}\nstatus: empty\n---\n# No announcement for {d.strftime('%Y-%m-%d')}\n\nNo PBoC announcement found for this date.\n"
-        fpath.write_text(content, encoding="utf-8")
+    if fpath.exists():
+        written = datetime.fromtimestamp(fpath.stat().st_mtime)
+        if written >= datetime(d.year, d.month, d.day, PUBLISH_HOUR):
+            return
+    content = f"---\ncategory: {category}\npub_date: {d.strftime('%Y-%m-%d')}\nstatus: empty\n---\n# No announcement for {d.strftime('%Y-%m-%d')}\n\nNo PBoC announcement found for this date.\n"
+    fpath.write_text(content, encoding="utf-8")
+
+
+def _marker_date(name: str, prefix: str) -> Optional[date]:
+    """``<prefix>_<YYYY-MM-DD>_empty.md`` → its date (exact shape, else None)."""
+    rest = name[len(prefix) + 1:] if name.startswith(prefix + "_") else ""
+    if not rest.endswith(EMPTY_PLACEHOLDER_SUFFIX):
+        return None
+    try:
+        return datetime.strptime(rest[:-len(EMPTY_PLACEHOLDER_SUFFIX)],
+                                 "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _is_confirmed_marker(path: Path, d: date, now: datetime) -> bool:
+    """Whether a "no announcement" marker is a CONFIRMATION: written
+    at/after the day's publication hour (PUBLISH_HOUR) AND older than the
+    shared retry window (``EMPTY_MARKER_RETRY_DAYS`` — an anti-bot block
+    or a late bulletin can string several runs together)."""
+    written = datetime.fromtimestamp(path.stat().st_mtime)
+    return (written >= datetime(d.year, d.month, d.day, PUBLISH_HOUR)
+            and written <= now - timedelta(days=EMPTY_MARKER_RETRY_DAYS))
+
+
+@dataclass(frozen=True)
+class AnnouncementCache:
+    """What one category's folder holds, read the way the walk uses it.
+
+    ``dates`` — the days the date-grain missing check may treat as cached:
+    every real announcement's date plus the days a CONFIRMED "no
+    announcement" marker covers. ``slugs`` / ``stems`` — the
+    per-announcement cache: the detail fetch is skipped on the SLUG, never
+    on the date (the PBoC issues two bulletins on one day, and the
+    date-keyed skip used to fetch the second one and discard it — serial
+    gaps across 2025-2026; the slug is the stem's tail token,
+    AnnouncementItem.md_filename). ``owed_dates`` — the days a marker
+    covers that is not yet a confirmation: still missing, walked again.
+    """
+
+    dates: Set[date] = field(default_factory=set)
+    slugs: Set[str] = field(default_factory=set)
+    stems: Set[str] = field(default_factory=set)
+    owed_dates: Set[date] = field(default_factory=set)
+
+
+def scan_announcement_cache(out_dir: Path, prefix: str,
+                            now: Optional[datetime] = None) -> AnnouncementCache:
+    """One exact scan of a category's ``<prefix>_*.md`` (AnnouncementCache).
+
+    A real announcement outranks any marker of its day: the morning pass
+    wrote a pre-publication marker for 2026-11-10 and the recovered
+    bulletin now sits beside it — the day is cached, not owed. Markers
+    that are not confirmations leave their day owed, so the next run walks
+    it again instead of skipping it for good (the 07:15 pass marks every
+    pending day before the ~09:00 bulletin exists)."""
+    now = now or datetime.now()
+    dates: Set[date] = set()
+    slugs: Set[str] = set()
+    stems: Set[str] = set()
+    owed: Set[date] = set()
+    for path in out_dir.glob(f"{prefix}_*.md"):
+        if path.name.endswith(EMPTY_PLACEHOLDER_SUFFIX):
+            d = _marker_date(path.name, prefix)
+            if d is None:
+                continue
+            if _is_confirmed_marker(path, d, now):
+                dates.add(d)
+            else:
+                owed.add(d)
+            continue
+        try:
+            if path.stat().st_size < PBOC_MIN_VALID_BYTES:
+                continue
+        except OSError:
+            continue
+        m = RE_DATEKEY_YYYYMMDD_DASH.search(path.name)
+        if m:
+            dates.add(date.fromisoformat(m.group(1)))
+        stems.add(path.stem)
+        slugs.add(path.stem.rsplit("_", 1)[-1])
+    return AnnouncementCache(dates=dates, slugs=slugs, stems=stems,
+                             owed_dates=owed - dates)
 
 
 def estimate_item_date(item: AnnouncementItem) -> Optional[date]:
@@ -782,19 +885,26 @@ class PbocRepoNewsDownload(DownloadJob):
         """CLI surface — restores the former inline-``__main__`` options
         (the DownloadJob template owns parsing; ``run()`` reads them)."""
         parser.add_argument("--start-date", type=str, default=None,
-                            help="Reparse window start (YYYY-MM-DD)")
+                            help="Download window start (YYYY-MM-DD; default 2020-01-01)")
         parser.add_argument("--end-date", type=str, default=None,
-                            help="Reparse window end (YYYY-MM-DD)")
+                            help="Download window end (YYYY-MM-DD; default the last business day)")
         parser.add_argument("--convert-csv", action="store_true", default=True,
                             help="Convert parsed downloads to csv (default: on)")
         parser.add_argument("--no-convert-csv", action="store_true", default=False,
-                            help="Skip xls/html→csv conversion after download")
+                            help="Skip the md→csv conversion after download")
         parser.add_argument("--build-csv", action="store_true", default=True,
                             help="Build combined csv after download (default: on)")
         parser.add_argument("--no-build-csv", action="store_true", default=False,
                             help="Skip the combined-CSV build after download")
         parser.add_argument("--reparse", action="store_true", default=False,
                             help="Reparse existing local files instead of fetching")
+        parser.add_argument("--rescan", action="store_true", default=False,
+                            help="Walk EVERY list page of the window instead of "
+                                 "stopping at the oldest missing date — the repair "
+                                 "for holes the cache hides (a same-day sibling "
+                                 "bulletin the old date-keyed skip discarded). The "
+                                 "per-announcement cache keeps it to the uncached "
+                                 "bulletins: cached ones cost no detail request")
 
     def build_session(self) -> requests.Session:
         s = build_default_session()
@@ -1209,7 +1319,14 @@ class PbocRepoNewsDownload(DownloadJob):
         sleep_sec: float = SLEEP_SEC,
         convert_csv: bool = True,
         build_csv: bool = True,
+        rescan: bool = False,
     ) -> dict:
+        """One fetch cycle. The default is the missing-dates walk: the
+        window's business days minus the dates a REAL file or a CONFIRMED
+        marker holds, list pages stopped at the oldest missing date, every
+        detail fetch skipped for an announcement already on disk (slug).
+        ``rescan`` walks the whole window instead (the repair for holes the
+        date cache hides)."""
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "pboc_repo_news", out_root)
 
         if start_date is None and years is not None:
@@ -1241,9 +1358,22 @@ class PbocRepoNewsDownload(DownloadJob):
         proxy = AntiBotProxy(service=SERVICE)
 
         prefixes = [CATEGORY_CONFIGS[c]["file_prefix"] for c in categories]
-        cached_dates_by_prefix = scan_present_dates_with_pattern(
-            out_dir, prefixes=prefixes, min_bytes=100, ext_glob="*.md",
-        )
+        now = datetime.now()
+        # One exact scan per category (scan_announcement_cache): a day is
+        # cached when a real announcement or a CONFIRMED marker covers it;
+        # a pre-publication or too-recent marker leaves it owed, so it is
+        # walked again instead of skipped for good.
+        caches: Dict[str, AnnouncementCache] = {
+            prefix: scan_announcement_cache(out_dir, prefix, now) for prefix in prefixes
+        }
+        cached_dates_by_prefix: Dict[str, Set[date]] = {
+            prefix: caches[prefix].dates for prefix in prefixes
+        }
+        # The per-announcement cache (slug + stem) — the detail fetch is
+        # skipped on the slug, never on the date.
+        cached_by_prefix: Dict[str, Tuple[Set[str], Set[str]]] = {
+            prefix: (caches[prefix].slugs, caches[prefix].stems) for prefix in prefixes
+        }
 
         stats.skipped_cached = sum(len(v) for v in cached_dates_by_prefix.values())
         for cat in categories:
@@ -1256,6 +1386,16 @@ class PbocRepoNewsDownload(DownloadJob):
                 )
             else:
                 logger.info("[%s] no prior cached files", cat)
+            owed = caches[prefix].owed_dates
+            if owed:
+                # pre-publication markers, or confirmations younger than
+                # the retry window — both are walked again (cheap: a saved
+                # bulletin costs no detail request)
+                logger.info(
+                    "[%s] %d marked-empty day(s) not yet a settled confirmation "
+                    "(%s .. %s) — walked again",
+                    cat, len(owed), min(owed), max(owed),
+                )
 
         if years is not None:
             logger.info(
@@ -1276,15 +1416,17 @@ class PbocRepoNewsDownload(DownloadJob):
                 prefix = CATEGORY_CONFIGS[cat]["file_prefix"]
                 cached_dates = cached_dates_by_prefix.get(prefix, set())
                 cached_years = {d.year for d in cached_dates}
-                eff_start = _start
+                cached_slugs, cached_stems = cached_by_prefix.get(prefix, (set(), set()))
+                # A walk that failed anywhere writes no "no announcement"
+                # marker: a failed fetch must leave its day unmarked so the
+                # next run retries it (the marker used to freeze the hole).
+                cat_failed = 0
+                cat_blocked = False
+                found_dates: Set[date] = set()
 
                 expected_dates = set(business_days(_start, _end, reverse=False))
                 missing_dates = sorted(expected_dates - cached_dates)
 
-                logger.info(
-                    "  [%s] scanning local files: %s -> %s",
-                    cat, eff_start, _end,
-                )
                 logger.info(
                     "  [%s] expected business days: %d, cached: %d, missing: %d",
                     cat, len(expected_dates), len(cached_dates & expected_dates), len(missing_dates),
@@ -1294,15 +1436,19 @@ class PbocRepoNewsDownload(DownloadJob):
                         "  [%s] missing dates range: %s -> %s",
                         cat, missing_dates[0], missing_dates[-1],
                     )
+                elif rescan:
+                    # --rescan: nothing missing by date, but a cached date may
+                    # still lack a sibling bulletin — walk the window anyway.
+                    logger.info("  [%s] all dates cached — --rescan walks the window anyway", cat)
                 else:
                     logger.info("  [%s] all dates already cached, skipping download", cat)
                     continue
 
                 # List pages are newest-first and everything older than the oldest
                 # missing date is already cached, so once items predate
-                # missing_dates[0] deeper pages hold nothing new.
-                eff_start = missing_dates[0]
-                found_dates = set()
+                # missing_dates[0] deeper pages hold nothing new. --rescan
+                # starts the walk at the window's own start instead.
+                eff_start = missing_dates[0] if missing_dates else _start
 
                 if cat == "omo_transaction":
                     target_start = eff_start
@@ -1320,6 +1466,7 @@ class PbocRepoNewsDownload(DownloadJob):
                 for page in pages_to_process:
                     if proxy.is_blocked(PBOC_BASE):
                         logger.warning("  [host-blocked] pboc.gov.cn blocked, skipping remaining pages")
+                        cat_blocked = True
                         break
 
                     items, detected = self.fetch_list_page(session, cat, page, page_prefix_fmt, proxy)
@@ -1327,6 +1474,10 @@ class PbocRepoNewsDownload(DownloadJob):
                         page_prefix_fmt = detected
                     if not items:
                         logger.info("Category %s page %d returned no items, stopping", cat, page)
+                        if page == pages_to_process[0]:
+                            # An empty FIRST page is a failed read, not an
+                            # empty category — never turn it into markers.
+                            cat_failed += 1
                         break
                     logger.info("  page %d: %d candidate items", page, len(items))
 
@@ -1336,6 +1487,7 @@ class PbocRepoNewsDownload(DownloadJob):
                     for item in items:
                         if proxy.is_blocked(PBOC_BASE):
                             logger.warning("  [host-blocked] pboc.gov.cn blocked, skipping remaining items")
+                            cat_blocked = True
                             reached_boundary = True
                             break
 
@@ -1381,15 +1533,33 @@ class PbocRepoNewsDownload(DownloadJob):
                             # — without it, new announcements in a year that has
                             # ANY cached date (e.g. 2026 cached up to 07-15) would
                             # all be skipped, freezing the dataset at the last
-                            # cached date.
-                            if ty in cached_years and ty < _end.year and ty != _start.year:
+                            # cached date. --rescan keeps past years in play: the
+                            # slug cache below is what skips a saved bulletin.
+                            if (not rescan and ty in cached_years
+                                    and ty < _end.year and ty != _start.year):
                                 stats.skipped_cached += 1
                                 page_in_range_count += 1
                                 continue
 
+                        # This very announcement is already on disk — skip
+                        # BEFORE the detail fetch. Keyed on the announcement's
+                        # slug, never on its date: a same-day sibling bulletin
+                        # is not a cache hit (the date-keyed skip used to pay
+                        # for its detail page and then discard it). The list
+                        # item's own date counts the day as found, so no
+                        # "no announcement" marker is written over it.
+                        if slug and slug in cached_slugs:
+                            est_date = estimate_item_date(item)
+                            if est_date is not None:
+                                found_dates.add(est_date)
+                            stats.skipped_cached += 1
+                            page_in_range_count += 1
+                            continue
+
                         ok = self.fetch_detail(session, item, proxy)
                         if not ok:
                             stats.failed += 1
+                            cat_failed += 1
                             # Auto-sleep handled by proxy.get()/post()
                             continue
 
@@ -1403,16 +1573,11 @@ class PbocRepoNewsDownload(DownloadJob):
 
                         if d is None:
                             stats.failed += 1
+                            cat_failed += 1
                             # Auto-sleep handled by proxy.get()/post()
                             continue
 
                         found_dates.add(d)
-
-                        if d in cached_dates:
-                            stats.skipped_cached += 1
-                            page_in_range_count += 1
-                            proxy.sleep(max(0.1, sleep_sec * 0.3))
-                            continue
 
                         if d < eff_start:
                             skipped_oob += 1
@@ -1430,11 +1595,17 @@ class PbocRepoNewsDownload(DownloadJob):
                         page_in_range_count += 1
                         fname = item.md_filename()
                         fpath = out_dir / fname
+                        if fname[:-3] in cached_stems:
+                            # a slug-less listing of an announcement already saved
+                            stats.skipped_cached += 1
+                            continue
                         with open(fpath, "w", encoding="utf-8") as f:
                             f.write(item.to_markdown())
                         stats.downloaded += 1
                         stats.files.append(str(fpath))
                         cached_dates.add(d)
+                        cached_stems.add(fname[:-3])
+                        cached_slugs.add(item.detail_slug or "x")
                         logger.info(
                             "  [saved] %s pub=%s instruments=%d (%s)",
                             item.title[:45],
@@ -1463,10 +1634,25 @@ class PbocRepoNewsDownload(DownloadJob):
                         )
                         break
 
-                still_missing = sorted(expected_dates - cached_dates - found_dates)
-                if still_missing:
+                # Markers only for days a CLEAN walk found nothing for, and
+                # only once the day's publication hour has passed: a failed
+                # fetch, a host block or a too-early walk (the 07:15 pass)
+                # leaves the day unmarked — or its marker unconfirmed — so
+                # the next run walks it again.
+                walked_at = datetime.now()
+                still_missing = sorted(
+                    d for d in expected_dates - cached_dates - found_dates
+                    if datetime(d.year, d.month, d.day, PUBLISH_HOUR) <= walked_at
+                )
+                if cat_failed or cat_blocked:
                     logger.info(
-                        "  [%s] creating %d empty placeholders for dates with no announcements",
+                        "  [%s] walk not clean (failed=%d, blocked=%s) — no empty "
+                        "markers written; the day(s) stay owed for the next run",
+                        cat, cat_failed, cat_blocked,
+                    )
+                elif still_missing:
+                    logger.info(
+                        "  [%s] confirming %d empty day(s) with no announcements",
                         cat, len(still_missing),
                     )
                     for d in still_missing:
@@ -1644,6 +1830,7 @@ class PbocRepoNewsDownload(DownloadJob):
                 end_date=self.args.end_date,
                 convert_csv=convert_csv,
                 build_csv=build_csv,
+                rescan=self.args.rescan,
             ))
 
 

@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from _common.build_commons import bulk_upsert_async
+from _common.sql_views import render_sql_view
 from builds.text.loaders._parsing import parse_date_str
 from builds.text.loaders.ai_daily import (
     iter_ai_daily_envelopes,
@@ -69,6 +70,7 @@ from builds.text.data_definitions import (
     _QaDoc,
     LANGUAGE,
 )
+from builds.text.upsert import title_hash_of
 logger = logging.getLogger(__name__)
 
 QA_TABLE = "llm.llm_qa"
@@ -199,6 +201,26 @@ class AiDailyQaSync:
     def __init__(self, conn) -> None:
         self.conn = conn
 
+    async def _news_ids_by_key(
+        self,
+        keys: List[Tuple[str, str, datetime.date]],
+    ) -> Dict[Tuple[str, str, datetime.date], int]:
+        """Stored news_id per (title, source, date) natural key — PK-index
+        probes on (title_hash, source, date). The hash of each key's title
+        is passed (md5(title), the PK's title member since 2026-11-20): the
+        raw title has no index, so the former title-keyed match read the
+        whole table per document."""
+        if not keys:
+            return {}
+        view = render_sql_view(
+            "builds/text/ai_daily_qa/news/ids_by_natural_key",
+            title_hashes=[title_hash_of(k[0]) for k in keys],
+            sources=[k[1] for k in keys],
+            dates=[k[2] for k in keys])
+        rows = await self.conn.fetch(view.sql, *view.params)
+        return {(r["title"], r["source"] or "", r["date"]): r["news_id"]
+                for r in rows}
+
     async def _stored_qa_keys(self) -> set:
         """{(question, qa_day)} already in llm.llm_qa for this flow's category."""
         rows = await self.conn.fetch(
@@ -228,13 +250,7 @@ class AiDailyQaSync:
         for i, h in enumerate(doc.hits):
             h.refer = normalize_refer(h.refer, i)
         keys = [hit_news_key(h, doc.qa_date.date()) for h in doc.hits]
-        rows = await self.conn.fetch(
-            'SELECT news_id, title, source, date FROM text.news '
-            'WHERE (title, source, date) IN ('
-            '  SELECT * FROM unnest($1::text[], $2::text[], $3::date[]))',
-            [k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys])
-        id_by_key = {(r["title"], r["source"], r["date"]): r["news_id"]
-                     for r in rows}
+        id_by_key = await self._news_ids_by_key(keys)
 
         resolved: List[ResolvedRef] = []
         misses: List[SearchHit] = []
@@ -322,14 +338,8 @@ class AiDailyQaSync:
         from _common.tokenization import SearchIndexer
         await SearchIndexer.get().set_search_tsv_async(
             self.conn, "text.news", write_rows, only_missing=True)
-        rows = await self.conn.fetch(
-            'SELECT news_id, title, source, date FROM text.news '
-            'WHERE (title, source, date) IN ('
-            '  SELECT * FROM unnest($1::text[], $2::text[], $3::date[]))',
-            [r["title"] for r in news_rows], [r["source"] for r in news_rows],
-            [r["date"] for r in news_rows])
-        id_by_key = {(r["title"], r["source"], r["date"]): r["news_id"]
-                     for r in rows}
+        id_by_key = await self._news_ids_by_key(
+            [(r["title"], r["source"], r["date"]) for r in news_rows])
         out: List[ResolvedRef] = []
         for h in misses:
             key = (h.title, (h.media or "").strip() or "web",

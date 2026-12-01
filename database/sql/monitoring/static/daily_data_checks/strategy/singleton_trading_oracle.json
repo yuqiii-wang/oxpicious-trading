@@ -1,0 +1,7 @@
+{
+  "view": "server_cluster/maintainer/daily_check/strategy/singleton_trading",
+  "params": {
+    "strategy_name": "oracle_ft10"
+  },
+  "notes": "strategy_daily step 3 (strategy.singleton_trading --algo oracle): the nightly ORACLE strategy's latest ACTIVE run end_date per covered index code (strategy_identity, strategy_name = oracle at the pinned default fault tolerance) vs that code's bars frontier (1-day slack for the runner's analysis-horizon cap). A lagging code means the nightly oracle run stopped or skipped it. The oracle's signals come from analysis.oracle_signals (every index code since the 2026-11-28 widening; analysis_daily step 14)."
+}

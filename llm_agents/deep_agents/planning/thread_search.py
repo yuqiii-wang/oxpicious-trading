@@ -197,6 +197,7 @@ class ThreadSearch:
                 logger.warning("thread search: request-log flush failed: %s", exc)
 
         tokens: str = ""
+        tsquery_text = ""   # the llm_requests clause's to_tsquery predicate
         if query:
             try:
                 # Query-side segmentation — the SAME tokenization the document
@@ -209,7 +210,16 @@ class ThreadSearch:
                 from _common.tokenization import SearchIndexer
 
                 _t0 = _time.monotonic()
-                tokens = SearchIndexer.get().tokenize_for_search(query)
+                # Per-term (words, CJK word-join bigrams) — the structured
+                # query face: the llm_requests clause takes the to_tsquery
+                # PREDICATE (the compound satisfied by either form), while
+                # the contexts-tags clause keeps the word lexemes only
+                # (the tags vectors carry no join lexemes).
+                _words, _joins = SearchIndexer.get().tokenize_query_terms(
+                    [query])[0]
+                tokens = " ".join(_words)
+                tsquery_text = SearchIndexer.tsquery_predicate(
+                    [(_words, _joins)])
                 _record_query_segment_step(
                     query, tokens,
                     duration_ms=round((_time.monotonic() - _t0) * 1000))
@@ -252,12 +262,12 @@ class ThreadSearch:
                                        -> 'function' ->> 'name', 80),
                                   '') AS out_text
                          FROM llm.llm_requests r
-                         CROSS JOIN websearch_to_tsquery('simple', $2::text) tsq
+                         CROSS JOIN to_tsquery('simple', $2::text) tsq
                         WHERE r.chain_id = ANY($1::text[])
                           AND r.search_tsv @@ tsq
                         ORDER BY r.request_id DESC
                         LIMIT $3""",
-                    list(chains), tokens, limit)
+                    list(chains), tsquery_text, limit)
             # The CONTEXTS lane: heal the scope's untagged payload rows
             # first (the same never-miss-own-traffic contract), then match
             # the GIN-indexed tags over every member thread — kind decoded

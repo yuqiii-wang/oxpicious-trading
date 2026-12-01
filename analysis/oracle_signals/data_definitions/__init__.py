@@ -27,10 +27,12 @@ class OracleDecisionRow(BaseModel):
     # 1 sell (local max) — every pivot carries an action in v2
     action: int
 
-    # the 5-bar pivot window (WINDOW_SIDES = 2 rows each side —
-    # close[i] is the extreme of [i-2, i+2]); also the one-action span
-    # PER SIDE (any 5 consecutive rows hold at most one buy AND at
-    # most one sell — a buy and a sell may sit within the same 5 rows)
+    # the pivot window (the security sec_types: the 5-bar window,
+    # WINDOW_SIDES = 2 rows each side — close[i] is the extreme of
+    # [i-2, i+2]; the DEBT run: the 20-row horizon, [i-10, i+10]);
+    # also the one-action span PER SIDE (any window_days consecutive
+    # rows hold at most one buy AND at most one sell — a buy and a
+    # sell may sit within the same span)
     window_days: int
 
     # the NEXT OPPOSITE pivot — the row's hindsight swing target

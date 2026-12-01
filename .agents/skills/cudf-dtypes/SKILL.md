@@ -208,6 +208,23 @@ with zero fallback lines:
   artifact is bit-identical (values + gate outcomes) AND the
   IN-PIPELINE run logs zero `[cudf fallback]` lines.
 
+## numba kernels — none in the repo today; the rule when one lands
+
+numba is absent from the repo (verified 2026-11-30); the multi-core JIT
+compile bursts in long runs come from cudf.pandas internals. When a
+kernel IS justified: declare it `@cached_njit` (never bare
+`@njit(...)` — the `_common.numba_cache` wrapper forces `cache=True`)
+and register a zero-arg warm callable with
+`NumbaCache.register(desc, lambda: kernel(...))` right after the
+definition, so `bootstrap_runtime` compiles it at startup instead of
+mid-pipeline. `NUMBA_CACHE_DIR` is pinned to `<repo>/.cache/numba` by
+bootstrap / `activate()` (gitignored; keyed by source hash + numba/LLVM
+version — a conda upgrade invalidates it cleanly). Never
+`import numba` before bootstrap has pinned the env var. Note the
+existing numba-state lottery above applies unchanged — numba.cuda
+initialized early still breaks cudf udf `.map` compilation, which is
+why `prewarm()` runs AFTER `activate()`, not before.
+
 ## Misdiagnosis guard — these are NOT dtype problems
 
 cudf.pandas legitimately lacks some ops; no dtype choice fixes them. Route
@@ -251,10 +268,16 @@ array setitem + groupby; nullable `Int64` columns in merges (only dtype
 printing falls back). The old "mixed-unit ops fall back" rule remains the
 alignment convention for NEW code (`to_dt64`) but is not a live error class.
 
-## Study scope for analysis & strategy (MANDATORY)
+## Run scope — all indices for development, the 10 named indices for TEST only (MANDATORY)
 
-To do study in analysis and strategy, only check by industries and
-indices (no etf and stocks unless explicitly said), only these 10 indices
-(000001, 931743, 931160, 931071, 000015, 930708, 931994, 931594, 000683,
-000991), and only write the 10 indices to DB table, unless otherwise
-explicitly instructed then run all indices.
+Short form of the "Run scope" section in `oxpicious-dev-conventions`
+(that skill is authoritative; user-directed 2026-11-29). Development /
+nightly = ALL indices (and industries; etf and stocks only when
+explicitly said): every pipeline builds the sec_type's full universe by
+default. The 10 named indices (000001, 931743, 931160, 931071, 000015,
+930708, 931994, 931594, 000683, 000991) are the TEST scope only —
+`--codes test`, test runs only, never a nightly / orchestrated scope.
+The scope is ALWAYS a passed argument (`_common.code_scope.CodeScope`:
+no `--codes` = all, `--codes test`, or explicit codes) — never hardcoded
+to UI, py or sql (no code list in a pipeline / config / SQL view /
+check / tier file / page).

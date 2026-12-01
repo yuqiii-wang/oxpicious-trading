@@ -1,7 +1,7 @@
 /**
  * Orchestration tab — read-only display of the orchestration step
  * files (scripts/orchestration/, one JSON per tier; the monitor area's
- * serial runner executes each file's steps one by one in key order —
+ * runner executes each file's steps on its per-source schedule —
  * the maintainer's nightly_pipeline chain drives the tiers at
  * 16:00 China time on trading days) plus UI-triggered runs. Every
  * tier's steps consolidate into ONE flat table — rows in nightly-chain
@@ -63,6 +63,8 @@ interface StepRow {
   step: number;
   args: string[];
   srcHost: string | null;
+  after: string[];
+  notBefore: string | null;
   canBeParallel: boolean;
   priority: number;
   note: string | null;
@@ -107,6 +109,8 @@ export default function OrchestrationPage() {
           step: s.step,
           args: s.args,
           srcHost: s.srcHost,
+          after: s.after,
+          notBefore: s.notBefore,
           canBeParallel: s.canBeParallel,
           priority: s.priority,
           note: s.note,
@@ -243,21 +247,50 @@ export default function OrchestrationPage() {
                     {r.args.length > 0 ? r.args.join(" ") : "—"}
                   </TableCell>
                   <TableCell>
-                    <Chip
-                      size="small"
-                      variant="outlined"
-                      color={r.canBeParallel ? "warning" : "default"}
-                      label={r.canBeParallel ? "parallel" : "serial"}
-                    />
+                    {/* The legacy can_be_parallel flag: "serial" is only
+                        true of a step on the SERIAL slot (no src_host) —
+                        a host step runs on the per-source schedule. */}
+                    {(r.srcHost == null || r.canBeParallel) && (
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        color={r.canBeParallel ? "warning" : "default"}
+                        label={r.canBeParallel ? "parallel" : "serial"}
+                      />
+                    )}
                     {r.srcHost != null && (
                       <Tooltip
-                        title={`diff-src-parallel host group ${r.srcHost}: consecutive steps with distinct hosts run in one concurrent wave`}
+                        title={`per-source host group ${r.srcHost}: the step starts as soon as this host is free — no two in-flight steps of a run share one`}
                       >
                         <Chip
                           size="small"
                           variant="outlined"
                           color="info"
                           label={`src ${r.srcHost}`}
+                          sx={{ ml: 0.5 }}
+                        />
+                      </Tooltip>
+                    )}
+                    {r.notBefore != null && (
+                      <Tooltip
+                        title={`publish gate ${r.notBefore} Asia/Shanghai: the step holds until the clock passes it (honored only within the runner's reach — 3h by default — ahead of now; the 07:15 back-fill ignores it)`}
+                      >
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          color="warning"
+                          label={`≥ ${r.notBefore}`}
+                          sx={{ ml: 0.5 }}
+                        />
+                      </Tooltip>
+                    )}
+                    {r.after.length > 0 && (
+                      <Tooltip title={`runs after ${r.after.join(", ")} (steps of this tier, whatever their exit code)`}>
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          color="default"
+                          label={`after ×${r.after.length}`}
                           sx={{ ml: 0.5 }}
                         />
                       </Tooltip>

@@ -11,8 +11,17 @@ import type { SectorNode, StrategyNode } from "@shared/types";
  *  RIGHT column = strategy-primary ids under their strategy/theme).
  *  "all" = NO classification scope (market-wide): the nav collapses to the
  *  Exchange row rendered locked all-selected (every exchange in scope,
- *  nothing clickable); pages need no themes source for it. */
-export type SecNavSecType = "all" | "etf" | "index" | "stock" | "industry";
+ *  nothing clickable); pages need no themes source for it.
+ *  "debt" = the ChinaBond yield-curve scope — a SCOPE, not a security
+ *  type: the nav shows the yield-curve classification tree (sector
+ *  中债收益率曲线 → the curve families → the curves as L3 items; a picked
+ *  code is a curve key such as `cgb` / `mtn_aaa`, read through the debt
+ *  endpoints — never through a per-sec_type one).
+ *  "text" = the TEXT-CORPUS scope (2026-11-30, renamed from the News
+ *  page's borrowed "index" key): the nav's text-corpus tree — chips count
+ *  corpus rows (articles / AI QA) per industry / theme; no exchange row,
+ *  no L3 row. Covers BOTH the news and the AI corpora. */
+export type SecNavSecType = "all" | "etf" | "index" | "stock" | "industry" | "debt" | "text";
 
 /** Themes endpoints for ONE sec_type — a page plugs in its own backend routes. */
 export interface SecNavThemesSource {
@@ -20,6 +29,10 @@ export interface SecNavThemesSource {
   themes: (exchange: string | null) => Promise<SectorNode[]>;
   /** RIGHT column — parallel L1 strategy → L2 theme tree. */
   strategyThemes: (exchange: string | null) => Promise<StrategyNode[]>;
+  /** Drops this source's cached tree responses — called from refresh()
+   *  BEFORE the trees reload, so a source's own cache key (which a page's
+   *  onInvalidateCache may not know) never outlives the refresh. Optional. */
+  invalidate?: () => void;
 }
 
 export interface UseSecNavOptions {
@@ -29,12 +42,30 @@ export interface UseSecNavOptions {
   defaultSecType?: SecNavSecType;
   /** Label in the not-found message: `Code not found in ${SEC} ${dataLabel} data`. Default "classification". */
   dataLabel?: string;
-  /** When FALSE (default TRUE), the LEFT (sector/industry) and RIGHT
-   *  (strategy/theme) columns can be selected simultaneously — the handlers
-   *  skip the cross-column clears. Used by multi-select merge pages. */
-  mutuallyExclusive?: boolean;
+  /** The selection grain the nav renders in its Selection row (2026-11-30
+   *  Scope/Selection consolidation; the grain prop renamed mode →
+   *  selection). Decides the cross-column clears: `single` and
+   *  `multi`+`pick:"items"` keep the columns mutually exclusive, `pair`
+   *  and `multi`+`pick:"both"` let both contribute to one merged view.
+   *  Unset = "single" (the classic exclusive columns). */
+  selection?: "single" | "pair" | "multi";
+  /** What a multi selection's pick accumulates (see navScope.NavPick). */
+  pick?: "both" | "items";
   /** Called from refresh() before bumping refreshKey — pages invalidate their API cache here. */
   onInvalidateCache?: () => void;
+  /** The page's CODE SCOPE (opt-in — the universe the page's analysis
+   *  actually covers; e.g. the Debt tab's Equity-Bond Premium page enables
+   *  only the broad-market flagship indices). When set: an L3 item chip
+   *  whose code fails the predicate renders DISABLED with
+   *  `codeRefusedMessage` as its tooltip (the Similar-Indices jump refuses
+   *  it too), the code search / an item pick / an external code jump of a
+   *  refused code is refused (the search reports `refusal`), and the nav's
+   *  default pick skips refused items. Unset = every code allowed — no
+   *  other page changes. */
+  isCodeAllowed?: (code: string) => boolean;
+  /** The disabled chip's tooltip, and the lead-in of a search refusal
+   *  (default "Outside this page's scope"). */
+  codeRefusedMessage?: string;
 }
 
 /** Everything SecNavShell needs to render the nav, plus what pages filter on. */
@@ -44,6 +75,14 @@ export interface SecNavState {
   strategies: StrategyNode[];
   loading: boolean;
   error: string | null;
+  /** A search / jump REFUSED by the page's code scope (`<message>: <code>`);
+   *  null once a code is picked or the search cleared. Unlike `error`, a
+   *  refusal does not hide the page content — the current pick stands. */
+  refusal: string | null;
+  /** The page's code scope (undefined = every code allowed) — the shell
+   *  forwards it to SecClassificationNav's item gate. */
+  isCodeAllowed?: (code: string) => boolean;
+  codeRefusedMessage: string;
 
   // Selection state
   secType: SecNavSecType;

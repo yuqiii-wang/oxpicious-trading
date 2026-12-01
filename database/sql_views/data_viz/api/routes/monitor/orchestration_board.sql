@@ -9,7 +9,9 @@
 -- Each row also carries the service's p95 run duration (the duration 95%
 -- of its last 20 completed normal-exit runs finished within — the run
 -- history's outlier-robust "how long does it take" stat, NULL when the
--- service has no such run yet) and the DATA PRE-CHECK reading behind the
+-- service has no such run yet) and the LAST completed run's duration
+-- (any exit — "how long did the most recent run take", NULL when the
+-- service has no completed run on record) and the DATA PRE-CHECK reading behind the
 -- verdict (basis decoded through the label index + the absent-session
 -- count and lists — pc_ prefixed: the non-daily join carries its own
 -- missing_count).
@@ -27,7 +29,7 @@ SELECT s.service, s.tier, s.step, s.freq, s.priority, s.state,
        nd.state AS nd_state_code,
        ndl.label AS nd_state_label,
        nd.missing_count, nd.attempts, nd.next_check_at,
-       dur.p95_run_s,
+       dur.p95_run_s, dur.last_run_s,
        EXISTS (SELECT 1 FROM monitor.service_audit a
                 WHERE a.service = s.service AND a.is_normal_exit
                   AND a.ended_at IS NOT NULL
@@ -36,7 +38,12 @@ SELECT s.service, s.tier, s.step, s.freq, s.priority, s.state,
   LEFT JOIN LATERAL (
          SELECT percentile_cont(0.95) WITHIN GROUP (
                   ORDER BY extract(epoch FROM (r.ended_at - r.started_at)))
-                  AS p95_run_s
+                  AS p95_run_s,
+                 (SELECT extract(epoch FROM (r3.ended_at - r3.started_at))::float8
+                    FROM monitor.service_audit r3
+                   WHERE r3.service = s.service AND r3.ended_at IS NOT NULL
+                   ORDER BY r3.started_at DESC
+                   LIMIT 1) AS last_run_s
            FROM (SELECT r2.started_at, r2.ended_at
                    FROM monitor.service_audit r2
                   WHERE r2.service = s.service AND r2.is_normal_exit

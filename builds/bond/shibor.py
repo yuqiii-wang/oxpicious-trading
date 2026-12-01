@@ -15,7 +15,7 @@ import pandas as pd
 
 from downloads._common import read_build_csv
 from builds._commons.safe_parse import safe_to_datetime
-from _common.df_utils import safe_columns
+from _common.df_utils import py_date_scalar, safe_columns
 from builds.bond.paths import SHIBOR_DIR
 
 import logging
@@ -127,7 +127,7 @@ def build_shibor_df(start_date=None, end_date=None, verbose=True, files=None):
         if len(big):
             logger.info(f"    [SHIBOR] {len(big)} daily SHIBOR records "
                   f"(skipped {n_bad} bad chunks), "
-                  f"{big['date'].min().date()} → {big['date'].max().date()}")
+                  f"{py_date_scalar(big['date'].min())} → {py_date_scalar(big['date'].max())}")
             if "shibor_o_n" in safe_columns(big) and big["shibor_o_n"].notna().any():
                 logger.info(f"    [SHIBOR] O/N range: {big['shibor_o_n'].min():.4f}% → "
                       f"{big['shibor_o_n'].max():.4f}%")

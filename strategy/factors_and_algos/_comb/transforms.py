@@ -26,7 +26,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from _common.df_utils import grouped_rolling_agg, host_array
+from _common.df_utils import grouped_rolling_agg, host_array, py_date_scalar
 
 from strategy.factors_and_algos._comb.config import QuantileCfg, RegimeGateCfg
 from strategy.factors_and_algos._comb.data_definitions import SignalEvent
@@ -137,12 +137,15 @@ class QuantileSizing:
             dates_host = host_array(du["date"])
             sizes = np.empty(len(du), dtype=np.float64)
             for i in range(len(du)):
-                day = dates_host[i]
-                day = day.item() if hasattr(day, "item") else day
+                # py_date_scalar (not bare .item()): the frame date is
+                # datetime64[us] now and .item() would yield a
+                # datetime.datetime — which hashes differently from the
+                # stash's python-date keys and would miss silently.
+                day = py_date_scalar(dates_host[i])
                 code = str(codes_host[i])
                 bp = fam_bp.get((code, day), float("nan"))
                 sizes[i] = self._size(fam, code, day, bp)
-            du = du.assign(size=sizes)
+            du["size"] = sizes   # ndarray setitem: native (assign() falls back)
             df = df.merge(du, on=["code", "date"], how="left")
             sig = df[f"sig_{fam}"].fillna(0.0)
             df[f"sig_{fam}"] = sig * df["size"].fillna(1.0)
@@ -183,7 +186,8 @@ class VolStateScaling:
             mults[cursor:cursor + len(block)] = (
                 host_array(mult).astype(np.float64))
             cursor += len(block)
-        du = du.drop(columns=["close_price"]).assign(vol_mult=mults)
+        du = du.drop(columns=["close_price"])
+        du["vol_mult"] = mults   # ndarray setitem: native (assign() falls back)
         df = df.merge(du, on=["code", "date"], how="left")
         mult = df["vol_mult"].fillna(1.0)
         for fam in families:

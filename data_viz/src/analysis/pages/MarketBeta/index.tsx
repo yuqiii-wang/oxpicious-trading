@@ -56,8 +56,27 @@ import {
   ToggleButtonGroup,
 } from "@mui/material";
 import { SecNavShell, useSecNav } from "@/shared/components/sec-nav";
-import SecClassificationNavMulti from "@/shared/components/sec-classification/SecClassificationNavMulti";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
+import {
+  SEC_TYPE_SHAPE,
+  type NavScopeGroup,
+} from "@/shared/components/sec-classification/navScope";
+
+/** Market Participation's tree-less Scope row (the market-wide "all"
+ *  shape — one fixed option, so the row itself stays hidden). */
+const PARTICIPATION_SCOPE_GROUP: NavScopeGroup = {
+  key: "participation",
+  options: [
+    {
+      value: "all",
+      label: "All",
+      tree: SEC_TYPE_SHAPE.all.tree,
+      hideExchange: SEC_TYPE_SHAPE.all.hideExchange,
+    },
+  ],
+  value: "all",
+  onChange: () => { /* fixed — the row is hidden */ },
+};
 import {
   fetchMarketBetaThemes,
   fetchMarketBetaChart,
@@ -91,7 +110,7 @@ const THEMES_SOURCES = {
 
 export default function MarketBetaPage() {
   // Shared nav: trees loading + exchange filter + sector/strategy selection.
-  // Non-exclusive mode: the LEFT (sector/industry) and RIGHT (strategy/theme)
+  // Non-exclusive selection: the LEFT (sector/industry) and RIGHT (strategy/theme)
   // columns can be active simultaneously — both contribute to the merged plot.
   // The sec_type toggle and code search are rendered DISABLED in the shell
   // (index-only page, no code search in the multi-select model).
@@ -99,7 +118,8 @@ export default function MarketBetaPage() {
     themesSources: THEMES_SOURCES,
     defaultSecType: "index",
     dataLabel: "market-beta",
-    mutuallyExclusive: false,
+    selection: "multi",
+    pick: "both",
     onInvalidateCache: () => {
       invalidateCacheForPrefix("/api/analysis/market-beta/");
       invalidateCacheForPrefix("/api/analysis/industry-correlations");
@@ -137,7 +157,7 @@ export default function MarketBetaPage() {
   // (2nd plot onward — sourced from analysis.industry_attributions);
   // "stock_attribution" shows the rise/drop audit (per-industry histograms
   // of member stocks counted into the 12 daily pct-change buckets).
-  const [viewMode, setViewMode] = useState<"correlation" | "attribution" | "etf_contribution" | "market_trend" | "index_allocation" | "stock_attribution" | "participation">("correlation");
+  const [view, setView] = useState<"correlation" | "attribution" | "etf_contribution" | "market_trend" | "index_allocation" | "stock_attribution" | "participation">("correlation");
   // Benchmark dropdown list (fetched once when entering attribution mode).
   const [attributionBenchmarks, setAttributionBenchmarks] = useState<IndustryAttributionBenchmarkEntry[]>([]);
   // The selected benchmark code (drives the 1st plot). Defaults to 000300
@@ -432,7 +452,7 @@ export default function MarketBetaPage() {
   // first enters attribution mode (or on refresh). The list is small (~145
   // codes) and stable so we only fetch it once per refresh cycle.
   useEffect(() => {
-    if (viewMode !== "attribution" || attributionBenchmarks.length > 0) return;
+    if (view !== "attribution" || attributionBenchmarks.length > 0) return;
     let cancelled = false;
     fetchIndustryAttributionBenchmarks()
       .then((resp) => {
@@ -445,7 +465,7 @@ export default function MarketBetaPage() {
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, nav.refreshKey]);
+  }, [view, nav.refreshKey]);
 
   // ---- Market Participation mode is WHOLE-MARKET: the classification nav
   // (industry/index selection) does not concern it. Entering the mode drives
@@ -454,7 +474,7 @@ export default function MarketBetaPage() {
   // leaving restores the index scope (trees reload from cache). The mode
   // panel itself renders regardless of selection (see the render gate).
   useEffect(() => {
-    if (viewMode === "participation") {
+    if (view === "participation") {
       setSelectedIndustrySlugs([]);
       setSelectedItemCodes([]);
       if (nav.secType !== "all") nav.setSecType("all");
@@ -462,7 +482,7 @@ export default function MarketBetaPage() {
       nav.setSecType("index");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode]);
+  }, [view]);
 
   // Sector change only updates the row-2 browsing context — it does NOT clear
   // the multi-select selection (industries picked from other sectors persist).
@@ -493,7 +513,7 @@ export default function MarketBetaPage() {
     }
   };
   // Clicking a strategy/theme chip engages the RIGHT column. Non-exclusive
-  // mode: selecting in the RIGHT column does NOT clear the LEFT column
+  // selection: selecting in the RIGHT column does NOT clear the LEFT column
   // (sector + industry multi-select) — both contribute to the merged plot.
   const handleStrategyChange = (id: string | null) => {
     if (!id) nav.handleThemeChange(null);
@@ -532,7 +552,7 @@ export default function MarketBetaPage() {
         ? `${strat.sector_label} / ${strat.industries.find((t) => t.industry_slug === nav.themeSlug)?.industry_label ?? strat.sector_label}`
         : strat.sector_label
       : null;
-    if (viewMode === "participation") return "All Market";
+    if (view === "participation") return "All Market";
     if (indPart && stratPart) return `${indPart} + ${stratPart}`;
     if (indPart) return indPart;
     if (stratPart) return stratPart;
@@ -546,22 +566,21 @@ export default function MarketBetaPage() {
       title="Market Beta"
       backPath="/analysis/commons"
       backLabel="back to commons"
-      subtitle={docs.text("ui.market-beta.page", { label: headerLabel })}      // Index-only page with no code search — both render DISABLED.
-      // "all" joins the (disabled) toggle so Market Participation's
-      // market-wide scope is visible — the toggle follows nav.secType as
-      // the participation mode drives it index <-> all.
-      secTypes={["index", "all"]}
-      disableToggle
+      subtitle={docs.text("ui.market-beta.page", { label: headerLabel })}
+      // Index-only page with no code search, and no Scope row either: the
+      // universe is fixed here — Market Participation's market-wide scope
+      // is a VIEW below the nav, not a sec_type (its tree-less nav rides
+      // the view switch in the navSlot).
       disableSearch
       refreshTooltip="Refresh market-beta data (bypass cache)"
       errorPrefix="market-beta data"
       navSlot={
         // Market Participation holds the nav in its market-wide "all"
-        // scope — the locked all-exchange row (the existing allMode
-        // contract; same render the AI page uses for sec_type="all").
-        viewMode === "participation" ? (
+        // scope — the tree-less Scope row only (the SEC_TYPE_SHAPE all
+        // shape; the old allMode contract).
+        view === "participation" ? (
           <SecClassificationNav
-            allMode
+            scope={[PARTICIPATION_SCOPE_GROUP]}
             sectors={nav.sectors}
             sectorId={nav.sectorId}
             industrySlug={nav.industrySlug}
@@ -572,10 +591,14 @@ export default function MarketBetaPage() {
             loading={nav.loading}
           />
         ) : (
-        <SecClassificationNavMulti
+        <SecClassificationNav
+          selection="multi"
+          pick="both"
           sectors={nav.sectors}
           sectorId={nav.sectorId}
           onSectorChange={handleSectorChange}
+          industrySlug={selectedIndustrySlugs[0] ?? null}
+          onIndustryChange={() => { /* multi mode — L2 ticks ride onMultiIndustryChange */ }}
           selectedIndustrySlugs={selectedIndustrySlugs}
           onMultiIndustryChange={handleMultiIndustryChange}
           exchange={nav.exchange}
@@ -615,11 +638,11 @@ export default function MarketBetaPage() {
         }}
       >
         <ToggleButtonGroup
-          value={viewMode}
+          value={view}
           exclusive
           size="small"
           onChange={(_, v: "correlation" | "attribution" | "etf_contribution" | "market_trend" | "index_allocation" | "stock_attribution" | "participation" | null) => {
-            if (v) setViewMode(v);
+            if (v) setView(v);
           }}
         >
           <ToggleButton value="correlation">Industry Correlation</ToggleButton>
@@ -630,7 +653,7 @@ export default function MarketBetaPage() {
           <ToggleButton value="stock_attribution">Stock Attribution</ToggleButton>
           <ToggleButton value="participation">Market Participation</ToggleButton>
         </ToggleButtonGroup>
-        {viewMode === "attribution" && (
+        {view === "attribution" && (
           <Autocomplete
             size="small"
             options={attributionBenchmarks}
@@ -662,7 +685,7 @@ export default function MarketBetaPage() {
       {/* Market Participation is whole-market — render it WITHOUT the
           classification-selection gate; every other mode keeps the
           selection gate (warning when nothing picked). */}
-      {viewMode === "participation" ? (
+      {view === "participation" ? (
         <MarketParticipationChart />
       ) : (
         <>
@@ -671,7 +694,7 @@ export default function MarketBetaPage() {
           )}
           {(effectiveIndustryIds.length > 0 || selectedItemCodes.length > 0) && (
             <>
-            {viewMode === "correlation" && (
+            {view === "correlation" && (
               <>
                 {chartLoading && (
                   <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
@@ -694,7 +717,7 @@ export default function MarketBetaPage() {
               </>
             )}
 
-            {viewMode === "attribution" && (
+            {view === "attribution" && (
               <Stack spacing={1.5}>
                 {/* 1st plot: Benchmark price chart with non-this-industry green/red shades.
                     The shades show, for each selected industry, what the
@@ -731,7 +754,7 @@ export default function MarketBetaPage() {
               </Stack>
             )}
 
-            {viewMode === "etf_contribution" && (
+            {view === "etf_contribution" && (
               <Stack spacing={1.5}>
                 {/* 1st plot: Multi-ETF price chart with cascading rebase.
                     Each ETF tracking a member index of the selected industries
@@ -771,18 +794,18 @@ export default function MarketBetaPage() {
               </Stack>
             )}
 
-            {viewMode === "market_trend" && (
+            {view === "market_trend" && (
               <MarketTrendChart />
             )}
 
-            {viewMode === "index_allocation" && (
+            {view === "index_allocation" && (
               <IndexAllocationView
                 chartDataList={chartDataList}
                 selectedItemCodes={selectedItemCodes}
               />
             )}
 
-            {viewMode === "stock_attribution" && (
+            {view === "stock_attribution" && (
               <StockAttributionView
                 industries={selectedIndustries}
                 refreshKey={nav.refreshKey}

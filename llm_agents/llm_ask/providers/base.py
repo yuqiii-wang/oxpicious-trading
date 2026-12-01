@@ -14,7 +14,9 @@ helpers). The domain half kept here:
     model accepts image input (``core.vision`` config); with a
     text-only model they are dropped with a warning and the ask
     proceeds text-only — image input is optional, never fatal;
-  * the ``chat_timeout`` knob and ``DEFAULT_MODEL`` convention.
+  * the ``chat_timeout`` knob and the model-resolution convention
+    (explicit option → the class DEFAULT_MODEL → the secrets
+    registry's row for the provider).
 
 Subclasses implement ``_chat_complete`` — a PLAIN chat completion: no
 tools, no web search, ever. Register them in
@@ -52,6 +54,14 @@ class BaseLlmAskProvider(BaseLlmProvider):
 
     DEFAULT_MODEL: ClassVar[Optional[str]] = None
 
+    def _secrets_default_model(self) -> Optional[str]:
+        """The secrets registry's model for THIS provider (the newest
+        active llm row of ``name``, is_default first) — the hardcoded
+        model constants' successor (2026-11-27)."""
+        from llm_agents._core.secret_config import get_default_model
+
+        return get_default_model(self.name, self.SECRET_TYPE)
+
     def __init__(self, *, api_key: Optional[str] = None,
                  chat_timeout: float = 180.0,
                  max_attempts: int = 3) -> None:
@@ -88,11 +98,17 @@ class BaseLlmAskProvider(BaseLlmProvider):
         """
         opts = opts or AskOptions()
         opts.validate()
-        model = opts.model or self.DEFAULT_MODEL
+        # No hardcoded model: explicit option → the class DEFAULT_MODEL
+        # (a subclass MAY still pin one) → the secrets registry's
+        # newest active llm row for THIS provider (2026-11-27 — the
+        # glm-5.3-flash constants are gone).
+        model = (opts.model or self.DEFAULT_MODEL
+                 or self._secrets_default_model())
         if not model:
             raise LlmAskError(
-                f"{self.name}: no chat model configured — pass model or set "
-                "DEFAULT_MODEL")
+                f"{self.name}: no chat model configured — pass model, or "
+                "set an active llm row for this provider in "
+                "static.secret_config (Config → Secrets tab)")
         user_msg = (
             f"今天的日期是{datetime.datetime.now(SHANGHAI_TZ):%Y-%m-%d}。\n\n"
             + (f"{context}\n\n" if context else "")

@@ -277,8 +277,7 @@ class TailNodes:
                             state.get("data")),
                         schema_scope=schema_scope_from_data(
                             state.get("data")),
-                        decision_engine=getattr(
-                            self, "_decision_engine", None),
+                        decision_engine=self._kg_engine(),
                     ).builtin_tools()},
                 tool_prompts=dict(state.get("tool_prompts") or {}))
             with bind_request_chain(writer.context_id):
@@ -391,7 +390,7 @@ class TailNodes:
                     descriptions=dict(state.get("tool_prompts") or {}),
                     table_scope=table_scope_from_data(state.get("data")),
                     schema_scope=schema_scope_from_data(state.get("data")),
-                    decision_engine=getattr(self, "_decision_engine", None),
+                    decision_engine=self._kg_engine(),
                 ).builtin_tools(),
                 **self._prompt_kit(state).builtin_tools(),
                 **self._ad_hoc_kit(state).builtin_tools(),
