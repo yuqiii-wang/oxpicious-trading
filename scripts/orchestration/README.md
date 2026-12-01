@@ -387,11 +387,17 @@ pattern. The maintainer's `strategy_weekend` job
 the weekly Train Model (`strategy.factors_and_algos._optm_engine`, the
 same `--codes` scope argument as before, `--no-run` — its own trailing
 run of the trained codes is redundant here), step 2 (`after` step 1)
-the FULL strategy run (`strategy.singleton_trading` on `strategy_daily`
-step 1's own `--algo` list, `--force`): every code's live run rebuilt in
-place under the retrained config, so the whole universe carries the new
-model the same night instead of waiting for the next trading day's
-incremental pass. The nightly run stays the INCREMENTAL missing-date
+the conditional strategy run (`strategy.weekend_run`, user-directed
+"check after training model if config is updated, if not changed, just
+do incremental run strategy"): FULL `--force` over the index universe
+ONLY when the step-1 study shipped a trained config dated today (the
+gate reads the trained-config provenance of the scope's first code —
+the same `algo_configs` row the child run resolves its params from),
+otherwise the plain incremental run. The whole universe carries the
+retrained model the same night either way — under a shipped retrain the
+incremental planner starts new runs for every code (the fingerprint
+differs), so the incremental branch never under-runs a shipped model.
+The nightly run stays the INCREMENTAL missing-date
 run; the weekly one is the full rebuild. Both weekend tier jobs are
 `SaturdayTierJob` subclasses (`server_cluster/maintainer/weekend_tier.py`)
 in the SAME 20:00 Saturday fire group, registered in hand-over order —
@@ -481,14 +487,16 @@ Its cadence is the `strategy_weekend` job — every Saturday night by
 construction (the job posts arrange+force, so the trainer's
 service_config `freq: weekly` calendar rule never skips it; that rule
 still governs a non-force manual run of the file). In the tier the
-trainer runs with `--no-run`: the FULL strategy run is the tier's own
-step 2 (`strategy.singleton_trading`, `--force`, `after` step 1) over
-the whole index universe, so every code — the trained ones included —
+trainer runs with `--no-run`: the strategy run is the tier's own
+step 2 (`strategy.weekend_run`, `after` step 1) — FULL (`--force`)
+over the whole index universe only when the training shipped a trained
+config dated today, else the incremental run (user-directed "check
+after training model if config is updated, if not changed, just do
+incremental run strategy"), so every code — the trained ones included —
 carries the retrained model the same night (a changed config starts a
 NEW run, the trained fingerprint differing from the live run's; the
 portfolio config is read from the first discovered code's `algo_configs`
-row), and a failed or gate-rejected study still gets the clean full
-rebuild under the retained config. The oracle reference run
+row). The oracle reference run
 (`strategy_daily` step 3) is not part of the weekend pass.
 
 A pass with failures (or an aborted/interrupted one) KEEPS its record

@@ -169,12 +169,15 @@ position-aware sizing utils; ultimate goal max return).
   code count —
   37.6 min for the 10 codes against the 6h tier cap, ~32 h at ~523 — so
   `--codes all` (wired and ready) needs a bigger budget or a cheaper
-  study first. Step 2 (`after` step 1) = the FULL strategy run —
-  `strategy.singleton_trading` on step 1 of `strategy_daily`'s family
-  list with `--force` over the index universe: every code's live run
-  rebuilt in place under the retrained config (the nightly run stays
-  the incremental one; a failed / gate-rejected study still gets the
-  clean rebuild under the retained config). It replaced the former
+  study first. Step 2 (`after` step 1) = the CONDITIONAL strategy run —
+  `strategy.weekend_run` (user-directed 2026-12-01 "check after
+  training model if config is updated, if not changed, just do
+  incremental run strategy"): FULL `--force` over the index universe
+  ONLY when the study shipped a trained config dated today (the gate
+  reads the trained-config provenance of the scope's first code, the
+  row the child run loads); else the plain incremental run (under a
+  shipped retrain the planner starts new runs for every code anyway).
+  It replaced the former
   `strategy_weekly` tier, which rode the chain on the arranger's
   7-day calendar rule (its weekday floated with every manual Train
   Model). Measured first run (2026-11-27): 37.6 min wall for the

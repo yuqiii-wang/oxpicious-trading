@@ -23,16 +23,15 @@ scope is always passed as tier ARGS, never coded:
            key the next nightly run loads). ``--no-run``: the
            trainer's own trailing run of the trained codes is
            redundant here — step 2 covers them.
-  step 2 — ``strategy.singleton_trading --force``: the FULL (force)
-           strategy run over the index universe on the same family
-           list — every code's live run rebuilt in place (the nightly
-           run is the INCREMENTAL missing-date run; this is the weekly
-           full pass), so the whole universe carries the retrained
-           model the same night instead of waiting for the next
-           trading day's strategy_daily. Ordered after step 1
-           (``after``) and run whatever its exit code: a failed study
-           still gets the clean full rebuild under the retained
-           config.
+  step 2 — ``strategy.weekend_run``: the conditional run — FULL
+           (``--force``) over the index universe on the same family
+           list ONLY when the step-1 study shipped a trained config
+           dated today (the gate reads the trained-config provenance of
+           the scope's first code, the row the child run loads);
+           otherwise the plain incremental run (the nightly job's
+           default — under a shipped retrain the incremental planner
+           would start new runs for every code anyway). Ordered after
+           step 1 (``after``) and run whatever its exit code.
 
 FIRE-GROUP ORDER: the 20:00 Asia/Shanghai weekend group, registered
 AFTER ``weekend_downloads`` — the serial scheduler thread hands over
@@ -90,10 +89,13 @@ class StrategyWeekendJob(SaturdayTierJob):
                    "force — the job is the cadence) and polls the run "
                    "to its exit under a 6h wait cap. Step 1 re-fits the "
                    "nightly portfolio's model (Train Model on "
-                   "strategy_daily's own family list), step 2 the FULL "
-                   "(--force) strategy run over the index universe so "
-                   "every code carries the retrained model the same "
-                   "night. Non-Saturday fires skip (force bypasses); a "
+                   "strategy_daily's own family list), step 2 the "
+                   "conditional strategy run (strategy.weekend_run): "
+                   "FULL --force over the index universe only when the "
+                   "training shipped a trained config dated today, "
+                   "else the incremental run — every code carries the "
+                   "retrained model the same night either way. "
+                   "Non-Saturday fires skip (force bypasses); a "
                    "missed Saturday is covered by the next one.")
 
     tier_file = TIER_FILE

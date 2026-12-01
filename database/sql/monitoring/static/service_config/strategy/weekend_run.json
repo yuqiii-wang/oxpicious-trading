@@ -1,0 +1,13 @@
+{
+  "service": "strategy.weekend_run",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "weekly",
+  "priority": 60,
+  "schedule": "the strategy_weekend tier's step 2 only — the maintainer's strategy_weekend job drives the tier every Saturday night with arrange+force (the job IS the cadence, so the calendar rule over THIS freq never skips it there). The freq is the SCHEDULED cadence only: a manual per-step run from the Orchestration page runs it at any time",
+  "notes": "The weekend tier's CONDITIONAL RUN step (2026-12-01): decides full vs incremental from the trained-config provenance of the scope's first code (load_config_source — the same algo_configs row the child run resolves its params from). A trained row dated TODAY (upsert_best_params' signature — the training shipped) upgrades the child strategy.singleton_trading run to --force over the sec_type's universe; a gate-rejected / unchanged study keeps the plain incremental run (the nightly job's default). The child is spawned like the trainer's post-training run: same CLI surface, stdio inherited, exit code propagated. --force on this module bypasses the gate.",
+  "source_ref": "scripts/orchestration/strategy_weekend.json",
+  "updated_at": "2026-12-01T00:00:00.000000+00:00"
+}
