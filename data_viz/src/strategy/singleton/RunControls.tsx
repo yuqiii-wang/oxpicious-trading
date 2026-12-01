@@ -11,7 +11,10 @@
  *  - SignalTagsInput (the analysis signal-family TAG selector — no
  *    weights; options loaded from the analysis signals tier; signals
  *    mode only)
- *  - Run Strategy button (with spinner during execution)
+ *  - Run Strategy SPLIT button (RunSplitButton — main = the full force
+ *    run with the PK pre-check; side down-triangle = "Run — incremental
+ *    only", the nightly job's mode, 2026-12-01), spinner while a run
+ *    is in flight
  *  - Train Model SPLIT button (main = nested trainer; side down-triangle
  *    opens Model Configs (DB) / Training Logs — see TrainSplitButton)
  *  - Status REFRESH button — polls the backend process status on demand
@@ -28,18 +31,16 @@
 import {
   Alert,
   Box,
-  Button,
   Chip,
-  CircularProgress,
   ToggleButton,
   ToggleButtonGroup,
   Tooltip,
 } from "@mui/material";
-import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import RefreshButton from "@/components/RefreshButton";
 import { SignalTagsInput } from "../_common";
 import { selectionToStrategyName, type StrategySelection } from "@/lib/api-client";
 import type { MaSpreadSecType, RunHistoryItem } from "@shared/types";
+import { RunSplitButton } from "./RunSplitButton";
 import { TrainSplitButton } from "./TrainSplitButton";
 import { RunHistorySelect } from "./RunHistorySelect";
 
@@ -48,6 +49,12 @@ import { RunHistorySelect } from "./RunHistorySelect";
  *  oracle pivot actions at the oracle's own 20d favorable-move
  *  grade, both legs). */
 export type StrategyMode = "signals" | "oracle";
+
+/** Which way the in-flight / just-submitted run was asked for — the
+ *  main button's full force run, or the ▼ arrow's incremental-only run
+ *  (the nightly job's mode). Words the in-progress alert only; both
+ *  share the one run-tag status poll. */
+export type RunMode = "full" | "incremental";
 
 export interface RunControlsProps {
   searchCode: string;
@@ -70,6 +77,12 @@ export interface RunControlsProps {
   checkingPk: boolean;
   runError: string | null;
   onRunClick: () => void;
+  /** The ▼ arrow's "Run — incremental only": the live run extended in
+   *  place (force=false), no PK pre-check. */
+  onRunIncrementalClick: () => void;
+  /** Which way the in-flight / just-submitted run was asked for —
+   *  words the in-progress alert. */
+  runMode: RunMode;
   training: boolean;
   /** True when the status poll confirms the training process is live. */
   remoteTraining: boolean;
@@ -97,6 +110,8 @@ export function RunControls(props: RunControlsProps) {
     checkingPk,
     runError,
     onRunClick,
+    onRunIncrementalClick,
+    runMode,
     training,
     remoteTraining,
     trainError,
@@ -148,16 +163,13 @@ export function RunControls(props: RunControlsProps) {
         onSelect={onSelectRun}
         disabled={busy}
       />
-      <Button
-        variant="contained"
-        size="small"
-        color="primary"
-        disabled={busy || checkingPk}
-        startIcon={running ? <CircularProgress size={16} color="inherit" /> : checkingPk ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
-        onClick={onRunClick}
-      >
-        {running ? "Running…" : checkingPk ? "Checking…" : "Run Strategy"}
-      </Button>
+      <RunSplitButton
+        running={running}
+        checkingPk={checkingPk}
+        disabled={busy}
+        onRunClick={onRunClick}
+        onRunIncrementalClick={onRunIncrementalClick}
+      />
       <TrainSplitButton
         training={training}
         disabled={busy}
@@ -186,12 +198,18 @@ export function RunControls(props: RunControlsProps) {
         </Alert>
       )}
       {/* ONE in-progress alert per lane: "submitted" until the status
-          poll confirms the process, then "process running" wording. */}
+          poll confirms the process, then "process running" wording —
+          named for the way it was asked for (the ▼ arrow's incremental
+          run vs the main button's full run). */}
       {running && (
         <Alert severity="info" sx={{ py: 0, flex: 1 }}>
-          {remoteRunning
-            ? "Strategy process running — waiting for it to finish…"
-            : "Task submitted — running in backend… this may take a moment."}
+          {runMode === "incremental"
+            ? remoteRunning
+              ? "Incremental run process running — extending the live run…"
+              : "Incremental run submitted — extending the live run in backend… this may take a moment."
+            : remoteRunning
+              ? "Strategy process running — waiting for it to finish…"
+              : "Task submitted — running in backend… this may take a moment."}
         </Alert>
       )}
       {training && (

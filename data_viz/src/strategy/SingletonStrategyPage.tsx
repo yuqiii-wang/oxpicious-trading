@@ -18,7 +18,10 @@
  * The "Run Strategy" / "Train Model" buttons SUBMIT the Python job via
  * the backend (POST /api/strategy/singleton/run|train resolves at the
  * cluster accept, 2026-11-18 async submit) — the process keeps running
- * server-side. useProcessStatusPoll drives the spinners from the
+ * server-side. Run Strategy is a SPLIT button (RunSplitButton): the
+ * main button is the full force run, its ▼ arrow the incremental-only
+ * run (force=false — the nightly job's mode, no PK pre-check).
+ * useProcessStatusPoll drives the spinners from the
  * process-status endpoint (60s idle / 5s active auto-check + a manual
  * refresh button); when a process exits, the page invalidates cache and
  * reloads from DB (a non-zero exit surfaces the process's log tail via
@@ -60,6 +63,7 @@ import {
   RunControls,
   PkConfirmModal,
   SingletonStrategyCodeTrendChart,
+  type RunMode,
 } from "./singleton";
 
 /** AI-Ask seed keywords for the inherited code-trend "?" button (the
@@ -95,6 +99,10 @@ export default function SingletonStrategyPage() {
   // 2026-11-18 — no backend internals on the page).
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  // Which way the in-flight run was asked for: the main button's full
+  // force run, or the ▼ arrow's incremental-only run (the nightly
+  // job's mode, 2026-12-01) — words the in-progress alert only.
+  const [runMode, setRunMode] = useState<RunMode>("full");
   // PK-exists confirmation modal state
   const [checkingPk, setCheckingPk] = useState(false);
   const [pkModalOpen, setPkModalOpen] = useState(false);
@@ -252,9 +260,14 @@ export default function SingletonStrategyPage() {
   // Run Strategy handler — SUBMIT only (the POST resolves at the cluster
   // accept); the status poll owns the spinners/notes from here, and its
   // exit edge reloads the data. `running` now spans just the submit.
+  // `force` is the run MODE: true = the full force rebuild (the main
+  // button), false = the incremental-only run (the ▼ arrow) — the
+  // same process-id-tag either way, so the two dedupe against each
+  // other server-side.
   const handleRun = useCallback(async (force: boolean = false) => {
     if (!nav.searchCode || running || remoteRunning) return;
     setRunning(true);
+    setRunMode(force ? "full" : "incremental");
     setRunError(null);
     try {
       const result = await runSingletonStrategy(
@@ -317,6 +330,15 @@ export default function SingletonStrategyPage() {
     setExistingRun(null);
   }, []);
 
+  // Incremental-only run (the ▼ arrow, 2026-12-01) — the nightly job's
+  // mode: the code's live run extended in place, only missing / changed
+  // dates written (POST /singleton/run?force=false). NO PK pre-check
+  // and no re-run confirmation: an extension never rebuilds a fresh
+  // run, and a code with no live run yet simply gets it built.
+  const handleRunIncrementalClick = useCallback(async () => {
+    await handleRun(false);
+  }, [handleRun]);
+
   // Train Model handler — SUBMIT only (the POST resolves at the cluster
   // accept; training runs minutes server-side). No PK path (training
   // only upserts algo_configs — it writes no backtest rows ITSELF).
@@ -355,7 +377,7 @@ export default function SingletonStrategyPage() {
       <StrategyPageShell
         nav={nav}
         title="Singleton Strategy"
-        subtitle="Select a security to view its code trend (the shared, synced market data) with the strategy's B/S decision markers layered on. The subtitle reports where the displayed run's rows end vs the market data — uncovered days shade as a warning band. Click a decision row below to spotlight its marker on the chart — the table mirrors the chart's visible window, so pan/zoom to filter the rows. Click Run Strategy to (re)compute."
+        subtitle="Select a security to view its code trend (the shared, synced market data) with the strategy's B/S decision markers layered on. The subtitle reports where the displayed run's rows end vs the market data — uncovered days shade as a warning band. Click a decision row below to spotlight its marker on the chart — the table mirrors the chart's visible window, so pan/zoom to filter the rows. Click Run Strategy to (re)compute in full, or its ▼ arrow to extend the live run incrementally (the nightly job's mode)."
       >
         {(searchCode) =>
           searchCode && (
@@ -375,6 +397,8 @@ export default function SingletonStrategyPage() {
                 checkingPk={checkingPk}
                 runError={runError}
                 onRunClick={handleRunClick}
+                onRunIncrementalClick={handleRunIncrementalClick}
+                runMode={runMode}
                 training={training || remoteTraining}
                 remoteTraining={remoteTraining}
                 trainError={trainError}

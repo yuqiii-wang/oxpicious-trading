@@ -273,14 +273,14 @@ NIGHTLY_CHAIN: list[str] = [
     # the nightly singleton strategy (all-families portfolio, comb on)
     # runs AFTER the analysis tiers that produce its signal history
     "strategy_daily",
-    # the weekly Train Model (the trainer re-fits the nightly portfolio's
-    # model on strategy_daily's own family list) rides every pass AFTER
-    # the daily run — the every-day run keeps its slot whatever the
-    # training does, and the universe-wide run picks the trained config
-    # up on its next pass. Off-cadence fires are skipped by the
-    # arrangement (the trainer's service_config freq weekly under the
-    # monitor area's calendar rule), never spawned.
-    "strategy_weekly",
+    # (the weekly Train Model — the former strategy_weekly tier, which
+    # rode every pass on the arranger's 7-day calendar rule — moved to
+    # the Saturday-night strategy_weekend tier 2026-12-01, driven by the
+    # maintainer's strategy_weekend job: the trading-day-only chain can
+    # never fire a weekend cadence, and the calendar rule's weekday
+    # floated with every manual Train Model. The weekend job's step 2
+    # is the weekly FULL --force strategy run; the universe-wide
+    # incremental run here picks a retrained config up as a NEW run.)
     "strategy_once",
 ]
 

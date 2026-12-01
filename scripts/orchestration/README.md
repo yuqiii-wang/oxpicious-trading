@@ -376,6 +376,32 @@ to update last 20d signals to add/remove signals since local max/min
 are known" — and its `config.WEEKLY_GATE_DAYS` gate retired with the
 tier (the daily incremental diffs the oracle table).
 
+The **`strategy_weekend` tier** (2026-12-01, user-directed "set up a
+strategy weekly run task to Saturday night to run model train then run
+full strategy") is NOT in the chain either — the former
+`strategy_weekly` tier (the Train Model step, 2026-11-27), which rode
+every pass on the arrangement's 7-day calendar rule (its weekday floated
+with every manual Train Model), moved to the same Saturday-night
+pattern. The maintainer's `strategy_weekend` job
+(`server_cluster/maintainer/strategy_weekend.py`) drives it: step 1 is
+the weekly Train Model (`strategy.factors_and_algos._optm_engine`, the
+same `--codes` scope argument as before, `--no-run` — its own trailing
+run of the trained codes is redundant here), step 2 (`after` step 1)
+the FULL strategy run (`strategy.singleton_trading` on `strategy_daily`
+step 1's own `--algo` list, `--force`): every code's live run rebuilt in
+place under the retrained config, so the whole universe carries the new
+model the same night instead of waiting for the next trading day's
+incremental pass. The nightly run stays the INCREMENTAL missing-date
+run; the weekly one is the full rebuild. Both weekend tier jobs are
+`SaturdayTierJob` subclasses (`server_cluster/maintainer/weekend_tier.py`)
+in the SAME 20:00 Saturday fire group, registered in hand-over order —
+the scheduler thread runs a group serially and computes a fire it slept
+past as tomorrow's, so the strategy job runs WHEN the weekend downloads
+crawl exits (a later fire time of its own would be missed whenever the
+crawl overran it). The fire time and the 6h wait cap are overridden by
+the `MAINTAINER_STRATEGY_WEEKEND_AT` and
+`MAINTAINER_STRATEGY_WEEKEND_TIER_TIMEOUT_S` env variables.
+
 `downloads_daily` steps 19 and 20 are vacant: they were the zhihu / gov
 news crawls until 2026-11-28. Their numbers stay free so existing
 references hold.
@@ -419,7 +445,8 @@ is absent from `strategy.strategy_identity` (a live run's `end_date`
 advances in place, so the verdict is unchanged). Step 1's `--algo` list
 is the single source of the nightly portfolio's identity:
 `strategy.forecast_next_day`'s auto-link reuses step 1's args verbatim
-(it reads tier step `1`), `strategy_weekly` trains under the same
+(it reads tier step `1`), the Saturday-night `strategy_weekend` tier
+trains under the same
 `portfolio:…` key, and the morning check's `strategy_name` param
 (`daily_data_checks/strategy/singleton_trading.json`) mirrors it —
 change the list in all of them together. The scope is a passed arg
@@ -437,9 +464,10 @@ steps share one service, so one arrangement verdict and one pre-check
 cover them (the step tag carries the step number); the oracle has its
 own morning check (`daily_data_checks/strategy/singleton_trading_oracle.json`).
 
-`strategy_weekly` (the Train Model step,
-`strategy.factors_and_algos._optm_engine`) re-fits the nightly
-portfolio's model once a week on the same family list: `--sec-type` and
+The weekly Train Model is the Saturday-night `strategy_weekend` tier
+step 1 (`strategy.factors_and_algos._optm_engine` — see the weekend
+tier paragraph above): it re-fits the nightly
+portfolio's model on the same family list, and `--sec-type` and
 `--codes` are tier args — `--codes` is the shared scope argument
 (`_common.code_scope.CodeScope`: explicit codes, `test` = the named TEST
 scope, `all` = the sec_type's universe; one cross-code study whose params
@@ -449,19 +477,19 @@ the study's cost is linear in the code count — 37.6 min wall for the
 10-code MIXED study against the 6h tier cap, i.e. ~32h at the ~523-code
 universe — so `--codes all` needs a bigger budget or a cheaper study
 first (the argument is wired; flipping it is a one-word tier change).
-Its cadence is the arranger's calendar rule over its own
-service_config `freq: weekly` (due again 7 calendar days after the
-service's last normal exit — no in-module gate): ANY normal exit of the
-trainer re-arms the window, a manual Train Model from the UI included,
-and a failed run never advances it (due again the next night). It rides
-every pass right AFTER `strategy_daily`, so the every-day run keeps its
-slot whatever the training does. A finished training ends with its own
-run-once of the trained codes (the trainer spawns the strategy CLI with
-`--force`), so the trained codes carry the new model the same night —
-as a NEW run, because the trained config's fingerprint differs from the
-live run's — and the rest of the universe picks it up on the next
-nightly run, likewise as new runs (the portfolio config is read from
-the first discovered code's `algo_configs` row).
+Its cadence is the `strategy_weekend` job — every Saturday night by
+construction (the job posts arrange+force, so the trainer's
+service_config `freq: weekly` calendar rule never skips it; that rule
+still governs a non-force manual run of the file). In the tier the
+trainer runs with `--no-run`: the FULL strategy run is the tier's own
+step 2 (`strategy.singleton_trading`, `--force`, `after` step 1) over
+the whole index universe, so every code — the trained ones included —
+carries the retrained model the same night (a changed config starts a
+NEW run, the trained fingerprint differing from the live run's; the
+portfolio config is read from the first discovered code's `algo_configs`
+row), and a failed or gate-rejected study still gets the clean full
+rebuild under the retained config. The oracle reference run
+(`strategy_daily` step 3) is not part of the weekend pass.
 
 A pass with failures (or an aborted/interrupted one) KEEPS its record
 in `server_cluster/_state/nightly_pipeline.json` as the recovery

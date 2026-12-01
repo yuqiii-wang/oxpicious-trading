@@ -142,28 +142,42 @@ position-aware sizing utils; ultimate goal max return).
   a finished training ends with a real strategy run recorded in the run
   history, with no browser open. `--no-run` skips (study-only);
   skipped under `--no-upsert` too (the run would load stale params).
-- **Orchestration (2026-11-27)** — the nightly chain drives both
-  entries; the scope is always passed as tier ARGS, never coded.
+- **Orchestration (2026-11-27; weekly task re-anchored 2026-12-01)** —
+  the scope is always passed as tier ARGS, never coded.
   `strategy_daily` step 1 = the EVERY-trading-day incremental
   missing-date universe run (`--sec-type index`); its `--algo` list is the SINGLE SOURCE of
   the nightly portfolio's identity — the forecast auto-link,
-  `strategy_weekly` and the morning check's `strategy_name` param mirror
+  `strategy_weekend` and the morning check's `strategy_name` param mirror
   it, and the UI's default selection is every recorded family, so a new
   family must be added there too (the tier sat on a stale 10-family list
-  for nine days after `volatility` landed). `strategy_weekly` = the
+  for nine days after `volatility` landed).
+  `strategy_weekend` = the Saturday-night weekly task (user-directed
+  2026-12-01 "run model train then run full strategy"), NOT in the
+  trading-day chain: the maintainer's `strategy_weekend` job (a
+  `SaturdayTierJob`, `server_cluster/maintainer/weekend_tier.py`) drives
+  it every Saturday in the 20:00 fire group HANDED OVER from
+  `weekend_downloads` (the scheduler thread is serial — a later fire
+  time of its own would be missed whenever the crawl overran it),
+  posting arrange+force (the job IS the cadence). Step 1 = the
   trainer on the same family list with its scope as a tier ARG
   (`--sec-type index --codes test` — the named TEST scope, the 10 study
   indices; `--codes` goes through `_common.code_scope.CodeScope`: no
   `--codes` / `all` = the sec_type's universe, `test`, or explicit
-  codes). It is the ONE production run not yet on all indices (open
-  decision 2026-11-29): the study's cost is linear in the code count —
+  codes) and `--no-run` (its trailing run is redundant — step 2 covers
+  the trained codes). It is the ONE production run not yet on all
+  indices (open decision 2026-11-29): the study's cost is linear in the
+  code count —
   37.6 min for the 10 codes against the 6h tier cap, ~32 h at ~523 — so
   `--codes all` (wired and ready) needs a bigger budget or a cheaper
-  study first. Cadence by its own
-  service_config `freq: weekly` under the arranger's calendar rule (ANY
-  normal exit of the trainer — a UI Train Model included — re-arms the
-  7-day window; a failed run retries the next night), ordered AFTER the
-  daily run. Measured first run (2026-11-27): 37.6 min wall for the
+  study first. Step 2 (`after` step 1) = the FULL strategy run —
+  `strategy.singleton_trading` on step 1 of `strategy_daily`'s family
+  list with `--force` over the index universe: every code's live run
+  rebuilt in place under the retrained config (the nightly run stays
+  the incremental one; a failed / gate-rejected study still gets the
+  clean rebuild under the retained config). It replaced the former
+  `strategy_weekly` tier, which rode the chain on the arranger's
+  7-day calendar rule (its weekday floated with every manual Train
+  Model). Measured first run (2026-11-27): 37.6 min wall for the
   10-code MIXED study (Set C 60 cells 22 min, Set B 5×8 grid 13 min)
   against the 6h tier cap; the train gate rejected the winner (default
   retained) and the post-training run was skipped. Known debt: the MIXED

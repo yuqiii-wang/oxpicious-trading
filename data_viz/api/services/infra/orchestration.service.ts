@@ -46,9 +46,10 @@ const ORCHESTRATION_DIR = path.resolve(
  *  weekend_downloads job drives it Saturday nights) → builds
  *  (daily/semiannual/once/monthly — monthly importance ranks AFTER the
  *  daily/once builds) → news (the zhihu / gov crawls + builds.text) →
- *  analysis → strategy (daily/weekly/once — the weekly tier is the
- *  Train Model step, riding right after the daily run). Tiers not
- *  listed here sort alphabetically after the known ones. */
+ *  analysis → strategy (daily/once — plus the weekend tier: the weekly
+ *  Train Model then the full --force strategy run, driven Saturday
+ *  nights by the maintainer's strategy_weekend job, not in the chain).
+ *  Tiers not listed here sort alphabetically after the known ones. */
 const TIER_RUN_ORDER = [
   "monitoring_occasionally",
   "downloads_daily",
@@ -65,16 +66,19 @@ const TIER_RUN_ORDER = [
   "news_daily",
   "analysis_daily",
   "strategy_daily",
-  "strategy_weekly",
+  "strategy_weekend",
   "strategy_once",
 ];
 
 /** Cadence suffixes a tier name can end with (the non-resident freq
  *  vocab of the service_config tree — residents carry is_resident and
- *  no freq, and have no orchestration tier of their own). */
+ *  no freq, and have no orchestration tier of their own — plus
+ *  "weekend": the Saturday-night tiers the maintainer's weekend jobs
+ *  drive, not the chain). */
 const TIER_FREQS = [
   "daily",
   "weekly",
+  "weekend",
   "monthly",
   "quarterly",
   "semiannually",

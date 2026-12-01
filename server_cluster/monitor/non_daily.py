@@ -3,10 +3,11 @@ checker + weekend backfill driver.
 
 The CONCEPTS come from the orchestration tier files: the non-daily tiers
 (:data:`NON_DAILY_TIERS` — downloads weekly/weekend/monthly/quarterly/
-semiannual/once, builds monthly/semiannual/once, strategy weekly/once,
-monitoring occasionally) ride the nightly chain (downloads_weekend is
-the exception — the Saturday-night weekend tier the maintainer's
-weekend_downloads job drives), but their own cadence guards make
+semiannual/once, builds monthly/semiannual/once, strategy weekend/once,
+monitoring occasionally) ride the nightly chain (downloads_weekend and
+strategy_weekend are the exceptions — the Saturday-night weekend tiers
+the maintainer's weekend_downloads and strategy_weekend jobs drive), but
+their own cadence guards make
 off-cadence
 runs no-ops (quarterly compositions refresh only around the quarter
 start — the arrangement fires them one week after the boundary,
@@ -119,20 +120,23 @@ NON_DAILY_TIERS: list[str] = [
     "builds_monthly",
     "builds_semiannually",
     "builds_once",
-    # strategy_weekly (the Train Model step, 2026-11-27) is listed for
-    # the inventory's completeness (chain minus the daily tiers): it has
-    # no completeness check config (schedule/last-run monitored only,
-    # like strategy_once) and is never re-run by the backfill.
-    "strategy_weekly",
+    # strategy_weekend (the Saturday-night weekly Train Model + the full
+    # strategy run, 2026-12-01 — the former strategy_weekly tier, moved
+    # off the chain like downloads_weekend; the maintainer's
+    # strategy_weekend job drives it) is listed for the inventory's
+    # completeness: it has no completeness check config (schedule /
+    # last-run monitored only, like strategy_once) and is never re-run
+    # by the backfill.
+    "strategy_weekend",
     "strategy_once",
 ]
 
 # Tiers whose tasks the weekend backfill may re-run. downloads_once
 # (heavy serial seed loads — the hardware-overheat note), strategy_once
-# (the one-time backtest, not data loading), strategy_weekly (a model
-# study, not data loading — its own service_config freq weekly gates it)
-# and monitoring_occasionally (alert-only) are listed in the inventory
-# but never re-run.
+# (the one-time backtest, not data loading), strategy_weekend (a model
+# study + a strategy run, not data loading — the strategy_weekend job
+# IS its cadence) and monitoring_occasionally (alert-only) are listed in
+# the inventory but never re-run.
 RERUN_ELIGIBLE_TIERS: set[str] = {
     "downloads_weekly",
     # the Saturday-night weekend tier (the SSE stock PE anchor crawl,

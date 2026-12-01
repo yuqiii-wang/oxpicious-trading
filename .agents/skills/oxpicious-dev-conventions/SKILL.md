@@ -65,9 +65,10 @@ not hardcode to UI or py or sql, but pass in param or arg".
   It is never a constant in code, and it never narrows what the table
   holds: the pipeline builds the universe, the consumer asks for its
   slice.
-- **Known exception (open decision 2026-11-29):** `strategy_weekly`
-  (Train Model) still runs `--codes test` — its study cost is linear in
-  the code count (37.6 min for 10 codes against the 6h tier cap, ~32 h
+- **Known exception (open decision 2026-11-29):** the weekly Train
+  Model (`strategy_weekend` step 1, the Saturday-night tier) still runs
+  `--codes test` — its study cost is linear in the
+  code count (37.6 min for 10 codes against the 6h tier cap, ~32 h
   at ~523 codes), so it needs a bigger budget or a cheaper study before
   `--codes all`.
 - **Incremental scope is PER CODE once the universe is every index.**

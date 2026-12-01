@@ -5,8 +5,10 @@ catalogue with each job's last result, and a run-on-demand trigger for
 a single job or the shared schedule. ONE scheduler daemon thread owns
 every fire — jobs declare their own ``fire_at`` group (03:30 shared
 maintenance, 07:00 fleet bring-up, 16:00 nightly pipeline chain, 20:00
-Saturday weekend downloads); the API shares the same job objects, so
-an on-demand run refreshes ``last_result`` everywhere.
+Saturday weekend downloads + the strategy weekly task — one fire group
+the serial scheduler runs in registration order); the API shares the
+same job objects, so an on-demand run refreshes ``last_result``
+everywhere.
 """
 from __future__ import annotations
 
@@ -35,8 +37,10 @@ from server_cluster.maintainer.pipeline import (NightlyPipelineJob,
                                                 PipelineRunRequest)
 from server_cluster.maintainer.processes import build_router
 from server_cluster.maintainer.scheduler import MaintenanceScheduler
-from server_cluster.maintainer.weekend_downloads import (
-    WeekendDownloadsJob, WeekendDownloadsRunRequest)
+from server_cluster.maintainer.strategy_weekend import StrategyWeekendJob
+from server_cluster.maintainer.weekend_downloads import WeekendDownloadsJob
+from server_cluster.maintainer.weekend_tier import (
+    SaturdayTierJob, WeekendTierRunRequest)
 
 logger = logging.getLogger(__name__)
 
@@ -71,16 +75,21 @@ class MaintenanceApp:
         self.pipeline = NightlyPipelineJob()
         self.non_daily_backfill = NonDailyBackfillJob()
         self.weekend_downloads = WeekendDownloadsJob()
+        self.strategy_weekend = StrategyWeekendJob()
         self.daily_data_check = DailyDataCheckJob()
         # The backfill job shares the pipeline instance — its chain
         # trigger rides the ONE chain lock, never a second one.
         self.backfill_latest = LatestSessionBackfillJob(self.pipeline)
+        # The two Saturday tier jobs share the 20:00 fire group and the
+        # scheduler runs a group SERIALLY in this order: the strategy
+        # weekly task hands over from the weekend downloads crawl
+        # (server_cluster/maintainer/weekend_tier.py).
         self.jobs: list = [LogCleanupJob(), StatsDbBackupJob(),
                            DbTableAuditArchiveJob(), HostHealthArchiveJob(),
                            FleetBringUpJob(),
                            self.daily_data_check, self.backfill_latest,
                            self.pipeline, self.non_daily_backfill,
-                           self.weekend_downloads]
+                           self.weekend_downloads, self.strategy_weekend]
         self.scheduler = MaintenanceScheduler(self.jobs)
         self.app = self._build_app()
 
@@ -114,6 +123,12 @@ class MaintenanceApp:
             "drives scripts/orchestration/downloads_weekend.json — the "
             "SSE stock PE anchor crawl's weekly sweep, moved off the "
             "Monday-anchored downloads_weekly tier 2026-11-30 — "
+            "arrange+force, polled to its exit), the Saturday-night "
+            "strategy weekly task (the same 20:00 fire group, handed "
+            "over from the weekend downloads: the maintainer's "
+            "strategy_weekend job drives scripts/orchestration/"
+            "strategy_weekend.json — the weekly Train Model, then the "
+            "FULL --force strategy run over the index universe — "
             "arrange+force, polled to its exit) — plus run-on-demand "
             "over the same job objects, and, since 2026-11-13, the "
             "cluster's ONE resident-process EXECUTOR (the "
@@ -174,9 +189,13 @@ class MaintenanceApp:
                 raise HTTPException(
                     status_code=404, detail=f"no job named {name!r} — "
                     f"known: {[j.name for j in self.jobs]}")
-            if isinstance(job, (NightlyPipelineJob, NonDailyBackfillJob,
-                                WeekendDownloadsJob)):
+            if isinstance(job, (NightlyPipelineJob, NonDailyBackfillJob)):
                 return job.run(req)
+            if isinstance(job, SaturdayTierJob):
+                # The Saturday tier jobs take the force flag alone (the
+                # chain's tiers / gates fields mean nothing to them).
+                return job.run(WeekendTierRunRequest(
+                    force=bool(req and req.force)))
             return job.run()
 
         @app.post("/jobs/run-all", response_model=list[JobResult])
