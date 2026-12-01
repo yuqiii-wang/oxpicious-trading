@@ -131,11 +131,24 @@ band-break HIGH streak (`in_high_streak` — derived at READ time from
 the wholesale-rebuilt episodes in the series view, never stored, so it
 cannot drift); SELL = the no-buy stance, never a short.** The Wilder
 RSI(30)-of-the-yield top-2% state (`recent_high` — the Short-Term
-Movements card's determination) rides as the ENTRY SHARPENER gauge.
-The studies backing it:
+Movements card's determination) rides as the ENTRY SHARPENER gauge —
+NEVER the primary state (the 2026-12-01 perf study's negative: pooled
+fwd60 +1.18/+1.22, negative worst year at 20d). The studies backing
+it:
 `temp_scripts/debt_curve_rules_study_2026-11-30.py` (the shipped rule)
 + `temp_scripts/debt_curve_rules_loosen_study_2026-11-30.py` (the
-2026-11-30 loosening; the .out.txt holds the measured grid). The tenor
+2026-11-30 loosening; the .out.txt holds the measured grid)
++ `temp_scripts/debt_rule_rooffloor_study_2026-12-01.py` (the
+substrate recheck — the est-roof/floor legs landed as SELL/sharpen
+markers, the triggers unchanged) + `temp_scripts/
+debt_curve_rule_perf_study_2026-12-01.py` (the performance
+continuation; pre-registered ship bar; every candidate FAILED the bar
+or inspection — the momentum guards give back the 2024/25 worst
+years, the OMO regime loses fwd60 with no 2026 coverage, the est-floor
+veto is a no-op inside the state, and the roof-anchor break leg is
+warmup noise (fires ~never past a series' first 90 rows — the numeric
+bar pass was the 2020 cohort's easing collapse); THE SHIPPED RULE
+STANDS UNCHANGED). The tenor
 is the NAV's Tenor next-level row (2026-12-01, user-directed "move
 Tenor to classification nav debt scope as the next level filter" — the
 page owns the pick via SecNavShell's `navRows` ChipRow and passes it to
