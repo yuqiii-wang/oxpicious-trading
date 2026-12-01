@@ -133,8 +133,18 @@ cannot drift); SELL = the no-buy stance, never a short.** The Wilder
 RSI(30)-of-the-yield top-2% state (`recent_high` — the Short-Term
 Movements card's determination) rides as the ENTRY SHARPENER gauge —
 NEVER the primary state (the 2026-12-01 perf study's negative: pooled
-fwd60 +1.18/+1.22, negative worst year at 20d). The studies backing
-it:
+fwd60 +1.18/+1.22, negative worst year at 20d). **THE ANCHOR IS
+PAIRS-ONLY (2026-12-01, user-directed "anchor only works for pairs,
+not for short term tech single curves"): the
+`hedge_pairs/_commons/anchor.py::anchor_window_mask` coordination —
+the yield curve anchors its signal date D, the NEXT curve's trigger
+is kept only inside [D, D + 5 rows] — lives in the hedge_pairs DEBT
+mode alone. A single curve has no second leg to carry the trigger,
+so the short-term tech curve rule considers NO anchor legs (the deep
+study confirmed it empirically: on mature single-series rows the
+anchor state fires 28 rows total across every curve family — below
+every frequency floor).**
+The studies backing it:
 `temp_scripts/debt_curve_rules_study_2026-11-30.py` (the shipped rule)
 + `temp_scripts/debt_curve_rules_loosen_study_2026-11-30.py` (the
 2026-11-30 loosening; the .out.txt holds the measured grid)
@@ -148,7 +158,12 @@ years, the OMO regime loses fwd60 with no 2026 coverage, the est-floor
 veto is a no-op inside the state, and the roof-anchor break leg is
 warmup noise (fires ~never past a series' first 90 rows — the numeric
 bar pass was the 2020 cohort's easing collapse); THE SHIPPED RULE
-STANDS UNCHANGED). The tenor
+STANDS UNCHANGED) + `temp_scripts/
+debt_curve_rule_deep_study_2026-12-01.py` (the idle continuation,
+mature rows: the anchor lead CLOSED, the OMO regime dead in 2026
+under ANY operative-rate reconstruction, and ONE PROPOSAL awaiting
+review — the mid-band momentum guard, fwd60 +1.492 / worst60 +0.944
+vs the shipped +1.365 / +0.932). The tenor
 is the NAV's Tenor next-level row (2026-12-01, user-directed "move
 Tenor to classification nav debt scope as the next level filter" — the
 page owns the pick via SecNavShell's `navRows` ChipRow and passes it to
