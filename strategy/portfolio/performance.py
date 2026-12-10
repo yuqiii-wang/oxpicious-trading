@@ -1,7 +1,10 @@
 """PortfolioPerformanceSync — refreshes ``strategy.portfolio_performance``
-(the Portfolio ordered-list substrate) from the ACTIVE baseline singleton
-runs: strategy_identity ⋈ strategy_results ⋈ strategy_risks ⋈ each run's
-LAST strategy_daily row (the realized + unrealized MTM total). One bounded
+(the Portfolio ordered-list substrate) from the ACTIVE baseline runs of
+THE SINGLETON STRATEGY only (the ``portfolio:<families>`` comb — user
+direction 2026-12-10 "just Singleton, take the active one, not individual
+analysis signals"): strategy_identity ⋈ strategy_results ⋈ strategy_risks
+⋈ each run's LAST strategy_daily row (the realized + unrealized MTM
+total), ONE newest row per (sec_type, code) via DISTINCT ON. One bounded
 read pass + one bulk upsert + one stale-row delete per sec_type — cheap
 enough to run inside every singleton invocation.
 
@@ -14,7 +17,11 @@ from __future__ import annotations
 from _common.db_commons import bulk_upsert_async
 from _common.log_setup import setup_logging
 
-from strategy.portfolio.config import MODE_SINGLETON, ORACLE_STRATEGY_PREFIX
+from strategy.portfolio.config import (
+    MODE_SINGLETON,
+    ORACLE_STRATEGY_PREFIX,
+    SINGLETON_STRATEGY_PREFIX,
+)
 from strategy.portfolio.data_definitions import PortfolioPerformanceRow
 
 logger = setup_logging("portfolio.performance")
@@ -22,7 +29,8 @@ logger = setup_logging("portfolio.performance")
 TABLE = "strategy.portfolio_performance"
 
 _ACTIVE_RUNS_SQL = f"""
-    SELECT i.sec_type,
+    SELECT DISTINCT ON (i.sec_type, i.code)
+           i.sec_type,
            i.code,
            i.strategy_name,
            i.seq_id,
@@ -49,9 +57,15 @@ _ACTIVE_RUNS_SQL = f"""
     ) d ON TRUE
     WHERE i.is_active AND i.parent_seq_id IS NULL AND i.status = 'completed'
       AND i.sec_type = ANY($1)
-      -- the oracle replay never ranks in the Portfolio list
-      -- (config.ORACLE_STRATEGY_PREFIX; solo-only, so no comb carries it)
+      -- THE SINGLETON STRATEGY only (config.SINGLETON_STRATEGY_PREFIX):
+      -- the mixed portfolio comb per security, never the individual
+      -- analysis-signal family runs; among a code's active combs the
+      -- newest supersedes (DISTINCT ON below). The oracle exclusion
+      -- (config.ORACLE_STRATEGY_PREFIX) is subsumed — oracle can never
+      -- ride a comb.
+      AND i.strategy_name LIKE '{SINGLETON_STRATEGY_PREFIX}%'
       AND i.strategy_name NOT LIKE '{ORACLE_STRATEGY_PREFIX}%'
+    ORDER BY i.sec_type, i.code, i.created_at DESC, i.seq_id DESC
 """
 
 

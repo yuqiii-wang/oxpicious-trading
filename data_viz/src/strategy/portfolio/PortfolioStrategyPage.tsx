@@ -215,9 +215,8 @@ export default function PortfolioStrategyPage() {
       ),
     },
     {
-      key: "sector", label: "Sector / Industry",
-      render: (r) =>
-        [r.sector_label, r.industry_label].filter(Boolean).join(" / ") || "—",
+      key: "industry", label: "Industry",
+      render: (r) => r.industry_label || "—",
     },
     {
       key: "strategy_name", label: "Strategy",

@@ -46,6 +46,18 @@ CATEGORY_HIGH_VOL = 3
 # portfolio:<families> comb can carry one.
 ORACLE_STRATEGY_PREFIX = "oracle"
 
+# The Portfolio list mirrors THE SINGLETON STRATEGY only (user-directed
+# 2026-12-10 "the strategy in portfolio should be just Singleton, take the
+# active one, not individual analysis signals"): the mixed multi-family
+# runs whose strategy_name is the portfolio comb ('portfolio:<families>' +
+# the _ft{N} suffix — what Run Strategy produces on the Singleton page for
+# a multi-family selection). The per-family rows (macd, mov_rsi, ...) are
+# the INDIVIDUAL analysis-signal backtests and never rank; among a code's
+# active combs the sync takes the newest (a retrained / re-selected comb
+# supersedes the old one). The oracle exclusion above is subsumed by this
+# include — oracle can never ride a comb.
+SINGLETON_STRATEGY_PREFIX = "portfolio:"
+
 
 class PortfolioClassifyParams(BaseModel):
     """The classification rule's tunables (study-derived; no per-run
