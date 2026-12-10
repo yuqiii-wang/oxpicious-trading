@@ -132,13 +132,17 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) cls ON TRUE
 LEFT JOIN LATERAL (
-    -- The industry-dimension labels for the list's sector/industry columns
-    -- (equity rows only; a debt code matches nothing and stays NULL)
+    -- The PRIMARY industry/theme label (user-directed 2026-12-10 "show
+    -- industry to its primary industry/theme, not just -"): the industry
+    -- dimension's row when the security carries one, else its strategy
+    -- dimension (theme) row — a 红利/宽基-classified ETF/index shows its
+    -- theme label instead of "-". ORDER BY the dim flag DESC (TRUE sorts
+    -- first) = industry dim preferred, strategy dim the fallback; equity
+    -- rows only (a debt code matches nothing and stays NULL).
     SELECT c.sector_label, c.industry_label
     FROM stats.sec_classification c
     WHERE c.code = b.code AND c.type = b.sec_type
-      AND c.is_industry_not_strategy
-    ORDER BY c.name
+    ORDER BY c.is_industry_not_strategy DESC, c.name
     LIMIT 1
 ) cls_lab ON TRUE
 LEFT JOIN LATERAL (
