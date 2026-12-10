@@ -219,10 +219,18 @@ export default function PortfolioStrategyPage() {
       render: (r) => r.industry_label || "—",
     },
     {
+      // Every portfolio row IS the Singleton strategy's active comb (the
+      // sync includes portfolio:<families> runs only) — the column shows
+      // the surface name; the full comb rides the hover title and stays
+      // on the payload for the run fetch.
       key: "strategy_name", label: "Strategy",
       render: (r) => (
-        <Typography variant="body2" sx={{ fontSize: "0.75rem" }}>
-          {r.strategy_name}
+        <Typography
+          variant="body2"
+          sx={{ fontSize: "0.75rem" }}
+          title={r.strategy_name}
+        >
+          Singleton
         </Typography>
       ),
     },
