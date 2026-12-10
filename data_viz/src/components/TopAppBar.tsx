@@ -57,8 +57,7 @@ const APPS: Record<AppKey, AppConfig> = {
     defaultPath: "/dataviz/debt",
     tabs: [
       { label: "Debt", path: "/dataviz/debt" },
-      { label: "Global Macro", path: "/dataviz/macro" },
-      { label: "US Macro", path: "/dataviz/usmacro" },
+      { label: "Macro", path: "/dataviz/macro" },
       { label: "Options", path: "/dataviz/szse-options" },
       { label: "ETF", path: "/dataviz/etf-margin" },
       { label: "Index", path: "/dataviz/index" },
@@ -86,6 +85,7 @@ const APPS: Record<AppKey, AppConfig> = {
     defaultPath: "/strategy/singleton",
     tabs: [
       { label: "Singleton", path: "/strategy/singleton" },
+      { label: "Portfolio", path: "/strategy/portfolio" },
       { label: "Forecast", path: "/strategy/forecast" },
     ],
   },

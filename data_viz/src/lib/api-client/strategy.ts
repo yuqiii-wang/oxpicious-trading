@@ -1,7 +1,7 @@
 import { fetchJson } from "./_cache";
 import { HttpError } from "./_retry";
 import type {
-  MaSpreadSecType,
+  StrategySecType,
   RunHistoryResponse,
   StrategyBacktestResponse,
   StrategyRiskResponse,
@@ -109,7 +109,7 @@ export interface SignalFamilyInfo {
  *  families with recorded standalone-tier events (the tag menu options;
  *  data-driven from the analysis signals tier). */
 export function fetchSignalFamilies(
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
 ): Promise<SignalFamilyInfo[]> {
   return fetchJson<{ sec_type: string; families: SignalFamilyInfo[] }>(
     `/api/strategy/singleton/signal-families?sec_type=${secType}`,
@@ -118,7 +118,7 @@ export function fetchSignalFamilies(
 
 export function fetchSingletonBacktest(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection = DEFAULT_STRATEGY_SELECTION,
   ft: number = 0,
   /** When given, load THIS run (the run-history selector) instead of the
@@ -139,7 +139,7 @@ export function fetchSingletonBacktest(
 
 export function fetchSingletonRisks(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection = DEFAULT_STRATEGY_SELECTION,
   ft: number = 0,
   /** When given, load THIS run's risks (the run-history selector). */
@@ -157,13 +157,50 @@ export function fetchSingletonRisks(
   );
 }
 
+// ---------------------------------------------------------------------------
+//  By-run fetchers — the Portfolio tab's list rows know the EXACT
+//  strategy_name + seq_id of the run they mirror (arbitrary names like
+//  "portfolio:bollinger+ma_cross_ft10" or "ma_spread_trading" are not
+//  expressible as a selection+ft pair), so these take the raw name.
+// ---------------------------------------------------------------------------
+
+/** The singleton backtest of ONE recorded run (raw strategy_name). */
+export function fetchSingletonBacktestByRun(
+  code: string,
+  secType: StrategySecType,
+  strategyName: string,
+  seqId: number,
+): Promise<StrategyBacktestResponse> {
+  const params = new URLSearchParams({
+    code, sec_type: secType, strategy_name: strategyName,
+    seq_id: String(seqId),
+  });
+  return fetchJson<StrategyBacktestResponse>(
+    `/api/strategy/singleton/backtest?${params.toString()}`);
+}
+
+/** The risks of ONE recorded run (raw strategy_name). */
+export function fetchSingletonRisksByRun(
+  code: string,
+  secType: StrategySecType,
+  strategyName: string,
+  seqId: number,
+): Promise<StrategyRiskResponse> {
+  const params = new URLSearchParams({
+    code, sec_type: secType, strategy_name: strategyName,
+    seq_id: String(seqId),
+  });
+  return fetchJson<StrategyRiskResponse>(
+    `/api/strategy/singleton/risks?${params.toString()}`);
+}
+
 /** Fetch the run history for a selection — recent strategy_identity runs
  *  (newest first), each with its stored params config. Feeds the run
  *  selector; pair a picked run's seq_id with fetchSingletonBacktest /
  *  fetchSingletonRisks to display it. */
 export function fetchSingletonRunHistory(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection = DEFAULT_STRATEGY_SELECTION,
   ft: number = 0,
 ): Promise<RunHistoryResponse> {
@@ -209,7 +246,7 @@ export interface RunStrategyResult {
  *  tag to this same string. */
 export function singletonRunTag(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection = DEFAULT_STRATEGY_SELECTION,
   ft: number = 0,
 ): string {
@@ -223,7 +260,7 @@ export function singletonRunTag(
  *  forbids commas). */
 export function singletonTrainTag(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection = DEFAULT_STRATEGY_SELECTION,
 ): string {
   const active = [...new Set(selection)].sort();
@@ -322,7 +359,7 @@ export interface CheckExistingResult {
  */
 export async function checkExistingStrategy(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection = DEFAULT_STRATEGY_SELECTION,
   ft: number = 0,
 ): Promise<CheckExistingResult> {
@@ -357,7 +394,7 @@ export async function checkExistingStrategy(
  */
 export async function runSingletonStrategy(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection = DEFAULT_STRATEGY_SELECTION,
   ft: number = 0,
   force: boolean = true,
@@ -384,20 +421,20 @@ export async function runSingletonStrategy(
 }
 
 /**
- * Train Model — submit the Optuna param optimizer
+ * Train Model — submit the weight-matrix trainer
  * (`python -m strategy.factors_and_algos._optm_engine`) for one
- * (code, secType) via the backend; on completion it upserts the best
- * params into strategy.algo_configs (the NEXT Run Strategy uses them
- * automatically). Returns at the cluster ACCEPT — training runs minutes
+ * (code, secType) via the backend; on a train-gate PASS it upserts the
+ * winning weight matrix into strategy.algo_configs (the NEXT Run Strategy
+ * uses it automatically; on a gate fail the naive matrix — the equal
+ * blend — stays). Returns at the cluster ACCEPT — training runs minutes
  * server-side; poll fetchStrategyProcessStatus under the same
  * process-id-tag. Training writes no backtest rows itself, so there is
  * no PK conflict path.
  */
 export async function trainStrategyModel(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection = DEFAULT_STRATEGY_SELECTION,
-  trials: number = 50,
   processIdTag?: string,
 ): Promise<RunStrategyResult> {
   const serialized = serializeSelection(selection);
@@ -405,7 +442,6 @@ export async function trainStrategyModel(
   if (code) params.set("code", code);
   if (secType) params.set("sec_type", secType);
   params.set("algo", serialized);
-  params.set("trials", String(trials));
   if (processIdTag) params.set("process_id_tag", processIdTag);
   const qs = params.toString();
   const res = await fetch(
@@ -431,10 +467,115 @@ export interface TrainConfigRow {
   updated_at: string | null;
 }
 
+/** The pairwise WEIGHT MATRIX — the strategy's one trained param
+ *  (Python: strategy.factors_and_algos._comb.data_definitions.weight_matrix).
+ *  Square over the portfolio's signal families; only the diagonal is
+ *  non-zero — family f's weight sits at values[f][f] and is one of
+ *  MATRIX_WEIGHT_LEVELS. The blend is Σ wᵢ·sigᵢ / Σ wᵢ, so weight 0
+ *  switches a family off and only the ratios matter. An EMPTY matrix
+ *  ({families: [], values: {}}) is the naive matrix over whatever
+ *  families a run selects; every diagonal entry 1.0 is the NAIVE matrix
+ *  (the equal-weight blend, the production default). */
+export interface WeightMatrix {
+  families: string[];
+  values: Record<string, Record<string, number>>;
+}
+
+/** The closed vocabulary of a diagonal entry
+ *  (weight_matrix.MATRIX_WEIGHT_LEVELS) — the trainer's choices. */
+export const MATRIX_WEIGHT_LEVELS = [0, 0.5, 1, 2] as const;
+
+/** In-sample grade of one matrix (loss/omega.py OmegaLoss.evaluate + the
+ *  cross-code totals objective.grade_search adds). */
+export interface OmegaBundle {
+  loss: number;
+  omega: number;
+  n_trades: number;
+  constraint_ok: boolean;
+  no_trades: boolean;
+  constraint_deficit: number;
+  n_months: number;
+  positive_month_fraction: number;
+  pnl: number;
+  capital: number;
+  n_decisions: number;
+  per_code: Record<string, { pnl: number; capital: number; n_decisions: number }>;
+}
+
+/** Out-of-sample grade of one matrix (loss/calmar.py CalmarLoss.evaluate +
+ *  the official risk score and the cross-code totals of
+ *  objective._calmar_bundle). */
+export interface CalmarBundle {
+  loss: number;
+  calmar: number;
+  n_trades: number;
+  constraint_ok: boolean;
+  no_trades: boolean;
+  constraint_deficit: number;
+  total_return: number;
+  max_dd_pct: number;
+  violation: boolean;
+  risk_score: number | null;
+  pnl: number;
+  capital: number;
+  max_dd_abs: number;
+  dd_trough_date: string | null;
+  n_decisions: number;
+  per_code: Record<string, { pnl: number; capital: number; n_decisions: number }>;
+}
+
+/** A finalist's compact out-of-sample grade (trainer.grade_summary). */
+export interface GradeSummary {
+  loss: number;
+  calmar: number;
+  total_return: number;
+  max_dd_pct: number;
+  risk_score: number | null;
+  n_decisions: number;
+  no_trades: boolean;
+  violation: boolean;
+  constraint_ok: boolean;
+}
+
+/** The train gate (MatrixTrainer.run_gate): the winner vs the NAIVE
+ *  matrix, both graded once on the untouched tail. */
+export interface GateBlock {
+  passed: boolean;
+  winner: { metrics: GradeSummary & { pref_rank?: number } };
+  naive: { metrics: GradeSummary & { pref_rank?: number } };
+}
+
+/** CSCV-lite overfitting diagnostic (trainer.compute_pbo). */
+export interface PboBlock {
+  pbo: number;
+  n_pairs: number;
+  spearman_rho: number;
+}
+
+/** Analytical Kelly outcome of the winner (kelly_result.KellyResult). */
+export interface KellyOutcome {
+  n_trades: number;
+  mean: number;
+  variance: number;
+  full_kelly: number;
+  capped_kelly: number;
+  fractional_kelly: number;
+  notional: number;
+}
+
+/** training_runs.report: the full-series sanity check, the train gate and
+ *  the PBO diagnostic whenever the run carries them. */
+export interface TrainReport {
+  full_series?: CalmarBundle | null;
+  gate?: GateBlock | null;
+  pbo?: PboBlock | null;
+}
+
 /** One training_runs header (a Train Model invocation). */
 export interface TrainRunRow {
   run_id: number;
   status: string;
+  /** The search budget asked for; n_trials is what actually ran. */
   trials: number;
   top_k: number;
   seed: number | null;
@@ -443,41 +584,33 @@ export interface TrainRunRow {
   finished_at: string | null;
   winner_trial_no: number | null;
   n_candidates: number | null;
-  grid_size: number | null;
+  /** 4^N matrices over N families — null on runs recorded before the
+   *  matrix trainer (2026-12-10). */
+  space_size: number | null;
   best_params: Record<string, unknown> | null;
-  best_a_metrics: Record<string, unknown> | null;
-  best_b_metrics: Record<string, unknown> | null;
-  kelly: Record<string, unknown> | null;
+  /** The winning weight matrix; null on pre-matrix runs. */
+  winner_matrix: WeightMatrix | null;
+  search_metrics: OmegaBundle | null;
+  oos_metrics: CalmarBundle | null;
+  kelly: KellyOutcome | null;
   error_text: string | null;
-  /** The run's final report bundle (training_runs.full_series_metrics):
-   *  the flat full-series sanity check plus the optional 2026-11-19
-   *  ``gate`` (winner vs the untrained default on the untouched tail)
-   *  and ``pbo`` ({pbo, n_pairs, spearman_rho}) blocks. Null/flat on old
-   *  runs. */
-  report: Record<string, unknown> | null;
-  /** REAL per-loss-type trial counts (the header `trials` column is the
-   *  --trials CLI arg — unused by the mixed-mode Set C comb grid). */
-  n_set_a: number;
-  n_set_c: number;
-  n_set_b: number;
+  report: TrainReport | null;
+  /** REAL count of the run's trial rows (one per tried matrix). */
+  n_trials: number;
 }
 
-/** The three regime loss types — displayed SEPARATELY in the logs UI
- *  (set_c_calmar = the mixed-mode Set C comb grid; binary runs carry
- *  set_a_omega instead). */
-export type TrainLossType = "set_a_omega" | "set_c_calmar" | "set_b_calmar";
-
-/** One evaluated point (Stage A TPE trial or Stage B grid point). */
+/** One tried weight matrix (training_trials). */
 export interface TrainTrialRow {
   run_id: number;
-  loss_type: TrainLossType;
   trial_no: number;
-  grid_idx: number;
-  params: Record<string, unknown>;
-  metrics: Record<string, unknown>;
-  loss: number;
+  matrix: WeightMatrix;
+  search_metrics: OmegaBundle;
+  search_loss: number;
   constraint_ok: boolean;
   no_trades: boolean;
+  /** The finalist's out-of-sample grade — null for a matrix that did not
+   *  reach the grading. */
+  oos_metrics: GradeSummary | null;
 }
 
 export interface TrainInfoResponse {
@@ -490,9 +623,9 @@ export interface TrainInfoResponse {
 
 /**
  * Fetch the Train Model info bundle from the DB: the config key's default
- * row, the trained config rows, the training run headers, and the
- * per-point trial log (all loss types) of the latest run — or of `runId`
- * when given (the UI run selector re-fetches on change).
+ * row, the trained config rows, the training run headers, and the tried
+ * weight matrices of the latest run — or of `runId` when given (the UI
+ * run selector re-fetches on change).
  *
  * `strategyName` is the FT-LESS config key (the family name, or
  * "portfolio:…" for a mixed selection — `selectionToStrategyName(sel)`
@@ -503,7 +636,7 @@ export interface TrainInfoResponse {
  */
 export async function fetchTrainInfo(
   code: string,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   strategyName: string = selectionToStrategyName(DEFAULT_STRATEGY_SELECTION),
   runId: number | null = null,
 ): Promise<TrainInfoResponse> {
@@ -535,7 +668,7 @@ export type { ForecastNextDayResponse, ForecastNextDayRow };
 /** Build the process-id-tag for a Run Forecast invocation (must match
  *  the server-side default forecast-run:<sec_type> so UI-passed and
  *  server-default tags dedupe identically). */
-export function forecastRunTag(secType: MaSpreadSecType): string {
+export function forecastRunTag(secType: StrategySecType): string {
   return `forecast-run:${secType}`;
 }
 
@@ -544,7 +677,7 @@ export function forecastRunTag(secType: MaSpreadSecType): string {
  *  anchor (the page's default all-codes view). Cached briefly — the
  *  rows only change on a Run Forecast / the nightly tier. */
 export async function fetchForecast(
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   code: string | null = null,
   anchorDate: string | null = null,
 ): Promise<ForecastNextDayResponse> {
@@ -565,7 +698,7 @@ export async function fetchForecast(
  *  poll fetchStrategyProcessStatus under the forecast tag. Always a
  *  fresh POST (never cached). */
 export async function runForecast(
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   processIdTag?: string,
 ): Promise<RunStrategyResult> {
   const params = new URLSearchParams();
@@ -581,4 +714,19 @@ export async function runForecast(
     throw new HttpError(res.status, text);
   }
   return (await res.json()) as RunStrategyResult;
+}
+
+/** Curated important stock codes (importance_rank <= 1 in
+ *  stats.sec_importance_ranks) — gates stock chips on Strategy pages. */
+export function fetchStrategyImportantStocks(): Promise<string[]> {
+  return fetchJson<{ codes: string[] }>(
+    "/api/strategy/important-stocks",
+  ).then((j) => j.codes ?? []);
+}
+
+/** Standard ChinaBond curve × tenor registry for Strategy Singleton & Forecast. */
+export function fetchStrategyDebtTenors(): Promise<Record<string, string[]>> {
+  return fetchJson<{ tenors_by_curve: Record<string, string[]> }>(
+    "/api/strategy/debt-tenors",
+  ).then((j) => j.tenors_by_curve ?? {});
 }

@@ -2,9 +2,10 @@
  * SecNavShell — shared layout for analysis pages built on useSecNav.
  *
  * Provides the common page structure every analysis item needs:
- *   1. Header — back button + title + subtitle (active sector/industry label)
- *      + controls row (CodeSearchBar · Refresh · extras — the sec_type
- *      toggle moved INTO the nav's Scope row, 2026-11-30)
+ *   1. Header — back button (only when `backPath` is given) + title +
+ *      subtitle (active sector/industry label) + controls row (CodeSearchBar
+ *      · Refresh · extras — the sec_type toggle moved INTO the nav's Scope
+ *      row, 2026-11-30)
  *   2. SecClassificationNav — opening with its Scope row (sec type + page
  *      scope groups) and Selection row (the selection grain), then the
  *      two-level cascade (L1 sector → L2 industry) + parallel strategy
@@ -37,6 +38,7 @@ import {
   SEC_TYPE_LABELS,
   SEC_TYPE_SHAPE,
   itemKindFor,
+  type NavItemKind,
   type NavScopeGroup,
 } from "@/shared/components/sec-classification/navScope";
 import type { SecNavSecType, SecNavState } from "./types";
@@ -46,7 +48,9 @@ interface SecNavShellProps {
   title: string;
   /** Page subtitle — usually starts with `${nav.headerLabel} — ...`. */
   subtitle: ReactNode;
-  backPath: string;
+  /** Back-arrow target. Omit on a page that IS a top-level destination (a
+   *  DataViz tab — nothing to go back to): the header renders no arrow. */
+  backPath?: string;
   /** aria-label for the back IconButton. Default: "back". */
   backLabel?: string;
   /** Sec types shown in the nav's Scope row. Omit for single-sec-type
@@ -71,6 +75,10 @@ interface SecNavShellProps {
    *  (SecClassificationNav's navRows — e.g. the debt scope's Tenor
    *  next-level filter). Undefined = no extra rows. */
   navRows?: ReactNode;
+  /** Page rows rendered INSIDE the classification nav ABOVE the
+   *  Sector/Strategy trees (SecClassificationNav's preRows — e.g. the
+   *  Portfolio page's Category row of the cascade). Undefined = none. */
+  preRows?: ReactNode;
   /** Replace the default single-select SecClassificationNav with a custom
    *  navigator (e.g. SecClassificationNavMulti for multi-select pages). The
    *  custom node receives no props — wire it from the page's own state. */
@@ -79,6 +87,23 @@ interface SecNavShellProps {
   errorPrefix?: string;
   /** Keep page content mounted (no spinner swap) while the nav reloads. Default true. */
   hideContentWhileLoading?: boolean;
+  /** Opt-in unscoped "All (N)" filter mode forwarded to SecClassificationNav:
+   *  skips useNavDefaults and renders the L1 "All (N)" tags. Default false. */
+  allowAll?: boolean;
+  /** Skip useNavDefaults without showing the L1 "All (N)" tags (e.g. Margin
+   *  Trends opens on an industry-wide view with L3 left on "All"). Default false. */
+  skipDefaults?: boolean;
+  /** Additional scope toggle groups rendered in the nav's Scope row (e.g.
+   *  Margin Trends' Index | ETF | Industry | Exchange attribution group).
+   *  When secTypes has ≤ 1 option, these replace the single-option secType
+   *  group so there is no redundant 1-button toggle. */
+  extraScopeGroups?: readonly NavScopeGroup[];
+  /** Custom Exchange row options forwarded to SecClassificationNav (e.g.
+   *  MARGIN_EXCHANGE_OPTIONS for exchange-only or custom venue lists). */
+  exchangeOptions?: ReadonlyArray<{ value: string; label: string }>;
+  /** Override the L3 row kind derived from nav.secType (`null` hides the L3
+   *  row; `undefined` uses itemKindFor(nav.secType)). */
+  itemKind?: NavItemKind | null;
   children: ReactNode;
 }
 
@@ -93,7 +118,19 @@ function searchPlaceholderFor(secType: SecNavSecType): string {
           ? "No search in the All scope"
           : secType === "debt"
             ? "Curve code (e.g. cgb / mtn_aaa)"
-            : "Stock code (e.g. 600000)";
+          : secType === "macro"
+            ? "Macro series (e.g. SPX / ust / GC / omo_rate)"
+            : secType === "entity"
+              ? "Holder name (e.g. 汇金)"
+              : secType === "options"
+                ? "Underlying code (e.g. 159919 / 510050 / 000300)"
+                : secType === "futures"
+                  ? "Futures product (e.g. IF / IC / T / CN / MCA)"
+                  : secType === "margin"
+                    ? "Code or industry (e.g. 000300 / 510300 / 银行)"
+                    : secType === "exchange"
+                      ? "Exchange (SSE 上交所 / SZSE 深交所)"
+                      : "Stock code (e.g. 600000)";
 }
 
 export default function SecNavShell({
@@ -111,9 +148,15 @@ export default function SecNavShell({
   refreshTooltip,
   headerExtra,
   navRows,
+  preRows,
   navSlot,
   errorPrefix = "data",
   hideContentWhileLoading = true,
+  allowAll = false,
+  skipDefaults = false,
+  extraScopeGroups,
+  exchangeOptions,
+  itemKind,
   children,
 }: SecNavShellProps) {
   const navigate = useNavigate();
@@ -138,6 +181,15 @@ export default function SecNavShell({
     onChange: nav.setSecType,
     disabled: disableToggle,
   };
+  const hasMultiSecTypes = secTypes !== undefined && secTypes.length > 1;
+  const scopeGroups: readonly NavScopeGroup[] =
+    extraScopeGroups && extraScopeGroups.length > 0
+      ? hasMultiSecTypes
+        ? [secTypeScopeGroup, ...extraScopeGroups]
+        : extraScopeGroups
+      : [secTypeScopeGroup];
+  const effectiveItemKind =
+    itemKind === undefined ? itemKindFor(nav.secType) : (itemKind ?? undefined);
 
   return (
     <Box>
@@ -153,9 +205,11 @@ export default function SecNavShell({
       >
         <Box>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-            <IconButton onClick={() => navigate(backPath)} size="small" aria-label={backLabel}>
-              <ArrowBack />
-            </IconButton>
+            {backPath && (
+              <IconButton onClick={() => navigate(backPath)} size="small" aria-label={backLabel}>
+                <ArrowBack />
+              </IconButton>
+            )}
             <Typography variant="h5" sx={{ fontWeight: 700 }}>
               {title}
             </Typography>
@@ -193,7 +247,8 @@ export default function SecNavShell({
            tree. ---- */}
       {navSlot ?? (
         <SecClassificationNav
-          scope={[secTypeScopeGroup]}
+          scope={scopeGroups}
+          exchangeOptions={exchangeOptions}
           sectors={nav.sectors}
           sectorId={nav.sectorId}
           industrySlug={nav.industrySlug}
@@ -206,13 +261,16 @@ export default function SecNavShell({
           themeSlug={nav.themeSlug}
           onStrategyChange={nav.handleStrategyChange}
           onThemeChange={nav.handleThemeChange}
-          itemKind={itemKindFor(nav.secType)}
+          itemKind={effectiveItemKind}
           selectedItemCode={nav.searchCode}
           onItemSelected={nav.onItemSelected}
           onClearItemSelection={nav.onClearItemSelection}
           isItemAllowed={nav.isCodeAllowed}
           itemDisabledReason={nav.codeRefusedMessage}
           navRows={navRows}
+          preRows={preRows}
+          allowAll={allowAll}
+          skipDefaults={skipDefaults}
           loading={nav.loading}
         />
       )}

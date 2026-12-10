@@ -8,6 +8,7 @@ export {
   clearApiCache,
   invalidateCacheForUrl,
   invalidateCacheForPrefix,
+  primeApiCache,
 } from "./_cache";
 
 // Shared fetch transport (retry + per-endpoint timeout). Every fetchJson
@@ -23,18 +24,23 @@ export {
 
 export {
   fetchDebtCredit,
+  fetchDebtCds,
   fetchDebtDaily,
   fetchPbocOmaAnnouncements,
 } from "./debt";
 
 export {
   fetchMacroDaily,
+  fetchMacroThemes,
 } from "./macro";
 
 export {
   fetchUsTreasuryDaily,
   fetchUsIndexDaily,
+  fetchUsShortRateDaily,
 } from "./usmacro";
+
+export { fetchPbocStats } from "./pboc";
 
 export {
   NEWS_UNCLASSIFIED_ID,
@@ -49,6 +55,7 @@ export {
   runNewsSearch,
   fetchNewsTokenize,
   fetchNewsSearchTokens,
+  type NewsVerdictParams,
 } from "./news";
 
 export {
@@ -114,6 +121,19 @@ export {
   fetchSimilarIndices,
 } from "./sec-composition";
 
+export {
+  fetchSecHolders,
+  fetchSecHolderReports,
+  invalidateSecHoldersCache,
+  fetchHolderEntityTree,
+  fetchHolderEntity,
+  invalidateHolderEntitiesCache,
+  invalidateHolderEntityCache,
+  type HolderEntityScope,
+} from "./sec-holders";
+
+export { fetchSecIssuer, invalidateSecIssuerCache } from "./sec-issuers";
+
 export { fetchSecBoardMap } from "./sec-board";
 
 export {
@@ -137,6 +157,8 @@ export {
   fetchMovAveSpreadChartEma,
   fetchMovAveSpreadChartShared,
   fetchMovAveSpreadExtras,
+  fetchMovAveSpreadMoneyFlow,
+  fetchMovAveSpreadRsiPeriods,
 } from "./analysis-ma-spread";
 
 
@@ -144,6 +166,7 @@ export { fetchMarketRegimeSpans } from "./analysis-market-regimes";
 
 export {
   fetchPeChart,
+  fetchPeRatio,
   fetchPeStreaks,
 } from "./analysis-pe";
 
@@ -154,6 +177,20 @@ export {
   fetchValuationThemes,
   fetchValuationStrategyThemes,
 } from "./analysis-valuation";
+
+export {
+  fetchValuationRules,
+  fetchValuationCurves,
+  fetchValuationPerformance,
+} from "./analysis-signals-valuation";
+
+export {
+  fetchRiskThemes,
+  fetchRiskStrategyThemes,
+  fetchRiskRules,
+  fetchRiskCurves,
+  fetchRiskPerformance,
+} from "./analysis-signals-risks";
 
 export {
   fetchMarketCrowdednessCodes,
@@ -171,6 +208,12 @@ export {
 export type { VolatilitySecType } from "./analysis-volatility";
 
 export {
+  fetchOptionsVolIndexStats,
+  fetchOptionsWallGexStats,
+  fetchOptionsStrikeProfile,
+} from "./analysis-options";
+
+export {
   fetchDebtThemes,
   fetchDebtBroadMarketFlagships,
   fetchDebtCurveTenors,
@@ -179,14 +222,29 @@ export {
   fetchDebtEquityPremium,
   fetchDebtStockBondSeesaw,
   fetchDebtCurvePca,
-  fetchDebtCurvePcaLoadings,
   fetchDebtCarry,
   fetchDebtNcdPolicySpread,
+  fetchDebtPolicyBound,
   fetchDebtCnUsSpread,
   fetchDebtYieldStreaks,
   fetchDebtRoofFloorRegistry,
+  fetchDebtSeesawSignal,
   fetchDebtRoofFloor,
+  fetchDebtRsiPeriods,
 } from "./analysis-debt";
+
+export {
+  fetchMacroOvernightPassthrough,
+  fetchMacroOvernightBuckets,
+  fetchMacroTransmissionChain,
+  fetchMacroChannelExposure,
+  fetchMacroStateDependence,
+  fetchMacroCrossSection,
+  fetchMacroMarketBreadth,
+  fetchMacroMarketRegime,
+  fetchMacroMarketDaily,
+  fetchMacroPolicyEvents,
+} from "./analysis-macro";
 
 export {
   fetchOracleCodes,
@@ -233,14 +291,6 @@ export {
   runIndustryCorrOffsetsRefresh,
   INDUSTRY_CORR_OFFSET_RUN_TAG,
 } from "./analysis-corr-offsets";
-
-export {
-  fetchNewsProviderAudit,
-  fetchNewsContentAudit,
-  fetchNewsCoverageAudit,
-  runNewsAuditRefresh,
-  NEWS_AUDIT_RUN_TAG,
-} from "./text-news-audit";
 
 export {
   fetchSignalAuditMeta,
@@ -315,9 +365,8 @@ export {
   fetchTradingSignals,
   fetchTradingSignalHistory,
   fetchSignalRules,
-  fetchSignalAmplificationRules,
-  fetchSignalAmplificationHistory,
   fetchSignalPortfolios,
+  fetchSignalPortfolioCodes,
   fetchPortfolioSignals,
   fetchPortfolioSignalHistory,
   fetchTrendSpans,
@@ -331,15 +380,9 @@ export {
   type SignalRuleParams,
   type SignalRuleDocument,
   type SignalRulesResponse,
-  type SignalAmplifierBinding,
-  type SignalAmplificationEvidence,
-  type SignalAmplificationRule,
-  type SignalAmplificationRulesResponse,
-  type SignalAmplificationBindingResult,
-  type SignalAmplificationRecord,
-  type SignalAmplificationHistoryResponse,
   type SignalPortfolio,
   type SignalPortfoliosResponse,
+  type SignalPortfolioCodesResponse,
   type PortfolioBenefitSnapshot,
   type PortfolioSignalGroup,
   type PortfolioSignalsResponse,
@@ -367,9 +410,16 @@ export type {
   CheckExistingResult,
   TrainConfigRow,
   TrainRunRow,
-  TrainLossType,
   TrainTrialRow,
   TrainInfoResponse,
+  WeightMatrix,
+  OmegaBundle,
+  CalmarBundle,
+  GradeSummary,
+  GateBlock,
+  PboBlock,
+  KellyOutcome,
+  TrainReport,
   RunHistoryItem,
   RunHistoryResponse,
   ForecastNextDayResponse,
@@ -379,6 +429,7 @@ export type {
 export {
   DEFAULT_STRATEGY_SELECTION,
   DEFAULT_FAULT_TOLERANCE,
+  MATRIX_WEIGHT_LEVELS,
   ftSuffix,
   selectionToStrategyName,
   serializeSelection,
@@ -386,6 +437,8 @@ export {
   fetchSignalFamilies,
   fetchSingletonBacktest,
   fetchSingletonRisks,
+  fetchSingletonBacktestByRun,
+  fetchSingletonRisksByRun,
   fetchSingletonRunHistory,
   checkExistingStrategy,
   runSingletonStrategy,
@@ -398,4 +451,19 @@ export {
   fetchForecast,
   runForecast,
   forecastRunTag,
+  fetchStrategyImportantStocks,
+  fetchStrategyDebtTenors,
 } from "./strategy";
+
+export {
+  fetchPortfolioNav,
+  fetchPortfolioPerformance,
+  PORTFOLIO_CATEGORY_CODES,
+} from "./strategy-portfolio";
+export type {
+  PortfolioSecType,
+  PortfolioCategory,
+  PortfolioNavResponse,
+  PortfolioPerformanceResponse,
+  PortfolioPerformanceRow,
+} from "./strategy-portfolio";

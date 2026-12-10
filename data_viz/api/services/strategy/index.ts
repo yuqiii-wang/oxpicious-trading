@@ -37,7 +37,14 @@ export {
   type TrainConfigRow,
   type TrainRunRow,
   type TrainTrialRow,
-  type TrainLossType,
+  type WeightMatrix,
+  type OmegaBundle,
+  type CalmarBundle,
+  type GradeSummary,
+  type GateBlock,
+  type PboBlock,
+  type KellyOutcome,
+  type TrainReport,
 } from "./train-history.js";
 
 export {
@@ -55,3 +62,19 @@ export {
   fetchForecast,
   runForecastScript,
 } from "./forecast.js";
+
+export {
+  fetchImportantStockCodes,
+  isImportantStock,
+  fetchDebtTenorsRegistry,
+  parseDebtCode,
+} from "./important-stocks.js";
+
+export {
+  fetchPortfolioNav,
+  fetchPortfolioPerformance,
+  type PortfolioNavResponse,
+  type PortfolioPerformanceResponse,
+  type PortfolioPerformanceRow,
+  type PortfolioSecType,
+} from "./portfolio.js";

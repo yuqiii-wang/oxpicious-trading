@@ -3,7 +3,6 @@ import { Box } from "@mui/material";
 import TopAppBar from "@/components/TopAppBar";
 import DebtPage from "@/dataviz/pages/DebtPage";
 import MacroPage from "@/dataviz/pages/MacroPage";
-import UsMacroPage from "@/dataviz/pages/UsMacroPage";
 import OptionsPage from "@/dataviz/pages/OptionsPage";
 import EtfMarginPage from "@/dataviz/pages/EtfMarginPage";
 import IndexPage from "@/dataviz/pages/IndexPage";
@@ -25,15 +24,18 @@ import OppositeIndustryCorrelationsPage from "@/analysis/pages/Composites/Opposi
 import AiMarketQaPage from "@/analysis/pages/Text/AiMarketQa/AiMarketQaPage";
 import MarketSentimentNewsPage from "@/analysis/pages/Text/MarketSentimentNews/MarketSentimentNewsPage";
 import NewsTextStatesPage from "@/analysis/pages/Text/NewsTextStates/NewsTextStatesPage";
-import NewsAuditPage from "@/analysis/pages/Text/NewsAudit/NewsAuditPage";
 import SignalRulesAuditPage from "@/analysis/pages/Composites/SignalRulesAudit/SignalRulesAuditPage";
 import MaSpreadPage from "@/analysis/pages/MaSpreadPage";
 import MarketBetaPage from "@/analysis/pages/MarketBetaPage";
 import PePage from "@/analysis/pages/PePage";
 import DividendsPage from "@/analysis/pages/DividendsPage";
 import EtfHoldingsPage from "@/analysis/pages/EtfHoldingsPage";
+import EntityPage from "@/analysis/pages/EntityPage";
 import MarketCrowdednessPage from "@/analysis/pages/MarketCrowdednessPage";
 import VolatilityPage from "@/analysis/pages/VolatilityPage";
+// The Composites "Macro" card (the dataviz /dataviz/macro MacroPage above
+// is a different page — the import paths keep the two apart).
+import CompositesMacroPage from "@/analysis/pages/Composites/Macro/MacroPage";
 import MarginTrendsPage from "@/analysis/pages/MarginTrendsPage";
 import FuturesAnalysisPage from "@/analysis/pages/FuturesAnalysis";
 import OptionsAnalysisPage from "@/analysis/pages/OptionsAnalysis";
@@ -41,10 +43,10 @@ import SignalsPage from "@/analysis/pages/SignalsPage";
 import AiAnalysisPage from "@/analysis/pages/AiPage";
 import RecentMovementsPage from "@/analysis/pages/RecentMovements";
 import HedgePairsPage from "@/analysis/pages/HedgePairs";
-import OptionsSignalsPage from "@/analysis/pages/OptionsSignals";
-import SignalAmplificationPage from "@/analysis/pages/SignalAmplification";
 import OraclePage from "@/analysis/pages/Oracle";
 import DebtSignalsPage from "@/analysis/pages/DebtSignals";
+import ValuationPage from "@/analysis/pages/Signals/Valuation";
+import RisksPage from "@/analysis/pages/Signals/Risks";
 import DebtLandingPage from "@/analysis/pages/Debt";
 import DebtYieldCurvesPage from "@/analysis/pages/Debt/YieldCurvesPage";
 import DebtEquityPremiumPage from "@/analysis/pages/Debt/EquityPremiumPage";
@@ -53,9 +55,9 @@ import DebtCurvePcaPage from "@/analysis/pages/Debt/CurvePcaPage";
 import DebtCarryPage from "@/analysis/pages/Debt/CarryPage";
 import DebtNcdPolicySpreadPage from "@/analysis/pages/Debt/NcdPolicySpreadPage";
 import DebtCnUsSpreadPage from "@/analysis/pages/Debt/CnUsSpreadPage";
-import DebtYieldStreaksPage from "@/analysis/pages/Debt/YieldStreaksPage";
 import DebtShortTermMovementsPage from "@/analysis/pages/Debt/ShortTermMovementsPage";
 import SingletonStrategyPage from "@/strategy/SingletonStrategyPage";
+import PortfolioStrategyPage from "@/strategy/portfolio/PortfolioStrategyPage";
 import ForecastPage from "@/strategy/forecast/ForecastPage";
 import ServiceMonitorPage from "@/monitor/pages/ServiceMonitor";
 import ExternalResourcesPage from "@/monitor/pages/ExternalResources";
@@ -99,8 +101,12 @@ export default function App() {
           <Route path="/live/stock" element={<LiveDataStockPage />} />
           <Route path="/dataviz" element={<Navigate to="/dataviz/debt" replace />} />
           <Route path="/dataviz/debt" element={<DebtPage />} />
+          {/* One Macro page for the US / Global / CN macro series (the
+              classification nav picks the panels); the former US Macro and
+              CN Macro tabs redirect to it. */}
           <Route path="/dataviz/macro" element={<MacroPage />} />
-          <Route path="/dataviz/usmacro" element={<UsMacroPage />} />
+          <Route path="/dataviz/usmacro" element={<Navigate to="/dataviz/macro" replace />} />
+          <Route path="/dataviz/cnmacro" element={<Navigate to="/dataviz/macro" replace />} />
           <Route path="/dataviz/szse-options" element={<OptionsPage />} />
           <Route path="/dataviz/etf-margin" element={<EtfMarginPage />} />
           <Route path="/dataviz/index" element={<IndexPage />} />
@@ -115,6 +121,7 @@ export default function App() {
           <Route path="/analysis/commons/pe" element={<PePage />} />
           <Route path="/analysis/commons/dividends" element={<DividendsPage />} />
           <Route path="/analysis/commons/etf-holdings" element={<EtfHoldingsPage />} />
+          <Route path="/analysis/commons/entity" element={<EntityPage />} />
           <Route path="/analysis/commons/market-crowdedness" element={<MarketCrowdednessPage />} />
           <Route path="/analysis/commons/volatility" element={<VolatilityPage />} />
           <Route path="/analysis/derivatives" element={<DerivativesPage />} />
@@ -122,6 +129,14 @@ export default function App() {
           <Route path="/analysis/derivatives/futures" element={<FuturesAnalysisPage />} />
           <Route path="/analysis/derivatives/options" element={<OptionsAnalysisPage />} />
           <Route path="/analysis/composites" element={<CompositesPage />} />
+          {/* The Macro transmission card moved here from Commons
+              (2026-12-06); the old /analysis/commons/macro deep link
+              redirects to its new /analysis/composites/macro home. */}
+          <Route path="/analysis/composites/macro" element={<CompositesMacroPage />} />
+          <Route
+            path="/analysis/commons/macro"
+            element={<Navigate to="/analysis/composites/macro" replace />}
+          />
           <Route
             path="/analysis/composites/opposite-industry-correlations"
             element={<OppositeIndustryCorrelationsPage />}
@@ -142,10 +157,6 @@ export default function App() {
             element={<Navigate to="/analysis/text/market-sentiment-news" replace />}
           />
           <Route
-            path="/analysis/composites/news-audit"
-            element={<Navigate to="/analysis/text/news-audit" replace />}
-          />
-          <Route
             path="/analysis/composites/news-text-states"
             element={<Navigate to="/analysis/text/news-text-states" replace />}
           />
@@ -158,15 +169,14 @@ export default function App() {
               above, under the old composites prefix). */}
           <Route path="/analysis/text/ai-market-qa" element={<AiMarketQaPage />} />
           <Route path="/analysis/text/market-sentiment-news" element={<MarketSentimentNewsPage />} />
-          <Route path="/analysis/text/news-audit" element={<NewsAuditPage />} />
           <Route path="/analysis/text/news-text-states" element={<NewsTextStatesPage />} />
           <Route path="/analysis/signals" element={<SignalsPage />} />
           <Route path="/analysis/signals/recent-movements" element={<RecentMovementsPage />} />
           <Route path="/analysis/signals/hedge-pairs" element={<HedgePairsPage />} />
-          <Route path="/analysis/signals/options" element={<OptionsSignalsPage />} />
-          <Route path="/analysis/signals/signal-amplification" element={<SignalAmplificationPage />} />
           <Route path="/analysis/signals/oracle" element={<OraclePage />} />
           <Route path="/analysis/signals/debt" element={<DebtSignalsPage />} />
+          <Route path="/analysis/signals/valuation" element={<ValuationPage />} />
+          <Route path="/analysis/signals/risks" element={<RisksPage />} />
           {/* Debt tab — a landing page of cards, one dedicated page per analysis */}
           <Route path="/analysis/debt" element={<DebtLandingPage />} />
           <Route path="/analysis/debt/yield-curves" element={<DebtYieldCurvesPage />} />
@@ -176,12 +186,15 @@ export default function App() {
           <Route path="/analysis/debt/carry" element={<DebtCarryPage />} />
           <Route path="/analysis/debt/ncd-policy-spread" element={<DebtNcdPolicySpreadPage />} />
           <Route path="/analysis/debt/cn-us-spread" element={<DebtCnUsSpreadPage />} />
-          <Route path="/analysis/debt/yield-streaks" element={<DebtYieldStreaksPage />} />
+          {/* Yield Streaks folded into Short-Term Movements 2026-12-06 —
+              legacy URLs land on the merged page */}
+          <Route path="/analysis/debt/yield-streaks" element={<Navigate to="/analysis/debt/short-term-movements" replace />} />
           <Route path="/analysis/debt/short-term-movements" element={<DebtShortTermMovementsPage />} />
           <Route path="/analysis/ai" element={<AiAnalysisPage />} />
           <Route path="/strategy" element={<Navigate to="/strategy/singleton" replace />} />
           <Route path="/strategy/forecast" element={<ForecastPage />} />
           <Route path="/strategy/singleton" element={<SingletonStrategyPage />} />
+          <Route path="/strategy/portfolio" element={<PortfolioStrategyPage />} />
           <Route path="/monitor" element={<ServiceMonitorPage />} />
           <Route path="/monitor/cautions" element={<CautionsPage />} />
           <Route path="/monitor/ext-resources" element={<ExternalResourcesPage />} />

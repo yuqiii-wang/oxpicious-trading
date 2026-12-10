@@ -20,6 +20,8 @@
 \ir forecast_next_day.sql
 \ir trade_decision_seqs/strategy_daily.sql
 \ir trade_decision_seqs/strategy_risks.sql
+\ir portfolio_classification.sql
+\ir portfolio_performance.sql
 
 -- views / maintenance
 \ir trade_decision_seqs/08_views.sql

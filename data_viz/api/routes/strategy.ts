@@ -39,23 +39,49 @@ import {
   fetchRunHistory,
   fetchForecast,
   runForecastScript,
+  fetchImportantStockCodes,
+  isImportantStock,
+  fetchDebtTenorsRegistry,
+  fetchPortfolioNav,
+  fetchPortfolioPerformance,
   DEFAULT_STRATEGY_NAME,
   DEFAULT_FAULT_TOLERANCE,
 } from "../services/strategy/index.js";
+import type { PortfolioSecType } from "../services/strategy/index.js";
 import {
   getPythonProcessDetails,
   getPythonProcessResult,
 } from "../services/infra/py-runner.service.js";
-import type { MaSpreadSecType } from "../../shared/types.js";
+import type { StrategySecType } from "../../shared/types.js";
 
 const router = Router();
 
-const VALID_SEC_TYPES = new Set(["etf", "index", "stock"]);
+const VALID_SEC_TYPES = new Set(["etf", "index", "stock", "debt"]);
 
-/** 400 — sec_type outside the etf/index/stock vocabulary (legacy text kept). */
+/** 400 — sec_type outside the etf/index/stock/debt vocabulary. */
 function requireValidSecType(raw: string): void {
   if (!VALID_SEC_TYPES.has(raw)) {
-    throw new HttpError(400, "INVALID_PARAM", `Invalid sec_type: ${raw}. Expected etf/index/stock.`);
+    throw new HttpError(
+      400,
+      "INVALID_PARAM",
+      `Invalid sec_type: ${raw}. Expected etf/index/stock/debt.`,
+    );
+  }
+}
+
+/** 403 — enforce important-stocks-only for stock strategy runs & training. */
+async function requireImportantStockIfStock(
+  secType: StrategySecType,
+  code: string,
+): Promise<void> {
+  if (secType !== "stock") return;
+  const ok = await isImportantStock(code);
+  if (!ok) {
+    throw new HttpError(
+      403,
+      "INVALID_PARAM",
+      `Stock ${code} is not an important stock (importance_rank <= 1). Strategy runs and training are enabled for important stocks only.`,
+    );
   }
 }
 
@@ -80,6 +106,21 @@ function parseParams(req: Request) {
   return { code, rawSecType, strategyName, seqId };
 }
 
+// Curated important stock codes (importance_rank <= 1 in
+// stats.sec_importance_ranks) — gates stock chips on Strategy pages.
+// GET /api/strategy/important-stocks -> { codes: string[] }
+router.get("/important-stocks", wrapAsync(async (_req: Request, res: Response) => {
+  const codes = await fetchImportantStockCodes();
+  res.json({ codes });
+}));
+
+// Standard ChinaBond curve × tenor registry for Strategy Singleton & Forecast.
+// GET /api/strategy/debt-tenors -> { tenors_by_curve: Record<string, string[]> }
+router.get("/debt-tenors", wrapAsync(async (_req: Request, res: Response) => {
+  const tenorsByCurve = await fetchDebtTenorsRegistry();
+  res.json({ tenors_by_curve: tenorsByCurve });
+}));
+
 // The SIGNAL TAGS menu — the analysis signal families with recorded
 // standalone-tier events for the sec_type (data-driven; the strategy
 // tier picks up analysis_signals.history_signals events by family).
@@ -89,7 +130,7 @@ router.get("/singleton/signal-families", wrapAsync(async (req: Request, res: Res
   const rawSecType = typeof req.query.sec_type === "string"
     ? req.query.sec_type.trim().toLowerCase() : "index";
   requireValidSecType(rawSecType);
-  const families = await fetchSignalFamilies(rawSecType as MaSpreadSecType);
+  const families = await fetchSignalFamilies(rawSecType as StrategySecType);
   res.json({ sec_type: rawSecType, families });
 }));
 
@@ -97,7 +138,7 @@ router.get("/singleton/backtest", wrapAsync(async (req: Request, res: Response) 
   const { code, rawSecType, strategyName, seqId } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
   requireValidSecType(rawSecType);
-  const result = await runSingletonBacktest(code, rawSecType as MaSpreadSecType, strategyName, seqId);
+  const result = await runSingletonBacktest(code, rawSecType as StrategySecType, strategyName, seqId);
   res.json(result);
 }));
 
@@ -105,7 +146,7 @@ router.get("/singleton/risks", wrapAsync(async (req: Request, res: Response) => 
   const { code, rawSecType, strategyName, seqId } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
   requireValidSecType(rawSecType);
-  const result = await fetchStrategyRisks(code, rawSecType as MaSpreadSecType, strategyName, seqId);
+  const result = await fetchStrategyRisks(code, rawSecType as StrategySecType, strategyName, seqId);
   res.json(result);
 }));
 
@@ -118,7 +159,7 @@ router.get("/singleton/run-history", wrapAsync(async (req: Request, res: Respons
   const { code, rawSecType, strategyName } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
   requireValidSecType(rawSecType);
-  const result = await fetchRunHistory(code, rawSecType as MaSpreadSecType, strategyName);
+  const result = await fetchRunHistory(code, rawSecType as StrategySecType, strategyName);
   res.json(result);
 }));
 
@@ -133,7 +174,7 @@ router.get("/singleton/check", wrapAsync(async (req: Request, res: Response) => 
   const { code, rawSecType, strategyName } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
   requireValidSecType(rawSecType);
-  const existing = await checkExistingStrategy(code, rawSecType as MaSpreadSecType, strategyName);
+  const existing = await checkExistingStrategy(code, rawSecType as StrategySecType, strategyName);
   if (existing) {
     res.json({ exists: true, ...existing });
   } else {
@@ -148,6 +189,7 @@ router.post("/singleton/run", wrapAsync(async (req: Request, res: Response) => {
   const { code, rawSecType } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
   requireValidSecType(rawSecType);
+  await requireImportantStockIfStock(rawSecType as StrategySecType, code);
   // algo query param: serialized selection like "macd,mov_rsi"
   // (understood by Python's _parse_algo_arg). Falls back to the default
   // binary algo (macd) when absent.
@@ -175,19 +217,23 @@ router.post("/singleton/run", wrapAsync(async (req: Request, res: Response) => {
   const processIdTag = typeof req.query.process_id_tag === "string"
     ? req.query.process_id_tag.trim() : undefined;
   const result = await runStrategyScript(
-    code, rawSecType as MaSpreadSecType, algo, faultTolerance, force,
+    code, rawSecType as StrategySecType, algo, faultTolerance, force,
     processIdTag,
   );
   res.json(result);
 }));
 
-// Train Model — the nested trainer (`_optm_engine`), submitted to the
-// server-cluster strategist. BINARY when `algo` is one family (Set A
-// TPE); MIXED when it is a serialized selection (the Set C comb grid —
-// the portfolio's weight-rule search). Upserts the best params into
-// strategy.algo_configs under the ft-less config name; the next "Run
-// Strategy" picks them up automatically. The trainer's FINAL STEP is
-// the trained strategy's own run (it spawns the run-once CLI,
+// Train Model — the weight-matrix trainer (`_optm_engine`), submitted to
+// the server-cluster strategist. `algo` is a serialized selection of two
+// or more families ("macd,mov_rsi"): the trainer optimizes ONE param —
+// the diagonal of the pairwise weight matrix (each family 0 / 0.5 / 1 /
+// 2; the all-1.0 naive matrix is the equal blend). Search (Optuna, in-
+// sample Omega) → top-K → Kelly → out-of-sample Calmar grade → the
+// train gate (the winner vs the naive matrix on the untouched tail). On
+// a gate PASS the winning matrix is upserted into strategy.algo_configs
+// under the ft-less config name; the next "Run Strategy" picks it up
+// automatically. The trainer's FINAL STEP on a pass is the trained
+// strategy's own run (it spawns the run-once CLI,
 // strategy.singleton_trading, with --force at the pinned default FT) —
 // a finished training leaves a real run-history record without anyone
 // clicking Run. The response resolves at the cluster accept (one job
@@ -198,21 +244,19 @@ router.post("/singleton/train", wrapAsync(async (req: Request, res: Response) =>
   const { code, rawSecType } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
   requireValidSecType(rawSecType);
-  // algo query param: a single family name ("macd", binary training)
-  // or a serialized selection ("macd,mov_rsi", mixed portfolio
-  // training) — passed through verbatim; Python's trainer parses it.
+  await requireImportantStockIfStock(rawSecType as StrategySecType, code);
+  // algo query param: a serialized ≥2-family selection ("macd,mov_rsi")
+  // — passed through verbatim; Python's trainer parses it (the weight
+  // matrix needs at least two families; it rejects a single family and
+  // oracle).
   const algo = typeof req.query.algo === "string" && req.query.algo.trim()
     ? req.query.algo.trim() : DEFAULT_STRATEGY_NAME;
-  // trials query param: number of Optuna trials (default 50, 1-500).
-  const trialsRaw = typeof req.query.trials === "string"
-    ? req.query.trials.trim() : "";
-  const trials = trialsRaw ? Number(trialsRaw) || 50 : 50;
   // process_id_tag query param: optional dedupe tag for the py-runner
   // registry (defaults to singleton-train:<sec_type>:<code>:<algo>).
   const processIdTag = typeof req.query.process_id_tag === "string"
     ? req.query.process_id_tag.trim() : undefined;
   const result = await runTrainingScript(
-    code, rawSecType as MaSpreadSecType, algo, trials,
+    code, rawSecType as StrategySecType, algo,
     processIdTag,
   );
   res.json(result);
@@ -247,10 +291,9 @@ router.get("/singleton/process-result", wrapAsync(async (req: Request, res: Resp
 }));
 
 // Train Model history — default + trained algo_configs rows, training run
-// headers, and the per-point trial log for the latest (or ?run_id) run.
-// The loss types (set_a_omega / set_c_calmar / set_b_calmar) are tagged
-// per row so the UI can display them separately.
-// GET /api/strategy/singleton/train-info?sec_type=index&code=000300&strategy_name=macd[&run_id=1]
+// headers, and the tried weight matrices (one row per tried matrix) for
+// the latest (or ?run_id) run.
+// GET /api/strategy/singleton/train-info?sec_type=index&code=000001&strategy_name=macd,mov_rsi[&run_id=1]
 router.get("/singleton/train-info", wrapAsync(async (req: Request, res: Response) => {
   const { code, rawSecType, strategyName } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
@@ -258,7 +301,7 @@ router.get("/singleton/train-info", wrapAsync(async (req: Request, res: Response
   const runIdRaw = typeof req.query.run_id === "string" ? req.query.run_id.trim() : "";
   const runId = runIdRaw ? Number(runIdRaw) || null : null;
   const result = await fetchTrainInfo(
-    code, rawSecType as MaSpreadSecType, strategyName, runId,
+    code, rawSecType as StrategySecType, strategyName, runId,
   );
   res.json(result);
 }));
@@ -280,7 +323,7 @@ router.get("/forecast", wrapAsync(async (req: Request, res: Response) => {
   const anchorDate = typeof req.query.anchor_date === "string"
     && req.query.anchor_date.trim() ? req.query.anchor_date.trim() : null;
   const result = await fetchForecast(
-    rawSecType as MaSpreadSecType, code, anchorDate,
+    rawSecType as StrategySecType, code, anchorDate,
   );
   res.json(result);
 }));
@@ -299,8 +342,68 @@ router.post("/forecast/run", wrapAsync(async (req: Request, res: Response) => {
   const processIdTag = typeof req.query.process_id_tag === "string"
     ? req.query.process_id_tag.trim() : undefined;
   const result = await runForecastScript(
-    rawSecType as MaSpreadSecType, processIdTag,
+    rawSecType as StrategySecType, processIdTag,
   );
+  res.json(result);
+}));
+
+// ---------------------------------------------------------------------------
+// Portfolio tab — the 4-category classification nav + the ordered
+// performance list (strategy.portfolio_classification /
+// strategy.portfolio_performance, written by strategy.portfolio on every
+// singleton run).
+// ---------------------------------------------------------------------------
+
+const PORTFOLIO_SEC_TYPES: readonly string[] = ["all", "index", "etf", "stock", "debt"];
+
+function requireValidPortfolioSecType(raw: string): void {
+  if (!PORTFOLIO_SEC_TYPES.includes(raw)) {
+    throw HttpError.invalidParam(
+      "sec_type", `must be one of ${PORTFOLIO_SEC_TYPES.join(", ")}`);
+  }
+}
+
+// The classification trees of one (mode, sec_type, category) scope —
+// equity scopes return the sector/industry (left) + strategy/theme
+// (right) trees restricted to the classified members; debt returns the
+// ChinaBond curve tree (the page's Tenor chip row expands curve → codes).
+// GET /api/strategy/portfolio/nav?sec_type=index&category=2[&exchange=…]
+router.get("/portfolio/nav", wrapAsync(async (req: Request, res: Response) => {
+  const rawSecType = typeof req.query.sec_type === "string"
+    ? req.query.sec_type.trim().toLowerCase() : "index";
+  requireValidPortfolioSecType(rawSecType);
+  const result = await fetchPortfolioNav(
+    rawSecType,
+    req.query.category,
+    typeof req.query.exchange === "string" ? req.query.exchange : null,
+  );
+  res.json(result);
+}));
+
+// The ordered performance list of one (mode, sec_type, category[,
+// strategy_name][, nav picks]) scope — ranked by ½ PnL percentile + ½
+// negative risk percentile over the FILTERED peer group; best-composite
+// run per code when no strategy_name filter is set.
+// GET /api/strategy/portfolio/performance?sec_type=index&category=2
+//   [&sector_id=…&industry_slug=…&strategy_sector=…&theme_slug=…&strategy_name=…]
+router.get("/portfolio/performance", wrapAsync(async (req: Request, res: Response) => {
+  const rawSecType = typeof req.query.sec_type === "string"
+    ? req.query.sec_type.trim().toLowerCase() : "index";
+  requireValidPortfolioSecType(rawSecType);
+  const q = (name: string): string | null =>
+    typeof req.query[name] === "string" && (req.query[name] as string).trim()
+      ? (req.query[name] as string).trim() : null;
+  const category = req.query.category;
+  const result = await fetchPortfolioPerformance({
+    sec_type: rawSecType as PortfolioSecType,
+    category: category === undefined || category === null || category === "" || category === "all"
+      ? null : Number(category),
+    strategy_name: q("strategy_name"),
+    sector_id: q("sector_id"),
+    industry_slug: q("industry_slug"),
+    strategy_sector: q("strategy_sector"),
+    theme_slug: q("theme_slug"),
+  });
   res.json(result);
 }));
 

@@ -55,9 +55,14 @@ from _common.data_pipeline import bootstrap_runtime
 
 bootstrap_runtime()
 
+from _common.code_scope import CodeScope
 from strategy._common.db import print_wall_time  # noqa: F401
 from strategy._common.strategy_base import StrategyPipeline
-from strategy._common.constants import ALL_SEC_TYPES, DEFAULT_BUY_NOTIONAL
+from strategy._common.constants import (
+    ALL_SEC_TYPES,
+    DEFAULT_BUY_NOTIONAL,
+    VALID_STRATEGY_SEC_TYPES,
+)
 from strategy._trading.constants import DEFAULT_FAULT_TOLERANCE
 from strategy.singleton_trading import DEFAULT_ALGO, STRATEGY_PARAMS
 from strategy._risks import RiskRunner
@@ -70,7 +75,10 @@ from strategy.factors_and_algos import (
 # __getattr__ machinery stays untouched.
 from strategy.factors_and_algos.portfolio import PortfolioRunner
 from strategy.factors_and_algos._algo.fault_tolerance import append_ft_suffix
-from strategy._common.fetch import discover_available_codes
+from strategy._common.fetch import (
+    discover_available_codes,
+    validate_important_stock_codes,
+)
 
 from _common.log_setup import setup_logging
 
@@ -140,8 +148,10 @@ class SingletonTradingStrategy(StrategyPipeline):
                 f"Mixed (equal blend): 'macd,mov_rsi'."
             ),
         )
-        parser.add_argument("--sec-type", choices=("index", "etf", "stock"), default=None)
-        parser.add_argument("--codes", nargs="+", default=None)
+        parser.add_argument(
+            "--sec-type", choices=VALID_STRATEGY_SEC_TYPES, default=None,
+        )
+        CodeScope.add_arg(parser)
         parser.add_argument("--all", action="store_true")
         parser.add_argument("--buy-notional", type=float, default=DEFAULT_BUY_NOTIONAL)
         parser.add_argument("--seq-no", type=int, default=None)
@@ -161,9 +171,13 @@ class SingletonTradingStrategy(StrategyPipeline):
             "--comb-json", default=None,
             help=(
                 "MIXED-mode comb-config overrides (JSON), merged over the "
-                "portfolio's algo_configs row and the champion defaults — "
-                'e.g. \'{"enabled": false}\' to disable the comb stack, or '
-                '\'{"weights": {"mode": "mean_bar", "bar": 0.0025}}\'. '
+                "portfolio's algo_configs row and the default config (the "
+                "naive weight matrix, every other stage off) — e.g. "
+                '\'{"enabled": false}\' to disable the comb stack, or '
+                '\'{"weights": {"families": ["macd", "mov_rsi"], "values": '
+                '{"macd": {"macd": 2.0, "mov_rsi": 0.0}, "mov_rsi": '
+                '{"macd": 0.0, "mov_rsi": 1.0}}}}\' for a diagonal whose '
+                "entries are each 0, 0.5, 1 or 2. "
                 "See strategy/factors_and_algos/_comb/config.py."
             ),
         )
@@ -187,16 +201,23 @@ class SingletonTradingStrategy(StrategyPipeline):
         if self.ft > 0:
             self.trading_layer["fault_tolerance"] = self.ft
 
-        self.discovery = args.all or not args.codes
+        self.scope = CodeScope() if args.all else CodeScope.parse(args.codes)
+        if args.sec_type == "stock" and (args.all or self.scope.is_all):
+            raise SystemExit(
+                "stock strategy runs are enabled for important stocks "
+                "(importance_rank <= 1) only — pass --codes important or "
+                "explicit rank 0-1 stock codes"
+            )
+        self.discovery = args.all or self.scope.is_all
         self.sec_types = (args.sec_type,) if args.sec_type else ALL_SEC_TYPES
         self.codes_by_st = (
-            {args.sec_type: list(args.codes)}
-            if args.codes and not args.all and args.sec_type else None
+            {args.sec_type: list(self.scope.codes)}
+            if self.scope.kind == "codes" and args.sec_type else None
         )
 
         # MIXED-mode comb overrides (--comb-json): validated NOW via the
         # comb schema so an invalid override fails fast at startup, not
-        # mid-run. None keeps the champion defaults / DB row.
+        # mid-run. None keeps the default config / DB row.
         self.comb_overrides = None
         if args.comb_json:
             import json as _json
@@ -226,8 +247,37 @@ class SingletonTradingStrategy(StrategyPipeline):
         ft = self.ft
         selection = self.selection
         sec_types = self.sec_types
-        codes_by_st = self.codes_by_st
         t0 = self.t0
+
+        # Resolve scope per sec_type and enforce important-stocks-only rule.
+        codes_by_st: dict[str, list[str]] | None = (
+            dict(self.codes_by_st) if self.codes_by_st else None
+        )
+        explicit_codes_mode = self.scope.kind == "codes" and bool(args.sec_type)
+        if args.sec_type:
+            if self.scope.kind in ("important", "test"):
+                resolved = await self.scope.resolve(conn, args.sec_type)
+                codes_by_st = {args.sec_type: resolved}
+                logger.info(
+                    "    [scope] %s (%s) -> %d code(s)",
+                    args.sec_type, self.scope.describe(), len(resolved),
+                )
+            elif args.sec_type == "stock" and codes_by_st:
+                try:
+                    await validate_important_stock_codes(conn, codes_by_st["stock"])
+                except ValueError as exc:
+                    logger.error(f"error: {exc}")
+                    raise SystemExit(2) from None
+        elif "stock" in sec_types:
+            # Bare multi-sec-type discovery (e.g. strategy_once.json): keep the
+            # stock leg strictly limited to important stocks (rank 0-1).
+            imp_stocks = await CodeScope(kind="important").resolve(conn, "stock")
+            codes_by_st = codes_by_st or {}
+            codes_by_st["stock"] = imp_stocks
+            logger.info(
+                "    [scope] stock (important ranks 0-1) -> %d code(s)",
+                len(imp_stocks),
+            )
 
         if not self.is_mixed:
             # ---- BINARY mode: single algo (existing path) ----
@@ -235,13 +285,6 @@ class SingletonTradingStrategy(StrategyPipeline):
             strategy_name = append_ft_suffix(algo_name, ft)
             collector = AlgoSignalCollector({algo_name: 1.0})
 
-            # Trading-layer defaults + the algo's DEFAULT_PARAMS. The
-            # codes_by_st branch below re-merges DB algo_configs on top;
-            # without an explicit code list there is no (sec_type, code) to
-            # load a config for, so the algo defaults ARE the params (the
-            # algo's model params were retired with the 2026-11-07
-            # signals-picked-up refactor — DEFAULT_PARAMS now documents
-            # the analysis_signals source only).
             from strategy.factors_and_algos import get_algo
             params = {
                 **get_algo(algo_name).DEFAULT_PARAMS,
@@ -251,12 +294,10 @@ class SingletonTradingStrategy(StrategyPipeline):
             if ft > 0:
                 params["fault_tolerance"] = ft
 
-            # DB-backed param loading (existing path). The algo_configs key
-            # is the FT-LESS algo name — a config is a parametrization, the
-            # _ft{N} suffix is run identity only. (Phase 1 of the mixed
-            # branch follows the same rule; the trainer also writes under
-            # the ft-less name, so trained rows load at ANY fault tolerance.)
-            if codes_by_st:
+            # DB-backed param loading (explicit-code runs; scoped universe runs
+            # like nightly oracle load defaults without inserting hundreds of
+            # redundant default rows).
+            if explicit_codes_mode and codes_by_st:
                 for st in sec_types:
                     for code in codes_by_st.get(st, []):
                         inserted = await ensure_default_config(
@@ -267,9 +308,6 @@ class SingletonTradingStrategy(StrategyPipeline):
                                   f"{algo_name} config for {st}/{code}")
                 primary_st = next(iter(codes_by_st))
                 primary_code = codes_by_st[primary_st][0]
-                # min_holding_period is NOT forced here: when the optimizer
-                # (_optm_engine) tuned it, the DB algo_configs row wins; the
-                # hardcoded STRATEGY_PARAMS value is only the fallback.
                 tl = {
                     k: params[k] for k in _TRADING_LAYER_KEYS
                     if k in params and k != "min_holding_period"
@@ -282,8 +320,6 @@ class SingletonTradingStrategy(StrategyPipeline):
                     "min_holding_period",
                     STRATEGY_PARAMS["min_holding_period"],
                 )
-                # Provenance: link the run to the algo_configs row it
-                # actually loaded (trained row date / default / version).
                 source = await load_config_source(
                     conn, primary_st, primary_code, algo_name,
                 )
@@ -302,7 +338,7 @@ class SingletonTradingStrategy(StrategyPipeline):
                 sec_types=list(sec_types), codes_by_st=codes_by_st,
                 params=params, fetch_signal_fn=collector.fetch_signal_data,
                 backtest_fn=collector.run_backtest, daily_fn=collector.compute_daily_rows,
-                discovery=self.discovery,
+                discovery=self.discovery or bool(codes_by_st is None),
             )
             if not args.dry_run:
                 # Risks for exactly the runs this pass wrote.
@@ -377,6 +413,20 @@ class SingletonTradingStrategy(StrategyPipeline):
                     sec_types=list(sec_types),
                     seq_ids=portfolio.touched_seq_ids,
                 )
+
+        if not args.dry_run:
+            # Portfolio sync — the Portfolio tab's classification +
+            # performance substrate refreshes on EVERY singleton run
+            # (2026-12-10, user-directed "on every singleton run, should
+            # also update accordingly the portfolio data"): performance for
+            # exactly the sec_types this run touched, classification for
+            # every sec_type once per day. Best-effort: a sync failure
+            # logs but never fails the finished strategy run.
+            from strategy.portfolio import PortfolioSyncRunner
+
+            await PortfolioSyncRunner(conn).sync_after_run(
+                sec_types=tuple(sec_types), force=args.force,
+            )
 
 
 if __name__ == "__main__":
