@@ -38,6 +38,14 @@ CATEGORY_CREDIT = 1
 CATEGORY_DEFENSIVE = 2
 CATEGORY_HIGH_VOL = 3
 
+# The oracle (perfect-foresight hindsight replay) never ranks in the
+# Portfolio list (user-directed 2026-12-10 "in portfolio remove oracle
+# related"): oracle runs are solo-only — strategy_name 'oracle' /
+# 'oracle_ft{N}' (any multi-name selection carrying oracle is rejected at
+# parse), so a prefix exclusion drops every oracle run and no
+# portfolio:<families> comb can carry one.
+ORACLE_STRATEGY_PREFIX = "oracle"
+
 
 class PortfolioClassifyParams(BaseModel):
     """The classification rule's tunables (study-derived; no per-run

@@ -14,14 +14,14 @@ from __future__ import annotations
 from _common.db_commons import bulk_upsert_async
 from _common.log_setup import setup_logging
 
-from strategy.portfolio.config import MODE_SINGLETON
+from strategy.portfolio.config import MODE_SINGLETON, ORACLE_STRATEGY_PREFIX
 from strategy.portfolio.data_definitions import PortfolioPerformanceRow
 
 logger = setup_logging("portfolio.performance")
 
 TABLE = "strategy.portfolio_performance"
 
-_ACTIVE_RUNS_SQL = """
+_ACTIVE_RUNS_SQL = f"""
     SELECT i.sec_type,
            i.code,
            i.strategy_name,
@@ -49,6 +49,9 @@ _ACTIVE_RUNS_SQL = """
     ) d ON TRUE
     WHERE i.is_active AND i.parent_seq_id IS NULL AND i.status = 'completed'
       AND i.sec_type = ANY($1)
+      -- the oracle replay never ranks in the Portfolio list
+      -- (config.ORACLE_STRATEGY_PREFIX; solo-only, so no comb carries it)
+      AND i.strategy_name NOT LIKE '{ORACLE_STRATEGY_PREFIX}%'
 """
 
 
