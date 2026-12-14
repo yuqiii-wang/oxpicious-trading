@@ -35,6 +35,8 @@ from downloads._common import (
     RunStats,
 )
 
+from _common.service_heartbeat import eod_hour_for
+
 SERVICE = "downloads.bond.chinamoney"
 
 # Endpoint URLs — the service's external_request_config JSON row (urls
@@ -84,8 +86,12 @@ RE_DATE_RANGE_IN_NAME = re.compile(r"_(\d{8})_(\d{8})\.json$")
 # The fixings publish 11:30 China time; at/after this hour the day's
 # session is expected, before it only the previous one
 # (expected_publish_session) — a morning run finds the previous session
-# complete and makes no request.
-EOD_EXPECT_HOUR = 12
+# complete and makes no request. The hour lives in the service's
+# service_config ``eod_hour`` (2026-12-08 migration of the hardcoded
+# 12 — deliberately NOT start_time: the late-morning publication
+# precedes the 15:30 due boundary) — the literal is the fail-soft
+# fallback.
+EOD_EXPECT_HOUR = eod_hour_for(SERVICE, fallback=12)
 
 # The canonical CSV's date column (_write_frr_csv's header).
 DATE_COLUMN = "date"

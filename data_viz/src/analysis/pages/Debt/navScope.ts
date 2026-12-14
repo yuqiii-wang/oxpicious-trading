@@ -16,16 +16,17 @@
  * Every other index chip in the page's tree renders disabled; a typed /
  * jumped out-of-scope code is refused.
  *
- * DEBT-ONLY pages (Yield Streaks, Treasury-Curve PCA, Carry & Roll-down,
- * NCD vs Policy Rates, CN–US Spread): "if it is just for debt itself
- * analysis not equity included, should all add classification nav on debt
- * mode" — each page carries the debt scope's nav (the ChinaBond
- * yield-curve tree, DEBT_NAV_SOURCE — the Yield Curves page's). Its scope is the
- * curve(s) the analysis actually READS: the pick drives the series where
- * the page is per-curve (Yield Streaks: the curve; NCD: the rating curve
- * in focus), and on the whole-curve pages (PCA, Carry, CN–US) it names
- * the one curve the analysis is defined on. Curves outside the scope
- * render disabled with the reason.
+ * DEBT-ONLY pages (Short-Term Movements, Treasury-Curve PCA, Carry &
+ * Roll-down, NCD vs Policy Rates, CN–US Spread): "if it is just for debt
+ * itself analysis not equity included, should all add classification
+ * nav on debt mode" — each page carries the debt scope's nav (the
+ * ChinaBond yield-curve tree, DEBT_NAV_SOURCE — the Yield Curves
+ * page's). Its scope is the curve(s) the analysis actually READS: the
+ * pick drives the series where the page is per-curve (Short-Term
+ * Movements: the curve — its registry also decides the allowed set;
+ * NCD: the rating curve in focus), and on the whole-curve pages (PCA,
+ * Carry, CN–US) it names the one curve the analysis is defined on.
+ * Curves outside the scope render disabled with the reason.
  */
 import { useCallback } from "react";
 import { useChartData } from "@/shared/charts/base-chart";
@@ -79,11 +80,6 @@ export const CGB_SCOPE_MESSAGE =
 export const NCD_SCOPE_MESSAGE =
   "This analysis reads the 1Y NCD curves only (同业存单 — AAA / AA+ / AA)";
 
-/** The disabled chip's tooltip / a search refusal's lead-in on the Yield
- *  Streaks page: `code` is the refused curve key. */
-export const STREAK_SCOPE_MESSAGE =
-  "No band-break streaks are built for this curve (analysis.debt_yield_streaks)";
-
 /** The 1Y NCD rating curves the NCD-vs-policy-rate page reads, in rating
  *  order high → low (the chart rows' AAA / AA+ / AA). */
 export const NCD_CURVES: ReadonlyArray<{ code: string; label: string }> = [
@@ -103,9 +99,9 @@ export function curveScope(curves: ReadonlyArray<string>): (code: string) => boo
  *  (its fetchers key on nav.refreshKey); the debt prefix invalidation
  *  covers the tree, the scope endpoints and every panel.
  *  `onInvalidate` runs inside that Refresh for a page whose SCOPE itself
- *  is fetched data (Yield Streaks: the registry decides the allowed
- *  curves) — it bumps the page's own key, since the registry fetcher
- *  must run before the nav it scopes. */
+ *  is fetched data (Short-Term Movements: the roof/floor registry
+ *  decides the allowed curves) — it bumps the page's own key, since the
+ *  registry fetcher must run before the nav it scopes. */
 export function useDebtCurveNav(
   isCodeAllowed: (code: string) => boolean,
   codeRefusedMessage: string,

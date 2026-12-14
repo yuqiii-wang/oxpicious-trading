@@ -16,6 +16,7 @@ import pandas as pd
 from downloads._common import read_build_csv
 from builds._commons.safe_parse import safe_to_datetime
 from _common.df_utils import py_date_scalar, safe_columns
+from _common.labels import BOND_TENOR_CODE, BOND_TENOR_SHORT_MAX_CODE
 from builds.bond.paths import CHINABOND_DIR
 
 import logging
@@ -52,6 +53,54 @@ TERM_SPREAD_TENORS = [
 ]
 
 
+# Composite tenor-mean buckets (computed strictly from the 17 standard
+# tenors above — never in CHINABOND_TENOR_MAP so TERM_SPREAD_TENORS stays
+# the individual > 1Y tenors only):
+#   cb_all   = arithmetic mean across all published standard tenors (0d..50y)
+#   cb_short = arithmetic mean across short standard tenors (<= 1y: 0d..1y)
+#   cb_long  = arithmetic mean across long standard tenors (> 1y: 2y..50y)
+TREASURY_ALL_COLS: tuple[str, ...] = tuple(col for _, col in CHINABOND_TENOR_MAP)
+TREASURY_SHORT_COLS: tuple[str, ...] = tuple(
+    col for tok, col in CHINABOND_TENOR_MAP
+    if BOND_TENOR_CODE[tok] <= BOND_TENOR_SHORT_MAX_CODE
+)
+TREASURY_LONG_COLS: tuple[str, ...] = tuple(
+    col for tok, col in CHINABOND_TENOR_MAP
+    if BOND_TENOR_CODE[tok] > BOND_TENOR_SHORT_MAX_CODE
+)
+
+
+def _row_mean(df: pd.DataFrame, cols: list[str]) -> pd.Series:
+    """GPU-native NaN-skipping row-wise arithmetic mean over ``cols``
+    (elementwise fillna/notna sums — avoids axis=1 and bool*numeric
+    cuDF fallbacks)."""
+    total = df[cols[0]].fillna(0.0)
+    cnt = df[cols[0]].notna().astype("float64")
+    for c in cols[1:]:
+        total = total + df[c].fillna(0.0)
+        cnt = cnt + df[c].notna().astype("float64")
+    return total / cnt.where(cnt > 0)
+
+
+def add_treasury_mean_tenors(df):
+    """Attach cb_all, cb_short (<= 1y), cb_long (> 1y), and term_spread_long
+    (cb_long - cb_1y) from the frame's present standard cb_* columns
+    (elementwise GPU-native arithmetic; NaN where a bucket has no values)."""
+    cols = set(safe_columns(df))
+    for out_col, bucket_cols in (
+        ("cb_all", TREASURY_ALL_COLS),
+        ("cb_short", TREASURY_SHORT_COLS),
+        ("cb_long", TREASURY_LONG_COLS),
+    ):
+        present = [c for c in bucket_cols if c in cols]
+        df[out_col] = _row_mean(df, present).round(4) if present else np.nan
+    if TERM_SPREAD_BASE_COL in cols:
+        df["term_spread_long"] = (df["cb_long"] - df[TERM_SPREAD_BASE_COL]).round(4)
+    else:
+        df["term_spread_long"] = np.nan
+    return df
+
+
 def add_treasury_term_spreads(df):
     """Attach term_spread_<tenor> = cb_<tenor> − cb_1y for every tenor above
     the 1Y base that the frame carries (elementwise float arithmetic —
@@ -68,10 +117,15 @@ def add_treasury_term_spreads(df):
 
 
 def assert_chinabond_converted() -> None:
-    """Every chinabond xlsx must have its canonical csv counterpart."""
+    """Every chinabond xlsx must have its canonical csv counterpart.
+
+    A 0-byte xlsx is the downloads confirmed-empty MARKER (a day/year the
+    source answered with an error page) — no rows to convert, no CSV owed.
+    """
     root = CHINABOND_DIR
     xl = {os.path.basename(p).replace(".xlsx", ".csv")
-          for p in glob.glob(os.path.join(root, "chinabond_bzqx_treasury_bond_*.xlsx"))}
+          for p in glob.glob(os.path.join(root, "chinabond_bzqx_treasury_bond_*.xlsx"))
+          if os.path.getsize(p) > 0}
     cs = set(os.path.basename(p)
              for p in glob.glob(os.path.join(root, "chinabond_bzqx_treasury_bond_*.csv")))
     missing = sorted(xl - cs)
@@ -152,6 +206,7 @@ def build_chinabond_df(start_date=None, end_date=None, verbose=True, files=None)
     # groupby(as_index=False) already sorted by date and returned a fresh
     # index — no re-sort/reset; the trailing masks yield fresh frames
     big = add_treasury_term_spreads(big)
+    big = add_treasury_mean_tenors(big)
 
     if start_date:
         big = big[big["date"] >= np.datetime64(start_date, "ns")]

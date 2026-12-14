@@ -28,6 +28,7 @@ inside that window — with no key to show for it. Those tables rewrite
 their horizon on every run (``DebtTableWriter.LOOKBACK_HORIZON_DAYS``)."""
 from __future__ import annotations
 
+from datetime import date
 import logging
 
 import numpy as np
@@ -55,14 +56,16 @@ class DebtTableWriter:
         config.NCD_POLICY_SPREAD_TABLE: config.CONFIG.tender_carry_days,
     }
 
-    # EPISODE tables (the yield streaks): rows SHIFT when new
-    # observations arrive — the last streak is open-ended until a 6+
-    # observation in-band gap or a side switch closes it, and trailing
-    # in-band observations may later become a bridged gap — so no
-    # PK-coverage diff can maintain them (the analysis.pe_pct_streaks
-    # wholesale-rebuild precedent). They DELETE + COPY-rebuild on EVERY
-    # run (incremental included); --force truncates like the rest.
-    REPLACE_TABLES: frozenset[str] = frozenset({config.YIELD_STREAKS_TABLE})
+    # Wholesale-rebuild tables whose stored rows SHIFT whenever new
+    # observations arrive (yield-streak episodes close/bridge; yield-RSI
+    # ordinal history ranks shift across the series' whole history — the
+    # analysis.pe_pct_streaks / analysis.mov_ave_rsi_ranks precedent).
+    # They DELETE + COPY-rebuild on EVERY run (incremental included);
+    # --force truncates like the rest.
+    REPLACE_TABLES: frozenset[str] = frozenset({
+        config.YIELD_STREAKS_TABLE,
+        config.DEBT_RSI_RANKS_TABLE,
+    })
 
     def __init__(self, conn, force: bool) -> None:
         self.conn = conn
@@ -103,6 +106,15 @@ class DebtTableWriter:
             await analyze_tables_async(self.conn, [table])
             return n
         if only_missing:
+            if key_columns[0] == "curve":
+                return await self._write_missing_curve_tenor(
+                    frame, table,
+                    key_columns=key_columns,
+                    columns=columns,
+                    numeric_cols=numeric_cols,
+                    date_cols=date_cols,
+                    label=label,
+                )
             missing = await self._missing_mask(frame, table, key_columns)
             if missing is None:
                 return 0
@@ -118,6 +130,104 @@ class DebtTableWriter:
             self.conn, table, rows, key_columns=key_columns)
 
     # -- incremental scope -------------------------------------------------
+
+    async def _write_missing_curve_tenor(
+        self, frame: pd.DataFrame, table: str, *,
+        key_columns: list[str], columns: list[str],
+        numeric_cols: list[str], date_cols: list[str], label: str,
+    ) -> int:
+        """[curve, tenor, date, ...] incremental write: diffs per
+        (curve, tenor) series on the frame's deduplicated (curve, tenor,
+        date) keys. Brand-new (curve, tenor) series have zero existing rows
+        in DB (guaranteed conflict-free) and write via chunked COPY +
+        ANALYZE; existing series with missing / restated dates write via
+        bulk_upsert_async."""
+        rows = await self.conn.fetch(
+            f"SELECT curve, tenor, array_agg(DISTINCT date ORDER BY date) AS dates "
+            f"FROM {table} GROUP BY curve, tenor"
+        )
+        have: dict[tuple[str, int], set[date]] = {}
+        max_have: dict[tuple[str, int], date] = {}
+        for row in rows:
+            key = (str(row["curve"]), int(row["tenor"]))
+            days = list(row["dates"])
+            if days:
+                have[key] = set(days)
+                max_have[key] = days[-1]
+
+        uniq = frame[["curve", "tenor", "date"]].drop_duplicates()
+        u_curve = host_array(uniq["curve"].to_numpy())
+        u_tenor = host_array(uniq["tenor"].to_numpy())
+        u_date_raw = host_array(uniq["date"].to_numpy())
+        # Both sides Python datetime.date (asyncpg DATE[] already returns
+        # datetime.date; .astype("datetime64[D]").tolist() emits datetime.date
+        # so membership & min/max compare equal types).
+        u_days = u_date_raw.astype("datetime64[D]").tolist()
+
+        by_series: dict[tuple[str, int], list[int]] = {}
+        for idx, (c, t) in enumerate(zip(u_curve.tolist(), u_tenor.tolist())):
+            by_series.setdefault((c, int(t)), []).append(idx)
+
+        new_series_pos: list[int] = []
+        upsert_pos: list[int] = []
+        n_new_series = 0
+        for key, idxs in by_series.items():
+            seen = have.get(key)
+            if seen is None:
+                n_new_series += 1
+                new_series_pos.extend(idxs)
+                continue
+            unseen_days = [u_days[i] for i in idxs if u_days[i] not in seen]
+            if not unseen_days:
+                continue
+            earliest = min(unseen_days)
+            if earliest < max_have[key]:
+                logger.info(
+                    "        %s [%s:%d]: interior backfill at %s (newest stored %s) — "
+                    "restating every row of the series from it on",
+                    table, key[0], key[1], earliest, max_have[key],
+                )
+                upsert_pos.extend(i for i in idxs if u_days[i] >= earliest)
+            else:
+                upsert_pos.extend(i for i in idxs if u_days[i] not in seen)
+
+        real_df = getattr(pd.DataFrame, "_fsproxy_slow", pd.DataFrame)
+        df_ctor = real_df if type(frame) is real_df else pd.DataFrame
+
+        def _slice_keys(positions: list[int]) -> pd.DataFrame:
+            pos_arr = np.asarray(positions, dtype="int64")
+            keep_df = df_ctor({
+                "curve": [str(u_curve[i]) for i in positions],
+                "tenor": u_tenor[pos_arr],
+                "date": u_date_raw[pos_arr],
+            })
+            return frame.merge(keep_df, on=["curve", "tenor", "date"], how="inner")
+
+        total_written = 0
+        if new_series_pos:
+            new_frame = _slice_keys(new_series_pos)
+            logger.info("        %s: %d new (curve, tenor) series (%s rows) — COPY",
+                        table, n_new_series, f"{len(new_frame):,}")
+            total_written += await copy_frame_chunked_async(
+                self.conn, table, new_frame,
+                columns=columns,
+                numeric_cols=numeric_cols,
+                round_to=None,
+                date_cols=date_cols,
+                partition_key=date_cols[0],
+                label=label)
+            await analyze_tables_async(self.conn, [table])
+
+        if upsert_pos:
+            up_frame = _slice_keys(upsert_pos)
+            up_rows = sanitize_for_db_insert(
+                up_frame, numeric_cols=numeric_cols, round_to=None,
+                date_cols=date_cols)
+            if up_rows:
+                total_written += await bulk_upsert_async(
+                    self.conn, table, up_rows, key_columns=key_columns)
+
+        return total_written
 
     async def _missing_mask(self, frame: pd.DataFrame, table: str,
                             key_columns: list[str]) -> "pd.Series | None":

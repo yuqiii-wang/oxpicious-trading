@@ -104,6 +104,8 @@ from downloads._common import (
 )
 from downloads._common.monthly import is_quarter_start
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 # ---------------------------------------------------------------------------
 # csindex.com.cn API endpoints
 # ---------------------------------------------------------------------------
@@ -532,73 +534,90 @@ class CsindexLinkedEtfDownload(DownloadJob):
             min_aum, out_dir,
         )
 
-        # --- Step 1: Fetch full ETF list via JSON API ---
-        records = self.fetch_funds_list(
-            session, proxy,
-            fund_type=["etf"],
-            search_input=None,  # all indices
-        )
+        # The chunk ledger (monitor.non_daily_progress): the service is one
+        # bulk fetch with no per-item loop, so the whole pass is ONE "run"
+        # chunk (started → done, failed on exception). The cache-hit early
+        # return above never opens a ledger run.
+        progress = ChunkProgressSync(SERVICE, "run")
+        progress.begin(ChunkPlan(chunk_kind="run", chunks=["run"]))
 
-        if not records:
-            logger.error("No ETF records fetched, aborting")
-            return {"out_dir": str(out_dir), "total": 0, "filtered": 0}
+        try:
+            progress.chunk_started("run")
 
-        stats.downloaded += 1
-
-        # --- Step 2: Optional raw Excel export ---
-        if fetch_excel:
-            xls_path = out_dir / "etf_raw.xls"
-            ok = self.fetch_export_excel(
+            # --- Step 1: Fetch full ETF list via JSON API ---
+            records = self.fetch_funds_list(
                 session, proxy,
                 fund_type=["etf"],
-                search_input=None,
-                out_file=xls_path,
+                search_input=None,  # all indices
             )
-            if ok:
-                stats.files.append(str(xls_path))
 
-        # --- Step 3: Convert and save unfiltered CSV ---
-        df_all = records_to_dataframe(records)
-        all_csv_path = out_dir / f"etf_index_map_all_{today}.csv"
-        df_all.to_csv(all_csv_path, index=False, encoding="utf-8-sig")
-        logger.info("[save] %s (%d ETFs)", all_csv_path.name, len(df_all))
-        stats.files.append(str(all_csv_path))
+            if not records:
+                logger.error("No ETF records fetched, aborting")
+                progress.chunk_failed("run", "no etf records")
+                return {"out_dir": str(out_dir), "total": 0, "filtered": 0}
 
-        # --- Step 4: Filter by AUM and save the deliverable ---
-        df_filtered = filter_by_aum(df_all, min_aum)
-        etf_csv_path = out_dir / f"etf_index_map_{today}.csv"
-        df_filtered.to_csv(etf_csv_path, index=False, encoding="utf-8-sig")
-        logger.info("[save] %s (%d ETFs with AUM > %s亿)", etf_csv_path.name, len(df_filtered), min_aum)
-        stats.files.append(str(etf_csv_path))
-
-        # --- Step 5: Feeder map (联接基金 → target ETF, unfiltered fund list) ---
-        feeder_csv_path = out_dir / f"etf_feeder_map_{today}.csv"
-        n_feeders: Optional[int] = None
-        all_records = self.fetch_funds_list(session, proxy, fund_type=None, search_input=None)
-        if all_records:
-            df_feeder = build_feeder_map(all_records)
-            df_feeder.to_csv(feeder_csv_path, index=False, encoding="utf-8-sig")
-            logger.info("[save] %s (%d feeders)", feeder_csv_path.name, len(df_feeder))
-            stats.files.append(str(feeder_csv_path))
             stats.downloaded += 1
-            n_feeders = len(df_feeder)
-        else:
-            logger.warning("[feeder-map] unfiltered fund list fetch failed — %s not written",
-                           feeder_csv_path.name)
 
-        summary = stats.to_dict(
-            out_dir=str(out_dir),
-            total_etfs=len(df_all),
-            filtered_etfs=len(df_filtered),
-            min_aum=min_aum,
-        )
-        if n_feeders is not None:
-            summary["feeders"] = n_feeders
-        logger.info(
-            "Done. total=%d filtered=%d (AUM > %s亿) out=%s",
-            len(df_all), len(df_filtered), min_aum, out_dir,
-        )
-        return summary
+            # --- Step 2: Optional raw Excel export ---
+            if fetch_excel:
+                xls_path = out_dir / "etf_raw.xls"
+                ok = self.fetch_export_excel(
+                    session, proxy,
+                    fund_type=["etf"],
+                    search_input=None,
+                    out_file=xls_path,
+                )
+                if ok:
+                    stats.files.append(str(xls_path))
+
+            # --- Step 3: Convert and save unfiltered CSV ---
+            df_all = records_to_dataframe(records)
+            all_csv_path = out_dir / f"etf_index_map_all_{today}.csv"
+            df_all.to_csv(all_csv_path, index=False, encoding="utf-8-sig")
+            logger.info("[save] %s (%d ETFs)", all_csv_path.name, len(df_all))
+            stats.files.append(str(all_csv_path))
+
+            # --- Step 4: Filter by AUM and save the deliverable ---
+            df_filtered = filter_by_aum(df_all, min_aum)
+            etf_csv_path = out_dir / f"etf_index_map_{today}.csv"
+            df_filtered.to_csv(etf_csv_path, index=False, encoding="utf-8-sig")
+            logger.info("[save] %s (%d ETFs with AUM > %s亿)", etf_csv_path.name, len(df_filtered), min_aum)
+            stats.files.append(str(etf_csv_path))
+
+            # --- Step 5: Feeder map (联接基金 → target ETF, unfiltered fund list) ---
+            feeder_csv_path = out_dir / f"etf_feeder_map_{today}.csv"
+            n_feeders: Optional[int] = None
+            all_records = self.fetch_funds_list(session, proxy, fund_type=None, search_input=None)
+            if all_records:
+                df_feeder = build_feeder_map(all_records)
+                df_feeder.to_csv(feeder_csv_path, index=False, encoding="utf-8-sig")
+                logger.info("[save] %s (%d feeders)", feeder_csv_path.name, len(df_feeder))
+                stats.files.append(str(feeder_csv_path))
+                stats.downloaded += 1
+                n_feeders = len(df_feeder)
+            else:
+                logger.warning("[feeder-map] unfiltered fund list fetch failed — %s not written",
+                               feeder_csv_path.name)
+
+            progress.chunk_done("run")
+            summary = stats.to_dict(
+                out_dir=str(out_dir),
+                total_etfs=len(df_all),
+                filtered_etfs=len(df_filtered),
+                min_aum=min_aum,
+            )
+            if n_feeders is not None:
+                summary["feeders"] = n_feeders
+            logger.info(
+                "Done. total=%d filtered=%d (AUM > %s亿) out=%s",
+                len(df_all), len(df_filtered), min_aum, out_dir,
+            )
+            return summary
+        except KeyboardInterrupt:
+            progress.chunk_failed("run", "interrupted")
+            raise
+        finally:
+            progress.finish(success=stats.failed == 0)
 
     def run(self) -> None:
         result = self.download_csindex_linked_etf(

@@ -9,7 +9,6 @@ import { fetchJson } from "./_cache";
 import type {
   DebtCarryResponse,
   DebtCnUsSpreadResponse,
-  DebtCurvePcaLoadingsResponse,
   DebtCurvePcaResponse,
   DebtCurveSeriesResponse,
   DebtCurveTenorsResponse,
@@ -17,8 +16,11 @@ import type {
   DebtEquityPremiumCodesResponse,
   DebtEquityPremiumResponse,
   DebtNcdPolicySpreadResponse,
+  DebtPolicyBoundResponse,
+  DebtSeesawSignalResponse,
   DebtRoofFloorRegistryResponse,
   DebtRoofFloorResponse,
+  DebtRsiPeriodsResponse,
   DebtStockBondSeesawResponse,
   DebtYieldStreaksResponse,
   SectorNode,
@@ -110,22 +112,10 @@ export function fetchDebtStockBondSeesaw(code: string): Promise<DebtStockBondSee
 }
 
 /** The treasury curve's level / slope / curvature PCA factor scores
- *  (cumulative pp since 2020-01-02) + variance shares per trading day. */
+ *  (cumulative pp since 2020-01-02) + the slope factor's variance share
+ *  and the three-factor share, per trading day. */
 export function fetchDebtCurvePca(): Promise<DebtCurvePcaResponse> {
   return fetchJson<DebtCurvePcaResponse>("/api/analysis/debt/curve-pca");
-}
-
-/** The PCA factor loadings per tenor on ONE date (the latest row on or
- *  before `asOf`, today when omitted). */
-export function fetchDebtCurvePcaLoadings(
-  asOf?: string,
-): Promise<DebtCurvePcaLoadingsResponse> {
-  const params = new URLSearchParams();
-  if (asOf) params.set("date", asOf);
-  const qs = params.toString();
-  return fetchJson<DebtCurvePcaLoadingsResponse>(
-    `/api/analysis/debt/curve-pca/loadings${qs ? `?${qs}` : ""}`,
-  );
 }
 
 /** The CGB tenor carry & roll-down panel: the DR007 fixing funding rate,
@@ -139,6 +129,34 @@ export function fetchDebtCarry(): Promise<DebtCarryResponse> {
 export function fetchDebtNcdPolicySpread(): Promise<DebtNcdPolicySpreadResponse> {
   return fetchJson<DebtNcdPolicySpreadResponse>(
     "/api/analysis/debt/ncd-policy-spread",
+  );
+}
+
+/** The policy-bound signal (政策利率边界) — ONE series' served rows
+ *  (analysis.debt_policy_bound via analysis.debt_analytics): the
+ *  yield−policy spread, its trailing-504 band bounds + rank, and the
+ *  Touch-type stance machine. The band/rank/stance computation lives in
+ *  the pipeline; the panel renders these rows directly. */
+export function fetchDebtPolicyBound(
+  code: string,
+  tenor: string,
+): Promise<DebtPolicyBoundResponse> {
+  const params = new URLSearchParams({ code, tenor });
+  return fetchJson<DebtPolicyBoundResponse>(
+    `/api/analysis/debt/policy-bound?${params.toString()}`,
+  );
+}
+
+/** One series' Stock-Bond See-Saw signal rows (analysis.
+ *  debt_seesaw_signal — the Short-Term Movs debt panel's Stock-Bond
+ *  See-Saw type: the pipeline-served rule rows). */
+export function fetchDebtSeesawSignal(
+  code: string,
+  tenor: string,
+): Promise<DebtSeesawSignalResponse> {
+  const params = new URLSearchParams({ code, tenor });
+  return fetchJson<DebtSeesawSignalResponse>(
+    `/api/analysis/debt/seesaw-signal?${params.toString()}`,
   );
 }
 
@@ -158,7 +176,7 @@ export function fetchDebtYieldStreaks(): Promise<DebtYieldStreaksResponse> {
 
 /** The roof/floor REGISTRY — every (curve, tenor) series the roof/floor
  *  stack builds (the yield-streaks registry) with names: the Short-Term
- *  Movements page's nav scope + tenor chips, and the Short-Term Tech
+ *  Movements page's nav scope + tenor chips, and the Short-Term Movs
  *  curve panel's tenor row. */
 export function fetchDebtRoofFloorRegistry(): Promise<DebtRoofFloorRegistryResponse> {
   return fetchJson<DebtRoofFloorRegistryResponse>(
@@ -167,7 +185,7 @@ export function fetchDebtRoofFloorRegistry(): Promise<DebtRoofFloorRegistryRespo
 }
 
 /** The picked curve × tenor series' roof/floor trendlines panels (the
- *  Short-Term Movements page's card AND the Short-Term Tech curve
+ *  Short-Term Movements page's card AND the Short-Term Movs curve
  *  signal panel — one fetch for both): the anchor lines per window
  *  carrying the short-term signal rule columns, + the est levels per
  *  method × window — index-aligned rows off the lines table's own
@@ -180,5 +198,26 @@ export function fetchDebtRoofFloor(
   const params = new URLSearchParams({ code, tenor });
   return fetchJson<DebtRoofFloorResponse>(
     `/api/analysis/debt/roof-floor?${params.toString()}`,
+  );
+}
+
+/** The picked curve × tenor series' RSI history-rank PERIODS under the
+ *  incremental period counter — the Movements card's RSI "periods" unit
+ *  mode. The pct is a target in period units against the series'
+ *  business-day count (the counter widens the day threshold 5% at a
+ *  time until both sides reach it); `windows` is the RSI windows in
+ *  FILL order (the active window leads). pct and fill order are part of
+ *  the count, so either change refetches. */
+export function fetchDebtRsiPeriods(
+  code: string,
+  tenor: string,
+  pct: number,
+  windows: readonly number[],
+): Promise<DebtRsiPeriodsResponse> {
+  const params = new URLSearchParams({
+    code, tenor, pct: String(pct), windows: windows.join(","),
+  });
+  return fetchJson<DebtRsiPeriodsResponse>(
+    `/api/analysis/debt/rsi-periods?${params.toString()}`,
   );
 }

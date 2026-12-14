@@ -1,0 +1,7 @@
+{
+  "service": "server_cluster.maintainer.backfill_latest",
+  "start_time": "07:15",
+  "notes": "The daily 07:15 missing-session backfill fire (China time) — after the 07:00 bring-up/daily_check group, before the 09:30 market open. Migrated 2026-12-08 from backfill_latest.py's hardcoded DEFAULT_FIRE_AT (env override MAINTAINER_BACKFILL_AT still wins; the py constant remains the fail-soft fallback). This file carries ONLY start_time — is_resident/freq/priority keep resolving from server_cluster/maintainer.json as before the file existed.",
+  "source_ref": "server_cluster/maintainer/backfill_latest.py DEFAULT_FIRE_AT",
+  "updated_at": "2026-12-08T13:23:54.266644+00:00"
+}

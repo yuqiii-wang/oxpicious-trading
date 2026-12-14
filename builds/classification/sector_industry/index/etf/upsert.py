@@ -43,8 +43,8 @@ async def upsert_etfs(
             "parent_index_code": v["parent_index_code"],
             "parent_index_weight": None,
             "parent_index_is_primary": v.get("parent_index_is_primary", False),
-            "aum_yi": v.get("aum_yi"),
-            "owner_id": v.get("owner_id"),
+            "aum": v.get("aum"),
+            "issuer_id": v.get("issuer_id"),
             "is_dummy": False,
         })
     if etf_rows:

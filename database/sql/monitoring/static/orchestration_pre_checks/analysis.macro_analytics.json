@@ -1,0 +1,13 @@
+{
+  "service": "analysis.macro_analytics",
+  "kind": "derive",
+  "tables": [
+    {
+      "table": "analysis.macro_overnight_passthrough"
+    },
+    {
+      "table": "analysis.macro_market_daily"
+    }
+  ],
+  "notes": "Presence = the session in analysis.macro_overnight_passthrough (the per-index table — PK (code, date), EVERY index code with a real-open bar: the run's passed --codes default since the pipeline landed 2026-12-05; no code_scope, any row of the session is the nightly pass's own) and in analysis.macro_market_daily (PK date, one row per ChinaBond curve date). The other two tables are deliberately NOT listed: analysis.macro_market_regime keys each row by its half-year's FIRST trading day (the current half-year's row is rewritten every run but its key never equals the session date) and analysis.macro_policy_events is an EVENT table (one row per 7D OMO rate step) — a per-session presence probe would false-flag on both; their currency is watched by the daily_check view instead (the regime on max(end_date), the events against the latest step on record)."
+}

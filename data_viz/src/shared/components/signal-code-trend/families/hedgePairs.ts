@@ -41,9 +41,14 @@ const RECORD_WORDS: Record<string, string> = {
   // low (the bond at its all-year high is a sell, never a hedge to
   // buy) and the stock-bond see-saw is on; hp_debt_yield_high = BUY the
   // bond as the yield turns back below its year-high band; the two
-  // witness records = the yield leg on either rule's events
+  // witness records = the yield leg on either rule's events;
+  // hp_debt_blowoff (2026-12-02, the both-directions rule) = the wash's
+  // MIRROR — SELL the index at its RSI blow-off top tail under the
+  // yield-SPIKE anchor (a selloff rung or the recently-low entry), the
+  // bond leg BOUGHT by the same recent-high determination
   hp_debt_wash: "debt·wash",
   hp_debt_yield_high: "debt·yield hi",
+  hp_debt_blowoff: "debt·blowoff",
   hp_debt_witness_yield: "yield·rally",
   hp_debt_witness_level: "yield·level",
   // the retired vocabulary (old history rows only)

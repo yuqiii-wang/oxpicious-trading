@@ -16,7 +16,7 @@ Wraps the Zhihu content-search API already used by the
     ``ContentID``; hits carry ``media="zhihu"`` so stored rows join the
     corpus's zhihu source convention.
 
-Zhihu is a SEARCH-only platform: ``_chat_complete`` delegates to a
+Zhihu is a SEARCH-only platform: ``_chat_complete_direct`` delegates to a
 chat-capable provider (default: the registered zhipu provider), so
 ``summarize`` always runs the compose flow — zhihu search results +
 delegated LLM summarization.
@@ -60,6 +60,12 @@ class ZhihuSearchProvider(BaseOnlineSearchProvider):
     SEARCH_URL = ZHIHU_SEARCH_URL
     # The delegated chat provider's model answers the summary prompt.
     DEFAULT_MODEL = "glm-5.3-flash"
+    # Per-op fallback declarations (2026-12-06): the SEARCH op is
+    # terminal here (no third search source in the registry — the base
+    # default None stands), while the DELEGATED chat leg — the LLM op —
+    # falls back to tencent chat when the zhipu account is out; zhihu
+    # search itself keeps its own key.
+    FALLBACK_CHAT_PROVIDER_NAME = "tencent"
 
     def __init__(self, *, chat_provider: Optional[BaseOnlineSearchProvider] = None,
                  base_sleep_sec: float = 2.0, **kwargs: Any) -> None:
@@ -79,7 +85,13 @@ class ZhihuSearchProvider(BaseOnlineSearchProvider):
             self._chat_provider = delegate()
         return self._chat_provider
 
-    async def _chat_complete(
+    def _inner_chat_label(self) -> Optional[str]:
+        """The delegated chat transport's label ("zhipu") — the chat
+        template's memo checks must cover it: a delegated-chat 1113 is
+        zhipu's account running out, never zhihu's."""
+        return self.chat_provider().name
+
+    async def _chat_complete_direct(
         self, messages: Sequence[Dict[str, str]], *, model: str,
         request_id: Optional[str] = None,
     ) -> Tuple[str, Dict[str, Any]]:
@@ -216,8 +228,9 @@ class ZhihuSearchProvider(BaseOnlineSearchProvider):
             ))
         return hits
 
-    async def search(self, query: str,
-                     opts: Optional[SearchOptions] = None) -> SearchResponse:
+    async def search_direct(
+        self, query: str,
+        opts: Optional[SearchOptions] = None) -> SearchResponse:
         opts = opts or SearchOptions()
         data = await asyncio.to_thread(
             self._search_request, query, opts.count)
@@ -227,7 +240,7 @@ class ZhihuSearchProvider(BaseOnlineSearchProvider):
                     data_obj.get("HasMore"))
         return SearchResponse(hits=hits, provider=self.name)
 
-    async def summarize(
+    async def _summarize(
         self, query: str, *, model: Optional[str] = None,
         opts: Optional[SearchOptions] = None,
         mode: str = "compose",

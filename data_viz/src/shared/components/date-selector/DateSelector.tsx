@@ -16,7 +16,7 @@
  *     calendar and disables days without data, so only real trading days
  *     are selectable.
  */
-import { Tooltip } from "@mui/material";
+import { Box, Tooltip } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import { DateTimePicker } from "@mui/x-date-pickers/DateTimePicker";
@@ -123,9 +123,16 @@ export default function DateSelector({
       onChange={handle}
     />
   );
+  // The tooltip needs a DOM child (it clones its child with the hover /
+  // focus handlers and a ref — the MUI x picker element does not forward
+  // them, and MUI flags it with "children … not forwarding its props"):
+  // the picker sits inside an inline-block Box (2026-12-13, the Trending
+  // Topics page became the first caller of the `tooltip` path).
   return tooltip ? (
     <Tooltip title={tooltip} arrow>
-      {field}
+      <Box component="span" sx={{ display: "inline-block" }}>
+        {field}
+      </Box>
     </Tooltip>
   ) : (
     field

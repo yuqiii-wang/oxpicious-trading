@@ -27,6 +27,7 @@ from analysis.analysis_signals.engines.signal_families.hedge_pairs._commons.bene
     gate_digest,
 )
 from analysis.analysis_signals.engines.signal_families.hedge_pairs._commons.constants import (
+    DEBT_BLOWOFF_KIND,
     DEBT_HIGH_TURN_KIND,
     DEBT_WASH_KIND,
     HP_PORTFOLIO_SUBS,
@@ -123,12 +124,36 @@ def _rally_text(yield_z: float | None) -> str:
             f"trend gauge)")
 
 
+def _selloff_text(yield_z: float | None) -> str:
+    """The yield leg's SELLOFF clause of the blow-off mirror's rule
+    text (2026-12-02) — the rally clause mirrored: the row's selloff
+    rung, or the loosest at-least rung's 'not required' wording."""
+    if yield_z is None:
+        return ("the yield leg's selloff not required (the loosest "
+                "at-least rung — its z rides as context)")
+    return (f"the yield leg selling off — its yield at or above "
+            f"{abs(yield_z):g}σ over its trailing "
+            f"{cfg.HP_DEBT_YIELD_TREND_WINDOW}-row mean (the bond's own "
+            f"trend gauge)")
+
+
 def _level_text(low_bp: int) -> str:
     """The LEVEL VETO clause of the rule text — the row's veto rung."""
     return (f"the yield MORE than {low_bp}bp above its trailing "
             f"{cfg.HP_DEBT_LEVEL_WINDOW}-row low (not approaching its "
             f"all-year low — the bond there sits at its all-year HIGH, "
             f"a sell stance, never a hedge to buy)")
+
+
+def _high_level_text(high_bp: int) -> str:
+    """The LEVEL VETO's MIRRORED clause of the blow-off mirror's rule
+    text (2026-12-02) — the row's high-veto rung: the rule must not
+    fire while the yield presses its year high (the turn rule's
+    territory)."""
+    return (f"the yield MORE than {high_bp}bp below its trailing "
+            f"{cfg.HP_DEBT_LEVEL_WINDOW}-row high (not pressing its "
+            f"all-year high — that state is the HIGH-yield turn rule's "
+            f"territory)")
 
 
 def _seesaw_text() -> str:
@@ -149,14 +174,33 @@ def _rsi_ent_text(rsi_window: int, rsi_tail: int) -> str:
             f"its all-year low price)")
 
 
+def _rsi_low_ent_text(rsi_window: int, rsi_tail: int) -> str:
+    """The recently-LOW ENTRY clause of the blow-off mirror's rule text
+    (2026-12-02) — the recently-high entry mirrored: the yield-level
+    RSI in its own bottom tail."""
+    return (f"the yield recently LOW — its level RSI({rsi_window}) in "
+            f"the bottom {rsi_tail}% of its own trailing "
+            f"{cfg.HP_DEBT_RSI_RANK_WINDOW}-row history (the bond at "
+            f"its all-year high price)")
+
+
 def _class_text(signal_class: str, yield_z: float | None,
                 rsi_window: int, rsi_tail: int) -> str:
     """The ANCHOR SIGNAL CLASS clause: a rally rung, the recently-high
-    RSI entry, or the loosest at-least none rung."""
+    RSI entry (either token shape — ``rsi_ent`` or the emitted
+    ``rsi{w}t{p}``), the mirror's selloff rung / recently-low entry, or
+    the loosest at-least none rung."""
     if signal_class == "none":
         return ("no yield-side condition (the loosest at-least rung — "
                 "the level veto + the see-saw alone)")
-    if signal_class == "rsi_ent":
+    if signal_class.startswith("rsi_low"):
+        return _rsi_low_ent_text(rsi_window, rsi_tail)
+    if signal_class.startswith("selloff"):
+        return _selloff_text(yield_z)
+    if signal_class == "rsi_ent" or signal_class.startswith("rsi"):
+        # the wash's emitted ``rsi{w}t{p}`` tokens are the recently-high
+        # entry class's rungs (the bar_def carries the rung's own window
+        # x tail) — the same clause
         return _rsi_ent_text(rsi_window, rsi_tail)
     return _rally_text(yield_z)
 
@@ -186,6 +230,73 @@ def _bond_stance_text() -> str:
             f"at its all-year LOW price — the bond is BOUGHT; "
             f"otherwise SOLD (BUY index / SELL bond, the stock-over-"
             f"bond rotation)")
+
+
+def _anchor_blowoff_text() -> str:
+    """THE LOGIC ANCHOR clause for the blow-off mirror (2026-12-02) —
+    the wash's anchor wording with the index side mirrored."""
+    return (f"the yield curve ANCHORS: the index blow-off lands on "
+            f"the yield's signal date or within "
+            f"{cfg.HP_DEBT_ANCHOR_WINDOW} trading rows of it — the "
+            f"event (and the measured forecast) stamps on the index "
+            f"trigger day, the first day BOTH signals have triggered")
+
+
+def _bond_stance_blowoff_text() -> str:
+    """The BOND LEG'S STANCE clause of the blow-off mirror's rule text
+    (2026-12-02) — the SAME recent-high determination; at the mirror's
+    selloff-anchored events it reads true and the bond is BOUGHT (the
+    axiom's cheap-bond side, "add buy as well")."""
+    w = cfg.HP_DEBT_RSI_WINDOWS[0]
+    p = cfg.HP_DEBT_RSI_TAILS[0]
+    return (f"the bond leg by the SAME RECENT-HIGH determination: the "
+            f"yield level RSI({w}) in the top {p}% of its own trailing "
+            f"{cfg.HP_DEBT_RSI_RANK_WINDOW}-row history within "
+            f"{cfg.HP_DEBT_ANCHOR_WINDOW} rows of the event — the bond "
+            f"at its all-year LOW price — the bond is BOUGHT; "
+            f"otherwise SOLD (SELL index / BUY bond, the stock-over-"
+            f"bond rotation flipped)")
+
+
+def _debt_blowoff_sub_condition(win: int, tail: int,
+                                yield_z: float | None, high_bp: int,
+                                signal_class: str = "none",
+                                rsi_window: int | None = None,
+                                rsi_tail: int | None = None) -> str:
+    """The DEBT-mode blow-off mirror's own trigger sentence (2026-12-02,
+    the both-directions rule), from the row's WINNER bars —
+    bar_def.window / .tail_pct (the INDEX leg, top side), bar_def.
+    yield_z (the YIELD leg's selloff rung; None on the loosest at-least
+    rung), bar_def.level_high_bp (the MIRRORED LEVEL VETO rung) and
+    bar_def.signal_class / .rsi_window / .rsi_tail (the ANCHOR signal
+    class): the pair's two legs' own conditions + the two regime
+    conditions (the mirrored level veto, the see-saw) + the bond leg's
+    stance, no market curve."""
+    rw = (int(rsi_window) if rsi_window is not None
+          else cfg.HP_DEBT_RSI_WINDOWS[0])
+    rp = (int(rsi_tail) if rsi_tail is not None
+          else cfg.HP_DEBT_RSI_TAILS[0])
+    return (f"the index curve in its own RSI({win}) blow-off top tail, "
+            f"{_anchor_blowoff_text()[0].lower() + _anchor_blowoff_text()[1:]} "
+            f"({_class_text(signal_class, yield_z, rw, rp)}) · "
+            f"{_high_level_text(high_bp)} · {_seesaw_text()} · tail "
+            f"{tail}% · {_bond_stance_blowoff_text()}")
+
+
+def _yield_blowoff_condition(yield_z: float | None, high_bp: int,
+                             signal_class: str = "none",
+                             rsi_window: int | None = None,
+                             rsi_tail: int | None = None) -> str:
+    """The YIELD leg's cell-signal record condition (the blow-off
+    mirror's bond leg): its anchor class, its mirrored level veto, the
+    see-saw and the stance the recent-high determination sets."""
+    rw = (int(rsi_window) if rsi_window is not None
+          else cfg.HP_DEBT_RSI_WINDOWS[0])
+    rp = (int(rsi_tail) if rsi_tail is not None
+          else cfg.HP_DEBT_RSI_TAILS[0])
+    return (f"anchors the pair — {_class_text(signal_class, yield_z, rw, rp)} · "
+            f"{_high_level_text(high_bp)} · {_seesaw_text()} · "
+            f"{_bond_stance_blowoff_text()}")
 
 
 def _debt_sub_condition(win: int, tail: int, yield_z: float | None,
@@ -313,6 +424,16 @@ class PortfolioFragmentsMixin(RuleEntry):
             if row["code"] in grids
             and "level_low_bp" in row["rule_params"].get("bar_def", {})
         }
+        # the winning cell's MIRRORED LEVEL VETO rung per (pair, sub) —
+        # the blow-off mirror's yield witness records the bp BELOW the
+        # trailing-year high its cell fired under (2026-12-02)
+        win_high: dict[tuple[str, int], int] = {
+            (row["code"], row["signal_sub_type"]):
+                int(row["rule_params"]["bar_def"]["level_high_bp"])
+            for row in rules
+            if row["code"] in grids
+            and "level_high_bp" in row["rule_params"].get("bar_def", {})
+        }
         # the benefit + gate per pair (full-history drawdown gauges) —
         # stashed for the final stamping
         for code, grid in grids.items():
@@ -333,6 +454,7 @@ class PortfolioFragmentsMixin(RuleEntry):
         exit_code = self.sub_type_code("hp_exit_spread")
         debt_code = self.sub_type_code("hp_debt_wash")
         turn_code = self.sub_type_code("hp_debt_yield_high")
+        blowoff_code = self.sub_type_code("hp_debt_blowoff")
         for row in history:
             if row["code"] not in grids:
                 continue
@@ -340,6 +462,7 @@ class PortfolioFragmentsMixin(RuleEntry):
             is_spread = sub_code in (spread_code, exit_code)
             is_debt = sub_code == debt_code
             is_turn = sub_code == turn_code
+            is_blowoff = sub_code == blowoff_code
             # the event's PORTFOLIO RULE (the sub split) — the column
             # stamp on the portfolio event tier
             ps_code, _name = HP_PORTFOLIO_SUBS.get(
@@ -350,6 +473,12 @@ class PortfolioFragmentsMixin(RuleEntry):
                     window=win_window.get((row["code"], sub_code)),
                     yield_z=win_z.get((row["code"], sub_code)),
                     level_low_bp=win_low.get((row["code"], sub_code)))
+            elif is_blowoff:
+                members = self._debt_blowoff_event_members(
+                    row, grids.get(row["code"]),
+                    window=win_window.get((row["code"], sub_code)),
+                    yield_z=win_z.get((row["code"], sub_code)),
+                    level_high_bp=win_high.get((row["code"], sub_code)))
             elif is_turn:
                 members = self._debt_turn_event_members(
                     row, grids.get(row["code"]))
@@ -411,6 +540,7 @@ class PortfolioFragmentsMixin(RuleEntry):
         exit_code = self.sub_type_code("hp_exit_spread")
         debt_code = self.sub_type_code("hp_debt_wash")
         turn_code = self.sub_type_code("hp_debt_yield_high")
+        blowoff_code = self.sub_type_code("hp_debt_blowoff")
         # the per-(code, action) shipped registered sub-type LABELS — the
         # WITNESS records' MAPPED SIGNALS (user-directed 2026-10-25
         # "migrate rsi·witness ... from DB signals to rule params json
@@ -499,10 +629,11 @@ class PortfolioFragmentsMixin(RuleEntry):
             is_exit = sub_code == exit_code
             is_debt = sub_code == debt_code
             is_turn = sub_code == turn_code
+            is_blowoff = sub_code == blowoff_code
             # either DEBT-mode rule: the pair-level construction is the
             # same (the flagship x yield-leg universe, no market curve,
             # the yield_leg code)
-            is_debt_pair = is_debt or is_turn
+            is_debt_pair = is_debt or is_turn or is_blowoff
             # the row's OWN winner bar — the sub-condition numbers'
             # source (the hard hook): the emitted sentence states the
             # winner window x tail the cell actually fires on, never
@@ -682,6 +813,129 @@ class PortfolioFragmentsMixin(RuleEntry):
                                 cfg.HP_DEBT_HIGH_STREAK_MIN_RUN,
                         },
                         "cell_signals": turn_cells,
+                    },
+                }
+            elif is_blowoff:
+                # the DEBT-mode blow-off MIRROR's CELL-SIGNAL records
+                # (2026-12-02, user-directed "try both direction that
+                # for now only anchor debt curve sell only, also add
+                # buy as well, also do opposite for index curve"): the
+                # wash's records mirrored — the INDEX leg's witness
+                # (the TOP-side blow-off vocabulary, the leg SOLD, its
+                # mapped registered cells) + the YIELD leg's witness
+                # (its selloff rung, its MIRRORED level veto and the
+                # see-saw, and the BOND LEG'S STANCE the SAME
+                # recent-high determination sets — BOUGHT at the
+                # selloff events, the axiom's cheap-bond side). No
+                # market record — the rule is the pair's two legs
+                tail_n = (int(row_tail) if row_tail is not None
+                          else min(cfg.HP_LEG_TAIL_PCTS))
+                win_n = (int(row_win) if row_win is not None else win_w)
+                row_z = row_bar.get("yield_z")
+                # the selloff rung — None on the loosest at-least rung
+                z_n = (float(row_z) if isinstance(row_z, (int, float))
+                       else None)
+                row_high = row_bar.get("level_high_bp")
+                high_n = (int(row_high)
+                          if isinstance(row_high, (int, float))
+                          else max(cfg.HP_DEBT_LEVEL_HIGH_BPS))
+                # the ANCHOR signal class + the determination rung the
+                # winner fired under (the logic anchor)
+                cls_n = str(row_bar.get("signal_class") or "none")
+                rw_n = (int(row_bar["rsi_window"])
+                        if isinstance(row_bar.get("rsi_window"), (int, float))
+                        else cfg.HP_DEBT_RSI_WINDOWS[0])
+                rp_n = (int(row_bar["rsi_tail"])
+                        if isinstance(row_bar.get("rsi_tail"), (int, float))
+                        else cfg.HP_DEBT_RSI_TAILS[0])
+                blowoff_cells = [
+                    {"sub_type": "hp_rsi_witness_leg_a",
+                     "code": pair["leg_a"],
+                     "role": "index leg (sold at its blow-off)",
+                     "action": sell_word,
+                     "condition": _witness_condition(
+                         pair["leg_a"], ACTION_CODE["sell"],
+                         row_win, row_tail, buy=False),
+                     "bar": _witness_bar(pair["leg_a"],
+                                         ACTION_CODE["sell"]),
+                     "mapped_signals":
+                         _mapped(pair["leg_a"], ACTION_CODE["sell"])},
+                    {"sub_type": "hp_debt_witness_yield",
+                     "code": pair["leg_b"],
+                     "role": ("bond leg (bought when the yield is "
+                              "recently high — the anchor class's "
+                              "determination — sold otherwise)"),
+                     "action": buy_word,
+                     "condition": _yield_blowoff_condition(
+                         z_n, high_n, cls_n, rw_n, rp_n),
+                     "bar": (f"its own trailing "
+                             f"{cfg.HP_DEBT_YIELD_TREND_WINDOW}-row mean "
+                             f"/ std (σ units) · more than {high_n}bp "
+                             f"below its trailing "
+                             f"{cfg.HP_DEBT_LEVEL_WINDOW}-row high · "
+                             f"the pair's "
+                             f"{cfg.HP_DEBT_SEESAW_WINDOW}-row see-saw "
+                             f"corr > {cfg.HP_DEBT_SEESAW_MIN_CORR:g} · "
+                             f"the yield level RSI({rw_n}) vs its own "
+                             f"trailing {cfg.HP_DEBT_RSI_RANK_WINDOW}-row "
+                             f"top {rp_n}% bar"),
+                     "mapped_signals": []},
+                ]
+                subs_spec = {
+                    "hp_debt_blowoff": {
+                        "axis": "neg_corr_hedge_pair:hp_debt_blowoff",
+                        "response": "index_leg",
+                        "condition": _debt_blowoff_sub_condition(
+                            win_n, tail_n, z_n, high_n, cls_n, rw_n, rp_n),
+                        "coordination": {
+                            "kind": DEBT_BLOWOFF_KIND,
+                            "witnesses": ["leg_a", "yield"],
+                            # the INDEX leg's TOP-tail grid as the
+                            # mirror spans it — capped at
+                            # HP_DEBT_INDEX_TAIL_MAX
+                            "tail_pcts": [
+                                pct for pct in cfg.HP_LEG_TAIL_PCTS
+                                if pct <= cfg.HP_DEBT_INDEX_TAIL_MAX],
+                            "rsi_windows": list(cfg.HP_LEG_RSI_WINDOWS),
+                            "yield_selloff_zs":
+                                list(cfg.HP_DEBT_YIELD_RALLY_ZS),
+                            # the loosest at-least rung: no yield condition
+                            "yield_selloff_none_rung": True,
+                            # THE LOGIC ANCHOR: the yield curve anchors,
+                            # the index is the next curve, the event (and
+                            # the measured forecast) stamps on the second
+                            # trigger
+                            "anchor_window": cfg.HP_DEBT_ANCHOR_WINDOW,
+                            "anchor_curve": "yield_leg",
+                            "next_curve": "index_leg",
+                            "signal_classes": (
+                                [f"selloff{z:g}"
+                                 for z in cfg.HP_DEBT_YIELD_RALLY_ZS]
+                                + [f"rsi_low{w}t{p}"
+                                   for w in cfg.HP_DEBT_RSI_WINDOWS
+                                   for p in cfg.HP_DEBT_RSI_TAILS]
+                                + ["none"]),
+                            "recent_rsi_windows":
+                                list(cfg.HP_DEBT_RSI_WINDOWS),
+                            "recent_rsi_tails": list(cfg.HP_DEBT_RSI_TAILS),
+                            "recent_rsi_rank_window":
+                                cfg.HP_DEBT_RSI_RANK_WINDOW,
+                            "level_high_bps":
+                                list(cfg.HP_DEBT_LEVEL_HIGH_BPS),
+                            "level_window": cfg.HP_DEBT_LEVEL_WINDOW,
+                            "seesaw_window": cfg.HP_DEBT_SEESAW_WINDOW,
+                            "seesaw_min_corr": cfg.HP_DEBT_SEESAW_MIN_CORR,
+                            # the BOND leg's stance by the SAME
+                            # recent-high determination the wash uses
+                            "bond_stance": {
+                                "buy_when": "yield_recent_high",
+                                "rsi_window": cfg.HP_DEBT_RSI_WINDOWS[0],
+                                "rsi_tail": cfg.HP_DEBT_RSI_TAILS[0],
+                                "within": cfg.HP_DEBT_ANCHOR_WINDOW,
+                                "index_action": "sell",
+                            },
+                        },
+                        "cell_signals": blowoff_cells,
                     },
                 }
             elif is_entry or is_exit:

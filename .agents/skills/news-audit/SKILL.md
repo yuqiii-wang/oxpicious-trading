@@ -14,8 +14,10 @@ description: >
   text.news_content_audit (per window per industry, '' = untagged: the
   same metrics plus the keyword rollup distinct_keywords /
   keyword_mentions / articles_with_keywords), both built by
-  `python -m text.news_audit` and read by the Text → News
-  Audit (新闻审计) page with its Provider ↔ Content toggle. Denominator
+  `python -m text.news_audit` (the News Audit (新闻审计) UI page was
+  REMOVED 2026-12-05 — user-directed "totally delete and demise News
+  Audit UI"; the pipeline + tables remain, the registry's is_blocked
+  still feeds the news feed's default blocklist). Denominator
   semantics: num_items counts EVERY article; fake_pct and avg_sentiment
   are over DIGESTED rows only (NULL when zero verdicts) — sentiment is
   the text.news_digestions score in [-5, 5], fake is the disingenuous
@@ -128,28 +130,21 @@ entities/edges/ledger and probes search). Editing semantics = edit the
 DDL banner, never a skill-side list (`kg-db-semantics` is the authoring
 contract).
 
-## The UI (Composites → News Audit)
+## The UI — REMOVED (2026-12-05)
 
-- Page: `data_viz/src/analysis/pages/Composites/NewsAudit/`
-  (`NewsAuditPage` + `ProviderAuditTable` / `ContentAuditTable` on the
-  shared `ExpandedTable`; shared formatters in `format.ts`). Registered
-  in `CompositesPage.tsx` (`COMPOSITE_ANALYSES`, slug `news-audit`) and
-  `App.tsx`; docs seed row `ui.composites.news-audit.page` in
-  `database/sql/static/docs/static/20_ui_analysis_pages.sql`.
-- Header TOGGLE (Provider audit ↔ Content audit) is a fetch dep (the
-  DbAudit-page pattern: `useChartData` deps + spinner, stale rows stay
-  visible); the 8w/26w/52w selector picks how many recent windows load.
-- API: `GET /api/text/news-audit/providers?limit=&source=` and
-  `GET .../content?limit=&industry_id=` (routes
-  `data_viz/api/routes/text/news-audit.ts` (mounted at
-  `/api/text/news-audit/*`), service
-  `data_viz/api/services/text/news-audit.ts`, SQL templates
-  `database/sql_views/data_viz/api/services/text/news-audit/
-  {provider,content}-audit.sql`); `POST .../run` spawns
-  `python -m text.news_audit` through the py-runner (tag
-  `analysis-run:news_audit`) and the page refetches on success. The
-  provider rows join the registry so the table shows `is_blocked` +
-  seen-date span per origin.
+User-directed "totally delete and demise News Audit (新闻审计) UI":
+the page (`data_viz/src/analysis/pages/Text/NewsAudit/`, the Text tab
+card, the `/analysis/text/news-audit` + legacy composites-redirect
+routes), the api-client (`text-news-audit.ts`), the API stack
+(`data_viz/api/routes/text/news-audit.ts`,
+`data_viz/api/services/text/news-audit.ts`, the SQL templates under
+`database/sql_views/data_viz/api/services/text/news-audit/`), the
+shared `News*Audit*Response` types, and the docs seed row
+`ui.text.news-audit.page` are ALL GONE (the docs file's
+`DELETE ... LIKE 'ui.text.%'` prefix re-sync drops the DB row on the
+next seed apply). Nothing UI-side reads the audit tables anymore —
+their remaining consumer is the news feed's blocklist join
+(`is_blocked`, `market/news.service.ts`).
 
 ## Invariants (break none of them)
 
@@ -163,7 +158,7 @@ contract).
    fake item → `true`, ONE-WAY — a manual unblock of a >1-fake origin
    re-blocks on the next run). The news API's list endpoints exclude fake
    articles + blocked origins by DEFAULT (`include_fake` /
-   `include_blocked` opt out; the NewsAudit drill-down sends both).
+   `include_blocked` opt out).
 5. Incremental targeting must keep the news-empty-window exclusion (or
    accept full-history refetches every run).
 6. Recomputed windows are purged per `window_start` before upsert — the
@@ -181,10 +176,6 @@ database/sql/text/news_content_audit.sql      DDL (KG banner payload)
 text/news_audit/                          pipeline (config/windows/steps/__main__)
 database/sql_views/text/news_audit/steps/ read templates
 database/sql_writes/text/news_audit/steps/registry upsert + auto-block + window purges
-database/sql_views/data_viz/api/services/text/news-audit/  API SELECT templates
-data_viz/api/routes/text/news-audit.ts    endpoints + NEWS_AUDIT_RUN_TAG
-data_viz/api/services/text/news-audit.ts  service
-data_viz/src/analysis/pages/Composites/NewsAudit/  page + tables + format.ts
 temp_scripts/apply_news_audit_tables.py       one-time DDL/docs apply (2026-11-17)
 temp_scripts/check_news_audit_kg.py           KG coverage check + search probe
 ```

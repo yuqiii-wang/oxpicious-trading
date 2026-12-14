@@ -102,6 +102,16 @@ class SgxA50Download(DownloadJob):
             help="Sleep seconds between requests (default: the service's "
                  f"external_request_config row for {SERVICE!r}).",
         )
+        parser.add_argument(
+            "--full", action="store_true",
+            help="Fetch full history for CN00Y instead of incremental tail "
+                 "(full archive runs once via downloads.futures.sgx_a50.archive).",
+        )
+        parser.add_argument(
+            "--source", choices=("eastmoney", "sina", "sina_1d"), default=None,
+            help="Pin a single source instead of automatic failover "
+                 "(eastmoney → sina 1-day/tail for CN00Y).",
+        )
 
     def get_max_dates(self, conn) -> Dict[str, date]:
         """Latest stored bar date per code (empty dict = nothing stored yet)."""
@@ -118,17 +128,22 @@ class SgxA50Download(DownloadJob):
         max_dates: Dict[str, date],
         force: bool,
         today: date,
+        full: bool = False,
     ) -> List[Tuple[A50Instrument, Optional[date]]]:
         """(instrument, beg) pairs to fetch; beg=None means full history.
 
-        The continuous series always re-fetches full (re-splice semantics);
-        contracts fetch the tail since their last stored date, or nothing when
-        already current. ``force`` re-fetches everything full.
+        Incremental mode fetches a recent tail (``max_date`` for continuous
+        CN00Y so daily runs refresh the latest session without rewriting
+        2,500+ archived rows; ``max_date + 1 day`` for contracts). ``--force``
+        or ``--full`` re-fetches full history.
         """
         plan: List[Tuple[A50Instrument, Optional[date]]] = []
         for inst in instruments:
-            if force or inst.is_continuous or inst.code not in max_dates:
+            if force or (full and inst.is_continuous) or inst.code not in max_dates:
                 plan.append((inst, None))
+                continue
+            if inst.is_continuous:
+                plan.append((inst, max_dates[inst.code]))
                 continue
             beg = next_day(max_dates[inst.code])
             if beg > today:
@@ -160,7 +175,11 @@ class SgxA50Download(DownloadJob):
         # whatever is already stored when the enumeration request fails)
         # ------------------------------------------------------------------
         logger.info("[1/4] Enumerating the A50 chain ...")
-        instruments: List[A50Instrument] = self.downloader.enumerate_a50_codes(sleep_sec=self.args.sleep)
+        instruments: List[A50Instrument] = (
+            [A50Instrument(CONTINUOUS_CODE, CONTINUOUS_CODE, True)]
+            if self.args.source in ("sina", "sina_1d")
+            else self.downloader.enumerate_a50_codes(sleep_sec=self.args.sleep)
+        )
         if self.args.codes:
             wanted: Set[str] = {c.strip() for c in self.args.codes.split(",") if c.strip()}
             instruments = [inst for inst in instruments if inst.code in wanted]
@@ -176,6 +195,7 @@ class SgxA50Download(DownloadJob):
             conn.close()
             names: Set[str] = {CONTINUOUS_CODE, *stored}
             instruments = [A50Instrument(c, c, c == CONTINUOUS_CODE) for c in sorted(names)]
+            instruments.sort(key=lambda inst: (not inst.is_continuous, inst.code))
 
         # ------------------------------------------------------------------
         # Step 2: DB state (latest date per code) and the fetch plan
@@ -198,7 +218,8 @@ class SgxA50Download(DownloadJob):
         logger.info("  %d codes already stored", len(max_dates))
 
         logger.info("[3/4] Planning fetches ...")
-        plan = self.plan_fetches(instruments, max_dates, self.args.force, today)
+        plan = self.plan_fetches(
+            instruments, max_dates, self.args.force, today, full=self.args.full)
         full = sum(1 for _, beg in plan if beg is None)
         logger.info("  %d codes to fetch (%d full, %d tail)",
                     len(plan), full, len(plan) - full)
@@ -220,6 +241,7 @@ class SgxA50Download(DownloadJob):
         for i, (inst, beg) in enumerate(plan):
             rows: List[Dict[str, object]] = self.downloader.fetch_daily_rows(
                 inst.code, beg=beg, sleep_sec=self.args.sleep,
+                source=self.args.source,
             )
             if not rows and beg is None:
                 # Full fetch returned nothing: genuinely unknown/empty code

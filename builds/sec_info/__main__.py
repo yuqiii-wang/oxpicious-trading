@@ -1,10 +1,10 @@
-"""builds.sec_info — Build SZSE ETF quarterly report registry + owner registry.
+"""builds.sec_info — Build SZSE ETF quarterly report registry + issuer registry.
 
 Loads three DB targets from the SZSE ETF quarterly report CSVs
 (temps/szse_etf_reports/<code>/<code>_<YYYYQn>_*.csv) plus the curated
-sec_owners.json:
+sec_issuers.json:
 
-  1. stats.sec_owners  — truncate + rebuild from database/sec_statics/sec_owners.json
+  1. stats.sec_issuers  — truncate + rebuild from database/sec_statics/sec_issuers.json
                          (migrated here from builds.classification).
   2. stats.sec_info    — one row per fund code, static attributes from the
                          LATEST identify.csv (latest-value snapshot).
@@ -21,16 +21,16 @@ Missing-data pattern (DB-first):
                   whose latest report_date is newer (or new codes).
   · sec_reports — query existing (code, report_date) pairs; skip present.
   · sec_composition — query existing (code, snapshot_date) pairs; skip present.
-  · sec_owners  — always truncate + rebuild (keeps JSON in sync).
+  · sec_issuers  — always truncate + rebuild (keeps JSON in sync).
 
-With --force: truncate sec_info + sec_reports + sec_owners first, then load
+With --force: truncate sec_info + sec_reports + sec_issuers first, then load
 all.  sec_composition is NEVER force-cleared here (only missing snapshots are
 added — builds.etf owns the ETF composition truncation).
 
 With --date YYYY-MM-DD: single-report-quarter rebuild — every parsed
 collection is restricted to that quarter-end report date, and the sec_info /
 sec_reports missing-data skips are bypassed (rows are refreshed through the
-normal upsert paths; no truncation, no deletes).  The sec_owners
+normal upsert paths; no truncation, no deletes).  The sec_issuers
 truncate+rebuild is skipped (date-independent registry — run without --date
 to refresh it).  sec_composition keeps its missing-snapshot guard in every
 mode: the top-10 source never overwrites snapshots already loaded by
@@ -38,9 +38,9 @@ builds.etf.  Mutually exclusive with --force.
 
 Usage:
   python -m builds.sec_info              # incremental (missing data only)
-  python -m builds.sec_info --force      # truncate sec_info + sec_reports + sec_owners, reload all
+  python -m builds.sec_info --force      # truncate sec_info + sec_reports + sec_issuers, reload all
   python -m builds.sec_info --date 2025-12-31  # force one report quarter-end (upsert refresh, no truncate)
-  python -m builds.sec_info --no-owners  # skip sec_owners rebuild
+  python -m builds.sec_info --no-issuers  # skip sec_issuers rebuild
   python -m builds.sec_info --no-composition  # skip top10 → sec_composition injection
 
 The :class:`SecInfoBuild` entry class (a :class:`DataBuild` subclass)
@@ -66,7 +66,7 @@ from builds.sec_info.loaders import (  # noqa: E402
 from builds.sec_info.upsert import (  # noqa: E402
     SecInfoUpsert, build_sec_info_rows, build_sec_reports_rows, build_composition_rows,
 )
-from builds.classification.sector_industry.owners import load_owners  # noqa: E402
+from builds.classification.sector_industry.issuers import load_issuers  # noqa: E402
 
 
 # Default MIX columns (NULL when asset_portfolio.csv is empty / absent).
@@ -88,10 +88,10 @@ _REPORT_COLS = [
 ]
 
 
-def _parse_owners_from_json() -> List[Dict[str, Any]]:
-    """Load sec_owners.json → list of owner dicts (empty on failure)."""
-    # load_owners prints its own [OWNERS] line; reuse it for consistency.
-    return load_owners()
+def _parse_issuers_from_json() -> List[Dict[str, Any]]:
+    """Load sec_issuers.json → list of issuer dicts (empty on failure)."""
+    # load_issuers prints its own [ISSUERS] line; reuse it for consistency.
+    return load_issuers()
 
 
 def _gather_reports(reports_dir: str) -> tuple:
@@ -158,14 +158,14 @@ def _gather_reports(reports_dir: str) -> tuple:
 
 
 class SecInfoBuild(DataBuild):
-    """``python -m builds.sec_info`` — SZSE ETF reports + owner registry."""
+    """``python -m builds.sec_info`` — SZSE ETF reports + issuer registry."""
 
-    title = "BUILD SEC INFO  ·  SZSE ETF reports + owner registry"
+    title = "BUILD SEC INFO  ·  SZSE ETF reports + issuer registry"
     component = "sec_info"
 
     def add_arguments(self, parser) -> None:
-        parser.add_argument("--no-owners", action="store_true",
-                            help="Skip sec_owners rebuild (keep existing table)")
+        parser.add_argument("--no-issuers", action="store_true",
+                            help="Skip sec_issuers rebuild (keep existing table)")
         parser.add_argument("--no-composition", action="store_true",
                             help="Skip top10_holdings → sec_composition injection")
         self.add_force_arg(parser)
@@ -236,17 +236,17 @@ class SecInfoBuild(DataBuild):
         upsert = SecInfoUpsert(conn)
 
         try:
-            # --- 3. sec_owners (truncate + rebuild) ---
-            if self.args.no_owners:
-                logger.info("\n[3/4] sec_owners: --no-owners, skipping")
+            # --- 3. sec_issuers (truncate + rebuild) ---
+            if self.args.no_issuers:
+                logger.info("\n[3/4] sec_issuers: --no-issuers, skipping")
             elif self.forced_date is not None:
-                logger.info(f"\n[3/4] sec_owners: DATE MODE {self.forced_date}, "
+                logger.info(f"\n[3/4] sec_issuers: DATE MODE {self.forced_date}, "
                       f"skipping (date-independent registry rebuild — run "
                       f"without --date to refresh)")
             else:
-                logger.info("\n[3/4] Rebuilding stats.sec_owners …")
-                owners = _parse_owners_from_json()
-                await upsert.upsert_owners(owners, verbose=True)
+                logger.info("\n[3/4] Rebuilding stats.sec_issuers …")
+                issuers = _parse_issuers_from_json()
+                await upsert.upsert_issuers(issuers, verbose=True)
 
             # --- 4. sec_info (latest snapshot per code, missing-data) ---
             logger.info("\n[4/4] Upserting stats.sec_info + sec_reports + sec_composition …")

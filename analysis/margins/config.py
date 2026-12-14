@@ -38,6 +38,28 @@ UNIVERSE_RECENT_DAYS = 30
 # have much larger margin balances). 1,000,000 = 1 million yuan (100万).
 MIN_ETF_DAILY_MARGIN_YUAN = 1_000_000
 
+# ---- Trailing-rewrite window (incremental runs) --------------------------
+# The margin CSVs land T+1 and repair late (the source's own gap detector
+# re-reads a date once its CSV lands), so the newest analysis dates are
+# always built from incomplete data — and the missing-date probe compares
+# "date present vs absent", so those rows are never revisited. The N most
+# recent DISTINCT source dates are therefore ALWAYS recomputed + upserted
+# on an incremental run: late-landing source rows replace the
+# interpolated / trailing-held estimates within a night or two. (The
+# 2026-12-12 study — temp_scripts/margin_interp_study3.py — showed
+# industry-table holes 11-19..12-09 persisting while the source had been
+# healthy all along; a one-time --force rebuild heals history, this window
+# keeps the frontier honest.)
+TRAILING_REWRITE_DATES = 6
+
+# Calendar-day expansion of the incremental index-series FETCH window
+# around the target dates (both sides). The member-level interpolation is
+# positional — a target date's bridged values need the neighboring dates'
+# real rows as anchors — so the fetch must reach INTERP_SPAN + TRAILING
+# rows beyond the targets (10 + 5 rows ≈ 3 weeks) and the computed output
+# is filtered back to the targets before the write.
+INTERP_FETCH_EXPAND_DAYS = 20
+
 # ---- Source tables for missing-date detection ----------------------------
 # Maps each sec_type to the list of tables whose DISTINCT date column
 # forms the "expected" set. For etf/stock these are the raw margin tables;
@@ -94,6 +116,20 @@ INDEX_SERIES_NUMERIC_COLS: list[str] = [
 ]
 
 # ---- analysis.analysis_identity descriptions -----------------------------
+# The interpolation note shared by all four descriptions (2026-12-12,
+# user-directed "in analysis margin they should be smoothed/interpolated"):
+_INTERPOLATION_NOTE: str = (
+    "Member series are INTERPOLATED before aggregation (analysis-layer "
+    "smoothing — the SRC stats tables stay raw): each code's rz_balance / "
+    "rz_buy runs of NULL/0 are bridged by linear interpolation when the "
+    "anchor distance is <= 10 rows and held forward from the last valid "
+    "value for up to 5 trailing rows (the T+1/T+2 CSV publication lag), "
+    "so the curves neither dip to 0 nor break at build-time holes; "
+    "incremental runs also re-derive the 6 most recent source dates "
+    "(trailing-rewrite window) so late-landing source rows replace the "
+    "estimates."
+)
+
 TECH_STATS_DESCRIPTION: str = (
     "Per-(sec_type, code, date) regime-detection input for "
     "analysis.margin_changes trend detection: margin_balance_slope_ma5 "
@@ -107,8 +143,9 @@ TECH_STATS_DESCRIPTION: str = (
     "boundary. sec_type ∈ {etf, stock, index, industry} "
     "('index' aggregated from analysis.margin_index_series TABLE; "
     "'industry' from the margin_industry_stats SUM aggregate — "
-    "code = industry_id). RONGZI only. Built by analysis.margins "
-    "(truncate-then-recompute); all INSERTs in Python per project rule."
+    "code = industry_id). " + _INTERPOLATION_NOTE + " RONGZI only. Built "
+    "by analysis.margins (truncate-then-recompute); all INSERTs in "
+    "Python per project rule."
 )
 
 INDEX_SERIES_DESCRIPTION: str = (
@@ -119,9 +156,9 @@ INDEX_SERIES_DESCRIPTION: str = (
     "constituents. Branch 2 (ETF-proxy): weighted-average over TRACKING "
     "ETFs for indices with NO stock constituents (weight COALESCE 1.0). "
     "Source of the 'index' attribution series for the Margin Trends page "
-    "+ sec_type='index' histories for margin_changes detection. RONQIN "
-    "EXCLUDED. Built by analysis.margins (truncate-then-recompute); all "
-    "INSERTs in Python per project rule."
+    "+ sec_type='index' histories for margin_changes detection. "
+    + _INTERPOLATION_NOTE + " RONQIN EXCLUDED. Built by analysis.margins "
+    "(truncate-then-recompute); all INSERTs in Python per project rule."
 )
 
 INDUSTRY_STATS_DESCRIPTION: str = (
@@ -133,11 +170,13 @@ INDUSTRY_STATS_DESCRIPTION: str = (
     "SUM(stock_norm+etf_norm)). A 0 SUM is stored as NULL — 0/NULL means "
     "no member contributed on that date (missing data), never a genuine "
     "zero-margin day — so the UI series breaks the line instead of "
-    "dipping to 0. Drives the margin-trends themes industry universe AND "
+    "dipping to 0 (with the member-level interpolation, 0/NULL now only "
+    "survives where every member is missing beyond the bridge/hold "
+    "bounds). Drives the margin-trends themes industry universe AND "
     "the 'industry' attribution series (sec_type='industry', "
     "SUM(stock+etf) = the industry's own margin curve) + trend detection. "
-    "RONGZI only. Built by analysis.margins (truncate-then-recompute); "
-    "all INSERTs in Python per project rule."
+    + _INTERPOLATION_NOTE + " RONGZI only. Built by analysis.margins "
+    "(truncate-then-recompute); all INSERTs in Python per project rule."
 )
 
 # ---- analysis.analysis_identity registration -----------------------------

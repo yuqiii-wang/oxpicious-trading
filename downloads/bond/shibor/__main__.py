@@ -38,6 +38,7 @@ from downloads._common import (
 )
 
 from _common._holidays_and_weekdays import next_business_day
+from _common.service_heartbeat import eod_hour_for
 
 from downloads.bond.shibor.data_definitions import (
     MemberInfo,
@@ -125,7 +126,11 @@ RE_DATE_RANGE_IN_NAME = re.compile(r"_(\d{8})_(\d{8})\.xlsx$")
 # session complete and makes NO request — where it used to fetch the
 # day's chunk under the day's name before the fixing existed, and the
 # afternoon run then skipped that name as cached (see stabilize_open_chunk).
-EOD_EXPECT_HOUR = 12
+# The hour lives in the service's service_config ``eod_hour`` (2026-12-08
+# migration of the hardcoded 12 — deliberately NOT start_time: the
+# morning publication precedes the 15:30 due boundary) — the literal is
+# the fail-soft fallback.
+EOD_EXPECT_HOUR = eod_hour_for(SERVICE, fallback=12)
 
 # The converted xlsx CSVs carry the site's own Chinese header.
 DATE_COLUMN = "日期"

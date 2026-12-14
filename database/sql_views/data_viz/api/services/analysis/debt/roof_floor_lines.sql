@@ -30,6 +30,9 @@
              MAX(l.yrsi_25)         AS yrsi_25,
              MAX(l.yrsi_bar_25)     AS yrsi_bar_25,
              MAX(l.recent_high_25)  AS recent_high_25,
+             MAX(l.yrsi_6)          AS yrsi_6,
+             MAX(l.yrsi_bar_6)      AS yrsi_bar_6,
+             MAX(l.recent_high_6)   AS recent_high_6,
              {{lines_pivot}}
       FROM analysis.debt_roof_floor_lines l
       WHERE l.curve = {{code}}::text
@@ -47,6 +50,12 @@
            ln.yrsi_25,
            ln.yrsi_bar_25,
            ln.recent_high_25,
+           ln.yrsi_6,
+           ln.yrsi_bar_6,
+           ln.recent_high_6,
+           rr.rank_yrsi_30,
+           rr.rank_yrsi_25,
+           rr.rank_yrsi_6,
            EXISTS (
              SELECT 1
              FROM analysis.debt_yield_streaks st
@@ -59,4 +68,8 @@
            ) AS in_high_streak,
            {{lines_select}}
     FROM ln
+    LEFT JOIN analysis.debt_rsi_ranks rr
+      ON rr.curve = {{code}}::text
+     AND rr.tenor = {{tenor}}::smallint
+     AND rr.date = ln.date
     ORDER BY ln.date ASC

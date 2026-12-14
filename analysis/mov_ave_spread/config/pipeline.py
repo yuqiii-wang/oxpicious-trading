@@ -7,8 +7,9 @@ every stock into the detail table analysis.mov_ave_spreads_detail (the
 CORE gap/derivative/σ frame) and its same-grain trailing-stat companion
 analysis.mov_ave_spreads_detail_trailing (2026-11-08 split).
 
-The ``sec_type`` column discriminates the source universe. The schema
-CHECK allows four values ('etf' | 'index' | 'stock' | 'industry'):
+The ``sec_type`` column discriminates the source universe. The columns
+store the static.label_dim 'sec_type' codes 0-3 + 5 ('etf' | 'index' |
+'stock' | 'industry' | 'macro'):
   - ETF   - price = COALESCE(stats.etf_adjustment.adj_close,
                              stats.etf_basic_stats.close);
             MAs from stats.etf_tech_stats.
@@ -26,6 +27,17 @@ CHECK allows four values ('etf' | 'index' | 'stock' | 'industry'):
             use — min_periods=1, adjust=False, 6dp round). Gap ratios
             are scale-invariant, so the rebased composite is directly
             comparable to the raw-price sec_types.
+  - Macro - price = the US + Global + CN macro series' level (code =
+            stats.macro_classification.code): stats.macro_basic_stats
+            (the global daily family), stats.us_index (SPX / IXIC /
+            DJI / DXY), the US Treasury curve as the single 'ust'
+            series (us_10y), the US overnight rates as 'sofr' / 'iorb',
+            and the CN macro series (the PBoC policy side) through
+            stats.v_cn_macro_series — rows on observation dates only, so
+            a sparse series (LPR monthly, a tender amount) is analyzed at
+            its own cadence. trading_amount is NULL (macro quote units
+            are not CNY turnover) and there is NO macro tech_stats
+            table — same in-pipeline MA/EMA derivation as industry.
 
 9 gap pairs (canonical order):
   - 5 Price-vs-MA pairs:  gap = (price - maX) / maX,  X in {5, 20, 60, 120, 252}
@@ -63,15 +75,24 @@ DESCRIPTION = (
     "population σ columns (std_5days / "
     "std_20days / std_60days / std_120days / std_252days) used for "
     "Bollinger-style envelopes (MA ± k×σ) around each Price/MA pair chart. "
-    "The sec_type column discriminates the source universe; the schema "
-    "CHECK allows 'etf' | 'index' | 'stock' | 'industry'. 'etf' uses "
+    "The sec_type column discriminates the source universe; the columns "
+    "store the static.label_dim 'sec_type' codes 0-3 + 5 ('etf' | 'index' "
+    "| 'stock' | 'industry' | 'macro'). 'etf' uses "
     "COALESCE(etf_adjustment.adj_close, etf_basic_stats.close) for price "
     "and etf_tech_stats for MAs; 'index' uses index_basic_stats.close for "
     "price and index_tech_stats for MAs; 'stock' uses stock_basic_stats.close "
     "for price and stock_tech_stats for MAs; 'industry' (code = industry_id) "
     "uses the rebased-to-100 composite OHLC of stats.industry_basic_stats "
     "(pool 'all' slice) for price with the MAs/EMAs computed by the "
-    "pipeline itself (no industry tech_stats). Detail table stores one "
+    "pipeline itself (no industry tech_stats); 'macro' (code = "
+    "stats.macro_classification.code) uses the macro series' close — "
+    "stats.macro_basic_stats (the global daily family), stats.us_index "
+    "(SPX / IXIC / DJI / DXY), the US Treasury curve as the single "
+    "'ust' series (us_10y), the US overnight rates as 'sofr' / 'iorb', "
+    "and the CN macro series (the PBoC policy side) through "
+    "stats.v_cn_macro_series — with trading_amount NULL (macro quote units "
+    "are not CNY turnover) and the same in-pipeline MA/EMA derivation as "
+    "industry. Detail table stores one "
     "row per (sec_type, code, date) with all 9 gap values + 6 "
     "derivative columns (price + ma5/20 x slope/curv) + 5 rolling σ "
     "columns; the 27 per-gap trailing stats (pct_rank / zscore / "
@@ -165,42 +186,74 @@ SPREAD_RANK_LOW = 0.10
 GAP_COLUMNS = [name for _, _, name in PAIRS]
 SPREAD_VERDICT_COLUMNS = [f"{name}_verdict" for name in GAP_COLUMNS]
 
-# Security types computed by this script. The DB schema allows
-# ('etf', 'index', 'stock', 'industry') on the mov_ave-family sec_type
-# columns (static.label_dim 'sec_type' codes 0-3). Stock MAs come from
+# Security types computed by this script. The mov_ave-family sec_type
+# columns store static.label_dim codes 0-3 + 5. Stock MAs come from
 # stats.stock_tech_stats (populated by builds.stock.tech_stats); stock
 # prices use stats.stock_basic_stats.close (no adjustment table for
 # stocks). Industry (3) reads the composite pool-'all' slice of
 # stats.industry_basic_stats through the stats.industry_identity view;
-# its MA/EMA columns are computed in fetch/source.py.
-SEC_TYPES = ("etf", "index", "stock", "industry")
+# its MA/EMA columns are computed in fetch/source.py. Macro (5) reads
+# the US + Global + CN macro series (stats.macro_classification codes)
+# through the stats.v_macro_series_identity view — stats.macro_basic_stats
+# + stats.us_index + the US Treasury curve as the single 'ust' series
+# (us_10y) + the US overnight rates as 'sofr' / 'iorb' + the CN macro
+# series through stats.v_cn_macro_series — same in-pipeline MA/EMA
+# derivation as industry.
+SEC_TYPES = ("etf", "index", "stock", "industry", "macro")
 
 # Identity table per sec_type - used by the recent-data pre-filter
 # (fetch_codes_with_recent_data_async) to find codes with at least one row
-# in the last RECENT_TRADING_DAYS trading days. A code with no recent data
+# in the recent trading window (RECENT_TRADING_DAYS trading days — or the
+# scope's RECENT_TRADING_DAYS_BY_SEC_TYPE below). A code with no recent data
 # (delisted / suspended / never-traded) is excluded from the analysis
 # universe entirely so its full history is skipped. industry resolves to
-# the stats.industry_identity VIEW (database/sql/stats/13_industry.sql) —
-# the (date, code=industry_id, name=industry_label) reshape of
+# the stats.industry_identity VIEW (database/sql/stats/industry_basic_stats
+# — the (date, code=industry_id, name=industry_label) reshape of
 # industry_basic_stats pool 'all', honoring the identity-table contract
 # (pre-filter / missing-date detection / codes-summary name lookup).
+# macro resolves to the stats.v_macro_series_identity VIEW (database/sql/
+# stats/macro_series_identity.sql) — the same identity-shape union of
+# stats.macro_identity + stats.us_index + stats.us_treasury-as-'ust' +
+# stats.us_short_rate-as-'sofr'/'iorb' + stats.v_cn_macro_series.
 SEC_TYPE_IDENTITY_TABLE = {
     "etf":   "stats.etf_identity",
     "index": "stats.index_identity",
     "stock": "stats.stock_identity",
     "industry": "stats.industry_identity",
+    "macro": "stats.v_macro_series_identity",
 }
 
-# Every numeric column in analysis.mov_ave_spreads_detail is declared
+# Recent-data pre-filter WINDOW per sec_type, in trading days — the width
+# fetch_codes_with_recent_data_async measures back (its default,
+# RECENT_TRADING_DAYS = 22 ~ one trading month, drops delisted / suspended
+# securities). A scope missing here keeps that default. `macro` is wider:
+# it carries month-end STATISTICAL series (the PBoC monthly statistics
+# since 2026-12-05 — dated at the calendar month-end, published ~the 13th
+# of the next month, landed by the 1st-of-the-month monthly pass; the
+# overseas-holdings table reports one month earlier than the other four).
+# Under that pass a monthly code's newest row is 25 trading days old
+# mid-month, 45 on a month's last trading day, and the overseas codes'
+# 67 (2026-12-05, over the 2027 calendar). Inside 22 such a code is
+# OUTSIDE the active universe: an incremental run skips it, and a FORCE
+# run purges its rows and recomputes only the active codes (the first
+# scoped macro force computed 24 codes — none of the 37 new monthly
+# ones). Three trading months + margin keep every monthly code active
+# across its whole publication gap.
+RECENT_TRADING_DAYS_BY_SEC_TYPE = {"macro": 70}
+
+# The gap columns of analysis.mov_ave_spreads_detail are declared
 # NUMERIC(10,6), whose absolute value must be < 10^4 (= 10000) after
 # rounding to 6 decimal places - otherwise PostgreSQL raises
 # NumericValueOutOfRangeError on insert. The gap columns (price_vs_maX,
-# ma5_vs_maX) are ratios and stay well under this bound in practice; the
-# slope/curvature columns are RAW differences (MA[t] - MA[t-1]) and can
-# exceed 10000 for high-priced ETFs/indices at corporate-action or
-# source-data-unit boundaries. Values at or beyond this bound are nulled
-# before insert by _common.guards.null_if_overflow rather than dropped, so
-# the row is still written with its other (valid) columns.
+# ma5_vs_maX) are ratios and stay well under this bound in practice.
+# The PRICE-UNIT columns (the slope/curvature RAW differences and the σ
+# columns) are declared NUMERIC(30,6) since the 2026-12-09 unit
+# consolidation — the macro scope's closes are YUAN, so those derivatives
+# reach ~1e13+ — and are guarded at NUMERIC_WIDE_MAX_ABS per column
+# (steps/detail.py DETAIL_PRICE_UNIT_COLUMNS, steps/ema.py
+# EMA_PRICE_UNIT_COLUMNS). Values at or beyond a column's bound are
+# nulled before insert by _common.guards.null_if_overflow rather than
+# dropped, so the row is still written with its other (valid) columns.
 NUMERIC_MAX_ABS = 10000.0
 
 # Wider bound for trading_amt_ma{5, 20, 60, 120, 252} columns, declared

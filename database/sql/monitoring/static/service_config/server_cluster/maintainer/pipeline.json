@@ -1,0 +1,7 @@
+{
+  "service": "server_cluster.maintainer.pipeline",
+  "start_time": "21:00",
+  "notes": "The nightly pipeline chain fire (China time, trading days only) — the 21:00 chain boundary the nightly-chain stages' own service_config start_time values key on. Moved to 21:00 from 16:00 on 2026-12-04. Migrated 2026-12-08 from pipeline.py's hardcoded DEFAULT_FIRE_AT (env override MAINTAINER_PIPELINE_AT still wins; the py constant remains the fail-soft fallback). If this value moves again, revisit the downloads/builds/text/analysis/strategy services' own start_time entries (the chain stages' due boundaries). This file carries ONLY start_time — is_resident/freq/priority keep resolving from server_cluster/maintainer.json as before the file existed.",
+  "source_ref": "server_cluster/maintainer/pipeline.py DEFAULT_FIRE_AT",
+  "updated_at": "2026-12-08T13:23:54.266644+00:00"
+}

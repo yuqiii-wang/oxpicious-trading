@@ -25,10 +25,9 @@
 
 /** The treasury curve key (static.debt_classification.code). */
 export const HP_DEBT_YIELD_CURVE = "cgb";
-/** The premium's benchmark tenor (the bond_tenor label). */
-export const HP_DEBT_YIELD_TENOR = "10y";
-/** The BENCHMARK yield leg's code — the debt scope's default pick (the
- *  treasury curve at the equity-bond premium's own risk-free tenor). */
+/** The default debt tenor (the composite > 1Y mean). */
+export const HP_DEBT_YIELD_TENOR = "long";
+/** The DEFAULT yield leg's code — the debt scope's default pick (CGB long). */
 export const HP_DEBT_YIELD_LEG = `${HP_DEBT_YIELD_CURVE}_${HP_DEBT_YIELD_TENOR}`;
 
 /** One yield leg a debt pair can ride. */
@@ -67,16 +66,30 @@ export const HP_DEBT_YIELD_LEGS: ReadonlyArray<HpDebtYieldLeg> = [
   leg("cgb", "5y", "国债", "", "CGB"),
   leg("cgb", "10y", "国债", "", "CGB"),
   leg("cgb", "30y", "国债", "", "CGB"),
+  leg("cgb", "all", "国债", "", "CGB"),
+  leg("cgb", "short", "国债", "", "CGB"),
+  leg("cgb", "long", "国债", "", "CGB"),
   leg("mtn_aaa", "1y", "中短期票据", "AAA", "MTN AAA"),
   leg("mtn_aaa", "3y", "中短期票据", "AAA", "MTN AAA"),
   leg("mtn_aaa", "5y", "中短期票据", "AAA", "MTN AAA"),
+  leg("mtn_aaa", "all", "中短期票据", "AAA", "MTN AAA"),
+  leg("mtn_aaa", "short", "中短期票据", "AAA", "MTN AAA"),
+  leg("mtn_aaa", "long", "中短期票据", "AAA", "MTN AAA"),
   leg("lgbv_aaa", "1y", "城投债", "AAA", "LGFV AAA"),
   leg("lgbv_aaa", "3y", "城投债", "AAA", "LGFV AAA"),
   leg("lgbv_aaa", "5y", "城投债", "AAA", "LGFV AAA"),
+  leg("lgbv_aaa", "all", "城投债", "AAA", "LGFV AAA"),
+  leg("lgbv_aaa", "short", "城投债", "AAA", "LGFV AAA"),
+  leg("lgbv_aaa", "long", "城投债", "AAA", "LGFV AAA"),
   leg("t2_aa_plus", "1y", "二级资本债", "AA+", "T2 AA+"),
   leg("t2_aa_plus", "3y", "二级资本债", "AA+", "T2 AA+"),
   leg("t2_aa_plus", "5y", "二级资本债", "AA+", "T2 AA+"),
+  leg("t2_aa_plus", "all", "二级资本债", "AA+", "T2 AA+"),
+  leg("t2_aa_plus", "short", "二级资本债", "AA+", "T2 AA+"),
+  leg("t2_aa_plus", "long", "二级资本债", "AA+", "T2 AA+"),
   leg("ncd_aaa", "1y", "同业存单", "AAA", "NCD AAA"),
+  leg("ncd_aaa", "all", "同业存单", "AAA", "NCD AAA"),
+  leg("ncd_aaa", "short", "同业存单", "AAA", "NCD AAA"),
 ];
 
 /** The curve families in list order — the Debt dropdown's groups. */

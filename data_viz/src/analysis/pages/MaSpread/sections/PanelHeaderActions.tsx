@@ -29,6 +29,10 @@ interface Props {
   /** True while an Amt/MA pair's envelope view is shown (that view's
    *  whole plot IS amount — the overlay switch is disabled). */
   overlayDisabled: boolean;
+  /** Whether the Amt overlay option is available — a code with no
+   *  trading-amount rows (the macro scope) disables the Amt button
+   *  (the panel falls back to Slopes). Default true. */
+  amtOverlayAvailable?: boolean;
   ohlcMode: OhlcMode;
   onOhlcModeChange: (m: OhlcMode) => void;
 }
@@ -45,6 +49,7 @@ export function PanelHeaderActions({
   chartOverlay,
   onChartOverlayChange,
   overlayDisabled,
+  amtOverlayAvailable = true,
   ohlcMode,
   onOhlcModeChange,
 }: Props) {
@@ -87,7 +92,9 @@ export function PanelHeaderActions({
           averaging. The RSI Trends overlay moved out (its own button row
           beneath the chart) and rides the "amt" slot via its days row.
           Disabled while an Amt/MA pair's envelope view is shown (that
-          view's whole plot IS amount). */}
+          view's whole plot IS amount); the Amt option alone disables for
+          a code with no trading-amount rows (the macro scope — its quote
+          units are not CNY turnover). */}
       <ToggleButtonGroup
         size="small"
         exclusive
@@ -97,7 +104,11 @@ export function PanelHeaderActions({
         }}
         disabled={overlayDisabled}
       >
-        <ToggleButton value="amt" sx={{ px: 1, py: 0.25, fontSize: "0.7rem" }}>
+        <ToggleButton
+          value="amt"
+          disabled={!amtOverlayAvailable}
+          sx={{ px: 1, py: 0.25, fontSize: "0.7rem" }}
+        >
           Amt
         </ToggleButton>
         <ToggleButton value="slope" sx={{ px: 1, py: 0.25, fontSize: "0.7rem" }}>

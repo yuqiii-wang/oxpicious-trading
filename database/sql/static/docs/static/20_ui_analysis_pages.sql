@@ -8,30 +8,34 @@ DELETE FROM static.docs WHERE doc_id LIKE 'ui.pe.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.etf-holdings.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.market-beta.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.composites.%';
+-- the Signal Rules Audit page moved to the Signals tab (2026-12-13) —
+-- its doc re-keyed to ui.signals.*
+DELETE FROM static.docs WHERE doc_id LIKE 'ui.signals.%';
 -- the AI / news-corpus pages moved to the Text tab (2026-11-29) —
 -- their docs re-keyed to ui.text.*
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.text.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.perf-attr.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.composition-pie.%';
 DELETE FROM static.docs WHERE doc_id LIKE 'ui.dividends.%';
+DELETE FROM static.docs WHERE doc_id LIKE 'ui.entity.%';
 
 INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.market-beta.page',
   NULL,
-  'Market beta for {{label}}: each member index''s daily close rebased to 100 at the visible window''s start, merged across the picked industries, with the server-precomputed mean ±1σ band (anchored at history start — aligned with the lines only at full range). Sub-plots: the cross-sectional mean PE and mean trading amount (亿元). Only indices with composition data appear; broad-market indices sit under the FIN sector.',
+  'Market Beta for {{label}} — four views (beta & excess, industry correlation, attribution, market participation) over the selected industries vs a broad-market benchmark (★ = the broad-market dropdown).',
   NULL, NULL, 0
 ),
 (
   'ui.etf-holdings.page',
   NULL,
-  'ETF holdings for {{label}}: per-ETF quarterly holdings by industry — the 100%-stacked quarterly composition bars, the single-quarter industry pie, and the cross-quarter composition-change comparison.',
+  'Securities holdings for {{label}} — composition by industry, or who holds the security (前十大股东 / ETF top holders per periodic report) via the industry|holders view.',
   NULL, NULL, 0
 ),
 (
   'ui.dividends.page',
   NULL,
-  'Dividends for {{label}}: the per-security dividends view on the shared baseline plot — ETF/stock charts mark ex-dividend dates on the price line. Same security universe as the PE page; no streaks card (the dividend_yield streak tables were removed).',
+  'Dividends for {{label}} — ex-dividend dates marked on the price line of the shared baseline plot, same security universe as the PE page.',
   NULL, NULL, 0
 ),
 (
@@ -58,6 +62,20 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
     {"key": "segMath", "text": "Each stacked segment = industry weight / quarter total × 100; quarters without a snapshot are absent (no carry-forward in the bars — the tooltip carry-forwards the last available pct)."},
     {"key": "colors", "text": "Colors are assigned by weight in the LATEST quarter (desc), then max weight across quarters."},
     {"key": "indexSource", "text": "The ETF itself has no holdings snapshots — composition comes from its tracking index {{indexCode}} ({{indexName}})."}
+  ]'::jsonb,
+  0
+),
+(
+  'ui.etf-holdings.owners',
+  NULL,
+  'Holders of {{code}}{{#name}} ({{name}}){{/name}}: the 前十大股东 / 前十名基金份额持有人 tables parsed out of the periodic reports (SZSE/SSE PDFs + the SSE structured XBRL feed), one report date at a time. The stacked bars split the top-holders'' aggregate stake by holder CLASS (state / fund manager / fund product / insurance / bank / broker / company / individual); the table prints the report''s own top-N with the verbatim 股东性质. Watch the state slice (汇金/证金-style holders) and the 公司本身 rows — the security or its buyback account holding itself — plus quarter-over-quarter entries/exits of the fund classes.',
+  '[
+    {"key": "typeMix", "name": "{{type}} share", "unit": "%", "description": "Σ hold_ratio_pct of the report''s top-N holders of that class"},
+    {"key": "selected", "name": "Selected holder row", "description": "the printed rank/name/nature/shares/ratio row the question should focus on"}
+  ]'::jsonb,
+  '[
+    {"key": "corpus", "text": "Holder history = periodic reports only (stock H1/FY, fund FY; stock quarterlies carry no holder tables) — the mix changes at report cadence, not daily. SSE stocks carry the LATEST report only (structured API); SZSE corpus reaches back to 2020."},
+    {"key": "isSelf", "text": "公司本身 marks the security itself or its buyback account appearing as its own holder."}
   ]'::jsonb,
   0
 ),
@@ -190,25 +208,16 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
   0
 ),
 (
-  'ui.text.news-audit.page',
+  'ui.signals.signal-rules-audit.page',
   NULL,
-  'The 新闻审计 (News Audit) tables — the 5-day windows built by text.news_audit. PROVIDER view: one row per window per origin (a provider''s own rows carry an empty Author; zhihu/gov authors get their own), with the origin''s TYPE (news article — news portals and gov; financial report — PBoC releases; social media — zhihu, xueqiu, 股吧; AI digest — ai_daily), items published, share digested, average sentiment in [-5, +5], the fake-news share, average word count, industry spread, and the registry''s blocked flag with the origin''s seen-date span. CONTENT view: the same window metrics per industry, plus the keyword rollup — how many DIFFERENT market/industry keywords the window''s content hit, total affirmative mentions (negated readings never count), and how many articles hit any keyword at all. Read the two views against each other: a provider spiking items on flat sentiment and thin keyword breadth is chatter, not information; a rising fake share concentrated in one author is the blocklist signal (is_blocked lives in text.news_providers), and the same share read BY TYPE separates the expected social-media noise from an alarm in the financial_report origins.',
-  NULL,
-  '[
-    {"key": "windows", "text": "Windows are 5-calendar-day non-overlapping tiles (stride 5d); the newest window is PARTIAL (recomputed every run) — expect its numbers to move until the 5 days are past."},
-    {"key": "fakeDenominator", "text": "fake pct and avg sentiment are over DIGESTED rows only — verdicts exist only where the LLM digestion ran; num_items counts every article."}
-  ]'::jsonb,
-  0
-),
-(
-  'ui.composites.signal-rules-audit.page',
-  NULL,
-  'The 信号规则审计 (Signal Rules Audit) — how much the standalone signal families'' histories coincide, per year and overall. The census table: per family, its DISTINCT (code, date) signal days, the buy/sell split, code/day spread, and its share of the period''s signal universe (every family''s days over all distinct signal days). The overlap MATRIX: row = base family A, column = other family B — of A''s signal days, the fraction B ALSO fired on (asymmetric: the mirror pair B→A carries its own row and reads differently for rare vs dense families). Read the cell against its LIFT, not alone: overlap measures co-firing, lift = overlap / the chance expectation (B''s base rate over the signal universe) — above 1 means A''s days are genuinely ENRICHED in B (the wash families co-firing on crash days; sparse option families reaching huge lifts on a single shared day), at or below 1 means the co-firing is what chance already gives. The pair table''s same/opposite-action split is the conflict audit: opposite-action shared days are one family''s buy landing on another''s sell the same day — the veto-style combinations the combination study measures. Population: history_signals standalone trading tier (buy/sell, confidence ≥ 0, no portfolio-sourced rows), events collapsed to distinct (code, date) per family; periods are calendar years — All history sums the stored years (counts additive, ratios re-derived) and the newest year is PARTIAL.',
+  'The 信号规则审计 (Signal Rules Audit) — how much the standalone signal families'' histories coincide (the overlap matrix judged by lift) and how balanced each family''s buy/sell sides are (the family table and the side-balance ladder), per year and overall.',
   NULL,
   '[
     {"key": "asymmetry", "text": "The matrix is ASYMMETRIC by design: a rare family''s row shows a high overlap (its few days mostly land on dense families'' days) while its column shows the mirror-image low share — read rows as ''of this family''s days, how much is shared''."},
     {"key": "liftCap", "text": "The Lift color saturates at 5× so one sparse pair''s 300× day cannot drown the scale — the tooltip always carries the raw lift."},
-    {"key": "diagonal", "text": "The diagonal is the trivial self-overlap (100%) and is left blank; pairs exist only where both families fired in the period."}
+    {"key": "diagonal", "text": "The diagonal is the trivial self-overlap (100%) and is left blank; pairs exist only where both families fired in the period."},
+    {"key": "biasSources", "text": "A family''s buy/sell imbalance has four sources: the raw distribution (declines are sharper and cluster, so the two tails are not mirror images), the evidence gate (buy needs a ≥ 0.25% blended edge, sell ≥ 0% — and sell cells pass far less often), buy-only families by design (the roof/floor breaks), and cross families whose two sides are different events (a cross up is not the mirror of a cross down)."},
+    {"key": "evenBar", "text": "The EVEN bar is a COUNT match, not a recommendation: the rungs that even the two sides carry their own walk-forward edge — when it is negative, evening the counts would add signals that lose out of sample. The stance line shows the trade (exposure, Sharpe and total return shipped vs evened vs buy & hold); the ladder reports it and changes no production bar."}
   ]'::jsonb,
   0
 ),
@@ -329,4 +338,10 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
     {"key": "breadthUniverse", "text": "Breadth counts the WHOLE stock_basic_stats universe; suspended/placeholder rows (NULL pct_change) drop out of every count."}
   ]'::jsonb,
   0
+),
+(
+  'ui.entity.page',
+  NULL,
+  'Holder entities for {{label}} — the holder registry (stats.sec_holders) classified by its own type / sub type, with each picked entity''s positions across the securities it holds as one bar per report date (click to expand).',
+  NULL, NULL, 0
 );

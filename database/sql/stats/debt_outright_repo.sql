@@ -5,7 +5,7 @@
 -- ----------------------------------------------------------------------------
 -- kg entity (ns0 db_semantics_tables reads the payload below):
 -- description: The central bank's outright repo purchases — the longer-tenor bond-buying liquidity injections.
--- tags: debt, 债券, central bank, 央行, bond buying, 买断式逆回购, liquidity, 流动性
+-- tags: cn macro, 中国宏观, central bank, 央行, bond buying, 买断式逆回购, liquidity, 流动性
 
 CREATE TABLE IF NOT EXISTS stats.debt_outright_repo (
     date                      DATE          NOT NULL,
@@ -20,5 +20,5 @@ CREATE TABLE IF NOT EXISTS stats.debt_outright_repo (
     CONSTRAINT fk_debt_outright_repo_date FOREIGN KEY (date) REFERENCES stats.debt_calendar(date)
 );
 
-COMMENT ON TABLE  stats.debt_outright_repo           IS 'PBoC outright-repo tender (bond-buying; longer-tenor liquidity injection).';
+COMMENT ON TABLE  stats.debt_outright_repo           IS 'PBoC outright-repo tender (bond-buying; longer-tenor liquidity injection). outright_repo_quantity is in yuan (元) — the bulletin publishes 亿元, scaled ×1e8 at build time (2026-12-09 unit consolidation).';
 COMMENT ON COLUMN stats.debt_outright_repo.outright_repo_marker IS '1 if PBoC announced an outright-repo tender on this date; 0 otherwise.';

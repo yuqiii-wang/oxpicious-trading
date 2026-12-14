@@ -93,15 +93,24 @@
  * stance, never a hedge to buy) and the see-saw is on (the 120-row corr
  * of the index's return with the yield's change > 0 — the two legs
  * actually hedge); debt·yield hi — BUY the bond as the yield turns back
- * below its trailing-year band high after its HIGH streak. No market
- * curve in
+ * below its trailing-year band high after its HIGH streak;
+ * debt·blowoff (2026-12-02, user-directed "try both direction that for
+ * now only anchor debt curve sell only, also add buy as well, also do
+ * opposite for index curve") — the MIRROR: SELL the index at its RSI
+ * blow-off top tail within the anchor window of a yield-SPIKE signal
+ * class (a selloff rung — its yield at or above +zσ over its trailing
+ * 20-row mean — or the recently-low entry), only while the yield is NOT
+ * pressing its all-year high (more than 10 → 5bp BELOW it) and the
+ * see-saw is on, the bond by the same recent-high determination
+ * (BOUGHT at the selloff events). No market curve in
  * either rule or its witnesses. Entering the debt scope
  * scopes the nav to the 宽基 strategy so the L3 Index row lists the
  * broad-base indices (the single picker; the gate disables the rest);
  * the upper plot draws the index close (rebased, LEFT) against the YIELD LEVEL (its own RIGHT
- * axis) with the debt-wash events; below it the index's Equity-Bond
- * Premium chart (analysis.debt_equity_premium — the composed analytics
- * page component); the industry-only hedge ratio panel is hidden. The
+ * axis) with the debt-wash events; no lower plot — the index's
+ * Equity-Bond Premium chart was removed from this page (2026-12-02,
+ * user-directed; it lives on the Debt analytics page), and the
+ * industry-only hedge ratio panel is hidden. The
  * sub-type focus defaults to the debt wash portfolio rule.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -133,7 +142,6 @@ import {
   portfolioSubLabel,
 } from "@/shared/components/portfolio-signal/common";
 import RefreshButton from "@/components/RefreshButton";
-import EquityPremiumChart from "@/analysis/pages/Debt/EquityPremiumChart";
 import PairCurvesChart, { type PairIndustryRef } from "./PairCurvesChart";
 import HedgeRatioPanel from "./HedgeRatioPanel";
 import {
@@ -572,8 +580,8 @@ export default function HedgePairsPage() {
       backPath="/analysis/signals"
       backLabel="back to signals"
       subtitle={isDebt
-        ? `${nav.headerLabel} — DEBT scope: pick a broad-market flagship index in the nav's Index row (only 上证指数 / 上证50 / 沪深300 / 科创50 / 深证成指 are clickable) and a ChinaBond yield leg in the nav's Yield-leg row (the treasury curve at 1Y / 5Y / 10Y / 30Y, the 中短期票据 / 城投债 / 二级资本债 / 同业存单 curves): the index curve against the yield leg — the pair's two curves only — with the debt·wash events (the index wash within 5 trading rows of the yield's signal — the yield curve anchors, the event stamps once both signals have triggered; the bond leg is BOUGHT when its yield is recently high, SOLD otherwise) and the debt·yield hi events (BUY the bond at its year-high turn), the index's Equity-Bond Premium below.`
-        : `${nav.headerLabel} — pick an industry pair in the nav (default 红利 vs 科技): both composite curves on two y-axes above, the pair's hedge ratio and the pair portfolio's signal rules + history below.`}
+        ? `${nav.headerLabel} — DEBT scope: a broad-market flagship index against a ChinaBond yield leg, with the pair's debt·wash, debt·yield-hi and debt·blowoff events marked on the two curves.`
+        : `${nav.headerLabel} — pick an industry pair in the nav (default 红利 vs 科技): both composite curves above, the pair's hedge ratio and the pair portfolio's signal rules + history below.`}
       showSearch={false}
       refreshTooltip="Refresh the classification trees (bypass cache)"
       errorPrefix="classification data"
@@ -639,7 +647,7 @@ export default function HedgePairsPage() {
         </Typography>
         <Typography variant="body2" color="text.secondary">
           {isDebt
-            ? "debt scope — the broad-market flagship index curve × the ChinaBond yield leg (the pair's two curves, and the rules' two legs). The yield curve ANCHORS the pair: its signal — a rally rung or the recently-high RSI entry — opens a 5-trading-row window for the index's capitulation trigger, and the event (and the measured forecast) stamps on the index trigger day, the first day BOTH signals have triggered. The BOND's stance follows the RECENT-HIGH determination: the yield-level RSI(30) in the top 2% of its own trailing 252-row history within the window — the bond at its all-year LOW price — the bond is BOUGHT; otherwise SOLD (BUY index / SELL bond, the stock-over-bond rotation). The index wash buys the index: the index washed out to its own RSI capitulation tail, the yield leg's signal class in the window (its yield at or below kσ under its trailing 20-row mean — the bond's own trend gauge — or the recently-high entry; none the loosest at-least rung), the yield more than 10 → 5bp above its trailing-year low, the see-saw on"
+            ? "debt scope — the broad-market flagship index curve × the ChinaBond yield leg (the pair's two curves, and the rules' two legs). The yield curve ANCHORS the pair: its signal — a rally rung or the recently-high RSI entry — opens a 5-trading-row window for the index's capitulation trigger, and the event (and the measured forecast) stamps on the index trigger day, the first day BOTH signals have triggered. The BOND's stance follows the RECENT-HIGH determination: the yield-level RSI(30) in the top 2% of its own trailing 252-row history within the window — the bond at its all-year LOW price — the bond is BOUGHT; otherwise SOLD (BUY index / SELL bond, the stock-over-bond rotation). The index wash buys the index: the index washed out to its own RSI capitulation tail, the yield leg's signal class in the window (its yield at or below kσ under its trailing 20-row mean — the bond's own trend gauge — or the recently-high entry; none the loosest at-least rung), the yield more than 10 → 5bp above its trailing-year low, the see-saw on. The MIRROR direction (debt·blowoff, 2026-12-02) fires the same anchor machinery on the pair's other side: the index in its own RSI blow-off TOP tail within the window of a yield-SPIKE signal class (a selloff rung — the yield at or above +zσ over its trailing 20-row mean — or the recently-low level-RSI entry), only while the yield is NOT pressing its all-year high (more than 10 → 5bp below it — the turn rule's territory) and the see-saw on — SELL the index, and the BOND leg by the same recent-high determination (BOUGHT at the selloff events — the yield high = the bond cheap)"
             : isPairSelection
               ? "pair selection — a 3rd industry pick drops the oldest; pick order sets the roles"
               : "free multi-select — the two most recent picks chart"}
@@ -665,7 +673,7 @@ export default function HedgePairsPage() {
             <Typography variant="caption" color="text.secondary">
               {isDebt
                 ? (pairCode
-                  ? `${pairCode} — the debt portfolio's rules: debt·wash (the index in its own RSI capitulation tail within 5 trading rows of the yield's signal — the yield curve ANCHORS: a rally rung (its yield at or below kσ under its trailing 20-row mean) or the recently-high RSI(30) top-2% entry, none the loosest at-least rung — and the event (and the measured forecast) stamps on the index trigger day, the first day BOTH signals have triggered; only while the yield is more than 10 → 5bp above its trailing-year low and the see-saw is on; the index is bought, and the BOND leg's action follows the RECENT-HIGH determination: BOUGHT when the yield-level RSI(30) reads its top-2% state within the window — the bond at its all-year low price — SOLD otherwise (the stock-over-bond rotation); every event carries the index witness with the day's Equity-Bond Premium + the bond leg's witness with its trend, level, see-saw, recent-high reading and stance) and debt·yield hi (BUY the bond as the yield turns back below its year-high band; every event carries the yield leg's turn witness + the index leg's state)`
+                  ? `${pairCode} — the debt portfolio's rules: debt·wash (the index in its own RSI capitulation tail within 5 trading rows of the yield's signal — the yield curve ANCHORS: a rally rung (its yield at or below kσ under its trailing 20-row mean) or the recently-high RSI(30) top-2% entry, none the loosest at-least rung — and the event (and the measured forecast) stamps on the index trigger day, the first day BOTH signals have triggered; only while the yield is more than 10 → 5bp above its trailing-year low and the see-saw is on; the index is bought, and the BOND leg's action follows the RECENT-HIGH determination: BOUGHT when the yield-level RSI(30) reads its top-2% state within the window — the bond at its all-year low price — SOLD otherwise (the stock-over-bond rotation); every event carries the index witness with the day's Equity-Bond Premium + the bond leg's witness with its trend, level, see-saw, recent-high reading and stance) and debt·yield hi (BUY the bond as the yield turns back below its year-high band; every event carries the yield leg's turn witness + the index leg's state) and debt·blowoff (the MIRROR, 2026-12-02: the index in its own RSI blow-off TOP tail within 5 trading rows of a yield-SPIKE signal — a selloff rung (its yield at or above +zσ over its trailing 20-row mean) or the recently-low level-RSI entry, none the loosest at-least rung — SELL the index; the bond leg by the SAME recent-high determination, BOUGHT at the selloff events; only while the yield is more than 10 → 5bp BELOW its trailing-year high and the see-saw is on)`
                   : "pick a broad-market flagship index in the nav's Index row to load its debt portfolio's signals")
                 : (pairCode
                   ? `${pairCode} — the pair portfolio's coordinated entries: trio·wash (both legs + the broad market in their own RSI capitulation tails, bought through the inverse-vol pair) and spread·conv (the long-short spread's RSI tail — one buy one sell); every event carries >= 2 cell signals`
@@ -755,19 +763,10 @@ export default function HedgePairsPage() {
       />
 
       {/* ---- Lower plot: the pair's industry × industry hedge ratio (the
-              DEBT mode shows the index's Equity-Bond Premium instead — the
-              premium the debt events carry as context, analysis.
-              debt_equity_premium) ---- */}
-      {isDebt ? (
-        debtIndex ? (
-          <EquityPremiumChart
-            key={debtIndex}
-            code={debtIndex}
-            name={flagship.names.get(debtIndex)}
-            refreshKey={nav.refreshKey}
-          />
-        ) : null
-      ) : (
+              DEBT scope renders no lower plot — the index's Equity-Bond
+              Premium chart was removed 2026-12-02, user-directed; it
+              lives on the Debt analytics page) ---- */}
+      {!isDebt && (
         <HedgeRatioPanel subject={subject} benchmark={safeBenchmark} />
       )}
 

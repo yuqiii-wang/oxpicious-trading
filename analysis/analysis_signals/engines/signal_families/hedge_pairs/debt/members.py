@@ -34,6 +34,14 @@ yield-level refactor):
                       its bottom bar, ``index_washed`` recording whether
                       it joins from its own tail; ``recent_high`` the
                       RSI determination's state at the turn day).
+  hp_debt_blowoff    the wash's records MIRRORED (2026-12-02, the
+        (sell the    both-directions rule): the INDEX witness at its
+        index, buy   blow-off TOP-tail run start (the leg SOLD) + the
+        the bond)    YIELD leg's witness with its SPIKE margin (the
+                      selloff rung), the mirrored regime reading (the
+                      bp below the trailing-year high) and the SAME
+                      RECENT-HIGH determination's stance (buy at the
+                      selloff events — the axiom's cheap-bond side).
 
 The yield leg is any of config HP_DEBT_YIELD_LEGS and rides the record
 as its code. No market curve witnesses a debt event (it stays in the
@@ -329,3 +337,134 @@ class DebtMembersMixin(RuleEntry):
             "erp_context": self._erp_context(grid, pos),
         }
         return [yield_record, index_record]
+
+    def _debt_blowoff_event_members(self, row: dict, grid: dict | None,
+                                    window: int | None = None,
+                                    yield_z: float | None = None,
+                                    level_high_bp: int | None = None,
+                                    ) -> list[dict]:
+        """The hp_debt_blowoff event's member records (2026-12-02, the
+        both-directions mirror) — the wash's ``_debt_event_members``
+        mirrored, one per leg: the INDEX witness at the start of its
+        deepest-alive TOP-tail breach run (the blow-off; the leg SOLD —
+        the record carries the event's full confidence and the
+        event-day premium as context) and the YIELD leg's witness at
+        the event day (its SPIKE margin against the event's own
+        SELLOFF rung — a float on the 2 / 1.5 / 1σ rungs, None on the
+        loosest at-least rung where the z rides as context — plus the
+        regime readings: the yield's bp BELOW its trailing-year high
+        (the mirrored veto rung), the pair's see-saw correlation, and
+        the BOND LEG'S STANCE the SAME RECENT-HIGH determination sets —
+        at the selloff-anchored events it reads true and the bond is
+        BOUGHT, the axiom's cheap-bond side). No rule rows sit behind
+        these records (cell_signals stays empty)."""
+        if grid is None:
+            return []
+        pair = row["code"].split("~")
+        pos = locate_date(grid, row["date"])
+        if pos is None:
+            return []
+        # the event's OWN RSI window (the emitted bar_def's) — else the
+        # first window whose index blow-off holds at the event day
+        w = window
+        if w is None:
+            for cand_w in cfg.HP_LEG_RSI_WINDOWS:
+                cand_suf = bar_suffix(cand_w)
+                if any(bool(grid[f"bs{pct}{cand_suf}_a"][pos])
+                       for pct in sorted(cfg.HP_LEG_TAIL_PCTS)):
+                    w = cand_w
+                    break
+        if w is None:
+            return []   # the index not in breach cannot witness
+        suf = bar_suffix(w)
+        deepest = None
+        for pct in sorted(cfg.HP_LEG_TAIL_PCTS):   # 1 the deepest
+            if bool(grid[f"bs{pct}{suf}_a"][pos]):
+                deepest = pct
+                break
+        if deepest is None:
+            return []   # the index not in breach cannot witness
+        breach = grid[f"bs{deepest}{suf}_a"]
+        start = pos
+        while start > 0 and bool(breach[start - 1]):
+            start -= 1
+        val = float(grid[f"rsi{suf}_a"][start])
+        bar = float(grid[f"bar_s{deepest}{suf}_a"][start])
+        index_record: dict = {
+            "code": pair[0],
+            "signal_type": WITNESS_TYPE,
+            "signal_sub_type": WITNESS_SUBS["a"],
+            "action": row["action"],
+            "window": w,
+            "date": str(grid["date_d"][start]),
+            "signal": round(val, 6),
+            "signal_reference": round(bar, 6),
+            "confidence": None,   # stamped below — the strength link
+            "tail_pct": deepest,
+            "erp_context": self._erp_context(grid, start),
+        }
+        # the trio's relative-strength link over the pair's one equity
+        # witness — the full event confidence (the TOP-side margin: the
+        # RSI above its blow-off bar)
+        link_confidence([index_record], [(val - bar) / DEPTH_SCALE], row)
+        # the yield leg's witness: its trend gauge at the event day vs
+        # the event's OWN SELLOFF RUNG — a spike = a POSITIVE yield z.
+        # A selloff rung: the z sits at or above the bar, the spike
+        # HOLDS with a margin; the none rung: the z rides as context
+        # against the loosest configured bar
+        spike_required = yield_z is not None
+        z_ref = float(yield_z) if spike_required \
+            else min(cfg.HP_DEBT_YIELD_RALLY_ZS)
+        z_bar = +z_ref          # a bond selloff = a POSITIVE yield z
+        yz = float(grid["yz_b"][pos])
+        if not np.isfinite(yz):
+            return []   # no gauge reading at the event day — cannot witness
+        # THE BOND LEG'S STANCE (the SAME RECENT-HIGH determination the
+        # wash uses): at the selloff-anchored events the yield has been
+        # RISING — the determination reads true and the bond is BOUGHT
+        # (the axiom's cheap-bond side); SOLD where it does not
+        stance = self._bond_stance(grid, pos)
+        rsi_w = cfg.HP_DEBT_RSI_WINDOWS[0]
+        rsi_p = cfg.HP_DEBT_RSI_TAILS[0]
+        rsi = float(grid[f"yrsi_w{rsi_w}_b"][pos]) \
+            if f"yrsi_w{rsi_w}_b" in grid else None
+        rsi_bar = float(grid[f"ybar_h{rsi_p}_w{rsi_w}_b"][pos]) \
+            if f"ybar_h{rsi_p}_w{rsi_w}_b" in grid else None
+        yield_record: dict = {
+            "code": pair[1],
+            "signal_type": WITNESS_TYPE,
+            "signal_sub_type": SIGNAL_SUB_TYPE_CODE["hp_debt_witness_yield"],
+            "action": ACTION_CODE[stance],
+            "window": cfg.HP_DEBT_YIELD_TREND_WINDOW,
+            "date": str(grid["date_d"][pos]),
+            "signal": round(yz, 6),
+            "signal_reference": round(z_bar, 6),
+            "confidence": max(1, int(round(float(row["confidence"])))),
+            # the trend reading by name (the API's member-context
+            # passthrough reads these keys)
+            "yield_z": round(yz, 6),
+            "yield_z_bar": round(z_bar, 6),
+            "spike_margin_z": round(yz - z_bar, 4),
+            "selloff_required": spike_required,
+            "trend": "yield_leg_selloff" if spike_required
+            else "yield_leg_context",
+            "yield_trend_window": cfg.HP_DEBT_YIELD_TREND_WINDOW,
+            # the two regime readings the rule fired under (the
+            # mirrored veto: the bp BELOW the trailing-year high)
+            "level_high_bp": level_high_bp,
+            "level_window": cfg.HP_DEBT_LEVEL_WINDOW,
+            # the bond leg's stance + the recent-high determination
+            # (the anchor window counts the state across the index's
+            # trigger lag) + its readings
+            "bond_stance": stance,
+            "recent_high": self._recent_high(grid, pos),
+            "rsi_window": rsi_w,
+            "rsi_tail": rsi_p,
+            "yield_rsi": round(rsi, 6) if rsi is not None
+            and np.isfinite(rsi) else None,
+            "yield_rsi_bar": round(rsi_bar, 6) if rsi_bar is not None
+            and np.isfinite(rsi_bar) else None,
+            "recent_window": cfg.HP_DEBT_ANCHOR_WINDOW,
+            **self._level_context(grid, pos),
+        }
+        return [index_record, yield_record]

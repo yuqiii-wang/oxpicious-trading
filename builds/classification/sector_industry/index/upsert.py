@@ -2,7 +2,7 @@
 
 Upserts indices (type='index') and the multi-tag sec_index_tags table.
 Indices are the root of the hierarchy — parent_index_code = '' and
-parent_index_is_primary = FALSE; they have no owner.
+parent_index_is_primary = FALSE; they have no issuer.
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ async def upsert_indices(
     """Upsert indices (type='index') into stats.sec_classification.
 
     parent_index_code = '' (root of hierarchy); PK is (code, parent_index_code).
-    Indices have no parent and no owner → parent_index_is_primary=FALSE,
-    owner_id=NULL.  v["sector_id"]/v["industry_id"] already hold the PRIMARY
+    Indices have no parent and no issuer → parent_index_is_primary=FALSE,
+    issuer_id=NULL.  v["sector_id"]/v["industry_id"] already hold the PRIMARY
     classification (industry when is_ind=TRUE, strategy when is_ind=FALSE),
     so labels are looked up directly from the unified catalog (covers both).
     """
@@ -56,7 +56,7 @@ async def upsert_indices(
             "parent_index_code": "",
             "parent_index_weight": None,
             "parent_index_is_primary": False,
-            "owner_id": None,
+            "issuer_id": None,
             "is_dummy": v.get("is_dummy", False),
         })
     if index_rows:

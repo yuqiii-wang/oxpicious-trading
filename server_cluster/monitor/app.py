@@ -14,12 +14,13 @@ from typing import Optional
 from fastapi import FastAPI
 
 from server_cluster._common.config import AreaConfig
-from . import arrangement, fleet, non_daily, orchestration
+from . import arrangement, fleet, non_daily, orchestration, workload
 from .arrangement import OrchestrationArranger
 from .fleet import FleetOps
 from .non_daily import NonDailyOps
 from .orchestration import OrchestrationRunner
 from .step_router import StepRouter
+from .workload import WorkloadWatch
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +47,18 @@ def create_monitor_app(config: Optional[AreaConfig] = None) -> FastAPI:
     app.state.arrangement = OrchestrationArranger()
     app.state.non_daily = NonDailyOps(
         app.state.step_router, app.state.orchestration)
+    # The continuous high-workload WATCH (2026-12-08): the detector half
+    # of the recycle rule — a daemon thread recomputing every life's
+    # continuous-high streak from the resource audit and POSTing the
+    # maintainer's recycle face at the one-hour mark. Started at build
+    # time (the thread waits one full scan before its first pass; the
+    # routers share this instance via app.state.workload).
+    app.state.workload = WorkloadWatch(config)
 
     app.include_router(fleet.router)
     app.include_router(orchestration.router)
     app.include_router(arrangement.router)
     app.include_router(non_daily.router)
+    app.include_router(workload.router)
+    app.state.workload.start()
     return app

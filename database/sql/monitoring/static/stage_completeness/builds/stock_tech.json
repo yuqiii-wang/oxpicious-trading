@@ -1,0 +1,5 @@
+{
+  "view": "server_cluster/maintainer/stage_completeness/builds/stock_tech",
+  "tier": "builds_daily",
+  "notes": "Stock tech-stats per-code lag vs the code's own bars frontier (1-day stagger slack), IMPORTANT-codes scope (the compute scope, stats.sec_importance_ranks resolved at check time): a lagging code means the nightly build stopped for it. The StageGate data phase reads it before the analysis tiers."
+}

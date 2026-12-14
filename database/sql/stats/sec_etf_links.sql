@@ -26,7 +26,7 @@
 --  fundType "联接基金" rows from POST /csindex-home/index-list/
 --  funds-tracking-index with no fundType filter).
 --  Loaded by: builds.classification (truncate + rebuild each run — the
---  table is a ~700-row snapshot registry, same pattern as sec_owners).
+--  table is a ~700-row snapshot registry, same pattern as sec_issuers).
 --
 --  Consumed by: /api/sec-composition/linked-feeders?code=<etf> — the ETF
 --  trend page's "Linked Feeder Funds" section (mirror of the Index page's
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS stats.sec_etf_links (
     index_code         TEXT          NOT NULL DEFAULT '',
     index_name         TEXT          NOT NULL DEFAULT '',
     manager            TEXT          NOT NULL DEFAULT '',
-    aum_yi             NUMERIC(12,4),
+    aum                NUMERIC(18,2),  -- 元 (yuan); ×1e8 of the CSV's 资产净值（亿元）
     inception_date     DATE,
 
     CONSTRAINT pk_sec_etf_links PRIMARY KEY (feeder_code)
@@ -62,7 +62,7 @@ COMMENT ON COLUMN stats.sec_etf_links.target_etf_type IS 'CSIndex fundType of th
 COMMENT ON COLUMN stats.sec_etf_links.index_code      IS 'Tracked index code, bare (e.g. 000015) — equals the target ETF''s sec_classification.parent_index_code.';
 COMMENT ON COLUMN stats.sec_etf_links.index_name      IS 'Tracked index Chinese name (e.g. 红利指数).';
 COMMENT ON COLUMN stats.sec_etf_links.manager         IS 'Fund manager legal name (identical for feeder and target by market design).';
-COMMENT ON COLUMN stats.sec_etf_links.aum_yi          IS 'Feeder net asset value in 亿元 from CSIndex (0.00 for young feeders).';
+COMMENT ON COLUMN stats.sec_etf_links.aum             IS 'Feeder net asset value in yuan (元) — scaled ×1e8 from the CSIndex CSV''s 资产净值（亿元） at build time (2026-12-09 unit consolidation; 0.00 for young feeders).';
 COMMENT ON COLUMN stats.sec_etf_links.inception_date  IS 'Feeder inception date.';
 
 CREATE INDEX IF NOT EXISTS idx_sec_etf_links_target

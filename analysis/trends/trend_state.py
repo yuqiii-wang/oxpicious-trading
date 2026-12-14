@@ -84,11 +84,11 @@ both read that store). The classification is FAMILY-AGNOSTIC by
 design — one trend state per (code, date), shared by every rule cell,
 never re-derived per family.
 
-Label vocabulary note: trend code 4 ('all') is the POOLED stamp of
-the sparse non-trend-split families' signal_rules rows (options_wall /
-options_vix) — never a day state; no analysis.trend_days row carries
-it (the retired 'flat' day state, 2026-10-14..2026-10-15, was the
-price-vs-MA60 era's unclaimed bucket).
+Label vocabulary note: trend code 4 ('all') is the POOLED stamp the
+sparse non-trend-split families' signal_rules rows carried (the
+retired options_wall / options_vix) — never a day state; no
+analysis.trend_days row carries it (the retired 'flat' day state,
+2026-10-14..2026-10-15, was the price-vs-MA60 era's unclaimed bucket).
 """
 from __future__ import annotations
 

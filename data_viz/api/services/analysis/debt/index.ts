@@ -2,7 +2,7 @@
  * Debt analytics service — the panels behind the Analysis app's "Debt"
  * tab (/analysis/debt): the equity-bond risk premium per study index, the
  * stock-bond see-saw per study index (index return vs CGB yield change),
- * the treasury-curve PCA factors (+ their loadings), the CGB tenor carry &
+ * the treasury-curve PCA factors, the CGB tenor carry &
  * roll-down, the 1Y NCD-vs-policy-rate funding gauge, the yield series'
  * band-break excursion streaks, and one ChinaBond
  * curve's yield series by classification (curves.ts). Reads the
@@ -17,13 +17,15 @@ export {
   getDebtEquityPremium,
   getDebtStockBondSeesaw,
   getDebtCurvePca,
-  getDebtCurvePcaLoadings,
   getDebtCarry,
   getDebtNcdPolicySpread,
+  getDebtPolicyBound,
+  getDebtSeesawSignal,
   getDebtCnUsSpread,
   getDebtYieldStreaks,
   getDebtRoofFloorRegistry,
   getDebtRoofFloor,
+  getDebtRsiPeriods,
 } from "./panels.js";
 export { listDebtThemes, listDebtBroadMarketFlagships } from "./themes.js";
 export { getDebtCurveTenors, getDebtCurveSeries } from "./curves.js";

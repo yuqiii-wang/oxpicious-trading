@@ -25,7 +25,6 @@ import {
   windowBlueColor,
 } from "@/theme/chart-palette";
 import { fmtNum } from "@/lib/series";
-import { signalEventScatterSeries } from "@/shared/charts/signalMarker";
 import type { ThemeMode } from "@/store/filters";
 import type { VolIndexCorrRow, VolIndexRow } from "@shared/types";
 import type { EChartsOption } from "echarts";
@@ -33,51 +32,6 @@ import type { EChartsOption } from "echarts";
 export function volIndexUnderlyingLabel(code: string): string {
   return UNDERLYING_LABELS[code] ?? code;
 }
-
-/** One SIGNAL-history event to mark on the vol-index curve (the
- *  options page's IN-SIGNAL marker mode — analysis_signals.
- *  history_signals, the options_vix family): actionable events draw
- *  THE shared buy/sell triangle; a rejected event (is_rejection)
- *  draws the grey diamond instead; a NEGATIVE-confidence event (the
- *  REJECT tier) draws the cross-triangle of its own action — the
- *  same contract as the skew chart's SharedSkewSignalEvent. */
-export interface VolIndexSignalEvent {
-  date: string;
-  /** "buy" / "sell" — the event's recorded action. */
-  action: string;
-  /** TRUE = the gate-declined no-action record (the grey diamond). */
-  is_rejection?: boolean;
-  /** The event's confidence in PERCENT — NEGATIVE = the REJECT tier
-   *  (the cross-triangle of the event's own action: do NOT buy/sell
-   *  at this price, never the inverse action). */
-  confidence?: number;
-}
-
-/** The in-signal builder options — the vol chart's marker layer +
- * selected-day pin; undefined leaves the in-analysis chart exactly as
- * the Options Analysis page renders it. */
-export interface VolIndexSignalLayer {
-  signalEvents?: readonly VolIndexSignalEvent[];
-  /** The chart's selected day ('YYYY-MM-DD'; the pin on the vol line
-   *  at that date). */
-  selectedDate?: string | null;
-}
-
-/** The corr companion's in-signal options: the family's corr bars as
- * guide lines (-0.75 the fear bar — loosened from -0.8 2026-10-19,
- * -0.5 the unwind bar; the emphasized one thick) + the selected-day
- * pin. */
-export interface VolIndexCorrSignalLayer {
-  /** value → TRUE = emphasized (the picked trigger-bar chip's config
-   * bar; the wall-panel chip → bold-wall analog). */
-  corrBars?: ReadonlyArray<{ value: number; emphasized?: boolean }>;
-  selectedDate?: string | null;
-}
-
-/** Identity-stable no-event defaults (a fresh [] per render dirties
- *  the option memo and forces a full notMerge rebuild). */
-export const NO_VOL_SIGNAL_EVENTS: readonly VolIndexSignalEvent[] = [];
-export const NO_VOL_CORR_BARS: readonly { value: number; emphasized?: boolean }[] = [];
 
 /** Colored series dot inside tooltip rows (repo ColoredDot convention). */
 function tooltipDot(color: string): string {
@@ -94,10 +48,11 @@ export function buildVolIndexOption(
   /** date → underlying spot close (yuan / index points) — optional context
    *  overlay on a second right-hand axis; absent → vol-only chart. */
   spotByDate?: Map<string, number | null>,
-  /** The IN-SIGNAL layer (the options signals page): signal-history
-   *  markers on the vol curve + the selected-day pin. Absent → the
-   *  in-analysis chart exactly as before. */
-  signalLayer?: VolIndexSignalLayer,
+  /** Optional VIX3M twin per underlying (analysis.options_vol_index_stats
+   *  .vol_index_90d — the constant-90d model-free index): underlying code →
+   *  date → value. Drawn as a dashed line in its VIX's own hue; absent →
+   *  no VIX3M series. */
+  vix3mByUnderlying?: Map<string, Map<string, number | null>>,
 ): EChartsOption {
   const c = axisColors(themeMode);
 
@@ -116,13 +71,13 @@ export function buildVolIndexOption(
   const codes = Array.from(byUnderlying.keys()).sort();
 
   const hasSpot = spotByDate != null && spotByDate.size > 0;
-  const events = signalLayer?.signalEvents ?? NO_VOL_SIGNAL_EVENTS;
-  const selectedDate = signalLayer?.selectedDate ?? null;
+  const hasVix3m = vix3mByUnderlying != null && vix3mByUnderlying.size > 0;
 
   // Series naming: the vol line carries the " VIX" suffix (a bare code
   // name would read as the price), the spot line takes the code name
   // itself — tooltip rows and legend read unambiguously side by side.
   const volName = (code: string) => `${volIndexUnderlyingLabel(code)} VIX`;
+  const vix3mName = (code: string) => `${volIndexUnderlyingLabel(code)} VIX3M`;
   const spotName =
     codes.length === 1 ? volIndexUnderlyingLabel(codes[0]) : "Spot";
 
@@ -169,6 +124,7 @@ export function buildVolIndexOption(
     legend: commonLegend(themeMode, {
       data: [
         ...codes.map((code) => volName(code)),
+        ...(hasVix3m ? codes.filter((code) => vix3mByUnderlying!.has(code)).map((code) => vix3mName(code)) : []),
         ...(hasSpot ? [spotName] : []),
       ],
     }),
@@ -210,12 +166,6 @@ export function buildVolIndexOption(
     series: [
       ...codes.map((code, i) => {
         const series = byUnderlying.get(code)!;
-        // The selected-day pin rides the (first) vol line's markPoint —
-        // the skew chart's spot-pin convention.
-        const isMarkerHost = i === 0 && selectedDate != null;
-        const pinVal = isMarkerHost
-          ? (series.get(selectedDate) ?? null)
-          : null;
         return {
           name: volName(code),
           type: "line" as const,
@@ -228,26 +178,33 @@ export function buildVolIndexOption(
           itemStyle: { color: MUTED_PALETTE[i % MUTED_PALETTE.length] },
           emphasis: { focus: "series" as const },
           data: dates.map((d) => series.get(d) ?? null),
-          ...(isMarkerHost && pinVal != null
-            ? {
-                markPoint: {
-                  symbol: "circle",
-                  symbolSize: 9,
-                  itemStyle: {
-                    color: MUTED_PALETTE[0],
-                    borderColor: "#fff",
-                    borderWidth: 1,
-                  },
-                  data: [
-                    { name: "selected", coord: [selectedDate, pinVal] },
-                  ],
-                  label: { show: false },
-                  z: 10,
-                },
-              }
-            : {}),
         };
       }),
+      // The constant-90d VIX3M twin — dashed, in its VIX's own hue (the
+      // 30/90 term structure reads as the gap between the two lines).
+      ...(hasVix3m
+        ? codes
+            .filter((code) => vix3mByUnderlying!.has(code))
+            .map((code) => {
+              const series = vix3mByUnderlying!.get(code)!;
+              const order = codes.indexOf(code);
+              return {
+                name: vix3mName(code),
+                type: "line" as const,
+                symbol: "none",
+                connectNulls: false,
+                sampling: "lttb" as const,
+                lineStyle: {
+                  color: MUTED_PALETTE[order % MUTED_PALETTE.length],
+                  width: 1.2,
+                  type: "dashed" as const,
+                },
+                itemStyle: { color: MUTED_PALETTE[order % MUTED_PALETTE.length] },
+                emphasis: { focus: "series" as const },
+                data: dates.map((d) => series.get(d) ?? null),
+              };
+            })
+        : []),
       // Underlying spot close on the right axis (null where the OHLCV
       // source has no row that day — honest gaps, same as the vol series).
       ...(hasSpot
@@ -265,18 +222,6 @@ export function buildVolIndexOption(
             },
           ]
         : []),
-      // The IN-SIGNAL marker layer (the options signals page): the
-      // signal-history events on the vol curve via THE global shared
-      // action-marker layer (signalMarker.signalEventScatterSeries —
-      // buy ▲ / sell ▼ / the grey ◆ no-action diamond, one scatter
-      // series per non-empty class so the legend toggles classes
-      // individually; the selected history day's marker grows + glows
-      // like Recent Movements). Markers ride the first code's vol line.
-      ...signalEventScatterSeries(
-        events,
-        byUnderlying.get(codes[0] ?? "") ?? new Map<string, number | null>(),
-        { selectedDate },
-      ),
     ],
   });
 }
@@ -299,11 +244,6 @@ export function buildVolIndexCorrOption(
   corrRows: VolIndexCorrRow[],
   volRows: VolIndexRow[],
   themeMode: ThemeMode,
-  /** The IN-SIGNAL layer (the options signals page): the family's
-   *  corr bars as guide lines (the emphasized config's bar thick) +
-   *  the selected-day pin. Absent → the in-analysis chart exactly as
-   *  before. */
-  signalLayer?: VolIndexCorrSignalLayer,
 ): EChartsOption {
   const c = axisColors(themeMode);
 
@@ -316,11 +256,6 @@ export function buildVolIndexCorrOption(
   // No in-chart title — the embedding card's footer caption labels it.
   const dates = Array.from(new Set(volRows.map((r) => r.date))).sort();
   const byDate = new Map(corrRows.map((r) => [r.date, r]));
-  const corrBars = signalLayer?.corrBars ?? NO_VOL_CORR_BARS;
-  const selectedDate = signalLayer?.selectedDate ?? null;
-  const selCorr = selectedDate != null
-    ? (byDate.get(selectedDate)?.corr_20d ?? null)
-    : null;
 
   return baseChartOption(themeMode, {
     tooltip: commonTooltip(themeMode, {
@@ -386,12 +321,6 @@ export function buildVolIndexCorrOption(
       // One blue family at graded darkness (dark = 20d … light = 252d) —
       // the same ramp convention as the pair hedge-ratio windows.
       const ramp = windowBlueColor(i, CORR_SERIES.length);
-      // The corr_20d curve hosts the in-signal layers: the family's
-      // bars as markLine guides (the emphasized config's bar thick +
-      // labeled) and the selected-day pin (the corr may be null on a
-      // stride-gap day — the pin then draws on the vol chart only).
-      const host = s.key === "corr_20d";
-      const isSelHost = host && selectedDate != null && selCorr != null;
       return {
         name: s.name,
         type: "line" as const,
@@ -401,48 +330,6 @@ export function buildVolIndexCorrOption(
         itemStyle: { color: ramp },
         emphasis: { focus: "series" as const },
         data: dates.map((d) => byDate.get(d)?.[s.key] ?? null),
-        ...(host && corrBars.length > 0
-          ? {
-              markLine: {
-                silent: true,
-                symbol: "none",
-                data: corrBars.map((b) => ({
-                  yAxis: b.value,
-                  lineStyle: {
-                    color: c.textColor,
-                    width: b.emphasized ? 2 : 1,
-                    type: "dashed" as const,
-                    opacity: b.emphasized ? 0.9 : 0.45,
-                  },
-                  label: {
-                    show: b.emphasized === true,
-                    formatter: `bar ${b.value}`,
-                    color: c.textColor,
-                    fontSize: 9,
-                    position: "insideEndTop" as const,
-                  },
-                })),
-                z: 4,
-              },
-            }
-          : {}),
-        ...(isSelHost
-          ? {
-              markPoint: {
-                symbol: "circle",
-                symbolSize: 9,
-                itemStyle: {
-                  // the pin rides the corr_20d host curve — its ramp shade
-                  color: windowBlueColor(0, CORR_SERIES.length),
-                  borderColor: "#fff",
-                  borderWidth: 1,
-                },
-                data: [{ name: "selected", coord: [selectedDate, selCorr] }],
-                label: { show: false },
-                z: 10,
-              },
-            }
-          : {}),
       };
     }),
   });

@@ -6,7 +6,7 @@ by THREE surfaces (one registry, three front-ends):
 
 1. **The maintainer's nightly chain** (the schedule owner since the
    2026-11 sh retirement): `server_cluster.maintainer`'s
-   `nightly_pipeline` job fires at 16:00 Asia/Shanghai on every
+   `nightly_pipeline` job fires at 21:00 Asia/Shanghai on every
    A-share TRADING day (the whole pass skips on non-trading days;
    `MAINTAINER_PIPELINE_AT` env overrides the time) and drives the
    tiers serially — each tier run through the monitor area's
@@ -55,9 +55,10 @@ Top-level keys are the step numbers. Each step:
 - `not_before` — optional publish gate, `HH:MM` Asia/Shanghai: the
   step holds until the clock passes it. Honored only while the gate is
   within `ORCHESTRATION_NOT_BEFORE_REACH_S` (default 3h) AHEAD of now:
-  the 16:00 nightly fire waits out a gate 30-60 minutes out, but a run
-  far from it — the 07:15 back-fill, a midday manual run — is not the
-  pass the gate was written for and starts at once.
+  the 16:00-era nightly fire waited out the 17:00 CSI gate 30-60
+  minutes out, but a run far from it — the 07:15 back-fill, a midday
+  manual run, the 21:00 fire long past a 17:00 gate — is not the pass
+  the gate was written for and starts at once.
 - `can_be_parallel` — `false` for every step today; legacy flag.
 - `args` — optional CLI args list (e.g. `["--options-eod"]`).
 - `note` — optional ordering/dependency comment, ignored by the runner.
@@ -163,30 +164,253 @@ followed before midnight). Four rules now hold:
   resource deferral's `raise SystemExit(11)`, and a clean exit without
   a marker is reported unknown, never assumed a success.
 
-## Stage gates: builds → analysis → strategy
+## The task engine: `dependent_prev_task` (2026-12-13)
 
-The chain's tiers are serial, so within one pass builds already precede
-analysis and analysis precedes strategy. Two things that did NOT hold,
-closed 2026-11-28 by the STAGE GATES (`StageGate` in
-`server_cluster/maintainer/pipeline.py`):
+User-directed ("in service config to consolidate orchestration, every
+service config orchestration of a task besides a start time, also has
+a dependent_prev_task field, that on all data loaded shall start" —
+"check daily task downloads must be of higher priority, for many tasks
+are dependent on full daily downloads"): the nightly chain's unit is
+the TASK — one (tier, service) pair, a service's every step in that
+tier file — no longer the tier file. Code:
+`server_cluster/maintainer/task_graph.py` (the graph) and
+`task_driver.py` (the readiness rule + the drive loop); the rollback is
+`MAINTAINER_PIPELINE_TASK_ENGINE=0` (the tier-serial loop).
 
-- a builds tier whose step FAILED let the chain walk on into analysis
+**The field** lives in each service's service_config file
+(`database/sql/monitoring/static/service_config/…`, right after
+`start_time`; reader `_common/service_heartbeat.py
+dependent_prev_task_for`). An entry names tasks three ways:
+
+| entry | means |
+|---|---|
+| `builds.text` | that service ALONE (an entry that is a service name is never a prefix) |
+| `downloads.stock` | a rooted dotted prefix — every service under it |
+| `downloads_daily` | a bare orchestration TIER name — every task of that tier file (the "full daily downloads") |
+
+`[]` = starts on its own verdict (every `downloads_daily` task, the
+news crawls, `database.monitoring`). The tier file's own `after`
+ordering is folded into the same graph. Fail-soft: an entry naming no
+task is dropped with a caution, a cycle loses its back-edge, a
+non-daily task never gates a daily one.
+
+**A task STARTS when all of these hold** (every tick of the loop):
+
+1. OUTSTANDING — the board's to-run-queue test: arranged DUE with no
+   normal exit since the arrangement, not live anywhere.
+2. ALL DATA LOADED — every dependency is settled (not outstanding, or
+   finished in this pass). A dependency that FAILS (non-zero past two
+   repair rounds) or is blocked never counts: exactly its own
+   dependents are blocked, with a caution — never builds over failed
+   downloads, never analysis over failed builds.
+3. CAPACITY — every DOWNLOAD runs in the downloads pool, by NAME PREFIX
+   whatever its freq (2026-12-13 "downloads type of tasks of
+   non-conflicting should run in parallel": no two on one `src_host`,
+   inside `ORCHESTRATION_MAX_WAVE_WIDTH` — until then a non-daily
+   download classified into the machine pool, and a live weekly PE
+   sweep held the machine's serial slot for its whole run, silently
+   serializing the once szse reports crawl and the builds behind it).
+   Every other task runs in one of two pools by its service_config
+   `resource_class`: the machine's SERIAL slot (`gpu`, the default —
+   one at a time; `MAINTAINER_TASK_NON_DOWNLOAD_PARALLEL`) or the small
+   IO pool beside it (`io` — the cloud-LLM news QA builds, API-bound
+   for hours; `MAINTAINER_TASK_IO_PARALLEL`), so the data stages never
+   queue behind a rate-limited API call.
+
+**Priority is the start order, not only a give-way rank**: the daily
+downloads are the first band (`TaskGraph.band`); within a band the
+order is the arrangement row's STORED priority
+(`TaskDriver._effective_priority` — the service_config rank plus the
+arranger's repair bonus while the row is due on missing data, so
+repairs go first), then the chain's tier order and the step number as
+tie-breaks. The engine reads no `start_time` — a nightly pass starts
+every due task at once. Between passes the proactive queue driver
+applies each DAILY task's own `start_time` (plus the 1h rerun window)
+— EXCEPT a row whose verdict carries missing-data evidence (db_missing
+/ csv_missing / csv_present / check_failed): user-directed 2026-12-13
+"if there is missing data/date, should not care about next due, but by
+orchestration priority to run soon" — it starts on the driver's next
+tick, held only by the 1h rerun window after a clean run and by the 1h
+FAILURE BACKOFF after a non-normal exit. The pre-check's expected
+session rolls over at each service's own `start_time`, so nothing is
+"missing" for a 21:00 stage before 21:00 — only a real hole pulls a
+build / analysis / strategy task forward. Every engine start rides ONE
+drive group (`task_driver._DRIVE_GROUP`): the chain pass's runs and
+the queue driver's never stop each other under the runner's give-way.
+
+**Each task is its own run** on the monitor's runner
+(`POST /orchestration/run` with `only_services: [service]` — scope
+`tasks` in `GET /orchestration/in-flight`, never adopted as "the tier
+ran"). The runner refuses a start that overlaps a step another run
+holds (409); the driver then leaves the task to that run and asks again
+next tick. A whole-tier run (the UI's tier button, the weekend tiers)
+waits the file's task-level runs out before it starts.
+
+**The nightly order is now the config**: builds → `downloads_daily`;
+analysis → `builds_daily`; `builds.text` → the three crawls; the QA
+builds and the four `text.*` steps → `builds.text`; the strategies →
+every analysis task but the `text.*` line (grep-verified: no
+`analysis.*` / `strategy.*` module reads `text.news` or `llm.llm_qa`).
+Editing a dependency is a service_config edit — the Service Config
+page's "Dependent prev task" field or the JSON itself; the PUT validates
+every entry against the service tree and the tier names.
+
+**Read it live**: `GET /task-plan` on the maintainer (port 8775) is the
+engine's read-only evaluation over the daily chain — each task's band,
+priority, `dependent_prev_task`, the RESOLVED dependency set
+(`depends_on` — the entries plus the tier `after` ordering, resolved
+into service names), its row's next scheduled start (`due_at`), state
+(`running | ready | waiting | not_due | resident | not_daily`), what it
+waits on and why. THE FACE query param picks whose readiness rule the
+evaluation answers to: `chain` (the default — the nightly drain, where
+a gap-scheduled dependency is still retried first, so its dependent
+reads "waiting") or `queue` (the proactive to-run queue's own rule,
+where a gap-scheduled dependency's data counts as LOADED — the
+arranger cleared it for the queue — so its dependent reads ready,
+with the queue's honest hold lines on the held rows: the persisting
+gap's next scheduled start, the 1h failure backoff, the rerun window,
+the chain-pass charge of a no-cadence task). The two faces differ
+EXACTLY there — read `queue` for "why is this queued row not running",
+`chain` for "what does tonight's pass run first". A row can claim
+"waits for X" only under the face whose driver would actually hold it.
+The Monitor UI's Orchestration board annotates its queue rows from the
+QUEUE face ("waits for …" / "ready" / the hold lines), and clicking a
+queued row draws the horizontal chain graph of its previous dependency
+tasks (`data_viz/src/monitor/components/dependency-chain/` — each node
+a live-state chip, deepest roots left, the task right, blocking nodes
+solid) beside the run-trend history.
+
+**Snapshot sources and the pre-check window**: a pre-check's default
+5-session lookback (`server_cluster/monitor/pre_check.py
+DEFAULT_LOOKBACK_SESSIONS`) is a gap detector for repairable sources.
+A TODAY-ONLY snapshot publisher can never serve an older session, so
+there a missed day would stay `csv_missing` forever and hold the row
+permanently due (the 2026-12-08 SSE wedge hole did, until the window
+slid past it ~12-18). The five SSE snapshot downloads
+(`downloads.{etf,index,stock}.sse.trend`, `downloads.options.sse.{price,
+risk}`) therefore carry `lookback: 1` in their
+`database/sql/monitoring/static/orchestration_pre_checks/` files
+(2026-12-13, user-directed): only the latest closed session is
+demanded — the only one the source can serve. Deeper holes remain the
+07:00 daily check's domain.
+
+### Re-prioritize, clear due status, pick up the queue (2026-12-13)
+
+User-directed ("the maintainer can re-prioritize tasks and clear due
+status, etc, and re-arrange to pick up tasks from to run queue"). Code:
+the arranger (`server_cluster/monitor/arrangement.py` — the gap memory
+and the repair priority), the queue driver
+(`server_cluster/maintainer/queue_drive.py`) and the task driver.
+
+**Clear due status — the gap memory.** The arranger used to make a
+missing reading the verdict on EVERY pass: a hole the source cannot
+serve re-armed its row each time, so the row sat in the to-run queue
+for good and every pass sent the task out again. A row due on missing
+data (db_missing / csv_present / csv_missing) now carries a per-gap
+ledger (`missing_detail -> 'gap'`: `first_arranged`, a `signature` of
+the reading's evidence, `scheduled`). Once the task has exited
+NORMALLY since that gap was first arranged due and the gap is
+unchanged, the gap has PERSISTED through a clean run: the row is
+SCHEDULED — not due again before its `due_at`, its next scheduled
+start — and the board parks it under "no need" saying so. The schedule
+lifts when:
+
+- the reading changes — a new absent session is a new gap;
+- a dependency REPAIRS its data: a `dependent_prev_task` task exits
+  normally after the dependent's own last success with its own reading
+  no longer due on missing data. A dependency that merely ran and is
+  still missing data re-arms nothing — the routine evening downloads
+  must not send every hole-carrying downstream task out once more.
+
+The scheduling is for the QUEUE. The chain passes — the nightly chain
+and the 07:15 backfill, the systematic retry points where a
+late-publishing source's session lands — still retry a scheduled gap
+(the task driver reads the ledger's `scheduled` flag in drain mode).
+
+**Re-prioritize.** While such a row IS due the arranger stores it at
+its service_config rank + `REPAIR_PRIORITY_BONUS` (50): the board's
+to-run queue sorts by the stored priority and the task engine starts
+by it, so repairs run first. The give-way rank is untouched (the
+runner reads it off service_config, never off the row), and a repaired
+non-download (70 + 50) still ranks under every plain daily download
+(170) — downloads first holds.
+
+**Pick up the queue — the queue driver** (`proactive_queue`, every 10
+min) re-arranges the chain's tiers on EVERY pass (round the clock — a
+missing-data row can appear at any hour) and starts every outstanding
+task each as its own task-level run, in queue-priority order inside its
+pool, non-conflicting downloads in parallel (width cap + one slot per
+source). The universe is the WHOLE chain (2026-12-13 "downloads type of
+tasks of non-conflicting should run in parallel and on last time not
+started due (past due) should just start as long as detected by
+maintainer orchestration"): every daily-chain task, PLUS every
+`downloads.*` task of the non-daily tiers past its boundary — the
+weekly CSIndex PE sweep, the once szse reports crawl — by name prefix
+(`TaskSpec.is_daily_download` would exclude them: it is the
+DAILY-download rule). A non-daily task that is not a download (a
+semiannual build, the monthly analysis review) stays the chain's own
+charge. Past-due starts on the detection tick: a DAILY row once its
+own `start_time` boundary has passed, a weekly / monthly / once row as
+soon as its row reads due; a step whose tier file carries its own
+publish gate (`not_before` — the 17:00 zhipu / gov news steps) starts
+all the same and the runner holds the step until the gate (the
+detection is the driver's, the timing stays the step's). It stands
+down only for the 30 minutes before the chain's fire; beside a chain
+pass (running, or an interrupted record the startup resume owns) the
+drive narrows itself to DOWNLOADS — the builds / analysis / strategy
+work is that pass's own charge, in its order. The weekend rule is
+DAILY-ONLY (the 2026-12-12 directive says "daily only"): on a weekend
+/ holiday the daily-freq tasks need missing-data evidence, a weekly /
+monthly / once download past its boundary starts all the same. A task
+with no cadence window (`occasionally` — `database.monitoring`) is due
+every pass by definition and stays the chain pass's own charge.
+
+**Arrange now** (the board's button) is allowed while a chain pass runs
+once the monitor is on the 2026-12-13 arranger (the in-flight face's
+`task_runs` flag vouches for it): the arranger serializes passes
+itself, the task engine retries a turned-away arrange, and the gap
+memory means a manual pass re-arms nothing the pass already ran. On a
+monitor not yet restarted onto it the route still answers 409 — that
+arranger re-arms every holed row, and the chain's stage gate would read
+the rows the pass just ran as queued again.
+
+**Read it**: the plan rows (`GET /task-plan`) carry the queue priority
+and a `missing_data` flag (a repair row); the board shows a "repair"
+chip on such a queued row and "repair priority" on its why-due line.
+
+## Stage gates: downloads → builds → analysis → strategy
+
+The DAILY rule (user, 2026-12-04: "set all builds start from after all
+daily downloads have finished every biz date, then analysis is after
+builds" — "only daily needs to follow the rule, not for non-daily
+tasks"): the daily builds start once the daily downloads are finished,
+analysis once the builds are, strategy once analysis is. NON-DAILY
+tasks are not part of it — a weekly / monthly / quarterly / semiannual
+/ once download neither gates the builds nor delays them ("What runs
+when" below).
+
+Two things that did NOT hold, closed by the STAGE GATES (`StageGate` in
+`server_cluster/maintainer/pipeline.py` — before analysis and before
+strategy 2026-11-28; before builds 2026-12-04):
+
+- a tier whose step FAILED let the chain walk on into the next stage
   (only an orchestration error aborts a chain — a failed step just
-  marks the tier failed);
-- builds running or queued OUTSIDE the pass (a manual run, an orphaned
+  marks the tier failed) — a failed download let the builds start on
+  partial inputs;
+- services running or queued OUTSIDE the pass (a manual run, an orphaned
   child, a tier an earlier aborted pass never reached) were not
   considered at all.
 
-A gate stands before the pass's first `analysis_*` tier and before its
-first `strategy_*` tier. A stage is finished when no service of it
-(`builds.*`, resp. `analysis.*`) is in **Live running**, none is in the
-**To-run queue** (arranged due, no normal exit since the arrangement —
-read exactly as the Monitor UI's Orchestration board shows it, through
-the `stage_unfinished` sql view), and none exited non-zero in this
-pass's own runs. That last clause matters because the audit trail
-notes "normal" for every CLEAN exit — a `sys.exit(1)` included — which
-would take such a step out of the queue; the runner's own verdict
-closes that. The gate:
+A gate stands before the pass's first `builds_*` tier, before its first
+`analysis_*` tier and before its first `strategy_*` tier. A stage is
+finished when no service the gate judges is in **Live running**, none is
+in the **To-run queue** (arranged due, no normal exit since the
+arrangement — read exactly as the Monitor UI's Orchestration board
+shows it, through the `stage_unfinished` sql view), and none exited
+non-zero in this pass's own runs. That last clause matters because the
+audit trail notes "normal" for every CLEAN exit — a `sys.exit(1)`
+included, which would take such a step out of the queue; the runner's
+own verdict closes that. The gate:
 
 1. **waits** while a service of the stage is live-running (another
    run's child), up to `MAINTAINER_PIPELINE_STAGE_GATE_WAIT_S`
@@ -200,17 +424,57 @@ closes that. The gate:
 3. otherwise **refuses to start the stage**: the gated tier and every
    tier after it are recorded `not_run` ("stage gate: …"), the pass
    ends failed, and a caution row names the unfinished services.
-   Never analysis over unfinished builds, never strategy over
-   unfinished analysis.
+   Never builds over unfinished daily downloads, never analysis over
+   unfinished builds, never strategy over unfinished analysis.
 
-Consequence to be aware of: a build that fails every night now stops
-analysis AND strategy for the night until it is fixed (the caution says
-which). `POST /jobs/nightly_pipeline/run` with `"gates": false`
-bypasses the gates for a deliberate manual re-run. Downloads are not a
-gated stage — a running or queued `downloads.*` step holds nothing
-(downloads can continue). The gates govern the chain only: a step
-started by hand from the UI is an operator's explicit action and is
-not held.
+A clean pass logs one line per gate (`stage gate before builds_daily —
+downloads.* finished, the stage may start`); a hold or a block logs its
+own line.
+
+**What each gate judges** (`StageGateSpec.tiers`): a gate with tiers
+judges the step scripts of those chain tiers under its service prefix;
+one without judges every service under the prefix.
+
+- The downloads gate judges the DAILY tier alone — `downloads_daily`'s
+  services. Not part of the rule: the non-daily download tiers
+  (`downloads_weekly` / `_monthly` / `_quarterly` / `_semiannually` /
+  `_once`, archive backfills included — the SZSE report-archive crawl
+  runs ~3 minutes per stock over the whole list, since 2026-12-03), the
+  Saturday-only `downloads_weekend` tier, and the news tier's crawls
+  (`news_daily`, which run after the builds by design — below). The
+  case the rule was sharpened on: no daily download running, a weekly
+  job running — the builds start.
+- The analysis gate judges every DAILY `builds.*` service —
+  `builds_daily`'s and the news tier's `builds.text.*` steps included
+  (analysis reads text.news); not the cadence builds
+  (`builds_semiannually` / `_once` / `_monthly` — non-daily tiers hold
+  nothing, 2026-12-11). The strategy gate judges every
+  `analysis_daily` step; the monthly `analysis_monthly` tier holds
+  nothing.
+- The always-live stream residents never count in any gate
+  (`downloads.stream.*.price` — the SSE poller also rides
+  `downloads_daily` as its `--options-eod` step): absent from the board
+  (a resident holds no arrangement row) but named by the view's
+  heartbeat side, they beat around the clock and never finish — a gate
+  that read them would hold the builds every night.
+
+The morning `latest_session_backfill` pass (`downloads_daily →
+builds_daily → analysis_daily`) goes through the same gates, so it too
+waits for the daily downloads.
+
+Consequence to be aware of: a DAILY download that keeps failing now
+stops the builds, analysis AND strategy for the night until it is
+fixed, as a build that fails every night stops analysis and strategy
+(the caution says which service). The gate re-runs the tier first, so
+only a failure that survives two re-runs holds the chain — but a code
+bug does survive, where before the gate the chain built on what had
+landed and the steps' incremental guards healed later. Abnormal
+daily-download exits do happen (restart SIGTERMs, OOM / power-loss kills
+and one-off code bugs all appear in the 2026-11-20..12-04 audit trail).
+`POST /jobs/nightly_pipeline/run` with `"gates": false` bypasses the
+gates for a deliberate manual re-run. The gates govern the chain only:
+a step started by hand from the UI is an operator's explicit action and
+is not held.
 
 ## The arrangement: what a chain pass actually spawns
 
@@ -323,17 +587,132 @@ same in-memory boundary).
 
 ## What runs when
 
-The nightly chain fires at 16:00 China time on A-share trading days
-and runs the tiers sequentially: monitoring → downloads
-(daily/weekly/monthly/quarterly/semiannual/once) → builds
-(daily/semiannual/once/monthly) → news (daily) → analysis (daily) →
-strategy (daily/weekly/once — `NIGHTLY_CHAIN` in
-`server_cluster/maintainer/pipeline.py` is the canonical order). The
+The nightly chain fires at 21:00 China time on A-share trading days (moved from 16:00 on 2026-12-04)
+and is TWO passes on two maintainer lanes (2026-12-11, user-directed
+"non-daily task do not block daily tasks"). The DAILY pass
+(`DAILY_CHAIN` in `server_cluster/maintainer/pipeline.py`) runs the
+tiers sequentially: monitoring → the daily downloads → the DAILY builds
+→ news (daily) → analysis (daily) → strategy (daily). The NON-DAILY
+tiers (`NON_DAILY_CHAIN` — the maintainer's `non_daily_tiers` job, its
+own `non_daily` lane) follow once the daily pass has ended, outside the
+chain lock: the non-daily downloads (weekly / monthly / quarterly /
+semiannual / once) → the cadence builds (semiannual / once / monthly) →
+the monthly premium-curve review tier → the one-time strategy backtest.
+Until 2026-12-11 they rode inside the one serial pass between the daily
+builds and the daily news / analysis / strategy tiers: the 2026-12-10
+`downloads_once` outlived its 6h wait cap at 07:47, the chain aborted on
+it, that night's analysis and strategy tiers never ran, and the 07:00
+daily check and the 07:15 backfill waited behind the chain. Now a
+non-daily tier can neither hold nor abort a daily tier, however long it
+runs (a wait cap there aborts the non-daily pass alone; the next fire,
+the Saturday backfill or the job's run button resumes it). `NIGHTLY_CHAIN`
+(the daily tiers, then the non-daily ones) stays the canonical order a
+manual run's tier names validate against and the order a pass record's
+remaining tiers resume / finish in — daily first.
+The daily builds run right after the daily downloads (2026-12-04: only the
+daily downloads gate the builds, so an hours-long weekly sweep or a
+day-long quarterly crawl no longer holds them; the cadence builds follow
+the non-daily downloads that feed them, and a daily build that
+also reads a non-daily downloader's output picks it up on the next
+night's incremental run — the same now holds for a daily tier that
+reads a non-daily build's output). The stage gates hold the daily
+builds until the daily downloads are finished, the daily analysis until
+the daily builds are, and the daily strategy until the daily analysis is
+("Stage gates" above). The
+daily downloads need not wait for the chain either: each service's
+`service_config` `start_time` (15:30 / 17:00) is its scheduled start,
+and the maintainer's 10-minute proactive queue driver re-arranges the
+tier from the earliest of them on trading days and brings the due
+services to run then — the 21:00 chain finds most of the tier done. The
 whole pass skips on non-trading days; a manual
 run with `{"force": true}` bypasses the gate (the former
-`FORCE_DOWNLOADS=1`). The monthly builds tier (importance ranks)
-carries its own month guard inside the step (no-op unless a new month
-started). Higher-cadence tiers (monthly, quarterly, weekly) ride every
+`FORCE_DOWNLOADS=1`). The monthly builds tier has two steps: the
+importance ranks (their own month guard inside the step — a no-op unless
+a new month started) and, since 2026-12-05, `builds.pboc_stats` — the
+PBoC monthly statistics behind the Macro page's CN region, a missing-month
+build + newest-month revision refresh (a no-op once current) that loads
+what `downloads.macro.pboc.stats` (the monthly downloads tier's first
+step) fetched earlier in the same chain.
+
+The **`analysis_weekly` tier** (2026-12-13, user-directed "add a holiday and
+weekend study ... also register the task in service config, run in weekly
+set up") is the WEEKLY holiday / weekend study — `analysis.holiday_study`,
+TWO steps of the one service (serial, each with its own run scope): step 1
+`--sec-type index` (the full index universe), step 2 `--sec-type stock
+--codes important` (only the important stocks are used for stock computation
+— the pipeline REFUSES an implicit whole-stock-universe run). It derives the
+closure calendar whole on every run (every weekend / public-holiday closure
+categorized weekend / short holiday (1-4 closed sessions) / long holiday (5+
+closed sessions, or two holiday closures bridged by fewer than 5 sessions —
+user-directed "for people can take leaves to make it a long holiday"), plus
+each session's position against the next / previous public holiday), audits
+the published calendar against the sessions the stock bars recorded (a
+closure the calendar lacks is a caution row), and writes each run scope's
+per-session cross-section (median / mean return, the share up / down, the
+turnover gap to the prior-20-session mean) INCREMENTALLY — the missing
+sessions plus a rewrite of the newest 10 (staggered bar arrival); `--force`
+purges the run's slices. Weekly cadence: the arrangement's calendar-weekly
+boundary makes a step due 7 days (00:00 Asia/Shanghai) after its last normal
+exit — the first trading night at/after re-drives it. It runs in the nightly
+chain's NON-DAILY pass behind `analysis_daily` (`dependent_prev_task:
+builds_daily`, priority 60 — a daily task never waits on it) and is never
+re-run by the backfill (the arrangement keeps a due weekly step due until a
+normal exit). It serves the Commons Holiday page
+(`/analysis/commons/holiday`) through `GET /api/analysis/holiday/*`; the
+study is MEDIANS-first on purpose — single events are outlier-driven (the
+2020 春节 COVID crash, the 2024-09-30 stimulus rally).
+
+The **`analysis_monthly` tier**
+(2026-12-08, user-directed "two tasks, nightly is for new one daily
+value incremental by constant static rules, while monthly is for review
+rules and history performance"; widened the same day to the analysis
+signals — user-directed "study the mechanism of analysis signal rules
+and history performance, set up a monthly task to run to fine tune
+rules as a monthly task, that will check if rules hold or need to
+adjust, and if adjusted, need to rerun history performance, otherwise
+that if rules are unchanged not even for params, then run performance
+history only incremental by month, it is not a zcode automation task,
+add it in service config") is the MONTHLY rules review pass over TWO
+steps, serial, never parallel:
+
+- **Step 1 — the premium valuation curves** (`analysis.analysis_signals.valuation_monthly`,
+  user-directed same day): Equity-Bond Premium (valuation type 4, the
+  equity scopes) and Bond-Equity Premium (type 5, debt). Gates on the
+  rules FINGERPRINT of each tracked type (the rule document + the
+  substrate constants — the premium benchmark legs, the trailing-rank
+  windows, `config.RULES_VERSION`): changed since the last successful
+  monthly pass (the baseline lives in `analysis_signals.valuation_rule_state`,
+  written only by the gate — the nightly rewrites every mirror of a
+  definition) or no baseline yet → the child
+  `analysis.analysis_signals.valuation --types equity_bond_premium,bond_equity_premium
+  --codes important --force` rebuilds that type's valuation scope (the
+  curve values AND the dated forecast runs re-measured from them);
+  unchanged → the plain incremental run.
+- **Step 2 — the analysis-signal RULES** (`analysis.signals_monthly`,
+  user-directed same day): all 17 registry families. The nightly
+  analysis_signals run's incremental skip is HORIZON-based only — it
+  never dates a rule-definition change, so a rule/param edit leaves the
+  stored cells stale until something forces a rebuild; this step is
+  that something on a monthly cadence. The gate fingerprints each
+  family's rule definition (its config constants — a documented
+  name-prefix map, the shared gate/pool/reject/no-action bars riding
+  every family; its engine + fetch code, hashed comment- and
+  docstring-insensitively; the shared measurement machinery + the
+  trends classifier; `config.RULES_VERSION`) and diffs the baseline in
+  `analysis.signal_rule_state` (written only by the gate after ALL
+  children exit 0): adjusted or no baseline → that family's child runs
+  go out with `--families <forced> --force --analyze`; unchanged → the
+  plain incremental run. THE CHILD SCOPE IS DERIVED from
+  `analysis_daily.json` (every step whose script is
+  `analysis.analysis_signals` — it can never widen the nightly scope);
+  a fourth child `--debt-only` runs the hedge_pairs DEBT mode (no
+  nightly home — the monthly pass is its cadence). Any child failure
+  fails the step honestly (caution row, no baseline write).
+
+Both steps ride the chain AFTER `analysis_daily` (their sources are
+done by then); a mid-month manual rerun is an incremental no-op (the
+fingerprint baselines), and a failed run leaves the baseline standing —
+the pass stays due nightly until it succeeds. Higher-cadence tiers (monthly, quarterly, weekly) ride every
 pass — their tasks' internal skip logic makes off-cadence runs no-ops:
 the monthly tasks refresh on the 1st of each month, and the quarterly
 tier's tasks (the index/ETF composition downloads) refresh one week
@@ -360,7 +739,7 @@ SATURDAY night (20:00 Asia/Shanghai, `MAINTAINER_WEEKEND_DOWNLOADS_AT`),
 posted arrange+force (the job IS the cadence — the arrangement's
 weekly boundary derives from the last success's weekday and would
 otherwise re-anchor the sweep to whatever day it last ran), and polls
-the run to its exit under a 4h wait cap. Its step is
+the run to its exit under an 8h wait cap. Its step is
 `downloads.stock.sse.pe` — the SSE stock PE anchor crawl, moved off
 the Monday-anchored `downloads_weekly` tier (user-directed "weekly run
 every Sat night not Monday"): the same weekly gate plus a
@@ -368,45 +747,117 @@ today-is-Saturday clause (a `--code` probe's normal exit mid-week must
 not postpone the Saturday sweep) keeps every other fire a no-op. A
 missed Saturday fire is covered by the NEXT Saturday; the monitor
 area's Saturday 05:00 non-daily backfill (`db_source_freshness`,
-`max_age_days` 9) catches a genuinely stale sweep earlier. The former
+`max_age_days` 9) catches a genuinely stale sweep earlier.
+
+**Throttle backoff — T+1 after a source-throttled PE run** (2026-12-05,
+user-directed "if last time got 429 or 400 or other err that repeatedly
+failed indicative of too many requests, wait t+1 day to start again").
+The three PE steps — `downloads.index.csindex.pe` (weekly tier),
+`downloads.stock.sse.pe` (weekend tier) and
+`downloads.stock.sse.pe_latest` (daily tier step 29) — judge their own
+requests when they run: once these repeatedly failed the way a source
+rejecting the request volume fails (3+ answers of 400 / 403 / 429, one
+such answer followed by a host block, or 10 failures in a row of any
+kind; `downloads/_common/gating.py`), the sweep STOPS there instead of
+paying its remaining requests into the source, and records itself a
+`source throttled` exit in `monitor.service_audit` — the ledger every
+start reads (`_common/throttle_backoff.py`): the exit's China date is
+day T, and the service's next start is held until T+1. For the two
+weekly sweeps that exit is NON-normal, so the weekly gate, the
+arrangement and the non-daily freshness check all keep seeing the sweep
+as outstanding — the chain re-spawns the index-PE step the next trading
+night, and a throttled Saturday crawl is re-driven by the
+`weekend_downloads` job the very next day (its non-Saturday fire asks
+the ledger for an outstanding T+1 start; a retry throttled again
+re-arms it, daily until a pass succeeds). `pe_latest` exits NORMAL with
+the same marker instead — it rides `downloads_daily`, whose services
+the nightly stage gate judges by "a normal exit since the arrangement",
+so a non-normal exit there would re-run the daily tier and block the
+builds; its next nightly start is T+1 anyway and the in-module backoff
+holds only a same-day re-start. `--force` (and the sse.pe `--code`
+probe) bypass the backoff like the weekly gate.
+
+The former
 `analysis_weekly` tier (the hindsight-oracle pipeline,
 2026-11-19) is gone 2026-11-21: the oracle moved INTO `analysis_daily`
 as step 13 — user-directed "the incremental daily run should be able
 to update last 20d signals to add/remove signals since local max/min
 are known" — and its `config.WEEKLY_GATE_DAYS` gate retired with the
-tier (the daily incremental diffs the oracle table).
+tier (the daily incremental diffs the oracle table). The tier NAME was
+reused on 2026-12-13 for an unrelated weekly study — the paragraph
+above, right before `analysis_monthly`.
 
 The **`strategy_weekend` tier** (2026-12-01, user-directed "set up a
 strategy weekly run task to Saturday night to run model train then run
-full strategy") is NOT in the chain either — the former
-`strategy_weekly` tier (the Train Model step, 2026-11-27), which rode
-every pass on the arrangement's 7-day calendar rule (its weekday floated
-with every manual Train Model), moved to the same Saturday-night
-pattern. The maintainer's `strategy_weekend` job
-(`server_cluster/maintainer/strategy_weekend.py`) drives it: step 1 is
-the weekly Train Model (`strategy.factors_and_algos._optm_engine`, the
-same `--codes` scope argument as before, `--no-run` — its own trailing
-run of the trained codes is redundant here), step 2 (`after` step 1)
-the conditional strategy run (`strategy.weekend_run`, user-directed
-"check after training model if config is updated, if not changed, just
-do incremental run strategy"): FULL `--force` over the index universe
-ONLY when the step-1 study shipped a trained config dated today (the
-gate reads the trained-config provenance of the scope's first code —
-the same `algo_configs` row the child run resolves its params from),
-otherwise the plain incremental run. The whole universe carries the
-retrained model the same night either way — under a shipped retrain the
-incremental planner starts new runs for every code (the fingerprint
-differs), so the incremental branch never under-runs a shipped model.
-The nightly run stays the INCREMENTAL missing-date
-run; the weekly one is the full rebuild. Both weekend tier jobs are
-`SaturdayTierJob` subclasses (`server_cluster/maintainer/weekend_tier.py`)
-in the SAME 20:00 Saturday fire group, registered in hand-over order —
-the scheduler thread runs a group serially and computes a fire it slept
-past as tomorrow's, so the strategy job runs WHEN the weekend downloads
-crawl exits (a later fire time of its own would be missed whenever the
-crawl overran it). The fire time and the 6h wait cap are overridden by
-the `MAINTAINER_STRATEGY_WEEKEND_AT` and
+full strategy") is NOT in the chain either. Since 2026-12-10 it is ONE
+step: the plain INCREMENTAL missing-date run of the nightly portfolio —
+the IDENTICAL `--algo` list as `strategy_daily` step 1 (change both
+together) over the index universe, the weekend catch-up for Friday's
+late-arriving bars. The maintainer's `strategy_weekend` job
+(`server_cluster/maintainer/strategy_weekend.py`) drives it. The weekly
+Train Model step and its conditional `--force` follow-up
+(`strategy.weekend_run`) were REMOVED that day, user-directed: the train
+gate had rejected every weekly study since it landed (0 shipped
+portfolio configs in the 66-run `strategy.training_runs` record), and
+the kernel trainer is UI-triggered only. The job is a
+`SaturdayTierJob` subclass
+(`server_cluster/maintainer/weekend_tier.py`) in the SAME 20:00
+Saturday fire group as `weekend_downloads`, registered in hand-over
+order — the scheduler thread runs a group serially and computes a fire
+it slept past as tomorrow's, so the strategy job runs WHEN the weekend
+downloads crawl exits (a later fire time of its own would be missed
+whenever the crawl overran it). The fire time and the 6h wait cap are
+overridden by the `MAINTAINER_STRATEGY_WEEKEND_AT` and
 `MAINTAINER_STRATEGY_WEEKEND_TIER_TIMEOUT_S` env variables.
+
+The **`news_weekend` tier** (2026-12-06, user-directed "for weekday
+should check news and qa together with market movements, on weekend add
+check what news and qa that could have impact on financial market …
+there are modes: existing untouched weekday mode, and added a new mode
+weekend mode") is NOT in the chain — it is the WEEKEND MODE of the
+news-and-AI-daily feature, handed over from the strategy weekly task in
+the same 20:00 Saturday fire group (the third Saturday job,
+`server_cluster/maintainer/news_weekend.py`, registered after
+`strategy_weekend`; the weekday mode — the `news_daily` tier — stays
+untouched). Its single step `builds.text.weekend_impact` is a missing-
+date build on the shared `builds.text.qa_news_base` engine over the
+week's ACCUMULATED news and QA — the feed's visible `text.news` rows
+plus the week's stored `llm.llm_qa` questions, no movement detection
+and no fresh crawls: one whole-market aggregate ask plus the top
+industries' own asks per weekend grain (`category 'weekend_impact'`,
+two grains planned so a missed Saturday converges on the next one).
+The wait cap (2h — the build is bounded asks over stored rows) is
+overridden by `MAINTAINER_NEWS_WEEKEND_TIER_TIMEOUT_S`, the fire time
+by `MAINTAINER_NEWS_WEEKEND_AT`.
+
+The **`crypto_daily` tier** (2026-12-05, user-directed "crypto is
+24/7, should download every day not just weekday") is NOT in the chain
+either — it is the NON-TRADING-DAY half of the crypto cadence. The
+crypto bars (the Binance-mirror BTC/ETH daily klines inside
+`downloads.macro.gold_silver`) are UTC-day bars on a 24/7 market, but
+the chain fires trading days only, so Friday's UTC bar waited for
+Monday night. The maintainer's `crypto_daily` job
+(`server_cluster/maintainer/crypto_daily.py`, a `SaturdayTierJob`
+subclass with the inverse gate — skip TRADING days instead of
+non-Saturdays) fires every day at 12:00 Asia/Shanghai
+(`MAINTAINER_CRYPTO_DAILY_AT`) and drives the tier on weekends and CN
+holidays: step 1 re-fetches `downloads.macro.gold_silver` (a
+FULL-history overwrite per instrument, so any fire — here or the
+chain's step 31 — carries every prior gap; the SGE/COMEX legs of the
+same service just re-write their newest rows on a weekend, a no-op
+upsert), step 2 (`after` step 1) `builds.macro` lands the CSVs into
+`stats.macro_identity/basic_stats` — without it a weekend download
+would sit in temps until the next trading night's build and the Macro
+tab would show no weekend crypto bars. Trading-day nights stay the
+chain's own steps (a daily noon run would only duplicate them — the
+chain's 21:00 fire captures the same closed UTC day). 12:00 China =
+04:00 UTC, twelve hours after the previous UTC day closed, and clear
+of the long fire groups (the 07:15 backfill's morning chain, the
+Saturday 20:00 weekend group) the serial scheduler must not collide
+with. The missed-fire tripwire is ON (an every-day cadence has no
+"next Saturday" to absorb a missed fire); a missed fire self-heals at
+the next one anyway. The wait cap (2h) is overridden by
+`MAINTAINER_CRYPTO_DAILY_TIER_TIMEOUT_S`.
 
 `downloads_daily` steps 19 and 20 are vacant: they were the zhihu / gov
 news crawls until 2026-11-28. Their numbers stay free so existing
@@ -470,34 +921,30 @@ steps share one service, so one arrangement verdict and one pre-check
 cover them (the step tag carries the step number); the oracle has its
 own morning check (`daily_data_checks/strategy/singleton_trading_oracle.json`).
 
-The weekly Train Model is the Saturday-night `strategy_weekend` tier
-step 1 (`strategy.factors_and_algos._optm_engine` — see the weekend
-tier paragraph above): it re-fits the nightly
-portfolio's model on the same family list, and `--sec-type` and
-`--codes` are tier args — `--codes` is the shared scope argument
-(`_common.code_scope.CodeScope`: explicit codes, `test` = the named TEST
-scope, `all` = the sec_type's universe; one cross-code study whose params
-are upserted per code). The tier currently passes `--codes test` (the 10
-study indices): the ONE production run not yet on all indices, because
-the study's cost is linear in the code count — 37.6 min wall for the
-10-code MIXED study against the 6h tier cap, i.e. ~32h at the ~523-code
-universe — so `--codes all` needs a bigger budget or a cheaper study
-first (the argument is wired; flipping it is a one-word tier change).
-Its cadence is the `strategy_weekend` job — every Saturday night by
-construction (the job posts arrange+force, so the trainer's
-service_config `freq: weekly` calendar rule never skips it; that rule
-still governs a non-force manual run of the file). In the tier the
-trainer runs with `--no-run`: the strategy run is the tier's own
-step 2 (`strategy.weekend_run`, `after` step 1) — FULL (`--force`)
-over the whole index universe only when the training shipped a trained
-config dated today, else the incremental run (user-directed "check
-after training model if config is updated, if not changed, just do
-incremental run strategy"), so every code — the trained ones included —
-carries the retrained model the same night (a changed config starts a
-NEW run, the trained fingerprint differing from the live run's; the
-portfolio config is read from the first discovered code's `algo_configs`
-row). The oracle reference run
-(`strategy_daily` step 3) is not part of the weekend pass.
+Train Model (`strategy.factors_and_algos._kernel.train`) and the
+incremental strategy run (`strategy.singleton_trading`) are TWO distinct
+tasks with separate `service_config` files:
+
+- **Incremental strategy run** (`strategy.singleton_trading`,
+  `freq: "daily"`, `strategy_daily.json` + Saturday catch-up
+  `strategy_weekend.json`): runs every trading day in incremental mode
+  (no `--force`) over ALL recorded signal families including `custom`
+  (15 index families, 13 stock families on `--codes important`, 3 debt
+  rules; plus oracle) with per-code resolved convolution kernels (gate,
+  5 history lags, amplification, valuation/risk/position today kernels).
+  In the UI, the **Refresh** button after Train Model runs this
+  incremental task (`force=false`) for the displayed security.
+- **Train Model** (`strategy.factors_and_algos._kernel.train`,
+  `freq: "on_demand"`): NOT on any scheduled tier — UI-triggered only
+  (Strategy page → Train Model, `POST /api/strategy/singleton/train`).
+  Trains the convolution kernels (gate incl. `custom`, 5 history lags,
+  amplification, valuation/risk/position today kernels), checks the
+  strict OOS + block-bootstrap CI ship gate (upserting to
+  `strategy.algo_configs` on PASS, keeping the active config on FAIL),
+  and chains the final `strategy.singleton_trading --force` run through
+  the code trend with the finished active model config (`--no-run` skips
+  the chained run for study-only invocations). Skill:
+  `singleton-strategy-tuning`.
 
 A pass with failures (or an aborted/interrupted one) KEEPS its record
 in `server_cluster/_state/nightly_pipeline.json` as the recovery
@@ -518,7 +965,9 @@ call.
   `tiers` = the whole chain, chain order kept; a second concurrent
   chain is refused). The STAGE GATES apply to a subset too — that
   example holds before `analysis_daily` until the builds are finished
-  (re-running the chain's builds tiers if some still are); add
+  (re-running the chain's builds tiers if some still are), and a
+  subset that starts at a builds tier holds there until the daily
+  downloads are; add
   `"gates": false` to bypass them for a deliberate manual re-run.
 - The last pass's record: `GET 127.0.0.1:8775/pipeline/last-pass` —
   per-tier outcomes, what remains (`remaining`), the re-drive count,

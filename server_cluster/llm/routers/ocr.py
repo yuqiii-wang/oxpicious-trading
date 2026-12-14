@@ -25,8 +25,12 @@ The response contract is validated before it leaves the host
 indexes, the summed usage), mirroring the systemone router. The
 credential gate runs at handler top like every model-consuming route
 (the shared ``check_bearer`` — the loopback bind is convenience, not
-the access control). Inference runs via ``asyncio.to_thread`` (one
-locked batch under the model lock).
+the access control). Inference is submitted to the request scheduler
+(``batching/``): one item per image on the model's ``ocr`` lane, so
+concurrent requests' similar-sized images share one locked generation —
+and the lane is CONTINUOUS: images that arrive while it generates join
+the running decode between steps, each image answered the moment it
+stops. This request is answered the moment ITS images are done.
 """
 from __future__ import annotations
 
@@ -39,12 +43,15 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..backends.ocr import OcrBackend
+from ..batching import ModelOutOfMemoryError, QueueFullError
+from ..data_definitions.batching_api import OcrImageJob, OcrTranscript
 from ..data_definitions.chat_api import Usage
 from ..data_definitions.ocr_api import (OcrElement, OcrImageResult,
                                         OcrRequest, sniff_image_mime)
 from ..manager import ModelManager
-from .deps import check_bearer
-from .errors import model_load_failed, openai_error
+from .deps import await_items, cancel_items, check_bearer
+from .errors import (host_busy, model_load_failed, openai_error,
+                     out_of_memory)
 
 logger = logging.getLogger(__name__)
 
@@ -130,22 +137,39 @@ async def ocr(request: Request) -> Any:
         return openai_error(400, str(exc))
 
     manager.note_request(backend.model_id)
+    # One item PER IMAGE — the image is the unit the lane batches on
+    # (similar-sized images together); this request is answered the
+    # moment all ITS images are done.
+    executor = request.app.state.batching.ocr(backend)
+    jobs = [OcrImageJob(data=raw, prompt=body.prompt,
+                        temperature=body.temperature,
+                        max_tokens=body.max_tokens, layout=body.layout)
+            for raw, _mime in images]
+    futures: List[asyncio.Future[OcrTranscript]] = []
     try:
-        results = await asyncio.to_thread(
-            backend.transcribe, [raw for raw, _mime in images],
-            prompt=body.prompt, temperature=body.temperature,
-            max_tokens=body.max_tokens, layout=body.layout)
+        futures = executor.submit_many(jobs)  # the request enters as ONE unit
+        transcripts = await await_items(futures)
+    except QueueFullError as exc:
+        cancel_items(futures)
+        manager.note_request(backend.model_id, error=True)
+        return host_busy(str(exc))
+    except ModelOutOfMemoryError as exc:
+        cancel_items(futures)
+        manager.note_request(backend.model_id, error=True)
+        logger.exception("ocr transcription failed for %s",
+                         backend.model_id)
+        return out_of_memory(backend.model_id, exc)
     except Exception as exc:  # noqa: BLE001 — surfaced as 503
+        cancel_items(futures)
         manager.note_request(backend.model_id, error=True)
         logger.exception("ocr transcription failed for %s",
                          backend.model_id)
         return model_load_failed(backend.model_id, exc)
     texts = [
-        OcrImageResult(index=i, text=text, finish_reason=finish,
-                       usage=Usage(**usage),
-                       elements=None if elements is None else [
-                           OcrElement.model_validate(e) for e in elements])
-        for i, (text, finish, usage, elements) in enumerate(results)]
+        OcrImageResult(index=i, text=read.text,
+                       finish_reason=read.finish_reason, usage=read.usage,
+                       elements=read.elements)
+        for i, read in enumerate(transcripts)]
     usage = Usage(
         prompt_tokens=sum(t.usage.prompt_tokens for t in texts),
         completion_tokens=sum(t.usage.completion_tokens for t in texts),

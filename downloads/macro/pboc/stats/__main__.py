@@ -29,6 +29,17 @@ Output:
 For multi-sheet xls files (e.g. Official Reserve Assets has 3 sheets), one CSV
 per sheet is written: pboc_stats_{slug}_{year}__{sheet_name}.csv.
 
+Living-year refresh (2026-12-05): each year file is a LIVING document — the
+PBoC republishes it at every monthly release under a NEW attachDir URL but
+the same filename (December's data lands in January of the next year, and
+revisions follow). The current year and the year before it are therefore
+re-scraped on EVERY run and the cache is URL-keyed: a link whose href differs
+from the local copy's meta sidecar (source_url) is re-fetched and overwritten
+in place. Before this the cache was filename-keyed, so the first current-year
+file blocked every later publication (the 2026 files froze at 2026-07 from
+the 2026-08-15 download). Settled years (older than the living window) are
+still skipped by presence.
+
 Usage:
     python -m downloads.macro.pboc.stats                    # full backfill 2020→latest
     python -m downloads.macro.pboc.stats --latest-only      # current year only
@@ -63,6 +74,8 @@ from downloads._common import (
     sleep_sec_for,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 from ._session import CffiAntiBotSession, PBOC_BASE, REQUEST_TYPE, SERVICE
 from ._catalog import TARGET_ITEMS
 from ._scraper import (
@@ -70,6 +83,7 @@ from ._scraper import (
     PbocStatsScraper,
     YearArchive,
 )
+from downloads.macro.pboc.stats.data_definitions import XlsFetch
 
 
 # ============================================================================
@@ -83,6 +97,9 @@ SLEEP_SEC = sleep_sec_for(SERVICE, REQUEST_TYPE)
 STATS_FILE_PREFIX = "pboc_stats"
 MANIFEST_FILENAME = "pboc_stats_manifest.csv"
 MIN_VALID_XLS_BYTES = 1024  # minimum size for a valid xls/xlsx file
+# The current year + this many years before it are LIVING files (re-scraped
+# every run, URL-keyed cache — see the module docstring).
+REFRESH_LOOKBACK_YEARS = 1
 
 MANIFEST_COLUMNS = [
     "year",
@@ -272,6 +289,23 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
             result[p.name] = p
         return result
 
+    def _cached_copy_is_current(self, fpath: Path, href: str) -> bool:
+        """True when the local copy IS the publication ``href`` points at.
+
+        The cache is URL-keyed: each monthly release republishes a year
+        file under a new attachDir URL with the SAME filename, so the local
+        copy's meta sidecar (``source_url``, written by save_metadata) is
+        compared with the discovered link. A copy with no readable sidecar
+        (a pre-meta legacy file) counts as current — presence is its cache
+        and ``--force`` is the operator's escape.
+        """
+        meta_path = fpath.with_suffix(fpath.suffix + ".meta.json")
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return True
+        return meta.get("source_url") == href
+
     def download_xls(
         self,
         session,
@@ -280,12 +314,15 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
         existing: Dict[str, Path],
         *,
         force: bool = False,
-    ) -> Optional[Path]:
-        """Download a single xls file. Returns the saved path or None on failure."""
+    ) -> Optional[XlsFetch]:
+        """Fetch one xls file. Returns the XlsFetch (saved path + the cache
+        verdict) or None on failure."""
         fname = dl.filename()
         fpath = out_dir / fname
 
-        # Caching: skip if file already exists and is valid
+        # Caching (URL-keyed): skip only when the file exists, is valid AND
+        # is the publication the discovered link points at — a newer monthly
+        # release under the same filename re-fetches and overwrites in place.
         if not force and fname in existing:
             existing_path = existing[fname]
             try:
@@ -293,8 +330,12 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
             except OSError:
                 size = 0
             if size >= MIN_VALID_XLS_BYTES:
-                logger.info("  [cache] skip %s (exists, %d bytes)", fname, size)
-                return existing_path
+                if self._cached_copy_is_current(existing_path, dl.href):
+                    logger.info("  [cache] skip %s (current publication, %d bytes)",
+                                fname, size)
+                    return XlsFetch(path=existing_path, was_cached=True)
+                logger.info("  [stale] %s: a newer publication is online — "
+                            "re-fetching in place", fname)
             else:
                 logger.warning("  [cache] %s exists but too small (%d bytes), re-downloading",
                                fname, size)
@@ -313,7 +354,7 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
 
         fpath.write_bytes(content)
         logger.info("  [saved] %s (%d bytes)", fname, len(content))
-        return fpath
+        return XlsFetch(path=fpath, was_cached=False)
 
     def save_metadata(
         self,
@@ -393,6 +434,25 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
                         xls_path.name, len(csv_paths),
                         ", ".join(p.name for p in csv_paths))
         return csv_paths
+
+    def _convert_if_stale(self, xls_path: Path) -> List[Path]:
+        """Convert xls → CSV only when no CSV of the file is at least as
+        new as the xls (a re-fetched publication, or a missing sidecar).
+
+        An unchanged cached file's CSVs are left untouched, so their mtime
+        keeps recording the last real publication — the non-daily
+        snapshot_fresh check reads that mtime. (Re-converting every cached
+        file on every run refreshed it without any new data: the check
+        stayed green while the 2026 files froze at 2026-07.)
+        """
+        csvs = sorted(xls_path.parent.glob(f"{xls_path.stem}*.csv"))
+        try:
+            xls_mtime = xls_path.stat().st_mtime
+            if csvs and max(p.stat().st_mtime for p in csvs) >= xls_mtime:
+                return csvs
+        except OSError:
+            pass
+        return self.convert_xls_to_csv(xls_path)
 
     # ============================================================================
     # Manifest CSV
@@ -489,8 +549,12 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
         Skip logic (when ``force=False``):
             1. Scan out_dir for valid xls/xlsx/csv files matching pboc_stats_{slug}_{year}.*
             2. Build set of missing (slug, year) targets by comparing against TARGET_ITEMS × years
-            3. Only scrape year archives that have at least one missing item
-            4. At download time, per-file cache check acts as safety net
+            3. Add the LIVING years' present targets (the current year +
+               REFRESH_LOOKBACK_YEARS before it) — re-scraped for a newer
+               monthly publication
+            4. Only scrape year archives that have a missing OR living item
+            5. At download time the per-file cache check is URL-keyed (the
+               local copy's meta source_url vs the discovered link)
         """
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "pboc_stats", out_root)
 
@@ -538,15 +602,26 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
             present=present, force=force,
         )
 
-        if not missing_targets:
+        # Living years — the current year + the lookback window: their
+        # present targets are re-scraped for a newer monthly publication
+        # (a settled year's file is skipped by presence). Under --force the
+        # whole range is already in missing_targets.
+        living_years = set(range(end_year - REFRESH_LOOKBACK_YEARS, end_year + 1))
+        refresh_targets = {t for t in present if t[1] in living_years}
+        scrape_targets = missing_targets | refresh_targets
+        if refresh_targets:
+            logger.info("[plan] + %d living-year target(s) to re-scrape (years %s)",
+                        len(refresh_targets), sorted({y for _, y in refresh_targets}))
+
+        if not scrape_targets:
             logger.info("[plan] All targets present locally — nothing to download")
-            # Still do CSV conversion on cached files if requested
+            # Still convert any xls whose CSV sidecar is missing / stale
             if convert_csv:
                 existing_files = self._existing_downloaded_files(out_dir)
                 for fname, fpath in existing_files.items():
                     if fpath.stat().st_size >= MIN_VALID_XLS_BYTES:
                         try:
-                            self.convert_xls_to_csv(fpath)
+                            self._convert_if_stale(fpath)
                         except Exception as e:
                             logger.warning("[conv] csv failed for %s: %s", fname, e)
             return {
@@ -560,8 +635,8 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
                 "end_year": end_year,
             }
 
-        # Determine which years have missing targets
-        missing_years: Set[int] = {year for (_, year) in missing_targets}
+        # Determine which years have missing / living targets
+        missing_years: Set[int] = {year for (_, year) in scrape_targets}
         logger.info(
             "[plan] need to scrape %d year(s): %s",
             len(missing_years), sorted(missing_years),
@@ -594,7 +669,7 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
 
         # ------------------------------------------------------------------
         # PHASE 3: Scrape sub-pages and collect download links, filtered to
-        #          only missing targets
+        #          only missing / living targets
         # ------------------------------------------------------------------
         all_download_links: List[DownloadLink] = []
         for archive in archives_to_scrape:
@@ -614,9 +689,10 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
                     logger=logger,
                 )
                 # Filter: keep only links for (slug, year) that are missing
+                # or living (a newer publication re-fetches in place)
                 links = [
                     dl for dl in links
-                    if (dl.item.slug, dl.year) in missing_targets
+                    if (dl.item.slug, dl.year) in scrape_targets
                 ]
                 all_download_links.extend(links)
             else:
@@ -632,13 +708,13 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
                 )
                 links = [
                     dl for dl in links
-                    if (dl.item.slug, dl.year) in missing_targets
+                    if (dl.item.slug, dl.year) in scrape_targets
                 ]
                 all_download_links.extend(links)
             else:
                 logger.warning("[scrape] year %d: no hbtjgl sub-page found", archive.year)
 
-        logger.info("[scrape] collected %d download links (filtered to missing targets)",
+        logger.info("[scrape] collected %d download links (filtered to missing / living targets)",
                     len(all_download_links))
 
         if not all_download_links:
@@ -675,46 +751,69 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
                 return {"error": "no download links found"}
 
         # ------------------------------------------------------------------
-        # PHASE 4: Download xls files (per-file cache check as safety net)
+        # PHASE 4: Download xls files (the URL-keyed per-file cache check
+        #          re-fetches a newer publication in place)
         # ------------------------------------------------------------------
         downloaded: List[Dict] = []
         n_downloaded = n_cached = n_failed = 0
 
-        for dl in all_download_links:
-            if session.is_blocked(PBOC_BASE):
-                logger.warning("[blocked] PBoC host is blocked — stopping downloads")
-                break
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # download file — a killed / preempted run resumes past its done
+        # files (a cached file re-skips instantly either way)
+        _links = {dl.filename(): dl for dl in all_download_links}
+        progress = ChunkProgressSync(SERVICE, "file")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="file",
+            chunks=list(_links),
+        ))
 
-            fpath = self.download_xls(session, dl, out_dir, existing_files_map, force=force)
-            if fpath is None:
-                n_failed += 1
-                continue
+        try:
+            for key in resume.todo:
+                dl = _links[key]
+                progress.chunk_started(key)
+                if session.is_blocked(PBOC_BASE):
+                    logger.warning("[blocked] PBoC host is blocked — stopping downloads")
+                    progress.chunk_failed(key, "host blocked")
+                    break
 
-            # Save metadata sidecar
-            self.save_metadata(dl, fpath, out_dir)
+                fetch = self.download_xls(session, dl, out_dir, existing_files_map, force=force)
+                if fetch is None:
+                    n_failed += 1
+                    progress.chunk_failed(key, "download failed")
+                    continue
+                fpath = fetch.path
 
-            # Track if it was a cache hit or new download
-            was_cached = (not force and dl.filename() in existing_files_map
-                          and fpath.stat().st_size >= MIN_VALID_XLS_BYTES)
-            if was_cached:
-                n_cached += 1
-            else:
-                n_downloaded += 1
+                # Save the metadata sidecar on an actual download ONLY — a
+                # cache hit keeps its original provenance (download_date /
+                # source_url of the publication it was fetched from)
+                if not fetch.was_cached:
+                    self.save_metadata(dl, fpath, out_dir)
 
-            # Convert xls → csv (after every download, and for cached files
-            # that don't yet have a CSV sidecar)
-            if convert_csv:
-                try:
-                    self.convert_xls_to_csv(fpath)
-                except Exception as e:
-                    logger.warning("  [conv] csv conversion failed for %s: %s",
-                                   fpath.name, e)
+                if fetch.was_cached:
+                    n_cached += 1
+                else:
+                    n_downloaded += 1
 
-            # Build manifest row
-            row = dl.manifest_row()
-            row["download_date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            row["file_size"] = str(fpath.stat().st_size)
-            downloaded.append(row)
+                # Convert xls → csv after a download, and for a cached file
+                # whose CSV sidecar is missing / stale
+                if convert_csv:
+                    try:
+                        self._convert_if_stale(fpath)
+                    except Exception as e:
+                        logger.warning("  [conv] csv conversion failed for %s: %s",
+                                       fpath.name, e)
+
+                # Build manifest row
+                row = dl.manifest_row()
+                row["download_date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                row["file_size"] = str(fpath.stat().st_size)
+                downloaded.append(row)
+                progress.chunk_done(key)
+
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=n_failed == 0)
 
         # 4. Build manifest CSV
         if downloaded:

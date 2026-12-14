@@ -1,0 +1,10 @@
+{
+  "service": "text.news_topics",
+  "kind": "derive",
+  "tables": [
+    {
+      "table": "text.news_topic_days"
+    }
+  ],
+  "notes": "Presence = the session in text.news_topic_days (pk date) — the keyword-presence panel's coverage ledger: it holds EVERY trading day from the panel's first article day, a day the corpus has no digested, non-blocked article for as a zero-article row (uncovered, no reading). The pipeline's own target set reads the same ledger (unwritten days + uncovered days whose articles arrived + a 10-article-day grace tail), so an absent session here is exactly a session it will write."
+}

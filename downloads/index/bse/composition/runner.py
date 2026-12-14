@@ -61,6 +61,8 @@ from downloads.index.csindex.composition import (
     parse_closeweight_xls,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 from ._config import SERVICE, SLEEP_SEC, logger
 
 # Composition rows keep their 北京证券交易所 suffix (add_exchange_suffix maps
@@ -126,12 +128,22 @@ class BseCompositionRunner:
 
         results: List[Dict[str, Any]] = []
 
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # index code — a killed / preempted run resumes past its done
+        # chunks (the cached codes re-skip instantly either way)
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code",
+            chunks=[str(c).strip() for c in index_codes if str(c).strip()],
+        ))
+
         try:
-            for code in index_codes:
+            for code in resume.todo:
                 code = str(code).strip()
                 if not code:
                     continue
 
+                progress.chunk_started(code)
                 name = _index_names.get(code, code)
                 logger.info("== Index %s (%s) ==", code, name)
 
@@ -157,6 +169,7 @@ class BseCompositionRunner:
                         stats.skipped_cached += 1
                         results.append({"code": code, "name": name,
                                         "status": "cached", "file": str(today_csv)})
+                        progress.chunk_done(code)
                         continue
                     log_tag = "force-quarter-start" if forced else "quarterly-refresh"
                     logger.info("  [%s] %s cache=%s yday_quarter=%s → refreshing",
@@ -169,12 +182,14 @@ class BseCompositionRunner:
                     stats.skipped_cached += 1
                     results.append({"code": code, "name": name,
                                     "status": "cached", "file": str(cached)})
+                    progress.chunk_done(code)
                     continue
 
                 if proxy.is_blocked(CLOSEWEIGHT_URL_TEMPLATE):
                     logger.warning("  [host-blocked] OSS bucket blocked, skipping %s", code)
                     stats.failed += 1
                     results.append({"code": code, "name": name, "status": "blocked"})
+                    progress.chunk_failed(code, "host blocked")
                     continue
 
                 # Download (CSI autofile endpoint shared with csindex composition)
@@ -182,6 +197,7 @@ class BseCompositionRunner:
                 if raw is None:
                     stats.failed += 1
                     results.append({"code": code, "name": name, "status": "download_failed"})
+                    progress.chunk_failed(code, "download failed")
                     continue
 
                 # Parse + normalize with the BSE suffix (920xxx.BJ)
@@ -189,12 +205,14 @@ class BseCompositionRunner:
                 if df is None:
                     stats.failed += 1
                     results.append({"code": code, "name": name, "status": "parse_failed"})
+                    progress.chunk_failed(code, "parse failed")
                     continue
 
                 normalized = normalize_closeweight_df(df, allowed_suffixes=ALLOWED_SUFFIXES)
                 if normalized is None or len(normalized) == 0:
                     stats.empty += 1
                     results.append({"code": code, "name": name, "status": "empty"})
+                    progress.chunk_done(code, "empty composition")
                     continue
 
                 # Save CSV. On quarterly refresh, stamp the CSV with today's
@@ -222,12 +240,15 @@ class BseCompositionRunner:
                     "snapshot_date": snapshot_date,
                     "quarterly_refresh": quarterly_refresh,
                 })
+                progress.chunk_done(code)
                 logger.info("  [ok] %s: %d constituents, snapshot=%s → %s%s",
                             code, len(normalized), snapshot_date, csv_name,
                             " (quarterly stamp)" if quarterly_refresh else "")
 
         except KeyboardInterrupt:
             logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
         summary = stats.to_dict(
             out_dir=str(out_dir),

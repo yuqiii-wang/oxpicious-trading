@@ -33,7 +33,12 @@ import pandas as pd
 from downloads._common import read_build_csv
 from builds._commons.safe_parse import safe_to_datetime
 from _common.df_utils import column_subset, host_array, py_date_scalar, safe_columns
-from _common.labels import BOND_TENOR_CODE, CREDIT_CURVE_CODE
+from _common.labels import (
+    BOND_TENOR_CODE,
+    BOND_TENOR_SHORT_MAX_CODE,
+    BOND_TENOR_STD_MAX_CODE,
+    CREDIT_CURVE_CODE,
+)
 from builds._commons.row_emission import records_from_frame
 from builds.bond.paths import CHINABOND_DIR
 
@@ -84,10 +89,16 @@ _real_concat = getattr(pd.concat, "_fsproxy_slow", pd.concat)
 
 
 def assert_credit_curve_converted(source_dir: str = CHINABOND_DIR) -> None:
-    """Every credit-curve xlsx must have its canonical csv counterpart."""
+    """Every credit-curve xlsx must have its canonical csv counterpart.
+
+    A 0-byte xlsx is the downloads confirmed-empty MARKER (a day/year the
+    source answered with an error page) — no rows to convert, no CSV owed.
+    """
     xl: set[str] = set()
     cs: set[str] = set()
     for p in glob.glob(os.path.join(source_dir, "chinabond_bzqx_*.xlsx")):
+        if os.path.getsize(p) == 0:
+            continue
         parsed = parse_credit_csv_name(os.path.basename(p).replace(".xlsx", ".csv"))
         if parsed and parsed[0] in CREDIT_CURVE_CODE:
             xl.add(os.path.basename(p).replace(".xlsx", ".csv"))
@@ -232,6 +243,39 @@ class CreditCurveBuilder:
             long["credit_curve"] = np.int64(curve_code)
         return long.dropna(subset=["yield_pct"]).reset_index(drop=True)
 
+    @staticmethod
+    def _append_mean_tenors(credit: pd.DataFrame) -> pd.DataFrame:
+        """Append the three composite mean tenors per (date, credit_curve)
+        inside the host REAL DataFrame boundary (zero cuDF fallbacks):
+          all   (32) — mean across all published standard tenors (0..31)
+          short (33) — mean across short standard tenors (<= 1y, 0..17)
+          long  (34) — mean across long standard tenors (> 1y, 18..31;
+                       curves with no > 1y tenors such as NCD emit none)
+
+        spread_pct averages the bucket's non-null same-tenor credit spreads
+        (apples-to-apples, never maturity-mismatched against CGB all)."""
+        std = credit[credit["tenor"] <= BOND_TENOR_STD_MAX_CODE]
+        if len(std) == 0:
+            return credit
+        buckets = (
+            (BOND_TENOR_CODE["all"], std),
+            (BOND_TENOR_CODE["short"], std[std["tenor"] <= BOND_TENOR_SHORT_MAX_CODE]),
+            (BOND_TENOR_CODE["long"], std[std["tenor"] > BOND_TENOR_SHORT_MAX_CODE]),
+        )
+        parts: list[pd.DataFrame] = [credit]
+        for tenor_code, sub in buckets:
+            if len(sub) == 0:
+                continue
+            agg = sub.groupby(["date", "credit_curve"], as_index=False, sort=False).agg(
+                yield_pct=("yield_pct", "mean"),
+                spread_pct=("spread_pct", "mean"),
+            )
+            agg["yield_pct"] = agg["yield_pct"].round(4)
+            agg["spread_pct"] = agg["spread_pct"].round(4)
+            agg["tenor"] = np.int64(tenor_code)
+            parts.append(agg[["date", "tenor", "yield_pct", "credit_curve", "spread_pct"]])
+        return _real_concat(parts, ignore_index=True)
+
     # ------------------------------------------------------------------
     # Build
     # ------------------------------------------------------------------
@@ -296,6 +340,7 @@ class CreditCurveBuilder:
                 logger.warning("    [CREDIT-CURVE] no treasury source files — spread_pct stays NULL")
             credit["spread_pct"] = np.nan
 
+        credit = self._append_mean_tenors(credit)
         credit = credit.sort_values(["date", "credit_curve", "tenor"]).reset_index(drop=True)
         if start_date:
             credit = credit[credit["date"] >= np.datetime64(start_date, "ns")]

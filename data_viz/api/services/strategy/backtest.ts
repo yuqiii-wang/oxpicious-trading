@@ -23,7 +23,8 @@
 import { getMovAveSpreadChart } from "../analysis/mov-ave-spreads/index.js";
 import { formatDate, toNum } from "../infra/db.service.js";
 import { querySqlView } from "@api/lib/sql-views";
-import type { MaSpreadSecType, StrategyDailyRow } from "../../../shared/types.js";
+import type { StrategyDailyRow, StrategySecType } from "../../../shared/types.js";
+import { parseDebtCode } from "./important-stocks.js";
 import {
   DEFAULT_STRATEGY_NAME,
   type TradeDecisionRow,
@@ -92,7 +93,7 @@ export interface StrategyOhlcRow {
 export interface StrategyBacktestResponse {
   code: string;
   name: string;
-  sec_type: MaSpreadSecType;
+  sec_type: StrategySecType;
   ohlc: StrategyOhlcRow[];
   decisions: StrategyDecision[];
   daily: StrategyDailyRow[];
@@ -140,29 +141,63 @@ export async function runSingletonBacktest(
    *  latest/active one. */
   seqId?: number | null,
 ): Promise<StrategyBacktestResponse> {
-  const secType = (rawSecType as MaSpreadSecType) ?? "index";
+  const secType = (rawSecType as StrategySecType) ?? "index";
 
-  // 1. Fetch OHLC + MA data from the mov-ave-spreads service (for the chart).
-  const chart = await getMovAveSpreadChart(rawCode, rawSecType);
+  // 1. Fetch underlying chart series:
+  //    - equity (index/etf/stock): OHLC + MA from mov-ave-spreads
+  //    - debt: ChinaBond yield series (%) from analysis.debt_roof_floor_lines
+  let resolvedCode = rawCode;
+  let resolvedName = rawCode;
+  let ohlc: StrategyOhlcRow[] = [];
 
-  // Build the OHLC output array from the Price/MA60 pair (short_value = close).
-  const pricePair = chart.pairs.find(
-    (p) => p.ma_short === 0 && p.ma_long === 60,
-  );
-  const ma5Pair = chart.pairs.find(
-    (p) => p.ma_short === 5 && p.ma_long === 60,
-  );
-
-  const ohlc: StrategyOhlcRow[] = (pricePair?.rows ?? []).map((r, i) => ({
-    date: r.date,
-    open: r.open ?? null,
-    close: r.short_value ?? null,
-    high: r.high ?? null,
-    low: r.low ?? null,
-    trading_amount: r.trading_amount ?? null,
-    ma5: ma5Pair?.rows[i]?.short_value ?? null,
-    ma60: r.long_value ?? null,
-  }));
+  if (secType === "debt") {
+    const parsed = parseDebtCode(rawCode);
+    if (parsed) {
+      const debtRows = await querySqlView<{
+        date: string | Date;
+        yield_pct: string | number;
+        curve_name: string | null;
+      }>("strategy/debt/backtest_series", {
+        curve: parsed.curve,
+        tenor_code: parsed.tenorCode,
+      });
+      const curveName = debtRows[0]?.curve_name ?? parsed.curve;
+      resolvedName = `${curveName} ${parsed.tenor}`;
+      ohlc = debtRows.map((r) => {
+        const y = toNum(r.yield_pct);
+        return {
+          date: formatDate(r.date),
+          open: y,
+          close: y,
+          high: y,
+          low: y,
+          trading_amount: null,
+          ma5: null,
+          ma60: null,
+        };
+      });
+    }
+  } else {
+    const chart = await getMovAveSpreadChart(rawCode, secType);
+    resolvedCode = chart.code;
+    resolvedName = chart.name;
+    const pricePair = chart.pairs.find(
+      (p) => p.ma_short === 0 && p.ma_long === 60,
+    );
+    const ma5Pair = chart.pairs.find(
+      (p) => p.ma_short === 5 && p.ma_long === 60,
+    );
+    ohlc = (pricePair?.rows ?? []).map((r, i) => ({
+      date: r.date,
+      open: r.open ?? null,
+      close: r.short_value ?? null,
+      high: r.high ?? null,
+      low: r.low ?? null,
+      trading_amount: r.trading_amount ?? null,
+      ma5: ma5Pair?.rows[i]?.short_value ?? null,
+      ma60: r.long_value ?? null,
+    }));
+  }
 
   // 2. Resolve the displayed run: the seq_id-selected run (run-history
   //    selector) when given, else the latest/active one.
@@ -176,8 +211,8 @@ export async function runSingletonBacktest(
   // No backtest run found — return chart-only response with empty decisions.
   if (seqRows.length === 0) {
     return {
-      code: chart.code,
-      name: chart.name,
+      code: resolvedCode,
+      name: resolvedName,
       sec_type: secType,
       ohlc,
       decisions: [],
@@ -244,8 +279,8 @@ export async function runSingletonBacktest(
     : 0;
 
   return {
-    code: chart.code,
-    name: chart.name,
+    code: resolvedCode,
+    name: resolvedName,
     sec_type: secType,
     ohlc,
     decisions,

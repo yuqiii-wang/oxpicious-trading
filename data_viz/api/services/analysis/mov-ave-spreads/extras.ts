@@ -6,6 +6,7 @@
  * Split out of the former monolithic mov-ave-spreads.ts.
  */
 import { formatDate, toNum } from "@api/lib/db";
+import { HttpError } from "@api/lib/http";
 import { querySqlView, sqlFrag } from "@api/lib/sql-views";
 import { codeVariants } from "@api/lib/classify-etf";
 import { stripped } from "@api/services/analysis/_shared";
@@ -21,6 +22,9 @@ import type {
   MovAveSpreadPxVolSpeed,
   MovAveSpreadPxVolVolState,
   MovAveSpreadRsiRankDay,
+  MovAveSpreadRsiPeriodsResponse,
+  RsiRankPeriod,
+  RsiRankPeriodsMeta,
   MovAveSpreadMomentumDay,
   MovAveSpreadAlignmentDay,
   MovAveSpreadRoofFloorRebound,
@@ -36,6 +40,7 @@ import {
 } from "./sec-sources.js";
 import { AMT_PAIR_ORDER, pairLabel } from "./pairs-config.js";
 import {
+  OHLC_STEMS,
   ROOF_FLOOR_PERIODS,
   ohlcPivotCteSql,
   ohlcPivotSelectSql,
@@ -54,6 +59,7 @@ import {
   toRfRebound,
   type DbRfReboundRow,
 } from "./roof-floor.js";
+import { getMovAveSpreadMoneyFlow } from "./money-flow.js";
 
 const EXTRAS_VIEWS = {
   amt: "data_viz/api/services/analysis/mov-ave-spreads/extras/amt_block",
@@ -71,7 +77,7 @@ const EXTRAS_VIEWS = {
 /** The extras metric groups in canonical order — the /extras route's
  *  `metrics` param is validated against this list. */
 const EXTRAS_METRICS: readonly MovAveSpreadMetric[] = [
-  "amt", "ohlc", "rfest", "rfaudit", "streaks", "pxvol", "gaps", "rsiranks", "momentum", "alignment",
+  "amt", "ohlc", "rfest", "rfaudit", "streaks", "pxvol", "gaps", "rsiranks", "momentum", "alignment", "money_flow",
 ];
 
 /** Parse + normalize the /extras `metrics` query param (comma-separated).
@@ -421,6 +427,158 @@ function toAlignmentDay(r: DbAlignmentRow): MovAveSpreadAlignmentDay {
   };
 }
 
+// ---- RSI periods (the RSI Trends section's "periods" unit mode) ---------------
+//
+// THE INCREMENTAL PERIOD COUNTER (user-directed 2026-12-02; canonical py:
+// analysis.trends.periods.RsiRankPeriods, which the sql views mirror and
+// are A/B-validated against). The picked pct is a target in PERIOD units
+// against the code's business-day count N — "a period counts as one
+// unit": "10%" asks for ceil(5% x N) rise + ceil(5% x N) drop periods.
+// The ladder starts at the chip's own DAY threshold (the date mode's
+// cutoff); when either side is short it widens the threshold 5% at a
+// time until BOTH sides reach the target (capped at 100%). A period is
+// a maximal run of CONSECUTIVE same-side qualifying days, at most 5
+// days. The windows run in FILL order: the first window's periods take
+// their dates, each later one contributes only on the OTHER dates.
+
+const RSI_PERIODS_VIEW =
+  "data_viz/api/services/analysis/mov-ave-spreads/extras/rsi_periods";
+
+/** The MA-Spread period counter's window registry (the analysis.mov_ave_
+ *  rsi_ranks columns). */
+const RSI_PERIOD_WINDOWS: readonly number[] = [3, 6, 10, 14, 20, 60];
+
+/** Parse + validate the pct query param (a fraction in (0, 1] — the
+ *  page's chips send 0.01..0.1). */
+export function parseRsiPeriodPct(raw: string | string[] | undefined | null): number {
+  const s = Array.isArray(raw) ? raw[0] : (raw ?? "");
+  const pct = Number(String(s).trim());
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 1) {
+    throw HttpError.invalidParam(
+      "pct", `expected a Top-% fraction in (0, 1], got "${String(s)}"`);
+  }
+  return pct;
+}
+
+/** Parse + validate the ordered `windows` query param: a comma list of
+ *  registry windows in FILL order (the first window's periods take
+ *  their dates, the later ones fill the others). Duplicates collapse,
+ *  an unknown window throws, absent/empty = the registry order. */
+export function parseRsiPeriodWindows(
+  raw: string | string[] | undefined | null,
+  registry: readonly number[],
+): number[] {
+  const s = Array.isArray(raw) ? raw.join(",") : (raw ?? "");
+  const parts = s.split(",").map((p) => p.trim()).filter((p) => p.length > 0);
+  const out: number[] = [];
+  for (const p of parts) {
+    if (!/^\d+$/.test(p) || !registry.includes(Number(p))) {
+      throw HttpError.invalidParam(
+        "windows", `"${p}" is not an RSI window of this page (expected a comma list of ${registry.join("/")})`);
+    }
+    if (!out.includes(Number(p))) out.push(Number(p));
+  }
+  return out.length > 0 ? out : [...registry];
+}
+
+/** Fragment: the period views' `unp` CTE body — one SELECT per window
+ *  in FILL ORDER over `seq` (`win_ord` is the fill position; the rank
+ *  column name comes from the caller's table). */
+export function rsiPeriodsUnpivotSql(
+  windows: readonly number[],
+  keyCols: readonly string[],
+  rankCol: (w: number) => string,
+): string {
+  return windows.map((w, i) =>
+    `SELECT ${keyCols.join(", ")}, date, p, biz_days, `
+    + `${w} AS rsi_window, ${i + 1} AS win_ord, ${rankCol(w)} AS rk FROM seq`,
+  ).join(" UNION ALL ");
+}
+
+/** One row of a period view — a period (NULL period columns on the
+ *  all-NULL row a code with no periods keeps) + the verdict columns,
+ *  which every row of a request repeats. */
+export interface DbRsiPeriodRow {
+  rsi_window: number | null;
+  side: number | null;
+  start_date: Date | string | null;
+  end_date: Date | string | null;
+  days: number | null;
+  period_no: number | null;
+  day_pct: number | null;
+  reached: boolean | null;
+  biz_days: number | null;
+  target: number | null;
+  rise_n: number | null;
+  drop_n: number | null;
+  total_days: number | null;
+}
+
+/** Period view rows → the API shape: the periods (the +1 rise / -1 drop
+ *  side code maps to "rise" / "drop") + the verdict read off the first
+ *  row (null only when the view returned nothing at all). */
+export function toRsiPeriods(
+  rows: DbRsiPeriodRow[],
+  pct: number,
+  windows: readonly number[],
+): { periods: RsiRankPeriod[]; meta: RsiRankPeriodsMeta | null } {
+  const periods = rows
+    .filter((r) => r.rsi_window != null && r.start_date != null && r.end_date != null)
+    .map((r) => ({
+      rsi_window: toNum(r.rsi_window) ?? 0,
+      side: (toNum(r.side) === 1 ? "rise" : "drop") as RsiRankPeriod["side"],
+      start_date: formatDate(r.start_date as Date | string),
+      end_date: formatDate(r.end_date as Date | string),
+      days: toNum(r.days) ?? 0,
+      period_no: toNum(r.period_no) ?? 0,
+    }));
+  const m = rows[0];
+  const meta: RsiRankPeriodsMeta | null = m == null || toNum(m.biz_days) == null
+    ? null
+    : {
+        pct,
+        biz_days: toNum(m.biz_days) ?? 0,
+        target_periods: toNum(m.target) ?? 0,
+        day_pct: toNum(m.day_pct) ?? 0,
+        rise_periods: toNum(m.rise_n) ?? 0,
+        drop_periods: toNum(m.drop_n) ?? 0,
+        days: toNum(m.total_days) ?? 0,
+        reached: m.reached === true,
+        windows: [...windows],
+      };
+  return { periods, meta };
+}
+
+/** getMovAveSpreadRsiPeriods — the RSI Trends section's "periods" unit
+ *  mode (GET /rsi-periods?sec_type=…&code=…&pct=…&windows=14,3). The
+ *  pct and the fill order are part of the count, so either change
+ *  refetches. The SELECT lives in the sql view
+ *  data_viz/api/services/analysis/mov-ave-spreads/extras/rsi_periods. */
+export async function getMovAveSpreadRsiPeriods(
+  rawCode: string,
+  rawSecType: string | undefined | null,
+  rawPct: string | string[] | undefined | null,
+  rawWindows: string | string[] | undefined | null,
+): Promise<MovAveSpreadRsiPeriodsResponse> {
+  const secType = normalizeSecType(rawSecType);
+  const target = stripped(rawCode);
+  const variants = codeVariants(target);
+  const pct = parseRsiPeriodPct(rawPct);
+  const windows = parseRsiPeriodWindows(rawWindows, RSI_PERIOD_WINDOWS);
+  const rows = await querySqlView<DbRsiPeriodRow>(RSI_PERIODS_VIEW, {
+    sec_type: secTypeParam(secType),
+    codes: variants,
+    pct,
+    unpivot: sqlFrag(rsiPeriodsUnpivotSql(
+      windows, ["sec_type", "code"], (w) => `rank_rsi_${w}days`)),
+  });
+  return {
+    code: target,
+    sec_type: secType,
+    ...toRsiPeriods(rows, pct, windows),
+  };
+}
+
 // ---- dispatcher ---------------------------------------------------------------
 
 /**
@@ -468,8 +626,8 @@ export async function getMovAveSpreadChartExtras(
           const rows = await querySqlView<DbExtremaRow>(EXTRAS_VIEWS.ohlc, {
             sec_type: secTypeParam(secType),
             codes: variants,
-            ohlc_ctes: sqlFrag(ohlcPivotCteSql(ROOF_FLOOR_PERIODS)),
-            ohlc_select: sqlFrag(ohlcPivotSelectSql(ROOF_FLOOR_PERIODS, "")),
+            ohlc_ctes: sqlFrag(ohlcPivotCteSql(ROOF_FLOOR_PERIODS, OHLC_STEMS, { gapCte: true })),
+            ohlc_select: sqlFrag(ohlcPivotSelectSql(ROOF_FLOOR_PERIODS, "", OHLC_STEMS, { gapSelect: true })),
           });
           response.ohlc = rows.map(toOhlcExtremaRow);
           break;
@@ -541,6 +699,12 @@ export async function getMovAveSpreadChartExtras(
               labelDecodeSql("ma_alignment", "s.alignment_state")),
           });
           response.alignment = rows.map(toAlignmentDay);
+          break;
+        }
+        case "money_flow": {
+          // the money-flow series + the per-family availability verdict
+          // (money-flow.ts — the Short-Term Movs money-flow signal picks)
+          response.moneyFlow = await getMovAveSpreadMoneyFlow(target, secType);
           break;
         }
       }

@@ -17,6 +17,10 @@ export const MA_SPREAD_META_TYPE: Record<MaSpreadSecType, string> = {
   // industry IS the classification top) — the themes/codes functions
   // short-circuit before the meta query for 'industry'.
   industry: "industry",
+  // Unused: macro codes classify through stats.macro_classification, not
+  // sec_classification — the themes/codes functions short-circuit for
+  // 'macro' (the macro branch reads macro_classified_rows instead).
+  macro: "macro",
 };
 
 export interface DbMaSpreadMetaRow extends QueryResultRow {

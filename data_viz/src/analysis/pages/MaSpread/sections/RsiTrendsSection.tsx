@@ -9,12 +9,19 @@
  * history-rank shade (analysis.mov_ave_rsi_ranks) — green where the RSI
  * ranked within the top pct/2 of the picked windows' own history (rises),
  * red where within the bottom pct/2 (drops); one qualifying window draws
- * the base fill, several overlapping on a date stack it darker. Both rows
+ * the base fill, several overlapping on a date stack it darker. The UNITS
+ * row picks what ONE shade unit is: "dates" (the default — every
+ * qualifying day counts) or "periods" (consecutive same-side qualifying
+ * dates collapse into ≤10-day period units, so a trend counts a few
+ * units instead of dozens of crowded dates — the crowded-date collapse;
+ * the pct is part of the grouping, so a pct pick refetches). All rows
  * sit on the section grid's period columns (3-8) like the other rows.
  */
-import { Box, Chip, Stack, Typography } from "@mui/material";
+import { Box, Chip, CircularProgress, Stack, Typography } from "@mui/material";
+import type { RsiRankPeriodsMeta } from "@shared/types";
 import { SectionLabel } from "../SectionLabel";
 import { RSI_WINDOWS, RSI_TOP_PCTS, PERIOD_GRID_SX, PERIOD_CHIP_SX } from "../constants";
+import type { RsiUnitMode } from "../types";
 
 interface Props {
   rsiDays: number[];
@@ -28,6 +35,15 @@ interface Props {
   /** pct = 0 clears the pick; the active pct toggles off by clicking it
    *  again (the panel decides which to pass). */
   onSelectPct: (pct: number) => void;
+  /** The unit mode the section's shades draw in (default "dates"). */
+  rsiUnitMode: RsiUnitMode;
+  onUnitModeSelect: (mode: RsiUnitMode) => void;
+  /** Whether the periods payload fetch is in flight (a spinner rides
+   *  the units row while it is). */
+  periodsLoading: boolean;
+  /** The incremental period counter's verdict at the active pct +
+   *  fill order (the periods caption's numbers; null = not landed). */
+  periodMeta: RsiRankPeriodsMeta | null;
 }
 
 export function RsiTrendsSection({
@@ -37,7 +53,12 @@ export function RsiTrendsSection({
   rsiTopPct,
   onToggleDay,
   onSelectPct,
+  rsiUnitMode,
+  onUnitModeSelect,
+  periodsLoading,
+  periodMeta,
 }: Props) {
+  const sectionActive = rsiDays.length > 0 || rsiTopPct != null;
   return (
     <>
       <Box sx={{ ...PERIOD_GRID_SX, mt: 1, position: "relative" }}>
@@ -105,6 +126,52 @@ export function RsiTrendsSection({
             sx={{ gridColumn: col + 3, ...PERIOD_CHIP_SX }}
           />
         ))}
+        {/* Units row — what ONE shade unit is (shown while the section
+            is active): "dates" = every qualifying day shades; "periods"
+            = the incremental period counter (the pct is a target in
+            period units against the biz-day count; the day threshold
+            widens 5% at a time until both sides reach it). Switching to
+            periods fetches the count at the active pct + fill order —
+            the spinner rides the row while it runs. */}
+        {sectionActive && (
+          <>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{
+                gridColumn: "1 / span 2",
+                fontSize: "0.7rem",
+                alignSelf: "center",
+              }}
+            >
+              units
+            </Typography>
+            <Chip
+              label="dates"
+              size="small"
+              clickable
+              color={rsiUnitMode === "dates" ? "primary" : "default"}
+              variant={rsiUnitMode === "dates" ? "filled" : "outlined"}
+              onClick={() => onUnitModeSelect("dates")}
+              sx={{ gridColumn: 3, ...PERIOD_CHIP_SX }}
+            />
+            <Chip
+              label="periods"
+              size="small"
+              clickable
+              color={rsiUnitMode === "periods" ? "primary" : "default"}
+              variant={rsiUnitMode === "periods" ? "filled" : "outlined"}
+              onClick={() => onUnitModeSelect("periods")}
+              sx={{ gridColumn: 4, ...PERIOD_CHIP_SX }}
+            />
+            {periodsLoading && (
+              <CircularProgress
+                size={14}
+                sx={{ gridColumn: 5, alignSelf: "center" }}
+              />
+            )}
+          </>
+        )}
       </Box>
       {rsiTopPct != null && (
         <Typography
@@ -112,16 +179,43 @@ export function RsiTrendsSection({
           color="text.secondary"
           sx={{ display: "block", mt: 0.5, fontSize: "0.65rem" }}
         >
-          Top {Math.round(rsiTopPct * 100)}% split — green bands where the
-          RSI ranked within the top {Math.round(rsiTopPct * 500) / 10}% of
-          its own{" "}
-          {rsiDays.length > 0
-            ? `${rsiDays.slice().sort((a, b) => a - b).join("/")}d`
-            : "history (any window)"}{" "}
-          (rises), red where within the bottom{" "}
-          {Math.round(rsiTopPct * 500) / 10}% (drops); one qualifying
-          window draws the base fill, each extra window overlapping the
-          date stacks it darker
+          {rsiUnitMode === "periods" ? (
+            <>
+              Top {Math.round(rsiTopPct * 100)}% in PERIOD units
+              {periodMeta != null ? (
+                <>
+                  {" — "}the target is {Math.round(rsiTopPct * 500) / 10}% +{" "}
+                  {Math.round(rsiTopPct * 500) / 10}% of {periodMeta.biz_days} biz days =
+                  {" "}{periodMeta.target_periods} rise + {periodMeta.target_periods} drop
+                  periods (≤5 consecutive same-side days each); the counter started at the{" "}
+                  {Math.round(rsiTopPct * 100)}% day threshold and widened it to{" "}
+                  {Math.round(periodMeta.day_pct * 100)}%
+                  {periodMeta.reached ? "" : " (the 100% cap — target short)"}:{" "}
+                  {periodMeta.rise_periods} rise + {periodMeta.drop_periods} drop periods
+                  over {periodMeta.days} days (the date mode's cutoff shades only the
+                  top/bottom {Math.round(rsiTopPct * 500) / 10}% of days)
+                  {periodMeta.windows.length > 1
+                    ? ` · fill ${periodMeta.windows.join(" → ")} — a later window only adds dates no earlier one covered`
+                    : ""}
+                </>
+              ) : (
+                <> — a period is ≤5 consecutive same-side qualifying days; the counter widens the day threshold 5% at a time until enough periods have formed</>
+              )}
+            </>
+          ) : (
+            <>
+              Top {Math.round(rsiTopPct * 100)}% split — green bands where the
+              RSI ranked within the top {Math.round(rsiTopPct * 500) / 10}% of
+              its own{" "}
+              {rsiDays.length > 0
+                ? `${rsiDays.slice().sort((a, b) => a - b).join("/")}d`
+                : "history (any window)"}{" "}
+              (rises), red where within the bottom{" "}
+              {Math.round(rsiTopPct * 500) / 10}% (drops); one qualifying
+              window draws the base fill, each extra window overlapping the
+              date stacks it darker
+            </>
+          )}
           {rsiDays.length > 0
             ? ` · drawing RSI ${rsiDays.slice().sort((a, b) => a - b).join("/")}d lines`
             : " · pick days above to scope the ranks and draw the lines"}

@@ -20,8 +20,48 @@ import type { SectorNode, StrategyNode } from "@shared/types";
  *  "text" = the TEXT-CORPUS scope (2026-11-30, renamed from the News
  *  page's borrowed "index" key): the nav's text-corpus tree — chips count
  *  corpus rows (articles / AI QA) per industry / theme; no exchange row,
- *  no L3 row. Covers BOTH the news and the AI corpora. */
-export type SecNavSecType = "all" | "etf" | "index" | "stock" | "industry" | "debt" | "text";
+ *  no L3 row. Covers BOTH the news and the AI corpora.
+ *  "macro" = the MACRO scope (2026-12-04): the US + Global + CN macro
+ *  series tree (L1 macro scope US 美国宏观 / GLOBAL 全球宏观 / CN 中国宏观 →
+ *  the asset class → the series as L3 items; a picked code is a macro
+ *  series code such as `ust` / `SPX` / `GC` / `omo_rate`, read through the
+ *  macro endpoints — never through a per-sec_type one). No exchange row
+ *  (a commodity future / an index value / a policy rate has no listing
+ *  venue in this repo's exchange axis).
+ *  "entity" = the HOLDER-ENTITY scope (2026-12-06): the holder registry
+ *  (stats.sec_holders) classified by its own type / sub type (L1 holder
+ *  type → L2 holder sub type → the entities as L3 items). A picked code
+ *  is a holder id — the entity's normalized name — read through the
+ *  entity endpoints. No exchange row (an entity holds on every venue).
+ *  "options" = the OPTIONS-UNDERLYING scope: flat venue (SZSE / SSE /
+ *  CFFEX) → underlyings with no Sector/Strategy columns.
+ *  "margin" = the MARGIN-FLOWS scope (RONGZI cash-borrow trends): supports
+ *  four attributions (Exchange SSE/SZSE market-wide totals with broad-market
+ *  proxy underlying, Industry SUM/norm curves, Index constituent-weighted
+ *  series, and ETF liquidity-margin series).
+ *  "futures" = the FUTURES-PRODUCTS scope (CFFEX index & bond + offshore
+ *  HKEX/SGX China A50): venue (All / CFFEX / HKEX / SGX) × contract type
+ *  (股指期货 / 国债期货) → product chips (IF, IC, T, CN, MCA, …), with no
+ *  Strategy column or redundant L2 row.
+ *  "exchange" = the MARGIN-EXCHANGE scope (2026-12-09, the Signals Risks
+ *  page): the official market-wide margin totals of the two exchanges
+ *  (analysis.exchange_margin_summary) — the exchange-only tree (ONE Exchange
+ *  row: SSE 上交所 / SZSE 深交所, the Margin Trends exchange attribution's
+ *  shape) and the picked venue code ('SS' / 'SZ') rides nav.exchange. */
+export type SecNavSecType =
+  | "all"
+  | "etf"
+  | "index"
+  | "stock"
+  | "industry"
+  | "debt"
+  | "text"
+  | "macro"
+  | "entity"
+  | "options"
+  | "margin"
+  | "futures"
+  | "exchange";
 
 /** Themes endpoints for ONE sec_type — a page plugs in its own backend routes. */
 export interface SecNavThemesSource {
@@ -40,8 +80,20 @@ export interface UseSecNavOptions {
   themesSources: Partial<Record<SecNavSecType, SecNavThemesSource>>;
   /** Initial sec_type (and the only one for single-sec-type pages). Default "index". */
   defaultSecType?: SecNavSecType;
+  /** Initial exchange filter (default "PRIMARY", "SZSE" for "options", "ALL" for "futures"). */
+  defaultExchange?: string | null;
+  /** Optional sub-scope key (e.g. Margin Trends' attribution): when it
+   *  changes, useSecNav reloads the active sec_type's trees cleanly. */
+  sourceKey?: string;
   /** Label in the not-found message: `Code not found in ${SEC} ${dataLabel} data`. Default "classification". */
   dataLabel?: string;
+  /** The code search ALSO matches a CONTIGUOUS PART of an item's code or
+   *  name (case-insensitive) when no item's code equals the input — for
+   *  the scopes whose codes are names (the holder entities: typing 汇金
+   *  finds every entity whose name carries it). The best-connected match
+   *  (first in tree order) is picked and its L1/L2 highlighted. Off by
+   *  default: the other scopes keep the exact-code lookup. */
+  partialSearch?: boolean;
   /** The selection grain the nav renders in its Selection row (2026-11-30
    *  Scope/Selection consolidation; the grain prop renamed mode →
    *  selection). Decides the cross-column clears: `single` and

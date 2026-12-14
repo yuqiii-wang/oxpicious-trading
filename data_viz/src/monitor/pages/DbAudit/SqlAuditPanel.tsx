@@ -91,6 +91,7 @@ export default function SqlAuditPanel() {
       <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: "block" }}>
         monitor.sql_audit · one row per DISTINCT statement (sha256 of the normalized
         text, literals → $n) · calls / time / rows cumulative since first seen ·
+        write vs read kind from the statement's leading keyword ·
         sampled on both instances from pg_stat_statements · click a row to
         expand the full statement
       </Typography>
@@ -144,6 +145,7 @@ export default function SqlAuditPanel() {
               <TableHead>
                 <TableRow>
                   <TableCell>Statement</TableCell>
+                  <TableCell>W/R</TableCell>
                   <TableCell align="right">Calls</TableCell>
                   <TableCell align="right">Total</TableCell>
                   <TableCell align="right">Avg</TableCell>
@@ -209,6 +211,15 @@ export default function SqlAuditPanel() {
                           </Box>
                         </TableCell>
                       </Tooltip>
+                    {/* Write-vs-read kind (db_stmt_kind): writes filled so
+                        the latency columns next to them split by side. */}
+                    <TableCell sx={{ whiteSpace: "nowrap" }}>
+                      <Chip
+                        size="small"
+                        variant={r.stmtKind === 1 ? "filled" : "outlined"}
+                        label={r.stmtKindLabel}
+                      />
+                    </TableCell>
                     <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums" }}>
                       {fmtCount(r.callCount)}
                     </TableCell>
@@ -242,7 +253,7 @@ export default function SqlAuditPanel() {
                       // statement text through the shared CodeView
                       // (highlighted, scroll viewport, copyable).
                       <TableRow key={`${r.sqlHash}:sql`}>
-                        <TableCell colSpan={8} sx={{ p: 0, border: 0, bgcolor: "action.hover" }}>
+                        <TableCell colSpan={9} sx={{ p: 0, border: 0, bgcolor: "action.hover" }}>
                           <Box sx={{ px: 2, py: 1 }}>
                             <Typography
                               variant="caption"

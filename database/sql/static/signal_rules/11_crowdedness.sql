@@ -60,6 +60,22 @@ SELECT ld.code,
     "crowd_tech_euphoria_div": {
       "meaning": "The euphoria stretch with the crowd composite ALREADY turning down (score_chg5 < 0) — the price/crowd divergence (2024-11-11's signature; 000001's own episodes -0.70% raw = favorable exit timing)",
       "trigger": "crowd_tech_euphoria state AND crowdedness_score - crowdedness_score(-5) < 0"
+    },
+    "crowd_squeeze_buy": {
+      "meaning": "NO BUY (negative confidence): a crowd trigger fired on an index in a COMPRESSED 20-row close range — the pool reading says nothing about a still index (marked +0.41% vs kept +1.40%)",
+      "trigger": "a fired crowd BUY day whose 20-row close range (max-min over close) / price < 2.5%"
+    },
+    "crowd_lone_sell": {
+      "meaning": "NO SELL (negative confidence): a pile-in / euphoria sell that at most 3 indices fire that day — a one-name crowd reading (marked -0.50% / 48% vs +1.26% / 69%)",
+      "trigger": "a fired crowd SELL day on which <= 3 indices of the run's universe fired the same action (silent below a 100-code universe)"
+    },
+    "crowd_lone_washout_buy": {
+      "meaning": "NO BUY (negative confidence, crowd_tech_washout only): a tech-washout trigger that at most 5 indices fire that day — ONE pool's idiosyncratic hot-set collapse, not a market washout (marked -0.40% / 44.4% vs +1.99% / 71.0%)",
+      "trigger": "a fired crowd_tech_washout BUY day on which <= 5 indices of the run's universe fired the same action (silent below a 100-code universe)"
+    },
+    "crowd_quiet_sell": {
+      "meaning": "NO SELL (negative confidence, crowd_tech_euphoria only): a tech-euphoria sell fired in a VOLATILITY CONTRACTION — a drift, not a blow-off (marked -0.01% / 52% vs +1.18% / 68%); the pile-in sells do NOT separate in the same contraction — never marked",
+      "trigger": "a fired crowd_tech_euphoria SELL day whose rv20 sits 35%+ below its own yearly mean (rv20/mean252 - 1 < -0.35, shifted)"
     }
   }
 }$json$::jsonb,

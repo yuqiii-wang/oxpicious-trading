@@ -24,20 +24,25 @@
 \ir market_regimes.sql
 \ir options_identity.sql
 \ir options_intraday_5min.sql
+\ir pboc_monthly_identity.sql
 \ir pboc_oma.sql
 \ir sec_board_map.sql
 \ir sec_classification.sql
+\ir macro_classification.sql
 \ir sec_composition.sql
 \ir sec_etf_links.sql
 \ir sec_importance_ranks.sql
 \ir sec_index_tags.sql
 \ir sec_info.sql
-\ir sec_owners.sql
+\ir sec_issuers.sql
+\ir sec_holders.sql
+\ir sec_holder_positions.sql
 \ir sec_similars.sql
 \ir stock_dividends.sql
 \ir stock_identity.sql
 \ir stock_intraday_5min.sql
 \ir us_macro_identity.sql
+\ir debt_cds.sql
 \ir debt_credit_curve.sql
 \ir debt_lpr.sql
 \ir debt_mlf.sql
@@ -71,6 +76,14 @@
 \ir stock_tech_stats.sql
 \ir us_index.sql
 \ir us_treasury.sql
+\ir us_short_rate.sql
+\ir pboc_afre_flow.sql
+\ir pboc_afre_stock.sql
+\ir pboc_depository_corp_survey.sql
+\ir pboc_official_reserve.sql
+\ir pboc_overseas_rmb_assets.sql
+\ir cn_macro_series.sql
+\ir macro_series_identity.sql
 
 -- views / maintenance
 \ir 98_intraday_retention.sql

@@ -108,6 +108,8 @@ from downloads._common import (
     sleep_sec_for,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 # --- Endpoint constants -----------------------------------------------------
 SERVICE = "downloads.stock.szse.dividend"
 
@@ -592,80 +594,102 @@ class SzseStockDividendDownload(DownloadJob):
         # before continuing. Failed fetches don't count toward the batch.
         downloads_since_pause = 0
 
-        for idx, (code, name) in enumerate(stocks):
-            if dividend_proxy.is_blocked(CNINFO_DIVIDEND_URL):
-                logger.warning(
-                    "  [host-blocked] webapi.cninfo.com.cn blocked, stopping"
-                )
-                stocks_failed += len(stocks) - idx
-                break
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # stock — a killed / preempted run resumes past its done stocks
+        # (a fresh CSV re-skips via the freshness check either way)
+        _names = dict(stocks)
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code",
+            chunks=[code for code, _name in stocks],
+        ))
 
-            if (idx + 1) % 25 == 0 or idx == 0:
-                logger.info(
-                    "Stock %d/%d: %s %s", idx + 1, len(stocks), code, name,
-                )
-
-            out_file = archive_dir / f"{code}_dividend_{today_suffix}.csv"
-
-            payload = _fetch_dividend(sess, code, dividend_proxy)
-
-            if payload is None:
-                stocks_failed += 1
-                continue
-
-            records = payload.get("records") or []
-            if not records:
-                logger.info("  -> %s dividend: no data", code)
-                rows_empty += 1
-                # Write an empty marker file so the freshness check skips it
-                # next time. This avoids re-fetching stocks with no dividend history.
-                if not out_file.exists():
-                    _write_dividend_csv(out_file, [])
-            else:
-                parsed_rows = [
-                    _parse_dividend_row(r, code, name) for r in records
-                ]
-                # Dedupe by 除息交易日 — keep the first occurrence.
-                seen_dates: set = set()
-                deduped_rows: List[Dict[str, Any]] = []
-                for r in parsed_rows:
-                    key = (r.get("除息交易日"), r.get("股权登记日"))
-                    if key in seen_dates:
-                        continue
-                    seen_dates.add(key)
-                    deduped_rows.append(r)
-
-                _write_dividend_csv(out_file, deduped_rows)
-                rows_fetched += len(deduped_rows)
-                stocks_done += 1
-
-                logger.info(
-                    "  -> %s dividend: %d rows -> %s",
-                    code, len(deduped_rows), out_file.name,
-                )
-
-            # One successful dividend fetch completed — count it toward the
-            # periodic batch cool-down (covers both empty and non-empty results,
-            # since each is a real server request).
-            downloads_since_pause += 1
-
-            if (
-                batch_pause_sec > 0
-                and batch_size > 0
-                and downloads_since_pause >= batch_size
-            ):
-                remaining = len(stocks) - (idx + 1)
-                if remaining > 0:
-                    logger.info(
-                        "  [batch pause] %d dividends downloaded; "
-                        "sleeping %.0f min before continuing "
-                        "(%d stocks remaining).",
-                        downloads_since_pause,
-                        batch_pause_sec / 60.0,
-                        remaining,
+        try:
+            for idx, code in enumerate(resume.todo):
+                name = _names.get(code, "")
+                progress.chunk_started(code)
+                if dividend_proxy.is_blocked(CNINFO_DIVIDEND_URL):
+                    logger.warning(
+                        "  [host-blocked] webapi.cninfo.com.cn blocked, stopping"
                     )
-                    time.sleep(batch_pause_sec)
-                downloads_since_pause = 0
+                    stocks_failed += len(stocks) - idx
+                    progress.chunk_failed(code, "host blocked")
+                    break
+
+                if (idx + 1) % 25 == 0 or idx == 0:
+                    logger.info(
+                        "Stock %d/%d: %s %s", idx + 1, len(stocks), code, name,
+                    )
+
+                out_file = archive_dir / f"{code}_dividend_{today_suffix}.csv"
+
+                payload = _fetch_dividend(sess, code, dividend_proxy)
+
+                if payload is None:
+                    stocks_failed += 1
+                    progress.chunk_failed(code, "fetch failed")
+                    continue
+
+                records = payload.get("records") or []
+                if not records:
+                    logger.info("  -> %s dividend: no data", code)
+                    rows_empty += 1
+                    # Write an empty marker file so the freshness check skips it
+                    # next time. This avoids re-fetching stocks with no dividend history.
+                    if not out_file.exists():
+                        _write_dividend_csv(out_file, [])
+                    progress.chunk_done(code)
+                else:
+                    parsed_rows = [
+                        _parse_dividend_row(r, code, name) for r in records
+                    ]
+                    # Dedupe by 除息交易日 — keep the first occurrence.
+                    seen_dates: set = set()
+                    deduped_rows: List[Dict[str, Any]] = []
+                    for r in parsed_rows:
+                        key = (r.get("除息交易日"), r.get("股权登记日"))
+                        if key in seen_dates:
+                            continue
+                        seen_dates.add(key)
+                        deduped_rows.append(r)
+
+                    _write_dividend_csv(out_file, deduped_rows)
+                    rows_fetched += len(deduped_rows)
+                    stocks_done += 1
+                    progress.chunk_done(code)
+
+                    logger.info(
+                        "  -> %s dividend: %d rows -> %s",
+                        code, len(deduped_rows), out_file.name,
+                    )
+
+                # One successful dividend fetch completed — count it toward the
+                # periodic batch cool-down (covers both empty and non-empty results,
+                # since each is a real server request).
+                downloads_since_pause += 1
+
+                if (
+                    batch_pause_sec > 0
+                    and batch_size > 0
+                    and downloads_since_pause >= batch_size
+                ):
+                    remaining = len(stocks) - (idx + 1)
+                    if remaining > 0:
+                        logger.info(
+                            "  [batch pause] %d dividends downloaded; "
+                            "sleeping %.0f min before continuing "
+                            "(%d stocks remaining).",
+                            downloads_since_pause,
+                            batch_pause_sec / 60.0,
+                            remaining,
+                        )
+                        time.sleep(batch_pause_sec)
+                    downloads_since_pause = 0
+
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stocks_failed == 0)
 
         logger.info(
             "Done SZSE dividend download. stocks_done=%d stocks_failed=%d "

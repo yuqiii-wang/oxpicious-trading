@@ -28,9 +28,11 @@ from __future__ import annotations
 import abc
 import datetime
 import logging
+from dataclasses import replace
 from typing import Any, ClassVar, Dict, Optional, Sequence
 
 from llm_agents._core.base import BaseLlmProvider
+from llm_agents._core.errors import LlmProviderError, is_balance_exhausted
 from llm_agents.llm_ask.core.errors import LlmAskError
 from llm_agents.llm_ask.core.models import (
     SHANGHAI_TZ, AskOptions, AskResult, ChatCompletion,
@@ -54,6 +56,18 @@ class BaseLlmAskProvider(BaseLlmProvider):
 
     DEFAULT_MODEL: ClassVar[Optional[str]] = None
 
+    # The balance-exhaustion fallback (2026-12-06, user-directed "if zhipu
+    # is used up, try TENCENT"): the registry label this provider re-
+    # dispatches an ask to when the primary's account proves out of money
+    # (_core.errors.is_balance_exhausted — zhipu 1113, tencent
+    # 401008/HTTP 402). None = no fallback. The flip memo is the shared
+    # BALANCE_EXHAUSTED set on BaseLlmProvider: the FIRST exhaustion
+    # marks the failing transport's label and every later ask in this
+    # process routes straight to the fallback (one probe per dead key,
+    # never a per-ask retry hammer).
+    FALLBACK_PROVIDER_NAME: ClassVar[Optional[str]] = None
+    _FALLBACK_PROVIDERS: ClassVar[Dict[str, "BaseLlmAskProvider"]] = {}
+
     def _secrets_default_model(self) -> Optional[str]:
         """The secrets registry's model for THIS provider (the newest
         active llm row of ``name``, is_default first) — the hardcoded
@@ -61,6 +75,33 @@ class BaseLlmAskProvider(BaseLlmProvider):
         from llm_agents._core.secret_config import get_default_model
 
         return get_default_model(self.name, self.SECRET_TYPE)
+
+    # -- balance-exhaustion fallback ---------------------------------------
+    @classmethod
+    def _fallback_ask_provider(cls) -> Optional["BaseLlmAskProvider"]:
+        """The fallback provider instance (the registry's class for
+        FALLBACK_PROVIDER_NAME), built once per process; None when this
+        provider declares no fallback. Lazy registry import — the
+        registry imports this module."""
+        name = cls.FALLBACK_PROVIDER_NAME
+        if not name:
+            return None
+        inst = cls._FALLBACK_PROVIDERS.get(name)
+        if inst is None:
+            from llm_agents.llm_ask.providers.registry import get_provider
+
+            inst = get_provider(name)()
+            cls._FALLBACK_PROVIDERS[name] = inst
+        return inst
+
+    @staticmethod
+    def _fallback_opts(opts: AskOptions) -> AskOptions:
+        """The knobs the fallback re-dispatches with: the model NAME is
+        provider-specific (glm-5.3-flash means nothing to TokenHub), so
+        it is cleared and the fallback resolves its OWN model (its
+        DEFAULT_MODEL / secrets registry row) — system, lang, images and
+        the rest ride through unchanged."""
+        return replace(opts, model=None)
 
     def __init__(self, *, api_key: Optional[str] = None,
                  chat_timeout: float = 180.0,
@@ -128,11 +169,36 @@ class BaseLlmAskProvider(BaseLlmProvider):
             ]
         else:
             user_content = user_msg
-        completion = await self._chat_complete(
-            [{"role": "system", "content": opts.system or ask_system_prompt(opts.lang)},
-             {"role": "user", "content": user_content}],
-            model=model, request_id=opts.request_id,
-            temperature=opts.temperature)
+        # Balance-exhaustion fallback (the template half of ask): a
+        # flipped primary routes straight to the fallback (one probe per
+        # dead key per process), a flipped fallback fails fast, and the
+        # FIRST live exhaustion flips the failing transport's label and
+        # re-dispatches this ask.
+        fallback = self._fallback_ask_provider()
+        if fallback is not None and fallback.name in self.BALANCE_EXHAUSTED:
+            raise LlmProviderError(
+                f"{self.name}: provider balance exhausted and the fallback "
+                f"{fallback.name} is exhausted too — no llm available")
+        if fallback is not None and self.name in self.BALANCE_EXHAUSTED:
+            logger.info("    [%s] balance exhausted — ask routed to %s",
+                        self.name, fallback.name)
+            return await fallback.ask(question, self._fallback_opts(opts),
+                                      context=context)
+        try:
+            completion = await self._chat_complete(
+                [{"role": "system", "content": opts.system or ask_system_prompt(opts.lang)},
+                 {"role": "user", "content": user_content}],
+                model=model, request_id=opts.request_id,
+                temperature=opts.temperature)
+        except LlmProviderError as e:
+            if fallback is None or not is_balance_exhausted(e):
+                raise
+            self.BALANCE_EXHAUSTED.add(e.provider or self.name)
+            logger.warning("    [%s] provider balance exhausted (%s) — "
+                           "asks fall back to %s for the rest of this "
+                           "process", self.name, e, fallback.name)
+            return await fallback.ask(question, self._fallback_opts(opts),
+                                      context=context)
         answer = completion.content.strip()
         if not answer:
             raise LlmAskError(

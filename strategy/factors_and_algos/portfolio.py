@@ -54,10 +54,12 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 #: Trained keys the Phase-2 portfolio run applies from its algo_configs
-#: row (written by the mixed-mode trainer: Set C comb + Set A threshold +
-#: Set B execution keys). Applied over the trading layer so tuned values
-#: beat the STRATEGY_PARAMS defaults — the mixed mirror of the binary
-#: path's load_params precedence.
+#: row (written by the trainer: the kernel block + the conf gate + the
+#: execution keys — fixed at the strategy defaults). Applied over the
+#: trading layer so a trained row's values beat the STRATEGY_PARAMS
+#: defaults — the mixed mirror of the binary path's load_params
+#: precedence. (buy_exec_delay / sell_exec_delay stay in the tuple for
+#: stale v2-v6 rows; the kernel trainer never writes them.)
 _TRAINED_PORTFOLIO_KEYS = (
     "conf_threshold",
     "buy_exec_delay",
@@ -89,38 +91,8 @@ def portfolio_name(
 
 
 # ---------------------------------------------------------------------------
-# Signal blending
+# Position-awareness guard
 # ---------------------------------------------------------------------------
-def blend_signal_confidence(
-    per_algo_conf: Dict[str, float],
-    weights: Dict[str, float],
-) -> float:
-    """Weight-blend per-algo signal_confidence into one signed value.
-
-    ``per_algo_conf``: ``{algo_name: signal_confidence}`` for one (code, date).
-    ``weights``: ``{algo_name: weight}``.
-
-    Returns the blended signal in [-100, 100]. BUY takes priority when both
-    sides fire on the same bar (net positive -> BUY; net negative -> SELL),
-    mirroring the binary consolidate rule. Missing algos (not in
-    ``per_algo_conf`` or NaN) contribute 0.
-    """
-    blended = 0.0
-    for name, weight in weights.items():
-        if weight == 0:
-            continue
-        conf = per_algo_conf.get(name)
-        if conf is None or (isinstance(conf, float) and conf != conf):
-            continue  # NaN guard
-        blended += weight * float(conf)
-    # Clip to [-100, 100].
-    if blended > 100.0:
-        return 100.0
-    if blended < -100.0:
-        return -100.0
-    return blended
-
-
 def check_position_aware(selection: Dict[str, float]) -> None:
     """Verify all selected algos are position-irrelevant (POSITION_AWARE=False).
 
@@ -156,8 +128,8 @@ class PortfolioRunner:
     method parameter because the two call sites pass different expressions
     (Phase 1 is invoked with dry_run=False, Phase 2 with args.dry_run);
     sec_type / codes vary per sec_type-loop iteration and stay method
-    parameters. Pure helpers (portfolio_name, blend_signal_confidence,
-    check_position_aware) remain module-level above.
+    parameters. Pure helpers (portfolio_name, check_position_aware)
+    remain module-level above.
     """
 
     def __init__(
@@ -169,7 +141,7 @@ class PortfolioRunner:
         *,
         trading_layer: dict,
         fault_tolerance: float = 0,
-        comb_overrides: Optional[dict] = None,
+        kernel_overrides: Optional[dict] = None,
         force: bool,
         seq_no: Optional[int],
         t0: float,
@@ -180,10 +152,10 @@ class PortfolioRunner:
         self.selection = selection
         self.trading_layer = trading_layer
         self.fault_tolerance = fault_tolerance
-        #: CLI-sourced comb overrides (--comb-json); merged over the
+        #: CLI-sourced kernel overrides (--kernel-json); merged over the
         #: portfolio's algo_configs row (config sourcing ONLY — the
-        #: precedence itself lives in _comb.config.resolve_comb).
-        self.comb_overrides = comb_overrides
+        #: precedence itself lives in _kernel.config.resolve_kernel).
+        self.kernel_overrides = kernel_overrides
         self.force = force
         self.seq_no = seq_no
         self.t0 = t0
@@ -335,42 +307,70 @@ class PortfolioRunner:
         # The run may exit right after this — outlive the daemon writer.
         caution_log.flush(timeout_s=5.0)
 
+    def _resolve_portfolio_params(
+        self,
+        pf_config_name: str,
+        db_params: Optional[dict],
+        config_source: Any,
+    ) -> tuple[Dict[str, Any], Any]:
+        """Build the resolved params dict + KernelParams from one
+        ``algo_configs`` row (or None for code defaults). Shared by
+        :meth:`portfolio_params` and :meth:`build_algo_portfolio`'s
+        per-code grouping so both resolve identically."""
+        from strategy.factors_and_algos._kernel import resolve_kernel
+
+        params = dict(self.trading_layer)
+        kernel = resolve_kernel(db_params, self.kernel_overrides)
+        # The persisted shape + the version it stamps: a kernel whose
+        # today kernels are all inert serializes to the unchanged v7
+        # payload (same config fingerprint — the live run extends in
+        # place); one that carries a today-kernel block stamps v8.
+        params["kernel"] = kernel.params_dump()
+        params["params_version"] = kernel.params_version
+        if db_params:
+            trained_keys = {
+                key: db_params[key] for key in _TRAINED_PORTFOLIO_KEYS
+                if key in db_params
+            }
+            params.update(trained_keys)
+            if trained_keys:
+                logger.info(f"    [algo_configs] applied trained keys from "
+                      f"'{pf_config_name}' row: {trained_keys}")
+        if config_source is not None:
+            params["config_source"] = config_source.model_dump(mode="json")
+        return params, kernel
+
+    def _log_resolved_kernel(self, kernel, has_override: bool, group_note: str = "") -> None:
+        gate_on = any(w != 0.0 for w in kernel.gate.values()) or not kernel.gate
+        n_active_lags = sum(
+            1 for k in kernel.history if any(v != 0.0 for v in k.weights.values()))
+        today = kernel.today_weights()
+        today_on = [name for name, w in today.items() if w > 0.0]
+        logger.info(f"    [kernel] {portfolio_name(self.selection, fault_tolerance=self.fault_tolerance)}"
+              f"{group_note}: "
+              f"enabled={kernel.enabled} "
+              f"gate={'naive' if not kernel.gate else 'trained'}(active={gate_on}) "
+              f"history={n_active_lags} active lag kernel(s) "
+              f"amplify={kernel.amplify:g}"
+              + (" today{" + ", ".join(f"{name}:{today[name]:g}" for name in today_on) + "}"
+                 if today_on else " today=off")
+              + (" (CLI/DB override)" if has_override else ""))
+
     async def portfolio_params(
         self, *, sec_type: str, codes: List[str],
     ) -> Dict[str, Any]:
-        """Resolve the portfolio run's params dict: the trading layer +
-        the comb config (code-defaults < the portfolio's algo_configs row
-        < --comb-json) + the trainer's Set A/B keys + the provenance of
-        the row the comb was resolved from.
+        """Resolve the portfolio run's params dict for one scope's primary
+        code: the trading layer + the kernel config (code-defaults < the
+        portfolio's algo_configs row < --kernel-json) + the trained row's
+        execution keys + the provenance of the row the kernel was resolved
+        from.
 
         Split out of :meth:`build_algo_portfolio` so the exact params a
         portfolio run resolves with can be reproduced outside a run (the
         config fingerprint / A/B harnesses) — same code path, same dict.
         """
         from strategy.factors_and_algos import load_algo_config, load_config_source
-        from strategy.factors_and_algos._comb import PARAMS_VERSION, resolve_comb
 
-        # The collector is in MIXED mode (multiple algos). Its fetch/apply/
-        # backtest handle the blend internally. The params dict carries the
-        # trading-layer keys; per-algo keys are loaded by the collector's
-        # _fetch_mixed (each algo's apply_signals uses its own DEFAULT_PARAMS
-        # merged with any DB config — threaded via the collector's stored algos).
-        #
-        # For simplicity, the portfolio run uses the trading_layer dict as its
-        # params (the collector's _blend_signals loads each algo's params from
-        # the algo modules directly, not from this dict). The engine reads
-        # min_holding_period / buy_notional / skip_final_liquidation from here.
-        params = dict(self.trading_layer)
-
-        # Comb config (2026-11-17 measured stack, default ON): precedence
-        # code-defaults < portfolio algo_configs row < --comb-json CLI, all
-        # resolved in _comb.config.resolve_comb. The algo_configs key is the
-        # FT-LESS portfolio name (primary code) — a config is a
-        # parametrization, the _ft{N} suffix is run identity only, and the
-        # trainer writes trained comb rows under the same ft-less name;
-        # old rows without a ``comb`` block get the champion defaults. The
-        # full config rides the params dict (never a partial comb — the
-        # loader merges shallowly).
         pf_config_name = portfolio_name(self.selection)
         db_params = None
         config_source = None
@@ -381,39 +381,15 @@ class PortfolioRunner:
             config_source = await load_config_source(
                 self.conn, sec_type, codes[0], pf_config_name,
             )
-        comb = resolve_comb(db_params, self.comb_overrides)
-        params["comb"] = comb.model_dump()
-        params["params_version"] = PARAMS_VERSION
-        if db_params:
-            # The trainer's Set A/B keys ride the SAME row as the comb:
-            # apply them over the trading layer (mirroring the binary
-            # path's load_params precedence — the tuned DB values beat
-            # the STRATEGY_PARAMS defaults; CLI-owned keys like
-            # buy_notional / fault_tolerance stay untouched).
-            trained_keys = {
-                key: db_params[key] for key in _TRAINED_PORTFOLIO_KEYS
-                if key in db_params
-            }
-            params.update(trained_keys)
-            if trained_keys:
-                logger.info(f"    [algo_configs] applied trained keys from "
-                      f"'{pf_config_name}' row: {trained_keys}")
-        if config_source is not None:
-            # Provenance: link the run to the algo_configs row the comb
-            # was resolved from (trained row date / default / version).
-            params["config_source"] = config_source.model_dump(mode="json")
-        logger.info(f"    [comb] {portfolio_name(self.selection, fault_tolerance=self.fault_tolerance)}: "
-              f"enabled={comb.enabled} "
-              f"gate={comb.regime_gate.enabled}(w{comb.regime_gate.window}) "
-              f"weights={comb.weights.mode}@{comb.weights.window_rows} "
-              f"u2={comb.quantile_sizing.enabled} u3={comb.vol_state.enabled} "
-              f"u4={comb.equity_guard.enabled} "
-              f"amp={comb.amplifier.enabled} "
-              f"breadth={comb.breadth.enabled} "
-              f"adhoc={comb.adhoc_actions.enabled}"
-              f"(cap {comb.adhoc_actions.low_cap_lots}/"
-              f"{comb.adhoc_actions.healthy_cap_lots})"
-              + (" (CLI/DB override)" if db_params or self.comb_overrides else ""))
+        params, kernel = self._resolve_portfolio_params(
+            pf_config_name, db_params, config_source,
+        )
+        if self.collector is not None:
+            # The collector fetches the valuation / risk curves the
+            # kernel's today kernels read — it must know them BEFORE
+            # the fetch (the runner's fetch callable carries no params).
+            self.collector.set_kernel_sources_cfg(kernel)
+        self._log_resolved_kernel(kernel, bool(db_params or self.kernel_overrides))
         return params
 
     async def build_algo_portfolio(
@@ -425,40 +401,69 @@ class PortfolioRunner:
     ) -> RunOutcome:
         """Phase 2: run the portfolio backtest (blended signals).
 
-        The portfolio uses the collector's MIXED-mode fetch (union of per-algo
-        data) + apply (weight-blend) + the same signal-agnostic engine. The
-        strategy_name stored in strategy_identity is
-        ``portfolio_name(selection, fault_tolerance)`` — a stable name derived
-        from the algo->weight map (plus ``_ft{N}`` suffix when FT > 0), so
-        the portfolio's live run is found by name and extended in place.
-        Returns the run's outcome.
-
-        After the backtest, risks are computed for every run written
-        (sub-algos + portfolio) — handled by the caller (__main__.py) over
-        ``touched_seq_ids`` to keep this module focused on the backtest.
+        Resolves ``strategy.algo_configs`` PER CODE (2026-12-14) so a
+        multi-code incremental run honors each trained code's own kernel
+        config (gate + history lags + amplify + today kernels) without
+        applying ``codes[0]``'s row across unrelated codes or wiping out
+        another code's trained run. Codes sharing the identical resolved
+        params (typically every untrained code on the neutral kernel) run
+        together in ONE batched ``StrategyRunner`` pass.
         """
+        import json as _json
         from strategy._common.runner import StrategyRunner
+        from strategy.factors_and_algos.loader import load_algo_configs_batch
 
         pf_name = portfolio_name(self.selection, fault_tolerance=self.fault_tolerance)
+        pf_config_name = portfolio_name(self.selection)
         logger.info(f"\n[Phase 2] Building portfolio '{pf_name}' "
               f"(blended backtest over {len(codes)} code(s))...")
-        params = await self.portfolio_params(sec_type=sec_type, codes=codes)
 
-        outcome = await StrategyRunner(
-            self.conn, force=self.force, seq_no=self.seq_no,
-            dry_run=dry_run, t0=self.t0,
-        ).run_one_sec_type(
-            strategy_name=pf_name,
-            sec_type=sec_type,
-            codes=codes,
-            params=params,
-            fetch_signal_fn=self.collector.fetch_signal_data,
-            backtest_fn=self.collector.run_backtest,
-            daily_fn=self.collector.compute_daily_rows,
+        # Batch-fetch active algo_configs per code and group codes whose
+        # resolved params JSON is identical (preserves code order).
+        rows_by_code = await load_algo_configs_batch(
+            self.conn, sec_type, codes, pf_config_name,
         )
-        self.outcomes.append(outcome)
-        logger.info(f"    [Phase 2] portfolio '{pf_name}': {outcome.summary()}")
-        return outcome
+        groups: Dict[str, tuple[Dict[str, Any], Any, bool, List[str]]] = {}
+        for code in codes:
+            db_params, config_source = rows_by_code.get(code, (None, None))
+            params, kernel = self._resolve_portfolio_params(
+                pf_config_name, db_params, config_source,
+            )
+            key = _json.dumps(params, sort_keys=True, default=str)
+            if key not in groups:
+                groups[key] = (
+                    params, kernel, bool(db_params or self.kernel_overrides), [],
+                )
+            groups[key][3].append(code)
+
+        combined = RunOutcome(strategy_name=pf_name, sec_types=[sec_type])
+        n_groups = len(groups)
+        for idx, (params, kernel, has_override, group_codes) in enumerate(
+            groups.values(), start=1,
+        ):
+            if self.collector is not None:
+                self.collector.set_kernel_sources_cfg(kernel)
+            group_note = (
+                f" [group {idx}/{n_groups}, {len(group_codes)} code(s)]"
+                if n_groups > 1 else ""
+            )
+            self._log_resolved_kernel(kernel, has_override, group_note=group_note)
+            outcome = await StrategyRunner(
+                self.conn, force=self.force, seq_no=self.seq_no,
+                dry_run=dry_run, t0=self.t0,
+            ).run_one_sec_type(
+                strategy_name=pf_name,
+                sec_type=sec_type,
+                codes=group_codes,
+                params=params,
+                fetch_signal_fn=self.collector.fetch_signal_data,
+                backtest_fn=self.collector.run_backtest,
+                daily_fn=self.collector.compute_daily_rows,
+            )
+            self.outcomes.append(outcome)
+            combined.merge(outcome)
+        logger.info(f"    [Phase 2] portfolio '{pf_name}': {combined.summary()}")
+        return combined
 
 
 # ---------------------------------------------------------------------------
@@ -502,7 +507,7 @@ async def build_algo_portfolio(
     codes: List[str],
     trading_layer: dict,
     fault_tolerance: float = 0,
-    comb_overrides: Optional[dict] = None,
+    kernel_overrides: Optional[dict] = None,
     force: bool,
     seq_no: Optional[int],
     dry_run: bool,
@@ -518,14 +523,13 @@ async def build_algo_portfolio(
     await PortfolioRunner(
         conn=conn, pool=None, collector=collector, selection=selection,
         trading_layer=trading_layer, fault_tolerance=fault_tolerance,
-        comb_overrides=comb_overrides,
+        kernel_overrides=kernel_overrides,
         force=force, seq_no=seq_no, t0=t0,
     ).build_algo_portfolio(sec_type=sec_type, codes=codes, dry_run=dry_run)
 
 
 __all__ = [
     "portfolio_name",
-    "blend_signal_confidence",
     "check_position_aware",
     "PortfolioRunner",
     "run_sub_algos",

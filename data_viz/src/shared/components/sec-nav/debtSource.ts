@@ -25,3 +25,13 @@ export const DEBT_NAV_SOURCE: SecNavThemesSource = {
   strategyThemes: async () => [],
   invalidate: () => invalidateCacheForPrefix("/api/analysis/debt/themes"),
 };
+
+/** Default tenor pick for every debt-curve plot: prefer the composite
+ *  `long` (> 1Y) mean where published, else `all` (e.g. NCDs that have
+ *  no > 1Y tenors), else the curve's legacy headline tenors / first. */
+export function defaultDebtTenor(tenors: readonly string[]): string | null {
+  for (const pref of ["long", "all", "10y", "3y", "1y"]) {
+    if (tenors.includes(pref)) return pref;
+  }
+  return tenors[0] ?? null;
+}

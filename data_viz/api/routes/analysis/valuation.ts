@@ -1,5 +1,7 @@
 /**
- * Valuation routes (/valuation/*, /pe/*, /dividends/deliveries).
+ * Valuation universe (PE ∪ Dividends) routes (/valuation/{codes,themes,
+ * strategy-themes}, /pe/*, /dividends/deliveries).
+ * Signals Valuation routes (/signals/valuation/*) live in signals-valuation.ts.
  * Full route docs: see index.ts.
  */
 
@@ -7,6 +9,7 @@ import { Router, type Request, type Response } from "express";
 import {
   listValuationCodes,
   getPeChart,
+  getPeRatio,
   listValuationThemes,
   listValuationStrategyThemes,
   listPeStreaks,
@@ -48,6 +51,10 @@ const router = Router();
 //     Returns PeStreaksResponse: band-BREAK excursion streaks of the
 //     code's pe series (analysis.pe_pct_streaks, side derived from the
 //     end month's band), flat for ALL (period, pct_type) combos.
+//   GET /api/analysis/pe/ratio?sec_type=index&code=000300
+//     Returns PeRatioResponse: the code's daily PE ratio vs the SSE
+//     Composite benchmark (analysis.pe_ratio) + the benchmark's own
+//     daily PE series, one row per benchmark date over a shared axis.
 router.get("/valuation/codes", wrapAsync(async (req: Request, res: Response) => {
   res.json(await listValuationCodes(
     parseSecType(req),
@@ -80,6 +87,17 @@ router.get("/pe/streaks", wrapAsync(async (req: Request, res: Response) => {
   const code = parseCode(req);
   if (!code) throw HttpError.missingParam("code");
   res.json(await listPeStreaks(code, parseSecType(req)));
+}));
+
+//   GET /api/analysis/pe/ratio?sec_type=index&code=000300
+//     Returns PeRatioResponse: the code's daily PE ratio vs the SSE
+//     Composite benchmark (analysis.pe_ratio, computed by
+//     analysis.pe_and_dividends' pe stage) + the benchmark's own daily
+//     PE series, one row per benchmark date over a shared axis.
+router.get("/pe/ratio", wrapAsync(async (req: Request, res: Response) => {
+  const code = parseCode(req);
+  if (!code) throw HttpError.missingParam("code");
+  res.json(await getPeRatio(code, parseSecType(req)));
 }));
 
 // ---- Dividend Deliveries (rolling 5y / 1y-stride audit table)

@@ -13,8 +13,6 @@ import {
   listIndustryAttributionBenchmarks,
   getBenchmarkPriceChart,
   getIndustryAttributionPriceSeries,
-  getAllIndustriesAttribution,
-  getMemberIndexAttribution,
   getIndustryEtfPriceSeries,
   getIndustryEtfContributionBars,
   getIndustryHypesAndDrains,
@@ -110,26 +108,17 @@ router.get("/industry-attribution/benchmark-price", wrapAsync(async (req: Reques
 
 //   GET /api/analysis/industry-attribution/non-this-industry-price
 //     ?industry_id=BANKS&benchmark_code=000300
-//   Returns IndustryAttributionPriceSeriesResponse: benchmark close +
-//   benchmark_rolling + non_this_industry_price + 5 rolling_Xdays_price
-//   columns (5/20/60/252/504) for ONE (industry_id, benchmark_code) pair.
-//   Drives the green/red shade overlay on the BenchmarkPriceChart. The
-//   frontend dropdown picks which rolling window drives the shade.
+//   Returns IndustryAttributionPriceSeriesResponse: non_this_industry_price +
+//   non_this_industry_rolling_60days_price + benchmark_shared_weight for ONE
+//   (industry_id, benchmark_code) pair (attribution_type pinned to
+//   'trading_amt'). Drives the green/red shade overlay + the trading-amount
+//   bar highlight on the BenchmarkPriceChart. (The benchmark close / rebased
+//   columns and the 5/20/120/252/504d windows were trimmed 2026-12-12 —
+//   nothing read them; the benchmark line comes from /benchmark-price.)
 router.get("/industry-attribution/non-this-industry-price", wrapAsync(async (req: Request, res: Response) => {
   const industryId = strParam(req, "industry_id", { required: true });
   const benchmarkCode = strParam(req, "benchmark_code", { required: true });
   res.json(await getIndustryAttributionPriceSeries(industryId, benchmarkCode));
-}));
-
-//   GET /api/analysis/industry-attribution/all-industries
-//     ?benchmark_code=000300&date=YYYY-MM-DD (date optional → latest)
-//   Returns AllIndustriesAttributionResponse: one row per industry with
-//   benchmark_shared_weight + industry_shared_weight for the given
-//   (benchmark_code, date). Drives the industry-level bar chart.
-router.get("/industry-attribution/all-industries", wrapAsync(async (req: Request, res: Response) => {
-  const benchmarkCode = strParam(req, "benchmark_code", { required: true });
-  const date = typeof req.query.date === "string" ? req.query.date.trim() : null;
-  res.json(await getAllIndustriesAttribution(benchmarkCode, date || null));
 }));
 
 // ---- Industry Hypes & Drains — pre-computed top-5 (HYPE) + bottom-5
@@ -148,18 +137,6 @@ router.get("/industry-hypes-and-drains", wrapAsync(async (req: Request, res: Res
   const periodDays = strParam(req, "period_days") ?? "120";
   const weighting = strParam(req, "weighting") ?? "equal";
   res.json(await getIndustryHypesAndDrains(benchmarkCode, periodDays, weighting));
-}));
-
-//   GET /api/analysis/industry-attribution/member-indices
-//     ?industry_id=BANKS&benchmark_code=000300&date=YYYY-MM-DD (date optional → latest)
-//   Returns MemberIndexAttributionResponse: one row per member index with
-//   code_sec_shared_weight + benchmark_sec_shared_weight for the given
-//   (industry_id, benchmark_code, date). Drives the per-industry bar charts.
-router.get("/industry-attribution/member-indices", wrapAsync(async (req: Request, res: Response) => {
-  const industryId = strParam(req, "industry_id", { required: true });
-  const benchmarkCode = strParam(req, "benchmark_code", { required: true });
-  const date = typeof req.query.date === "string" ? req.query.date.trim() : null;
-  res.json(await getMemberIndexAttribution(industryId, benchmarkCode, date || null));
 }));
 
 // ---- Industry ETF Contribution — mirrors "Benchmark Attribution" but with

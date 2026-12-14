@@ -137,6 +137,15 @@ export default function LiveDataMarketMovementsPage() {
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [data, setData] = useState<IntradayMovementsResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  // The SILENT-refresh half of `loading`: true while a NON-blocking fetch
+  // (stale charts stay mounted — manual Refresh, 5-min auto-refresh, date
+  // change) is in flight. Surfaced as the BaseChart corner spinner over the
+  // still-painted charts — a refetch is never a silent reload.
+  const [refreshing, setRefreshing] = useState(false);
+  const [benchmarksLoading, setBenchmarksLoading] = useState(false);
+  const [datesLoading, setDatesLoading] = useState(false);
+  const [prevDayLoading, setPrevDayLoading] = useState(false);
+  const [attrLoading, setAttrLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   // Mirror of `data` readable inside fetch effects without adding `data`
@@ -183,6 +192,7 @@ export default function LiveDataMarketMovementsPage() {
   // Fetch benchmark list on mount.
   useEffect(() => {
     let cancelled = false;
+    setBenchmarksLoading(true);
     fetchIntradayMovementsBenchmarks()
       .then((resp) => {
         if (cancelled) return;
@@ -200,7 +210,10 @@ export default function LiveDataMarketMovementsPage() {
           );
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setBenchmarksLoading(false);
+      });
     return () => { cancelled = true; };
   }, []);
 
@@ -215,11 +228,13 @@ export default function LiveDataMarketMovementsPage() {
   isLatestViewRef.current = isLatestView;
 
   // Fetch intraday movements on mount, on benchmark/date change, on refresh.
-  // SILENT refresh: the blocking spinner (which unmounts the charts) only
-  // happens when there is nothing to paint yet (first load) or the
-  // benchmark switched. The 5-min auto-refresh and manual Refresh keep
-  // the current charts mounted and swap the new payload in-place when it
-  // arrives, so no other component on the page flickers or remounts.
+  // SILENT refresh (with a visible signal): the blocking spinner (which
+  // unmounts the charts) only happens when there is nothing to paint yet
+  // (first load) or the benchmark switched. The 5-min auto-refresh, manual
+  // Refresh and date change keep the current charts mounted and swap the new
+  // payload in-place when it arrives — `refreshing` shows the corner spinner
+  // over the still-painted charts so the refetch is never silent, while no
+  // component on the page flickers or remounts.
   useEffect(() => {
     if (!benchmarkCode) {
       dataRef.current = null;
@@ -231,6 +246,7 @@ export default function LiveDataMarketMovementsPage() {
     const needsBlockingLoad =
       dataRef.current === null || dataRef.current.benchmark_code !== benchmarkCode;
     if (needsBlockingLoad) setLoading(true);
+    else setRefreshing(true);
     setError(null);
     fetchIntradayMovements(benchmarkCode, fetchDate)
       .then((resp) => {
@@ -250,11 +266,13 @@ export default function LiveDataMarketMovementsPage() {
           setSelectedTick(resp.latest_time);
         }
         setLoading(false);
+        setRefreshing(false);
       })
       .catch((e: Error) => {
         if (cancelled) return;
         setError(formatFetchError(e));
         setLoading(false);
+        setRefreshing(false);
       });
     return () => { cancelled = true; };
   }, [benchmarkCode, fetchDate, refreshKey]);
@@ -275,12 +293,16 @@ export default function LiveDataMarketMovementsPage() {
   // first) for the selected benchmark — drives the date selector dropdown.
   useEffect(() => {
     let cancelled = false;
+    setDatesLoading(true);
     fetchIntradayMovementsDates(benchmarkCode)
       .then((resp) => {
         if (!cancelled) setAvailableDates(resp.dates);
       })
       .catch(() => {
         if (!cancelled) setAvailableDates([]);
+      })
+      .finally(() => {
+        if (!cancelled) setDatesLoading(false);
       });
     return () => { cancelled = true; };
   }, [benchmarkCode]);
@@ -296,6 +318,7 @@ export default function LiveDataMarketMovementsPage() {
       return;
     }
     let cancelled = false;
+    setPrevDayLoading(true);
     fetchIntradayMovementsPrevDayOhlc(benchmarkCode, fetchDate)
       .then((resp) => {
         if (cancelled) return;
@@ -309,6 +332,9 @@ export default function LiveDataMarketMovementsPage() {
       })
       .catch(() => {
         if (!cancelled) setPrevDayOhlc(null);
+      })
+      .finally(() => {
+        if (!cancelled) setPrevDayLoading(false);
       });
     return () => { cancelled = true; };
   }, [benchmarkCode, fetchDate, refreshKey]);
@@ -324,6 +350,7 @@ export default function LiveDataMarketMovementsPage() {
       return;
     }
     let cancelled = false;
+    setAttrLoading(true);
     fetchSecAllocLiveAttribution(benchmarkCode, data.date, selectedTick)
       .then((resp) => {
         if (cancelled) return;
@@ -336,6 +363,9 @@ export default function LiveDataMarketMovementsPage() {
       })
       .catch(() => {
         if (!cancelled) setAttribution(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAttrLoading(false);
       });
     return () => { cancelled = true; };
   }, [benchmarkCode, data?.date, selectedTick, refreshKey]);
@@ -729,6 +759,8 @@ export default function LiveDataMarketMovementsPage() {
           size="small"
           sx={{ minWidth: 240 }}
           options={benchmarks}
+          loading={benchmarksLoading}
+          loadingText="Loading benchmarks…"
           getOptionLabel={(b) =>
             `${b.benchmark_name} (${b.benchmark_code})${b.is_broad_market ? " ★" : ""}`
           }
@@ -747,6 +779,7 @@ export default function LiveDataMarketMovementsPage() {
             />
           )}
         />
+        {benchmarksLoading && <CircularProgress size={16} />}
         <DateSelector
           dates={availableDates}
           value={selectedDate}
@@ -758,6 +791,7 @@ export default function LiveDataMarketMovementsPage() {
           }
           onChange={(v) => setSelectedDate(v)}
         />
+        {datesLoading && <CircularProgress size={16} />}
         <ToggleButtonGroup
           size="small"
           exclusive
@@ -783,8 +817,9 @@ export default function LiveDataMarketMovementsPage() {
 
       {/* Top plot: Benchmark % line + per-industry shaded areas.
           States map onto BaseChart: blocking first load / benchmark switch →
-          full spinner (option nulled); silent 5-min refresh → chart stays
-          mounted. The error Alert lives in the children slot (NOT the error
+          full spinner (option nulled); silent 5-min refresh / date change →
+          chart stays mounted with the `refreshing` corner spinner over it.
+          The error Alert lives in the children slot (NOT the error
           prop) on purpose — a failed SILENT refresh keeps the last painted
           data visible; the alert banner is the only visible change. */}
       <BaseChart
@@ -813,7 +848,7 @@ export default function LiveDataMarketMovementsPage() {
         )}
         height={460}
         option={loading ? null : hasBars ? topOption : null}
-        loading={loading}
+        loading={loading || refreshing || prevDayLoading}
         emptyText={
           data && data.benchmark_series.length === 0
             ? `No intraday bars for benchmark ${benchmarkCode} on ${fmtDate(data.date)}.`
@@ -840,7 +875,7 @@ export default function LiveDataMarketMovementsPage() {
         )}
         height={320}
         option={loading ? null : middleOption}
-        loading={loading}
+        loading={loading || refreshing || attrLoading}
         emptyText="Click anywhere on the top plot to pick a 5-min tick."
         onEvents={{ click: handleIndustryClick }}
       />
@@ -857,7 +892,7 @@ export default function LiveDataMarketMovementsPage() {
         }
         height={320}
         option={loading ? null : bottomOption}
-        loading={loading}
+        loading={loading || refreshing || attrLoading}
         emptyText={
           selectedTick
             ? "Click an industry bar above to see its member indices."

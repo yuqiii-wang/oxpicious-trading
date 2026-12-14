@@ -273,17 +273,22 @@ class ProcessDetailBuilder:
     def _fetch_row(sql: str, params: tuple | list,
                    degrade: bool = False) -> tuple | None:
         """One read → its first row as a plain tuple (asyncpg Record →
-        tuple). The query rides the asyncpg pool through ONE
-        asyncio.run (sync route face; the arrangement precedent). With
+        tuple). The query rides ONE short-lived routed connection through
+        ONE asyncio.run (sync route face; the arrangement precedent) —
+        never the cached pools: a pool is bound to the loop that opened
+        it and every asyncio.run call is a new loop
+        (``get_routed_connection_scoped_async``; the cached-pool form
+        was "Event loop is closed" on every call after the first). With
         ``degrade`` the ONE known schema gap (the pre-Phase-4 missing
         progress columns) falls back to the base heartbeat query."""
         import asyncio
 
         async def _run() -> tuple | None:
-            from _common.db_commons import get_db_connection_async
+            # UI heartbeat read — lag-gated routed connection (replica
+            # while its WAL backlog is small, else primary).
+            from _common.db_commons import get_routed_connection_scoped_async
 
-            conn = await get_db_connection_async()
-            try:
+            async with get_routed_connection_scoped_async(sql) as conn:
                 try:
                     return tuple(await conn.fetchrow(sql, *params))
                 except Exception as exc:  # noqa: BLE001 — the one
@@ -291,8 +296,6 @@ class ProcessDetailBuilder:
                         raise
                     return tuple(await conn.fetchrow(_HEARTBEAT_BASE_SQL,
                                                      *params))
-            finally:
-                await conn.close()
 
         return asyncio.run(_run())
 
@@ -425,19 +428,18 @@ def _require_owned_or_known(request: Request, service: str) -> None:
         return
     # Not a module of ours — check for any heartbeat row (an adopted or
     # operator-run child registered here would have one). asyncpg face
-    # (the sql-first reads' $n executor; the arrangement precedent).
+    # (the sql-first reads' $n executor; the arrangement precedent) on a
+    # short-lived lag-gated routed read connection (asyncio.run per call
+    # — never the loop-bound cached pools).
     import asyncio
 
-    from _common.db_commons import get_db_connection_async
+    from _common.db_commons import get_routed_connection_scoped_async
 
     async def _known() -> bool:
-        conn = await get_db_connection_async()
-        try:
-            return await conn.fetchval(
-                "SELECT 1 FROM monitor.service_heartbeat WHERE service = $1",
-                service) is not None
-        finally:
-            await conn.close()
+        known_sql = (
+            "SELECT 1 FROM monitor.service_heartbeat WHERE service = $1")
+        async with get_routed_connection_scoped_async(known_sql) as conn:
+            return await conn.fetchval(known_sql, service) is not None
 
     if not asyncio.run(_known()):
         raise HTTPException(

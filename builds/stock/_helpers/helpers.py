@@ -323,6 +323,13 @@ def _read_one(path: str, code: str | None = None) -> pd.DataFrame | None:
         if c in out_cols:
             out[c] = _safe_to_numeric(out[c])
     if "pe" in out_cols:
+        # The loss-maker mark rides the frame as a plain int64 0/1 flag
+        # (cudf-dtypes: never a nullable boolean) — 1 where the SOURCE
+        # published 市盈率 = 0, SZSE's explicit code for a loss-making
+        # issuer (PE not applicable). Set BEFORE the 0 → NaN mapping so
+        # the stock build's PE estimation can tell "source says loss"
+        # from "source is missing" (pe_processing.collect_pe_loss_marks).
+        out["pe_is_loss"] = (out["pe"] == 0).astype("int64")
         out["pe"] = out["pe"].where(out["pe"] != 0, np.nan)
     if "volume_wan" in out_cols:
         out["trading_shares"] = out["volume_wan"] * 10000.0

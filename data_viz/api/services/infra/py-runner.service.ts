@@ -550,6 +550,60 @@ export async function sendServiceCommand(
   }
 }
 
+/** Ask a cluster area to STOP one registered run (the registry's
+ *  `POST /jobs/{tag}/stop` — a graceful SIGTERM through the owning
+ *  area server, so the child's heartbeat/audit rows close as a stop
+ *  instead of a "died without an exit record" kill). The only stop
+ *  surface the Express API exposes: kills the run, never restarts it.
+ * Returns `{stopped: false}` when the area is unreachable or the tag
+ * has no ACTIVE run (already finished / unknown) — the caller surfaces
+ * which, not this helper. */
+export async function stopClusterJob(
+  service: string,
+  tag: string,
+): Promise<{ stopped: boolean; refused: string | null }> {
+  const baseUrl = clusterBaseFor(service);
+  if (baseUrl == null) {
+    return {
+      stopped: false,
+      refused: `${service} matches no cluster area's module prefixes — `
+        + "nothing owns it, so no run can be stopped",
+    };
+  }
+  // The registry tag charset (^[\w:@.\-+=]+$) is URL-path safe, but
+  // encode anyway — a caller-supplied tag is external input. NOT the
+  // shared clusterFetch: its short abort raced slow 200 answers from a
+  // poll-stormed area server (the stop executed while the route
+  // reported "unreachable" — 2026-12-08), so this call carries its own
+  // generous timeout and distinguishes network failure from the answer.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  let res: Response | null = null;
+  try {
+    res = await fetch(
+      `${baseUrl}/jobs/${encodeURIComponent(tag)}/stop`,
+      { method: "POST", signal: controller.signal },
+    );
+  } catch {
+    res = null;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res === null || !res.ok) {
+    return {
+      stopped: false,
+      refused: `owning server at ${baseUrl} unreachable or rejected the `
+        + `stop for tag ${tag}`,
+    };
+  }
+  try {
+    const j = (await res.json()) as { stopped?: boolean };
+    return { stopped: j?.stopped === true, refused: null };
+  } catch {
+    return { stopped: false, refused: `bad stop answer from ${baseUrl}` };
+  }
+}
+
 // ---------------------------------------------------------------------------
 //  Runner
 // ---------------------------------------------------------------------------

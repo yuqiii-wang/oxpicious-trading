@@ -78,10 +78,13 @@ def bootstrap_runtime(gpu_mode: str = "auto", require_gpu: bool = True) -> None:
          with a --gpu flag pre-scan argv and pass it here.
       4. ``NumbaCache``  pin the numba on-disk JIT cache
          (``<repo>/.cache/numba``, before any numba import — see
-         :mod:`_common.numba_cache`), then compile the registered
-         ``@cached_njit`` kernels once (logged no-op while none are
-         registered) — the JIT burst before compute, per machine via
-         the disk cache rather than per process.
+         :mod:`_common.numba_cache`), then import the kernel shelf
+         (``_common.df_utils.kernels.numba_rolling_quantile`` /
+         ``.numba_expanding`` — their registrations must precede the
+         warm pass) and compile the registered ``@cached_njit`` /
+         ``@cached_cuda_jit`` kernels once — the JIT burst before
+         compute, per machine via the disk cache rather than per
+         process.
       5. ``setup_utf8_stdout()``  Windows cp936 console fix so Chinese
          security names print correctly.
     """
@@ -96,6 +99,15 @@ def bootstrap_runtime(gpu_mode: str = "auto", require_gpu: bool = True) -> None:
     from _common.df_utils._activate import activate
 
     activate(gpu_mode)
+    # Import the numba kernel shelf AFTER the cudf hook is installed and
+    # BEFORE prewarm: the decorators import numba (allowed — NUMBA_CACHE_DIR
+    # is already pinned, pandas still unimported) and their module-level
+    # NumbaCache.register calls must be in the registry before the single
+    # prewarm pass below compiles them at startup. Prewarm itself runs
+    # after activate() — the numba-state-lottery rule (an early
+    # numba.cuda init breaks cudf udf .map compilation).
+    import _common.df_utils.kernels.numba_rolling_quantile  # noqa: F401
+    import _common.df_utils.kernels.numba_expanding  # noqa: F401
     NumbaCache.prewarm()
     from _common.build_commons import setup_utf8_stdout
 

@@ -27,6 +27,7 @@ from datetime import datetime, time, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from _common.labels import BOARD_CODE
+from _common.service_heartbeat import start_time_clock_for
 from downloads._common import is_trading_day, poll_interval_sec_for, setup_logger
 
 from downloads.stream.bse.price.data_definitions import (
@@ -40,8 +41,12 @@ SERVICE = "downloads.stream.bse.price"
 # poller idles outside [16:00, 17:30] on trading days; a healthy day
 # finishes with its first EOD sweep (~200 codes x ~2.5s + retries) and the
 # rest of the window is only a retry budget for failed codes. Same 16:00
-# afternoon-start rule as the szse/csindex/cnindex streamers.
-EOD_UPDATE_TIME = time(16, 0)
+# afternoon-start rule as the szse/csindex/cnindex streamers. The window
+# start lives in the service's service_config start_time (2026-12-08
+# migration of the hardcoded 16:00) — the literal is the fail-soft
+# fallback; the window-end GIVE_UP edge stays a literal (structure, not a
+# start boundary).
+EOD_UPDATE_TIME = start_time_clock_for(SERVICE, fallback=time(16, 0))
 EOD_GIVE_UP_TIME = time(17, 30)
 
 # Stamp of the final whole-day stock bar — keeps bars on the 09:35..15:00

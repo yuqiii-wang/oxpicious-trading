@@ -23,6 +23,9 @@
 \ir news_coverage_audit.sql
 \ir news_lexicon_scores.sql
 \ir news_text_daily.sql
+\ir news_topic_days.sql
+\ir news_topic_presence.sql
+\ir news_topic_keywords.sql
 
 -- indexes
 \ir 13_news_keyword_audit.sql

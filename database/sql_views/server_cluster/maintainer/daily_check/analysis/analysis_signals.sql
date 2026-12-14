@@ -1,8 +1,14 @@
--- Daily data check — analysis_daily step 9 (analysis.analysis_signals):
--- the mov_rsi family (signal_type = 0 — the tier's value source, the
--- family whose horizon IS the price history) in
--- analysis_signals.history_signals, TABLE-WIDE max(date) vs the index
--- bars frontier. history_signals is a sparse EVENT table (one row per
+-- Daily data check — analysis_daily steps 10 / 19 / 23
+-- (analysis.analysis_signals): the mov_rsi family (signal_type = 0 —
+-- the tier's value source, the family whose horizon IS the price
+-- history) in analysis_signals.history_signals, TABLE-WIDE max(date)
+-- per COVERED sec_type vs that sec_type's bars frontier — index (step
+-- 10, the full universe) and, since the 2026-12-08 ETF widening (step
+-- 23), etf. The stock-important step 19 carries no canary of its own:
+-- its events land under the stock sec_type but its universe is a
+-- curated subset — a quiet important-stock night would false-alarm the
+-- whole stock scope. history_signals is a sparse EVENT table (one row
+-- per
 -- qualifying episode's first day — a code can go months without a
 -- trigger), so a PER-CODE max(date) would false-alarm forever on
 -- quiet codes; the full-universe nightly run virtually always records
@@ -20,20 +26,27 @@
 -- tier has nothing for that day.
 -- Serves analysis.analysis_signals (DailyDataCheckJob,
 -- server_cluster/maintainer/daily_check.py — zero rows = loaded; one
--- table-wide row when stale).
+-- row per lagging covered sec_type).
 -- args: none
 WITH frontier AS (
-    SELECT MAX(date) AS frontier_date
+    SELECT 1 AS sec_type, MAX(date) AS frontier_date
     FROM stats.index_basic_stats
+    WHERE close IS NOT NULL
+    UNION ALL
+    SELECT 0, MAX(date)
+    FROM stats.etf_basic_stats
     WHERE close IS NOT NULL
 ),
 built AS (
-    SELECT MAX(date) AS latest_date
+    SELECT sec_type, MAX(date) AS latest_date
     FROM analysis_signals.history_signals
-    WHERE sec_type = 1
-      AND signal_type = 0
+    WHERE signal_type = 0
+      AND sec_type IN (1, 0)
+    GROUP BY sec_type
 )
-SELECT NULL::text AS code, b.latest_date, f.frontier_date
-FROM frontier f CROSS JOIN built b
+SELECT CASE f.sec_type WHEN 1 THEN 'index' ELSE 'etf' END AS code,
+       b.latest_date, f.frontier_date
+FROM frontier f
+LEFT JOIN built b ON b.sec_type = f.sec_type
 WHERE b.latest_date IS NULL
    OR b.latest_date < f.frontier_date

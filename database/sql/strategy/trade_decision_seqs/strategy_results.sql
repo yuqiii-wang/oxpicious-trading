@@ -25,7 +25,7 @@
 CREATE TABLE IF NOT EXISTS strategy.strategy_results (
     seq_id                BIGINT        NOT NULL,
     sec_type              TEXT          NOT NULL DEFAULT 'index'
-        CHECK (sec_type IN ('index', 'etf', 'stock')),
+        CHECK (sec_type IN ('index', 'etf', 'stock', 'debt')),
     code                  TEXT          NOT NULL,
 
     start_date            DATE          NOT NULL,

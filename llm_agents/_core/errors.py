@@ -15,14 +15,41 @@ class LlmProviderError(RuntimeError):
 
     ``status`` carries the HTTP status when one was received; ``code`` the
     provider error code (e.g. ZhiPu 1113 balance exhausted, 1701
-    concurrency limit, 1702 engine unavailable, 1703 empty result).
+    concurrency limit, 1702 engine unavailable, 1703 empty result);
+    ``provider`` the transport label whose credential/key raised
+    ("zhipu" / "tencent" — the balance-exhaustion fallback dispatches on
+    it, so a search-only provider's DELEGATED chat failure marks the
+    delegate's account, not the wrapper's).
     """
 
     def __init__(self, message: str, *, status: Optional[int] = None,
-                 code: Optional[str] = None) -> None:
+                 code: Optional[str] = None,
+                 provider: Optional[str] = None) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
+        self.provider = provider
+
+
+# The provider answers that mean the ACCOUNT is out of money — balance /
+# resource pack exhausted (distinct from rate limits, which retry): ZhiPu
+# signals it as HTTP 429 + error code 1113 (余额不足或无可用资源包), the
+# Tencent TokenHub trial exhaustion as code 401008 / HTTP 402. These are
+# the codes the balance-exhaustion fallback dispatches on.
+EXHAUSTED_PROVIDER_CODES = frozenset({"1113", "401008"})
+EXHAUSTED_PROVIDER_STATUSES = frozenset({402})
+
+
+def is_balance_exhausted(exc: BaseException) -> bool:
+    """True when *exc* is a provider account-out-of-money error — the
+    signal the per-provider fallback chains (zhipu -> tencent chat,
+    zhipu -> zhihu search) dispatch on. Rate limits and other API errors
+    are NOT exhaustion: they keep their retry/re-raise semantics."""
+    return (isinstance(exc, LlmProviderError)
+            and ((exc.code is not None
+                  and exc.code in EXHAUSTED_PROVIDER_CODES)
+                 or (exc.status is not None
+                     and exc.status in EXHAUSTED_PROVIDER_STATUSES)))
 
 
 class LlmRequestBudgetExceeded(LlmProviderError):

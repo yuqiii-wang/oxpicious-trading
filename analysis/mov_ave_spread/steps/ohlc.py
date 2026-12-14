@@ -38,6 +38,20 @@ For each window W ending on `date` (= "today" / the clicked date):
                   high anchor date (INTEGER in the DB)
   - change_since_last_low_Wd / days_since_last_low_Wd: the mirror pair
                   on the low side (positive = above the floor anchor)
+  - rise_Wd / rise_slope_Wd: the RISE leg off the WHOLE-window extreme
+                  — the period window's MINIMUM valid CLOSE (ties ->
+                  earliest; the window [date-W+1, date] INCLUDES today,
+                  so the trough is at most today). rise_slope =
+                  (today_close - trough) / trading days since it, >= 0
+                  by construction, NULL when the trough IS today (0-day
+                  distance) or the window holds no valid close. rise is
+                  the static.label_dim 'extreme_leg' code (1 extending
+                  = today_close strictly above the trough, 0 at_extreme
+                  = equal to it).
+  - fall_Wd / fall_slope_Wd: the mirror FALL leg off the window's
+                  MAXIMUM valid close (the peak); fall_slope <= 0 by
+                  construction. Same NULL rules and the same
+                  'extreme_leg' reading (1 = falling off the peak).
 
 HALF-SPLIT ANCHORS + DYNAMIC 2nd RANGE: the window [date-W+1, date]
 is cut in half — h = L // 2 with L the window length in trading-day
@@ -135,6 +149,7 @@ from analysis.mov_ave_spread._common import (
     sec_type_code,
 )
 from analysis.mov_ave_spread.config import (
+    NUMERIC_WIDE_MAX_ABS,
     OHLC_ANALYSIS_NAME,
     OHLC_COLUMNS,
     OHLC_DESCRIPTION,
@@ -303,7 +318,8 @@ def _compute_group_ohlc_columns(
         high_line_slope_Wd, low_Wd, low_date_Wd, low_2nd_Wd,
         low_2nd_date_Wd, low_line_slope_Wd,
         change_since_last_high_Wd, days_since_last_high_Wd,
-        change_since_last_low_Wd, days_since_last_low_Wd.
+        change_since_last_low_Wd, days_since_last_low_Wd,
+        rise_Wd, rise_slope_Wd, fall_Wd, fall_slope_Wd.
     """
     n: int = len(g)
     positions_in_group: np.ndarray = np.arange(n, dtype=np.int32)
@@ -329,10 +345,18 @@ def _compute_group_ohlc_columns(
     rel_min: np.ndarray = np.full(n, np.nan)
     rel_2nd_max: np.ndarray = np.full(n, np.nan)
     rel_2nd_min: np.ndarray = np.full(n, np.nan)
+    rel_w_max: np.ndarray = np.full(n, np.nan)
+    rel_w_min: np.ndarray = np.full(n, np.nan)
     gap: int = ohlc_second_gap_td(w)
     for i in range(n):
         s: int = int(window_starts[i])
         h: int = (i - s + 1) // 2
+        # Whole-window extremes (the rise/fall legs) need only one
+        # valid close — computed BEFORE the half-split h >= 1 gate, so
+        # a 1-row window still carries its leg (the production
+        # ohlc_vector path is gated only on has_ext).
+        rel_w_max[i] = _half_extreme_pos(close_arr, s, i, 1.0)
+        rel_w_min[i] = _half_extreme_pos(close_arr, s, i, -1.0)
         if h < 1:
             continue
         mid: int = s + h
@@ -434,6 +458,42 @@ def _compute_group_ohlc_columns(
     chg_h, days_h = _since_last_side(rel_max, rel_2nd_max, high_vals, high_2nd_vals)
     chg_l, days_l = _since_last_side(rel_min, rel_2nd_min, low_vals, low_2nd_vals)
 
+    # -- rise/fall legs off the WHOLE-window extremes -- Same close
+    # basis as the anchors (ties -> earliest); the leg needs only one
+    # valid close, independent of the half-split anchors.
+    w_max_vals = _map_positions_to_values(rel_w_max, window_starts, close_arr)
+    w_min_vals = _map_positions_to_values(rel_w_min, window_starts, close_arr)
+
+    def _leg_side(
+        rel_ext: np.ndarray,
+        ext_vals: np.ndarray,
+        rising: bool,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        def glob(rel: np.ndarray) -> np.ndarray:
+            return np.where(
+                np.isnan(rel),
+                -1,
+                window_starts + np.nan_to_num(rel).astype(np.int64),
+            )
+        ext_abs: np.ndarray = glob(rel_ext)
+        ok: np.ndarray = ext_abs >= 0
+        days: np.ndarray = np.where(
+            ok, (positions_in_group - ext_abs).astype(np.float64), np.nan,
+        )
+        safe_days: np.ndarray = np.where(days >= 1, days, 1.0)
+        slope: np.ndarray = np.where(
+            ok & (days >= 1), (close_arr - ext_vals) / safe_days, np.nan,
+        )
+        if rising:
+            state: np.ndarray = np.where(close_arr > ext_vals, 1.0, 0.0)
+        else:
+            state = np.where(close_arr < ext_vals, 1.0, 0.0)
+        state = np.where(ok, state, np.nan)
+        return slope, state
+
+    rise_slope_v, rise_state_v = _leg_side(rel_w_min, w_min_vals, rising=True)
+    fall_slope_v, fall_state_v = _leg_side(rel_w_max, w_max_vals, rising=False)
+
     result: pd.DataFrame = pd.DataFrame(
         {
             f"high_{w}d": high_vals,
@@ -450,6 +510,10 @@ def _compute_group_ohlc_columns(
             f"days_since_last_high_{w}d": days_h,
             f"change_since_last_low_{w}d": chg_l,
             f"days_since_last_low_{w}d": days_l,
+            f"rise_{w}d": rise_state_v,
+            f"rise_slope_{w}d": rise_slope_v,
+            f"fall_{w}d": fall_state_v,
+            f"fall_slope_{w}d": fall_slope_v,
         },
         index=g.index,
     )
@@ -576,9 +640,10 @@ def build_ohlc_long_frame(df: pd.DataFrame) -> pd.DataFrame:
     dicts (the CSV COPY writer consumes the frame directly).
 
     Overflow guard: today_close and open/high/low can be large for
-    high-priced indices (e.g. SSE Composite ~3000). NUMERIC(18,6)
-    comfortably holds |value| < 10^12 after 6dp rounding; guard as a
-    safety net.
+    high-priced indices and — since the 2026-12-09 unit consolidation —
+    the macro scope's closes are YUAN (up to ~5e14). The columns are
+    declared NUMERIC(30,6) and the guard uses the wide bound
+    (NUMERIC_WIDE_MAX_ABS = 1e20) as a safety net.
 
     Args:
         df: wide frame from ``compute_ohlc_columns`` (typically filtered
@@ -609,13 +674,19 @@ def build_ohlc_long_frame(df: pd.DataFrame) -> pd.DataFrame:
     ]
 
     # Overflow guard on the long numeric columns (whole-column ops).
+    # Every column here is a price-unit level/difference — since the
+    # 2026-12-09 unit consolidation the macro scope's closes are YUAN
+    # (up to ~5e14), so the bound is the NUMERIC(30,6)-column wide bound
+    # (1e20), not the old 1e12 that silently NULLed the macro rows.
     nulled: dict[str, int] = {}
     for c in ("today_close", "open_over_period", "high_over_period",
               "low_over_period", "high_2nd_over_period",
               "low_2nd_over_period", "high_line_slope_over_period",
               "low_line_slope_over_period", "change_since_last_high",
-              "change_since_last_low"):
-        clean, n = null_if_overflow_counted(long_df[c], max_abs=1e12, scale=6)
+              "change_since_last_low", "rise_slope_over_period",
+              "fall_slope_over_period"):
+        clean, n = null_if_overflow_counted(long_df[c],
+                                            max_abs=NUMERIC_WIDE_MAX_ABS, scale=6)
         long_df[c] = clean
         if n > 0:
             nulled[c] = n
@@ -625,13 +696,15 @@ def build_ohlc_long_frame(df: pd.DataFrame) -> pd.DataFrame:
         logger.info(f"    -> overflow-guard nulled {total:,} value(s) across "
               f"{len(nulled)} column(s): {per}")
 
-    # days_since_last_high/_low are INTEGER in the DB.  They are float64
-    # (NaN-capable) through the compute; render to integer STRINGS at
-    # this emit boundary — under cudf.pandas both Int64 and object-int
-    # columns come back from to_numpy() as float64 ("3.0"), which
-    # PostgreSQL's INTEGER COPY input rejects, while the string column
-    # renders "3" / "" (NULL) (probe: temp_scripts/probe_csv_int64_days.py).
-    for c in ("days_since_last_high", "days_since_last_low"):
+    # days_since_last_high/_low are INTEGER and rise/fall_over_period
+    # SMALLINT in the DB.  They are float64 (NaN-capable) through the
+    # compute; render to integer STRINGS at this emit boundary — under
+    # cudf.pandas both Int64 and object-int columns come back from
+    # to_numpy() as float64 ("3.0"), which PostgreSQL's INTEGER COPY
+    # input rejects, while the string column renders "3" / "" (NULL)
+    # (probe: temp_scripts/probe_csv_int64_days.py).
+    for c in ("days_since_last_high", "days_since_last_low",
+              "rise_over_period", "fall_over_period"):
         days_vals: np.ndarray = host_array(long_df[c].to_numpy())
         days_ok: np.ndarray = ~np.isnan(days_vals)
         days_str: np.ndarray = np.full(len(days_vals), None, dtype=object)
@@ -678,6 +751,15 @@ async def find_ohlc_repair_dates(
          whenever the side's anchor exists (the change columns may
          legitimately be NULL when the winning anchor's intraday value
          is missing, so THEY are not the marker).
+      6. Any anchor DATE is populated but ``rise_over_period`` is NULL —
+         the row predates the rise/fall leg columns (2026-12: the legs
+         off the whole-window extreme).  A new-logic row populates the
+         leg whenever the window holds ANY valid close, and an anchor
+         date implies at least one valid close (both anchors are
+         selected among valid closes), so the anchor-date evidence is
+         the marker — the same shape as condition 5.  fall_over_period
+         is NOT the marker: it is populated under the same rule as
+         rise, so checking one of the pair suffices.
 
     Rows whose entire period window is NULL legitimately keep all
     columns NULL and are NOT flagged.
@@ -703,13 +785,18 @@ async def find_ohlc_repair_dates(
         f"  OR (low_2nd_date_over_period IS NOT NULL"
         f"      AND low_date_over_period IS NOT NULL"
         f"      AND low_2nd_date_over_period < low_date_over_period)"
-        f"  OR ((high_date_over_period IS NOT NULL"
-        f"      OR low_date_over_period IS NOT NULL"
-        f"      OR high_2nd_date_over_period IS NOT NULL"
-        f"      OR low_2nd_date_over_period IS NOT NULL)"
-        f"      AND (days_since_last_high IS NULL"
-        f"           OR days_since_last_low IS NULL))"
-        f")",
+	       f"  OR ((high_date_over_period IS NOT NULL"
+	       f"      OR low_date_over_period IS NOT NULL"
+	       f"      OR high_2nd_date_over_period IS NOT NULL"
+	       f"      OR low_2nd_date_over_period IS NOT NULL)"
+	       f"      AND (days_since_last_high IS NULL"
+	       f"           OR days_since_last_low IS NULL))"
+	       f"  OR ((high_date_over_period IS NOT NULL"
+	       f"      OR low_date_over_period IS NOT NULL"
+	       f"      OR high_2nd_date_over_period IS NOT NULL"
+	       f"      OR low_2nd_date_over_period IS NOT NULL)"
+	       f"      AND rise_over_period IS NULL)"
+	       f")",
         sec_type_code(sec_type),
     )
     return {r["date"] for r in rows}

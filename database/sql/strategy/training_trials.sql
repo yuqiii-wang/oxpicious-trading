@@ -1,54 +1,66 @@
 
 -- ----------------------------------------------------------------------------
---  Table: strategy.training_trials — one row per evaluated point.
---    loss_type separates the regime losses for display:
---      'set_a_omega'  — Stage A TPE trials (trial_no = Optuna number,
---                       grid_idx fixed 0). metrics: omega, loss,
---                       positive_month_fraction, n_trades, ...
---      'set_c_calmar' — Stage C comb-grid cells, MIXED-mode training
---                       (trial_no = the cell index, grid_idx fixed 0;
---                       params carry the full comb block + threshold).
---                       metrics: calmar, loss, total_return,
---                       max_dd_pct, risk_score, ...
---      'set_b_calmar' — Stage B grid points (trial_no = the candidate's
---                       Stage A/C trial number, grid_idx = 1..grid_size).
---                       metrics: calmar, loss, total_return, max_dd_pct, ...
+--  Table: strategy.training_trials — one row per EVALUATED KERNEL.
+--    The trainer optimizes the convolution kernels of a mixed signal-family
+--    portfolio (2026-12-12, user-directed — the weight-matrix trainer is
+--    REMOVED): one gate kernel at t, five history 1-D kernels at t-1..t-5,
+--    the amplification factor (weights 0 / 0.5 / 1 / 2; the neutral kernel
+--    — naive gate, history off — is the production default) and, since
+--    2026-12-13, the three TODAY kernels (valuation / risk / position —
+--    confidence scalers that read today only, inert at weight 0). A trial
+--    is one kernel candidate the HIERARCHICAL STAGED coordinate sweep
+--    evaluated in-sample (2026-12-12: Stage A gate → Stage B history →
+--    Stage C amplify — the gate establishes signal quality, the history
+--    must demonstrate additional value, the amplification is calibrated
+--    next; 2026-12-13: Stage D today — the scalers sweep last, on the
+--    frozen decision structure):
+--      kernel          the KernelParams payload {gate, history, amplify,
+--                      [valuation, risk, position]}
+--      search_metrics  the in-sample Calmar bundle (the sweep grade)
+--      search_loss     the Calmar loss the sweep minimized
+--      stage           WHICH stage evaluated the trial (label_dim domain
+--                      training_stage: 0 baseline / 1 gate / 2 history /
+--                      3 amplify / 4 today; NULL = a pre-staged flat-sweep
+--                      row)
+--    The out-of-sample grade rides the RUN HEADER (only the winner is
+--    graded OOS — the train gate's comparator).
 -- ----------------------------------------------------------------------------
 -- kg entity (ns0 db_semantics_tables reads the payload below):
--- description: One training run's per-candidate trials — each grid point's parameters and backtest metrics.
--- tags: training, 训练, trials, 试验, grid search, 网格搜索, metrics, 指标
+-- description: One training run's evaluated convolution kernels — each one's kernel payload with its in-sample grade and the hierarchical search stage that evaluated it.
+-- tags: training, 训练, trials, 试验, kernel, 卷积核, gate kernel, 门控核, kernel search, 核搜索, metrics, 指标, stage, 阶段
 
 CREATE TABLE IF NOT EXISTS strategy.training_trials (
     run_id          BIGINT      NOT NULL REFERENCES strategy.training_runs(run_id)
                                 ON DELETE CASCADE,
-    loss_type       TEXT        NOT NULL
-        CHECK (loss_type IN ('set_a_omega', 'set_c_calmar', 'set_b_calmar')),
     trial_no        INTEGER     NOT NULL,
-    grid_idx        INTEGER     NOT NULL DEFAULT 0,
-    params          JSONB       NOT NULL DEFAULT '{}'::jsonb,
-    metrics         JSONB       NOT NULL DEFAULT '{}'::jsonb,
-    loss            DOUBLE PRECISION NOT NULL,
+    kernel          JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    search_metrics  JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    search_loss     DOUBLE PRECISION NOT NULL,
     constraint_ok   BOOLEAN     NOT NULL DEFAULT FALSE,
     no_trades       BOOLEAN     NOT NULL DEFAULT FALSE,
+    stage           SMALLINT    NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     CONSTRAINT pk_training_trials
-        PRIMARY KEY (run_id, loss_type, trial_no, grid_idx)
+        PRIMARY KEY (run_id, trial_no)
 ) PARTITION BY HASH (run_id);
 
--- Native hash partitions (8) keyed by run_id
--- Native hash partitions (8) keyed by code — created via the shared util
+-- Native hash partitions (8) keyed by run_id — created via the shared util
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p07
 SELECT public.create_hash_partitions('strategy', 'training_trials', 8);
 
 CREATE INDEX IF NOT EXISTS idx_training_trials_run
-    ON strategy.training_trials (run_id, loss_type, loss);
+    ON strategy.training_trials (run_id, search_loss);
 
 COMMENT ON TABLE  strategy.training_trials IS
-    'Per-point training log: every Stage A TPE trial / Stage C comb cell and every Stage B grid evaluation, tagged by loss_type.';
-COMMENT ON COLUMN strategy.training_trials.loss_type IS
-    'set_a_omega = Stage A signal loss (Omega ratio); set_c_calmar = mixed-mode Stage C comb-grid cell (Calmar on IS); set_b_calmar = Stage B execution loss (Calmar ratio).';
+    'Per-evaluated-kernel training log: one row per kernel candidate the hierarchical staged sweep evaluated — the kernel payload, its in-sample Calmar grade and the search stage that evaluated it.';
 COMMENT ON COLUMN strategy.training_trials.trial_no IS
-    'Stage A: the Optuna trial number. Stage C: the comb-cell index. Stage B: the candidate''s Stage A/C trial number.';
-COMMENT ON COLUMN strategy.training_trials.grid_idx IS
-    'Stage B: the 1..N grid-point sequence within the candidate''s grid. Stage A / Stage C: fixed 0.';
+    'The trial''s number (0 = the first baseline: the gate-only naive kernel — the production default).';
+COMMENT ON COLUMN strategy.training_trials.kernel IS
+    'The evaluated kernel payload {gate: {family: weight}, history: [{lag, weights}], amplify, [valuation / risk / position: {weight, …}]} — the gate at t, the history kernels at t-1..t-5, the amplification factor and (since 2026-12-13, only when one carries weight) the today kernels'' blocks: the valuation / risk / position confidence scalers that read today only.';
+COMMENT ON COLUMN strategy.training_trials.search_metrics IS
+    'The in-sample (search) grade: Calmar bundle — loss, calmar, total_return, max_dd_pct, n_trades, per_code.';
+COMMENT ON COLUMN strategy.training_trials.search_loss IS
+    'The Calmar loss the coordinate sweep minimized (feasible → −Calmar; constraint-violating → 100 + 20·deficit − discount; no trades → 1000).';
+COMMENT ON COLUMN strategy.training_trials.stage IS
+    'WHICH stage of the hierarchical search evaluated the trial (static.label_dim domain training_stage): 0 baseline / 1 Stage A gate (family selection, history off) / 2 Stage B history (temporal structure, gate frozen) / 3 Stage C amplification / 4 Stage D today kernels (the valuation / risk / position confidence scalers, everything earlier frozen — 2026-12-13). NULL = a pre-staged row (the former flat sweep over all coordinates together).';

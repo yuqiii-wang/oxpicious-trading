@@ -1,0 +1,6 @@
+{
+  "view": "server_cluster/maintainer/stage_completeness/downloads/etf_daily",
+  "needs_session": true,
+  "tier": "downloads_daily",
+  "notes": "ETF bars frontier-session completeness (stats.etf_basic_stats close IS NOT NULL): the expected session wholly absent = missing date; coverage under 0.9 of the previous session's = missing codes. Same shape as backfill_latest's family_coverage check but at the gate (21:00) instead of only at 07:15, and returning the gap rows rather than counts."
+}

@@ -3,21 +3,49 @@
   "script": "downloads.macro.zhihu.news",
   "src_host": "zhihu",
   "can_be_parallel": false,
-  "note": "Zhihu news crawl → temps/zhihu_news; loaded by builds.text (step 3). Left downloads_daily (its step 19) 2026-11-28 with the gov crawl: a slow crawl must not hold the builds tier, and nothing in builds_daily reads it — chain order keeps downloads.macro.ai_daily (downloads_daily step 12, whose embedded topic-search phase shares the zhihu host) ahead of this tier"
+  "not_before": "17:00",
+  "note": "Zhihu news crawl → temps/zhihu_news; loaded by builds.text (step 4). Left downloads_daily (its step 19) 2026-11-28 with the gov crawl: a slow crawl must not hold the builds tier, and nothing in builds_daily reads it. Its big-move observation reads stats.v_index_daily — satisfied in-tier: news_daily runs after builds_daily, so the day's index bar is already stored (the pre-11-28 downloads_daily slot observed each big move a day late). Gated at 17:00 (user-directed 2026-12-08) matching service_config start_time"
  },
  "2": {
+  "script": "downloads.macro.ai_daily",
+  "src_host": "zhipu",
+  "can_be_parallel": false,
+  "not_before": "17:00",
+  "note": "the AI daily asks (general summary + geo + embedded topic searches; the industry-movers phase removed 2026-12-03, user-directed 'remove the mover, should be today for ai daily') → temps/ai_daily/*.json, loaded by builds.text (step 4). Moved here from downloads_daily (its step 12) 2026-12-03, user-directed 'let it run after builds.cross_stats': the chain runs news_daily after builds_daily (whose step 6 is builds.cross_stats), so the asks search after the day's market data grain is loaded and the session is fully closed — the artifact is always today-dated. src_host zhipu since 2026-12-11 (user-directed 'study why the three downloads not run in parallel … fix it to run in parallel'): the run's query destination is the zhipu online-search API (open.bigmodel.cn — the general summary, the geo asks and the topic-extraction ask), so it holds its OWN slot and runs beside steps 1/3 instead of serializing on the zhihu host it carried until then — that slot held the whole ~50m run off the step-1 crawl every night (12-07: crawl 17:16→18:36, ai_daily 18:36→19:03) for the sake of one phase: the topic searches' ≤6 developer.zhihu.com Bearer-API searches (the `search` row — 2s pacing, rate-limit code 30001 waits) at the run's TAIL, a different surface from the crawl's www.zhihu.com anti-bot surface and negligible per-key load beside the crawl's ~90s/article pacing both sides already back off on. All three downloads now admit at the gate together (audit study temp_scripts/_news_daily_overlap_study.py). Gated at 17:00 (user-directed 2026-12-08) matching service_config start_time"
+ },
+ "3": {
   "script": "downloads.macro.gov.news",
   "src_host": "gov",
   "can_be_parallel": false,
-  "note": "gov.cn / ndrc news + policy title lists and article crawls → temps/gov_*; loaded by builds.text (step 3). Left downloads_daily (its step 20) 2026-11-28 — a 402-article backlog crawl ran 07:16→15:00 that day and held nine downloads plus the whole builds tier behind it"
+  "not_before": "17:00",
+  "note": "gov.cn / ndrc news + policy title lists and article crawls → temps/gov_*; loaded by builds.text (step 4). Left downloads_daily (its step 20) 2026-11-28 — a 402-article backlog crawl ran 07:16→15:00 that day and held nine downloads plus the whole builds tier behind it. Gated at 17:00 (user-directed 2026-12-08) matching service_config start_time"
  },
- "3": {
+ "4": {
   "script": "builds.text",
   "after": [
    "downloads.macro.zhihu.news",
+   "downloads.macro.ai_daily",
    "downloads.macro.gov.news"
   ],
   "can_be_parallel": false,
-  "note": "loads the temps/ai_daily/*.json artifacts written by downloads.macro.ai_daily (downloads_daily step 12): answers + reference hits -> text.news, Q&A -> llm.llm_qa (+ llm_qa_refs / news-group provenance) — AND the two news crawls above (loaders/zhihu.py, loaders/gov.py), hence after them and in THIS tier. It left builds_daily (its step 11) 2026-11-28 so the ten data builds no longer wait on the news crawls, while text.news still carries the night's articles before analysis_daily reads it; nothing in builds_daily reads its output. Jev-using (the digestions) — the runner offloads the model host before the tier"
+  "note": "loads the temps/ai_daily/*.json artifacts written by downloads.macro.ai_daily (this tier's step 2): answers + reference hits -> text.news, Q&A -> llm.llm_qa (+ llm_qa_refs / news-group provenance) — AND the two news crawls (loaders/zhihu.py, loaders/gov.py), hence after all three and in THIS tier. It left builds_daily (its step 11) 2026-11-28 so the ten data builds no longer wait on the news crawls, while text.news still carries the night's articles before analysis_daily reads it; nothing in builds_daily reads its output. Jev-using (the digestions) — the runner offloads the model host before the tier"
+ },
+ "5": {
+  "script": "builds.text.debt_news",
+  "args": ["--max-asks", "40"],
+  "can_be_parallel": false,
+  "note": "the debt big-move news + Q&A build — a MISSING-DATE build on the shared engine builds.text.qa_news_base (2026-12-04, user-directed 'the archive is only for downloads; for builds only implement missing date data builds'; until then the ONCE archive task builds.text.debt_news_archive in builds_once step 3): each run plans the debt family's full event universe (stats.v_debt_daily headline series + the two 1y credit legs + the CFETS-SHCH CDS indexes of stats.debt_cds — 1Y/3Y/5Y tenors of all five indexes, 2026-12-07 user-directed 'check and implement news and ai daily to run that on large fluctuations of CDS Indexes (CFETS-SHCH CDS指数)'; entry >= 3bp, one index >= 5bp or the date's index moves >= 8bp combined qualifies) and builds ONLY the event dates whose question is not stored yet — each explanation REQUESTED through the existing llm qa flow (category 'debt'; the ask's reference hits store as text.news). The 2020-2026 history is filled, so a nightly run is a no-op or a handful of new event dates. --max-asks 40 (2026-12-09, the news_daily chain-blockage incident): the nightly step asks at most 40 due events, NEWEST-FIRST — a backlog (the CDS widening, provider-timeout gaps) converges over nights / manual day-runs and never grinds in-tier unbounded. --force purges the category and rebuilds everything."
+ },
+ "6": {
+  "script": "builds.text.industry_news",
+  "args": ["--max-asks", "40"],
+  "can_be_parallel": false,
+  "note": "the industry big-fluctuation news + Q&A build — a MISSING-DATE build on the shared engine builds.text.qa_news_base (user-directed 2026-12-03 'fill up industry some big fluctuations news and qa'; a ONCE archive task in builds_once step 4 until 2026-12-04, when builds lost their archive form): the planner imports the canonical is_big_fluctuation derivation (builds.text.big_market_mv.compute_big_mv_days — |chg| >= 3% + Wilder RSI(3) at a rail, 5d cooldown) and drops (industry, date) pairs any llm_qa category covers; each uncovered event's explanation is REQUESTED through the existing llm qa flow (category 'industry_fluctuation'; stored rows are flagged is_big_fluctuation by the next builds.text run). Each run builds only what is still missing — provider-timeout gaps converge on later runs. --max-asks 40 (2026-12-09, the news_daily chain-blockage incident: this build's never-done manual first fill ground ~20h in-tier and held analysis_daily/strategy_daily for two nights): the nightly step asks at most 40 due events, NEWEST-FIRST, the backlog converging over nights / manual day-runs; content-policy-rejected asks (zhipu 1301) poison-skip after 3 consecutive failures. --force purges the category and rebuilds everything."
+ },
+ "7": {
+  "script": "builds.text.macro_news",
+  "args": ["--max-asks", "40"],
+  "can_be_parallel": false,
+  "note": "the macro big-move news + Q&A build — a MISSING-DATE build on the shared engine builds.text.qa_news_base (2026-12-04, user-directed 'check big rises and drops in macro, then manually make macro llm qa to explain them … add macro daily tasks for news and llm qa'; 'the archive is only for downloads; for builds only implement missing date data builds'): each run plans the macro panel's full event universe (8 global instruments + 4 US indexes + the US treasury curve's watch tenors, bounded to the panel era from 2020-01-03 — 367 event days) and builds ONLY the event dates whose question is not stored yet — each explanation REQUESTED through the existing llm qa flow (category 'macro'; the ask's reference hits store as text.news — the news half). After builds.text in step order: no hard dependency, but the tier runs after builds_daily so the day's macro bars are stored. --max-asks 40 (2026-12-09, the news_daily chain-blockage incident — macro's never-done manual first fill would have ground ~23h in-tier): the nightly step asks at most 40 due events, NEWEST-FIRST, the backlog converging over nights / manual day-runs. --force purges the category and rebuilds everything."
  }
 }

@@ -21,9 +21,11 @@ pair's own gauges attached in order:
   the SEE-SAW               the pair's rolling corr of the index's
                             return with the yield's change
 
-then the two rules (the wash, the high-yield turn), the mode's measured
-asymmetry checks (run + logged, rows discarded), and the chunk's
-fragment collection (grids, benefit, lenses, the event member records).
+then the three rules (the wash, the high-yield turn, and — since the
+2026-12-02 both-directions rule — the blow-off MIRROR), the mode's
+measured asymmetry checks (run + logged, rows discarded), and the
+chunk's fragment collection (grids, benefit, lenses, the event member
+records).
 The flagship x leg count is small — one chunk, no partition.
 
 The method is MERGED INTO the signal base class: DebtModeMixin is
@@ -128,6 +130,14 @@ class DebtModeMixin(RuleEntry):
         turn_rules, turn_history = self._run_debt_yield_high(frame)
         rules += turn_rules
         history += turn_history
+        # the blow-off MIRROR (2026-12-02, user-directed "try both
+        # direction — for now only anchor debt curve sell only, also
+        # add buy as well, also do opposite for index curve"): the
+        # pair's other direction — SELL the index at its blow-off under
+        # the yield-spike anchor, BUY the bond
+        blowoff_rules, blowoff_history = self._run_debt_blowoff(frame)
+        rules += blowoff_rules
+        history += blowoff_history
         # the mode's measured asymmetry checks (run + logged, rows
         # discarded) read the same chunk frame
         self._check_debt_asymmetry(frame)

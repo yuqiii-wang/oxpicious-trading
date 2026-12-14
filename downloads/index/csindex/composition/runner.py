@@ -43,6 +43,8 @@ from downloads._common import (
 )
 from downloads._common.monthly import in_same_quarter
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 from ._cache import csv_filename_for, find_cached_csv
 from ._config import (
     CLOSEWEIGHT_URL_TEMPLATE,
@@ -144,12 +146,22 @@ class CsindexCompositionRunner:
         _szse_owned = (set(szse_downloader_codes(exchange_map_or_empty()))
                        | CSINDEX_SKIP_CODES)
 
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # index code — a killed / preempted run resumes past its done
+        # chunks (the cached codes re-skip instantly either way)
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code",
+            chunks=[str(c).strip() for c in index_codes if str(c).strip()],
+        ))
+
         try:
-            for code in index_codes:
+            for code in resume.todo:
                 code = str(code).strip()
                 if not code:
                     continue
 
+                progress.chunk_started(code)
                 name = _index_names.get(code, code)
 
                 if code in _szse_owned:
@@ -159,6 +171,7 @@ class CsindexCompositionRunner:
                         "code": code, "name": name,
                         "status": "szse_index_skip",
                     })
+                    progress.chunk_done(code)
                     continue
 
                 logger.info("== Index %s (%s) ==", code, name)
@@ -181,6 +194,7 @@ class CsindexCompositionRunner:
                         "sector": sid,
                         "industry": iid,
                     })
+                    progress.chunk_done(code)
                     continue
 
                 # Check cache & determine if quarterly refresh is needed for
@@ -202,6 +216,7 @@ class CsindexCompositionRunner:
                         logger.info("  [cache] %s quarterly-refresh but already done today: %s", code, today_csv.name)
                         stats.skipped_cached += 1
                         results.append({"code": code, "name": name, "status": "cached", "file": str(today_csv)})
+                        progress.chunk_done(code)
                         continue
                     log_tag = "force-quarter-start" if forced else "quarterly-refresh"
                     logger.info("  [%s] %s cache=%s yday_quarter=%s → refreshing",
@@ -213,12 +228,14 @@ class CsindexCompositionRunner:
                     logger.info("  [cache] %s already cached: %s", code, cached.name)
                     stats.skipped_cached += 1
                     results.append({"code": code, "name": name, "status": "cached", "file": str(cached)})
+                    progress.chunk_done(code)
                     continue
 
                 if proxy.is_blocked(CLOSEWEIGHT_URL_TEMPLATE):
                     logger.warning("  [host-blocked] OSS bucket blocked, skipping %s", code)
                     stats.failed += 1
                     results.append({"code": code, "name": name, "status": "blocked"})
+                    progress.chunk_failed(code, "host blocked")
                     continue
 
                 # Download
@@ -226,6 +243,7 @@ class CsindexCompositionRunner:
                 if raw is None:
                     stats.failed += 1
                     results.append({"code": code, "name": name, "status": "download_failed"})
+                    progress.chunk_failed(code, "download failed")
                     continue
 
                 # Parse
@@ -233,12 +251,14 @@ class CsindexCompositionRunner:
                 if df is None:
                     stats.failed += 1
                     results.append({"code": code, "name": name, "status": "parse_failed"})
+                    progress.chunk_failed(code, "parse failed")
                     continue
 
                 normalized = normalize_closeweight_df(df)
                 if normalized is None or len(normalized) == 0:
                     stats.empty += 1
                     results.append({"code": code, "name": name, "status": "empty"})
+                    progress.chunk_failed(code, "empty composition")
                     continue
 
                 # Save CSV. On quarterly refresh, stamp the CSV with today's
@@ -265,12 +285,15 @@ class CsindexCompositionRunner:
                     "snapshot_date": snapshot_date,
                     "quarterly_refresh": quarterly_refresh,
                 })
+                progress.chunk_done(code)
                 logger.info("  [ok] %s: %d constituents, snapshot=%s → %s%s",
                             code, len(normalized), snapshot_date, csv_name,
                             " (quarterly stamp)" if quarterly_refresh else "")
 
         except KeyboardInterrupt:
             logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
         summary = stats.to_dict(
             out_dir=str(out_dir),

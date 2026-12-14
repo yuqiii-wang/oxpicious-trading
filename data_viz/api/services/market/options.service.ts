@@ -996,9 +996,7 @@ interface DbVolIndexCorrRow extends QueryResultRow {
  * the daily tail; this endpoint LINEARLY INTERPOLATES each window onto
  * every session of the underlying's vol-index calendar (in session-
  * ordinal space, inside the stored span only — leading/trailing gaps
- * stay null). Display/signal-read parity: the options_vix signal engine
- * interpolates the same convention in-frame, and nothing is written
- * back to the DB.
+ * stay null). Nothing is written back to the DB.
  */
 export async function getOptionsVolIndexCorr(
   underlying?: string,

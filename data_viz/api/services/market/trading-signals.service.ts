@@ -31,6 +31,10 @@ import {
   LABEL_CODE,
   decodeLabel,
 } from "../infra/label-codes.js";
+import {
+  codeVariants,
+  stripExchangeSuffix,
+} from "../../lib/classify-etf.js";
 import type { QueryResultRow } from "pg";
 
 /** One menu entry: a signal family + window (e.g. mov_rsi / rsi14). */
@@ -91,8 +95,7 @@ export interface TradingSignalRow {
    *  (pre-migration rows, live-only days). */
   is_typical: boolean | null;
   /** TRUE = the condition FIRED and the owning strategy's gate
-   *  explicitly DECLINED it (options_wall's VRP-rejected put breaches
-   *  — the 2026-10-12 design): the WAIT record. The
+   *  explicitly DECLINED it: the WAIT record. The
    *  UI renders it as the grey diamond marker / a neutral wait
    *  chip, never a buy/sell triangle. FALSE = the actionable record.
    *  History rows DERIVE it from the action code (action = wait
@@ -119,6 +122,20 @@ function assertSecType(secType: string | null | undefined): string {
   return st;
 }
 
+/** The STORED forms of a signals code — the tables key STOCKS with their
+ *  exchange suffix (600519.SS) and ETFs / indices bare, while the page's
+ *  nav hands out the pick by its BARE form (a typed code, or a tree
+ *  item's) and the trend chart strips a typed suffix before asking. Every
+ *  per-code reader therefore matches `code = ANY(forms)`, never a bare
+ *  equality (2026-12-08: the Recent Movements readers compared the bare
+ *  code and the WHOLE Stock scope read nothing — no rules, no history,
+ *  no trend spans; the analysis services' valuation idiom, 2026-12-06). */
+function signalCodeForms(st: string, code: string): string[] {
+  if (st === "stock") return codeVariants(code);
+  if (st === "etf") return [stripExchangeSuffix(code)];
+  return [code];
+}
+
 /** DISTINCT (signal_type, signal_sub_type) of the sec_type's RULE CELLS
  *  — the page's signal menu (default = all). The rules tier is
  *  current-state (no is_active): a family enters the menu wherever it
@@ -139,8 +156,6 @@ export async function fetchTradingSignalConfigs(
       signal_sub_type_decode: sqlFrag(
         labelDecodeSql("signal_sub_type", "t.signal_sub_type")),
       sec_type_code: sqlFrag(String(LABEL_CODE.sec_type[st])),
-      options_wall_code: sqlFrag(String(LABEL_CODE.signal_type.options_wall)),
-      options_vix_code: sqlFrag(String(LABEL_CODE.signal_type.options_vix)),
       wait_code: sqlFrag(String(LABEL_CODE.action.wait)),
     },
   );
@@ -203,10 +218,6 @@ export async function fetchTriggeredSignals(
         labelDecodeSql("signal_sub_type", "s.signal_sub_type")),
       wait_code: sqlFrag(String(LABEL_CODE.action.wait)),
       hist_sec_type_code: sqlFrag(String(LABEL_CODE.sec_type[st])),
-      hist_options_wall_code: sqlFrag(
-        String(LABEL_CODE.signal_type.options_wall)),
-      hist_options_vix_code: sqlFrag(
-        String(LABEL_CODE.signal_type.options_vix)),
       action_decode: sqlFrag(labelDecodeSql("action", "r.action")),
       regime_decode: sqlFrag(labelDecodeSql("regime", "r.regime_state")),
       identity_table: sqlFrag(idt),
@@ -310,28 +321,15 @@ export async function fetchTradingSignalHistory(
   if (signalType && sigCode === undefined) {
     return { signals: [], recent_window_start: null };
   }
-  const predicates = ["s.sec_type = $1", "s.code = $2"];
-  const histPredicates = ["s.sec_type = " + secCode, "s.code = $2"];
-  const params: unknown[] = [st, c];
+  // the code through its STORED forms ($2, a text[]): a stock is keyed
+  // with its exchange suffix while the pick arrives bare
+  const predicates = ["s.sec_type = $1", "s.code = ANY($2::text[])"];
+  const histPredicates = ["s.sec_type = " + secCode, "s.code = ANY($2::text[])"];
+  const params: unknown[] = [st, signalCodeForms(st, c)];
   if (signalType) {
     params.push(signalType.trim());
     predicates.push(`s.signal_type = $${params.length}`);
     histPredicates.push(`s.signal_type = ${sigCode}`);
-  } else {
-    // The GENERAL (family-unfiltered) view is the shared signals UI —
-    // the options families live on their OWN page (/analysis/signals/
-    // options), fetched with an explicit signal_type: here they are
-    // EXCLUDED so the two surfaces never overlap (live keeps TEXT
-    // labels, history the SMALLINT codes).
-    predicates.push(
-      `s.signal_type <> 'options_wall' AND s.signal_type <> 'options_vix'`,
-    );
-    histPredicates.push(
-      `s.signal_type <> ${LABEL_CODE.signal_type.options_wall}`,
-    );
-    histPredicates.push(
-      `s.signal_type <> ${LABEL_CODE.signal_type.options_vix}`,
-    );
   }
   if (signalSubType) {
     params.push(signalSubType.trim());
@@ -576,7 +574,7 @@ export async function fetchSignalRules(
   >(
     "data_viz/api/services/trading-signals/signal_rules",
     {
-      code: c,
+      codes: signalCodeForms(st, c),
       sec_type_decode: sqlFrag(labelDecodeSql("sec_type", "r.sec_type")),
       signal_type_decode: sqlFrag(
         labelDecodeSql("signal_type", "r.signal_type")),
@@ -674,6 +672,33 @@ export async function fetchSignalPortfolios(
       sec_predicates: sqlFrag(predicates.join(" AND ")),
     },
   );
+}
+
+/** The managed PORTFOLIO codes of a sec_type — the LIGHT roster read
+ *  (code dimension only). The portfolio-signal UI's no-match
+ *  empty-state hint reads ONLY the roster codes, so it serves from
+ *  this single pass over the small roster table instead of the
+ *  per-row census (fetchSignalPortfolios probes the rule cells and
+ *  the code's latest event per row — 204s-class for a hint). A pair
+ *  running both portfolio rules lists its code ONCE (DISTINCT over
+ *  the census table's code dimension — the census's one-row-per-rule
+ *  shape duplicated it). */
+export async function fetchSignalPortfolioCodes(
+  secType: string | null | undefined,
+): Promise<string[]> {
+  const st = assertSecType(secType);
+  const predicates = [`p.sec_type = ${LABEL_CODE.sec_type[st]}`];
+  // The SELECT lives in the sql view
+  // data_viz/api/services/trading-signals/portfolio_roster_codes (the
+  // WHERE predicate list rides as a fragment — literal label codes
+  // only).
+  const rows = await querySqlView<
+    { code: string } & QueryResultRow
+  >(
+    "data_viz/api/services/trading-signals/portfolio_roster_codes",
+    { sec_predicates: sqlFrag(predicates.join(" AND ")) },
+  );
+  return rows.map((r) => r.code);
 }
 
 /** The latest history_portfolio_signal_performance snapshot of one
@@ -1290,7 +1315,7 @@ export async function fetchTrendSpans(
     "data_viz/api/services/trading-signals/trend_spans",
     {
       sec_type_code: LABEL_CODE.sec_type[st],
-      code: c,
+      codes: signalCodeForms(st, c),
       window_days: days,
       trend_decode: sqlFrag(labelDecodeSql("trend", "trend")),
     },
@@ -1305,180 +1330,4 @@ export async function fetchTrendSpans(
     });
   }
   return { sec_type: st, code: c, window_days: days, spans };
-}
-
-// ----------------------------------------------------------------------------
-//  fetchSignalAmplificationRules / fetchSignalAmplificationHistory —
-//  the SIGNAL AMPLIFICATION pair (2026-11-18): the close-only families'
-//  OHLCV-anatomy strengthener. analysis_signals.signal_amplification_rules
-//  holds ONE ROW PER (code, sec_type, signal_type) whose rule_params
-//  JSONB carries the binding config (which amplifiers bind, action
-//  side, base_bp, depth scale, bars + the measured per-amplifier
-//  evidence); signal_amplification_history is the ORIGINAL RECORD
-//  KEEPER — one row per amplifier day with the day's anatomy facts +
-//  the per-binding amplification applied (bindings JSONB).
-// ----------------------------------------------------------------------------
-
-/** One binding-config row (the rules panel's row): the amplified family
- *  + the config payload (parsed JSONB). */
-export interface SignalAmplificationRuleRow {
-  code: string;
-  sec_type: string;
-  /** The AMPLIFIED family, decoded (static.label_dim 'signal_type'). */
-  signal_type: string;
-  rule_params: Record<string, unknown>;
-  is_valid: boolean;
-  rule_entry: string;
-  created_at: string;
-}
-
-/** The code's amplification binding configs — one row per amplified
- *  family (only families the code's own history actually fires). */
-export async function fetchSignalAmplificationRules(
-  secType: string | null | undefined,
-  code: string,
-): Promise<SignalAmplificationRuleRow[]> {
-  const st = assertSecType(secType);
-  const c = (code ?? "").trim();
-  if (!c) {
-    throw Object.assign(new Error("code is required"), { status: 400 });
-  }
-  // The SELECT lives in the sql view data_viz/api/services/
-  // trading-signals/signal_amplification_rules.
-  return querySqlView<SignalAmplificationRuleRow & QueryResultRow>(
-    "data_viz/api/services/trading-signals/signal_amplification_rules",
-    {
-      code: c,
-      sec_type_decode: sqlFrag(labelDecodeSql("sec_type", "r.sec_type")),
-      signal_type_decode: sqlFrag(
-        labelDecodeSql("signal_type", "r.signal_type")),
-      sec_type_code: sqlFrag(String(LABEL_CODE.sec_type[st])),
-    },
-  );
-}
-
-/** One amplifier-day record (the history table's row): the day's
- *  anatomy facts + the per-bound-family amplification results. */
-export interface SignalAmplificationHistoryRow {
-  code: string;
-  sec_type: string;
-  /** The amplifier PARENT TYPE, decoded (static.label_dim
-   *  'signal_amplifier_type': ohlcv / margin / news). */
-  amplifier_type: string;
-  /** The amplifier's specific pattern (SUB TYPE) — decoded via the
-   *  per-parent mirror ('signal_amplifier' when ohlcv,
-   *  'signal_amplifier_margin' when margin, 'signal_amplifier_news'
-   *  when news). */
-  sub_type: string;
-  /** 'YYYY-MM-DD' — the amplifier day. */
-  date: string;
-  gap_pct: number | null;
-  wick_pct: number | null;
-  amt_ratio: number | null;
-  close_pos: number | null;
-  /** The margin amplifiers' qualifying fact: the balance vs its own
-   *  trailing quantile bar (NULL for the ohlcv and news amplifiers —
-   *  the news state values ride amplifier_params.facts). */
-  margin_vs_bar: number | null;
-  depth: number | null;
-  /** Per bound family: [{signal_type, action, base_bp, amplify_bp,
-   *  fired, fired_n}] (parsed JSONB). */
-  bindings: Record<string, unknown>[];
-  /** bar_def + the day's extra facts (parsed JSONB). */
-  amplifier_params: Record<string, unknown>;
-}
-
-/** The per-parent amplifier SUB-TYPE vocabularies (the two-level
- *  amplifier axis): a sub label resolves against its parent's mirror. */
-const AMP_SUB_VOCABULARIES: Record<string, Record<string, number>> = {
-  ohlcv: LABEL_CODE.signal_amplifier,
-  margin: LABEL_CODE.signal_amplifier_margin,
-  news: LABEL_CODE.signal_amplifier_news,
-  erp: LABEL_CODE.signal_amplifier_erp,
-};
-
-/** Decode a sub label from its parent type label + the raw sub code
- *  (undefined when the pair is not in the vocabulary). */
-function ampSubLabel(
-  parentLabel: string,
-  subCode: number,
-): string | undefined {
-  const vocab = AMP_SUB_VOCABULARIES[parentLabel];
-  if (!vocab) return undefined;
-  return Object.keys(vocab).find((k) => vocab[k] === subCode);
-}
-
-/** Resolve an amplifier filter label to its (parent type code, optional
- *  sub code): a PARENT TYPE label (ohlcv / margin / news) filters the
- *  parent axis only; a SUB label pins both (the sub vocabularies are
- *  per-parent, so all branches are probed). Undefined = unknown label
- *  (filters to nothing). */
-function ampFilterCodes(
-  label: string,
-): { typeCode: number; subCode?: number } | undefined {
-  const typeCode = LABEL_CODE.signal_amplifier_type[label];
-  if (typeCode !== undefined) {
-    return { typeCode };
-  }
-  for (const [parent, vocab] of Object.entries(AMP_SUB_VOCABULARIES)) {
-    const parentType = LABEL_CODE.signal_amplifier_type[parent];
-    const subCode = vocab[label];
-    if (parentType !== undefined && subCode !== undefined) {
-      return { typeCode: parentType, subCode };
-    }
-  }
-  return undefined;
-}
-
-/** One code's amplifier days, newest first (optionally narrowed by the
- *  two-level amplifier axis — a PARENT type label (ohlcv / margin) or a
- *  SUB label — and/or a since date; the UI's records table). An unknown
- *  label filters to nothing (never a fuzzy match). */
-export async function fetchSignalAmplificationHistory(
-  secType: string | null | undefined,
-  code: string,
-  amplifierType?: string | null,
-  since?: string | null,
-): Promise<SignalAmplificationHistoryRow[]> {
-  const st = assertSecType(secType);
-  const c = (code ?? "").trim();
-  if (!c) {
-    throw Object.assign(new Error("code is required"), { status: 400 });
-  }
-  const ampPair = amplifierType ? ampFilterCodes(amplifierType) : undefined;
-  if (amplifierType && !ampPair) {
-    // the documented contract: an unknown label filters to
-    // NOTHING (never a fuzzy match, never the unfiltered set)
-    return [];
-  }
-  const sinceClean = typeof since === "string" && /^\d{4}-\d{2}-\d{2}$/.test(since)
-    ? since : null;
-  // The SELECT lives in the sql view data_viz/api/services/
-  // trading-signals/signal_amplification_history.
-  const rows = await querySqlView<
-    SignalAmplificationHistoryRow & QueryResultRow
-  >(
-    "data_viz/api/services/trading-signals/signal_amplification_history",
-    {
-      code: c,
-      sec_type_decode: sqlFrag(labelDecodeSql("sec_type", "h.sec_type")),
-      amplifier_decode: sqlFrag(
-        labelDecodeSql("signal_amplifier_type", "h.amplifier_type")),
-      sec_type_code: sqlFrag(String(LABEL_CODE.sec_type[st])),
-      amp_filter: sqlFrag(ampPair
-        ? `AND h.amplifier_type = ${ampPair.typeCode}`
-          + (ampPair.subCode !== undefined
-            ? ` AND h.sub_type = ${ampPair.subCode}` : "")
-        : ""),
-      since_filter: sqlFrag(sinceClean
-        ? `AND h.date >= '${sinceClean}'::date` : ""),
-    },
-  );
-  // decode the SUB label host-side via the per-parent mirror (the
-  // boundary-decode convention — the SQL decodes only the parent)
-  for (const r of rows) {
-    const subLabel = ampSubLabel(r.amplifier_type, Number(r.sub_type));
-    r.sub_type = subLabel ?? String(r.sub_type);
-  }
-  return rows;
 }

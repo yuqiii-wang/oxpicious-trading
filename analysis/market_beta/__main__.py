@@ -152,7 +152,8 @@ async def _up_to_date_checks(analysis: DataAnalysis, conn) -> None:
         repaired = await run_attributions(conn, repair_dates=repair)
         # Rankings are a function of the stored attributions rows —
         # refresh them for the dates whose rows were just replaced.
-        await run_hypes_and_drains(conn, refresh_dates=repaired)
+        await run_hypes_and_drains(conn, read_conn=analysis.read_conn,
+                                   refresh_dates=repaired)
     else:
         n_hd = await conn.fetchval(
             "SELECT COUNT(*) FROM analysis.industry_hypes_and_drains"
@@ -160,13 +161,14 @@ async def _up_to_date_checks(analysis: DataAnalysis, conn) -> None:
         if not n_hd:
             logger.info("    -> hypes_and_drains table empty — "
                   "populating...")
-            await run_hypes_and_drains(conn, force=True)
+            await run_hypes_and_drains(conn, read_conn=analysis.read_conn,
+                                       force=True)
         else:
             # hypes_and_drains self-managing incremental pass (cheap
             # no-op when its dates are already covered): heals a run
             # that died between the attributions and hypes steps
             # without paying the full rebuild.
-            await run_hypes_and_drains(conn)
+            await run_hypes_and_drains(conn, read_conn=analysis.read_conn)
 
 
 class MarketBetaAnalysis(DataAnalysis):
@@ -218,10 +220,13 @@ class MarketBetaAnalysis(DataAnalysis):
 
     async def run(self) -> None:
         conn = self.conn
+        # Lag-gated replica read route (amain opened it; the primary
+        # itself when the WAL gate failed) — SOURCE reads only.
+        read_conn = self.read_conn
         args = self.args
 
         if args.etf_only:
-            await run_etf_contribution(conn, force=True)
+            await run_etf_contribution(conn, read_conn=read_conn, force=True)
             return
 
         ran_perf = False  # step 2 already executed in step 0?
@@ -266,7 +271,7 @@ class MarketBetaAnalysis(DataAnalysis):
                 # the backfill + downstream aggregations read a current
                 # stats.cross_stats.
                 await run_cross_stats(conn, force=False)
-                await run_stock_attribution(conn)
+                await run_stock_attribution(conn, read_conn=read_conn)
                 await _up_to_date_checks(self, conn)
                 return
         else:
@@ -287,7 +292,7 @@ class MarketBetaAnalysis(DataAnalysis):
                 # Attributions are up to date, but the stock-attribution
                 # step follows the stock daily build's OWN calendar —
                 # give it its self-managing incremental pass too.
-                await run_stock_attribution(conn)
+                await run_stock_attribution(conn, read_conn=read_conn)
                 await _up_to_date_checks(self, conn)
                 return
 
@@ -328,7 +333,8 @@ class MarketBetaAnalysis(DataAnalysis):
         # this same connection. See etf_contribution.py for the full
         # pipeline. Exits gracefully if index_exts has no non-NULL ETF
         # amounts.
-        await run_etf_contribution(conn, target_dates=target_dates,
+        await run_etf_contribution(conn, read_conn=read_conn,
+                                   target_dates=target_dates,
                                    force=args.force)
 
         # ---- Step 5: INTERNAL hypes_and_drains step --------------------
@@ -344,7 +350,8 @@ class MarketBetaAnalysis(DataAnalysis):
         # refresh_dates: the dates attributions wrote this run, so dates
         # whose rows were REPLACED (not only brand-new dates) are
         # re-ranked too.
-        await run_hypes_and_drains(conn, force=args.force,
+        await run_hypes_and_drains(conn, read_conn=read_conn,
+                                   force=args.force,
                                    refresh_dates=written)
 
         # ---- Step 6: INTERNAL stock-attribution step -------------------
@@ -355,7 +362,8 @@ class MarketBetaAnalysis(DataAnalysis):
         # calendar (stats.stock_basic_stats) is independent of the
         # cross_stats grid, so it detects its OWN missing dates (force
         # cascades from the parent).
-        await run_stock_attribution(conn, force=args.force)
+        await run_stock_attribution(conn, read_conn=read_conn,
+                                    force=args.force)
 
 
 if __name__ == "__main__":

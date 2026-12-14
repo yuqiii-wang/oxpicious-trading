@@ -25,6 +25,19 @@
  * expands that date's signals in the table — the chart's onDateClick
  * resolves any in-grid click to its date, and the handler keeps only
  * dates that actually carry signal records.
+ *
+ * THE MONEY-FLOW FAMILIES (vwap / mfi / cmf / ad, 2026-12-07) import
+ * their data from the ma-spread pipeline's table
+ * (analysis.mov_ave_money_flow — the "money_flow" extras group, fetched
+ * here ONCE per security): the same response drives the four pick
+ * buttons' disabled state and their trigger-source chart
+ * (SignalMoneyFlowChart). The four are ALWAYS listed on this panel and
+ * a family the picked security's OHLCV inputs cannot compute (no
+ * turnover, no published high/low) renders DISABLED with its reason as
+ * the tooltip — the pick never lands on one. A security OUTSIDE the
+ * nightly signals scope (all indices + the important stocks) has no
+ * rules in any family: the four are then its only options — the pick
+ * lands on VWAP and a caption says the charts carry indicators alone.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -39,14 +52,25 @@ import {
   SignalCodeTrendChart,
   SignalCrowdednessChart,
   SignalHistoryPanel,
+  SignalMoneyFlowChart,
   SignalPopulationToggles,
   SignalRulesAskButton,
   SignalRulesPanel,
   SignalVolatilityChart,
+  MONEY_FLOW_CHECKING_WORD,
+  MONEY_FLOW_NEEDS,
+  MONEY_FLOW_SIGNAL_TYPES,
+  SIGNAL_TYPE_LABELS,
+  firstEnabledSignalType,
+  isMoneyFlowFamily,
+  moneyFlowUnavailableWord,
+  onlyMoneyFlowSignalTypes,
 } from "@/shared/components/signal-code-trend";
+import type { MovAveSpreadMoneyFlowGroup } from "@shared/types";
 import type { CodeTrendChartOptions, CodeTrendSecType } from "@/ui/OhlcChart";
 import { stripCodeSuffix } from "@/ui/OhlcChart/codeTrendSources";
 import {
+  fetchMovAveSpreadMoneyFlow,
   fetchSignalRules,
   fetchTradingSignalHistory,
   type SignalRule,
@@ -100,19 +124,27 @@ export default function SignalTrendPanel({
   // them). A failed fetch degrades to the history-only surfaces.
   const [rules, setRules] = useState<SignalRule[]>([]);
   const [rulesError, setRulesError] = useState<string | null>(null);
+  // false until the code's rules fetch settles (either way) — the pick's
+  // landing waits for it (see the pick effect below)
+  const [rulesSettled, setRulesSettled] = useState(false);
   const bare = stripCodeSuffix(code);
   useEffect(() => {
     let cancelled = false;
     setRules([]);
     setRulesError(null);
+    setRulesSettled(false);
     setExpandedRule(null);
+    const settle = (): void => {
+      if (!cancelled) setRulesSettled(true);
+    };
     fetchSignalRules(secType, bare)
       .then((resp) => {
         if (!cancelled) setRules(resp.rules);
       })
       .catch((e: unknown) => {
         if (!cancelled) setRulesError(String(e));
-      });
+      })
+      .finally(settle);
     return () => {
       cancelled = true;
     };
@@ -138,25 +170,104 @@ export default function SignalTrendPanel({
     };
   }, [secType, code]);
 
+  // The security's MONEY-FLOW group (analysis.mov_ave_money_flow via
+  // the ma-spread extras endpoint) — the four money-flow picks'
+  // availability verdict + their chart's series; undefined = loading.
+  const [moneyFlow, setMoneyFlow] = useState<MovAveSpreadMoneyFlowGroup | undefined>(
+    undefined,
+  );
+  const [moneyFlowError, setMoneyFlowError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setMoneyFlow(undefined);
+    setMoneyFlowError(null);
+    fetchMovAveSpreadMoneyFlow(code, secType)
+      .then((group) => {
+        if (!cancelled) setMoneyFlow(group);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setMoneyFlowError(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [secType, code]);
+
   // The Signal picker's options: the rules' families unioned with the
-  // history's (a family is pickable wherever either surface has it).
+  // history's (a family is pickable wherever either surface has it) —
+  // plus the four money-flow families, ALWAYS listed on this panel
+  // (disabled below where the security's inputs cannot compute them).
   const signalTypes = useMemo(() => {
     const set = new Set(rules.map((r) => r.signal_type));
     for (const s of history?.signals ?? []) set.add(s.signal_type);
+    for (const f of MONEY_FLOW_SIGNAL_TYPES) set.add(f);
     return signalTypeOrder([...set]);
   }, [rules, history]);
+
+  // The money-flow picks the security CANNOT compute — the API's
+  // availability verdict worded (the strip's disabled tooltips). While
+  // the verdict loads (or after a failed fetch) no family is held off:
+  // a carried pick keeps through the check and moves only once a real
+  // reason is known.
+  const unavailableReasons = useMemo<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    for (const f of MONEY_FLOW_SIGNAL_TYPES) {
+      const fam = moneyFlow?.availability.families[f];
+      if (fam != null && !fam.ready) {
+        out[f] = moneyFlowUnavailableWord(fam, moneyFlow?.availability.modes);
+      }
+    }
+    return out;
+  }, [moneyFlow]);
+  const moneyFlowChecking = moneyFlow === undefined && moneyFlowError == null;
+  // what the strip renders: the real reasons, plus "checking" on the
+  // four while the verdict is in flight (a pick never lands on a family
+  // that is about to turn off)
+  const stripDisabled = useMemo<Record<string, string>>(() => {
+    const out = { ...unavailableReasons };
+    if (moneyFlowChecking) {
+      for (const f of MONEY_FLOW_SIGNAL_TYPES) out[f] = MONEY_FLOW_CHECKING_WORD;
+    }
+    return out;
+  }, [unavailableReasons, moneyFlowChecking]);
+  // the caption under the strip: the unavailable families grouped by
+  // the inputs they need
+  const unavailableCaption = useMemo(() => {
+    const groups = new Map<string, string[]>();
+    for (const f of MONEY_FLOW_SIGNAL_TYPES) {
+      if (unavailableReasons[f] == null) continue;
+      const needs = MONEY_FLOW_NEEDS[f];
+      groups.set(needs, [...(groups.get(needs) ?? []), f]);
+    }
+    return [...groups.entries()]
+      .map(([needs, fs]) => `${fs.map((f) => (SIGNAL_TYPE_LABELS[f] ?? f)).join(", ")} (${needs})`)
+      .join(" · ");
+  }, [unavailableReasons]);
   // Keep the pick valid: default to the first option (mov_rsi when
   // present) on first load, a code switch, or a pick the new code
-  // lacks; null only while neither surface has any family.
+  // lacks OR CANNOT COMPUTE; null only while no family is pickable.
+  // The landing WAITS for every option source to settle: the four
+  // money-flow families are listed at once, so landing on the transient
+  // list would open the panel on "A/D" (alphabetically first) instead of
+  // the flagship family.
   useEffect(() => {
+    if (!rulesSettled || (history === null && error == null)
+        || moneyFlowChecking) {
+      return;
+    }
     if (signalTypes.length === 0) {
       setSignalType(null);
       return;
     }
-    if (signalType == null || !signalTypes.includes(signalType)) {
-      setSignalType(signalTypes[0]!);
+    if (
+      signalType == null
+      || !signalTypes.includes(signalType)
+      || unavailableReasons[signalType] != null
+    ) {
+      setSignalType(firstEnabledSignalType(signalTypes, unavailableReasons));
     }
-  }, [signalTypes, signalType]);
+  }, [rulesSettled, history, error, moneyFlowChecking, signalTypes,
+      signalType, unavailableReasons]);
 
   // A SIGNAL pick switch re-scopes the rule rows — the expanded cell of
   // the old family is stale (the Options page resets the expansion with
@@ -214,12 +325,38 @@ export default function SignalTrendPanel({
       {/* the panel's pick — the SIGNAL pick drives the rules panel, the
           trend chart's markers and the history table below */}
       {history !== null && (
-        <SignalPopulationToggles
-          count={signals.length}
-          signalType={signalType}
-          signalTypeOptions={signalTypes}
-          onSignalTypeChange={setSignalType}
-        />
+        <>
+          <SignalPopulationToggles
+            count={signals.length}
+            signalType={signalType}
+            signalTypeOptions={signalTypes}
+            onSignalTypeChange={setSignalType}
+            signalTypeDisabled={stripDisabled}
+          />
+          {/* the money-flow picks the security cannot compute — the
+              disabled buttons' reasons in words (hover a button for its
+              own) */}
+          {moneyFlowError ? (
+            <Typography variant="caption" color="text.secondary">
+              Money-flow availability unavailable: {moneyFlowError}
+            </Typography>
+          ) : unavailableCaption ? (
+            <Typography variant="caption" color="text.secondary">
+              Not computable for {code} — {unavailableCaption}
+            </Typography>
+          ) : null}
+          {/* a security with NO family measured (outside the nightly
+              signals scope — all indices + the important stocks): the
+              four money-flow picks are its only options and carry the
+              indicator charts alone — say why the rules below are empty */}
+          {rulesSettled && onlyMoneyFlowSignalTypes(signalTypes) ? (
+            <Typography variant="caption" color="text.secondary">
+              No signal rules measured for {code} in any family — the
+              nightly signals run covers all indices and the important
+              stocks; the money-flow picks show the indicator charts only.
+            </Typography>
+          ) : null}
+        </>
       )}
       <Paper variant="outlined" sx={{ px: 1.5, py: 1 }}>
         <Box
@@ -245,6 +382,10 @@ export default function SignalTrendPanel({
           <Alert severity="warning" sx={{ mb: 1 }}>
             Failed to load {code} signal rules: {rulesError}
           </Alert>
+        ) : !rulesSettled ? (
+          <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
+            <CircularProgress size={20} />
+          </Box>
         ) : (
           <SignalRulesPanel
             rules={ruleRows}
@@ -259,7 +400,10 @@ export default function SignalTrendPanel({
           the markers ride the crowdedness curves at the event dates.
           The volatility family swaps the same way: the Commons
           Volatility page's top chart (close + HV 20d + EWMA — the
-          family's trigger axes) with the markers on the close curve. */}
+          family's trigger axes) with the markers on the close curve.
+          The money-flow families swap to THEIR trigger axes (close + the
+          family's indicator curves over analysis.mov_ave_money_flow —
+          the parent's money-flow group feeds the chart). */}
       {signalType === "crowdedness" && secType === "index" ? (
         <SignalCrowdednessChart
           code={code}
@@ -273,6 +417,19 @@ export default function SignalTrendPanel({
           code={code}
           name={name}
           secType="index"
+          population={signals}
+          selectedSignalDate={expandedDate}
+          onDateClick={handleDateClick}
+        />
+      ) : isMoneyFlowFamily(signalType) ? (
+        <SignalMoneyFlowChart
+          code={code}
+          name={name}
+          family={signalType}
+          moneyFlow={moneyFlow}
+          error={moneyFlowError
+            ? `Failed to load the money-flow series: ${moneyFlowError}`
+            : null}
           population={signals}
           selectedSignalDate={expandedDate}
           onDateClick={handleDateClick}

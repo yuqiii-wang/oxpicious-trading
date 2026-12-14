@@ -2,7 +2,7 @@
 
 Digests one text.news article into a summary + a sentiment_level score in
 [-5, 5] (the text.news_digestions contract, DDL:
-database/sql/text/04_news_digestions.sql):
+database/sql/text/news_digestions.sql):
 
   * ``digest_system_prompt`` / ``build_digest_messages`` — the Chinese
     analyst prompt: 2-4 sentence summary of event / actors / market
@@ -15,6 +15,13 @@ database/sql/text/04_news_digestions.sql):
     unparseable reply it retries ONCE with a stricter instruction (the
     provider's own transport/429/5xx retrying lives in
     BaseOnlineSearchProvider._post_json, not here).
+
+The jev verdicts (``is_stimulus``, ``is_market``, ``is_industry``) are
+NOT part of this contract: they are jev reads
+(``jev_digest.JevDigestionEngine`` — the market-stimulus, the
+market-relevance and the industry-relevance tests that replaced the
+former finance-relevance bool, 2026-12-07). A chat row lands with a NULL
+``p_*`` / a false bool and is read by ``backfill-verdicts``.
 
 The LLM call itself is delegated to a registered online-search provider's
 ``_chat_complete`` (plain chat completion — no web search involved; zhihu
@@ -40,7 +47,7 @@ class DigestionError(RuntimeError):
 
 
 def digest_system_prompt(lang: str = "zh") -> str:
-    """System prompt: summary + [-5, 5] sentiment as strict JSON."""
+    """System prompt: summary + [-5, 5] sentiment."""
     return ("你是一位严谨的证券研究分析师。请阅读给定的新闻文章，写一段简明摘要，"
             "并就该文章对相关行业/市场的预期影响给出情绪评分。\n"
             "输出要求：\n"
@@ -49,7 +56,8 @@ def digest_system_prompt(lang: str = "zh") -> str:
             "2. sentiment 为 -5 到 5 之间的数字（可含一位小数）："
             "-5 极度利空，0 中性，+5 极度利好。\n"
             "3. 严格只输出一个 JSON 对象，格式："
-            '{"summary": "…", "sentiment": <数字>}，不要输出 JSON 以外的任何文字。\n'
+            '{"summary": "…", "sentiment": <数字>}，'
+            "不要输出 JSON 以外的任何文字。\n"
             f"全文必须使用{lang_label(lang)}作答。")
 
 
@@ -67,14 +75,14 @@ def build_digest_messages(article: Dict[str, Any], *, content: str,
             {"role": "user", "content": user_msg}]
 
 
-def parse_digest_json(text: str) -> "tuple[str, Optional[float]]":
-    """Parse a model reply into (summary, sentiment); sentiment or None.
+def parse_digest_json(text: str) -> "tuple[str, float]":
+    """Parse a model reply into (summary, sentiment).
 
     Tolerates ``` fences and prose around the JSON object. sentiment is
     clamped to [-5, 5] (the DDL CHECK would reject anything wider) and
-    rounded to 2 decimals. A missing/garbage sentiment raises — the caller
-    decides whether the whole digestion fails; an ABSENT sentiment key is
-    also an error, since the score is the point of the digestion.
+    rounded to 2 decimals. A missing/garbage sentiment raises — the
+    caller decides whether the whole digestion fails; an ABSENT key is
+    also an error, since the contract demands both fields.
     """
     if not text or not text.strip():
         raise DigestionError("empty completion")

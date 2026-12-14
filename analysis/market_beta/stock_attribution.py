@@ -101,20 +101,23 @@ class StockAttributionStep:
     """The stock-attribution step: bucket + count member stocks' daily
     pct_change per industry, write analysis.industry_stock_change_dist.
 
-    Holds the run's typed params (conn + optional caller-provided target
-    dates + force flag); state and behavior live here so the step is a
-    capability object, not a branch in the pipeline. Instantiated per
-    run via :func:`run_stock_attribution`.
+    Holds the run's typed params (conn + the lag-gated replica read
+    conn + optional caller-provided target dates + force flag); state
+    and behavior live here so the step is a capability object, not a
+    branch in the pipeline. Instantiated per run via
+    :func:`run_stock_attribution`.
     """
 
     def __init__(
         self,
         conn,
         *,
+        read_conn,
         target_dates: Optional[Set[datetime.date]] = None,
         force: bool = False,
     ) -> None:
         self.conn = conn
+        self.read_conn = read_conn
         self.target_dates = target_dates
         self.force = force
 
@@ -193,7 +196,8 @@ class StockAttributionStep:
         frame at the write boundary (labels never ride the big source
         frame — the cuDF 26.08 string fault class)."""
         view = render_sql_view("analysis/market_beta/stock_attribution/industry_labels")
-        rows = await self.conn.fetch(view.sql)
+        # SOURCE read (stats.sec_classification) — lag-gated read conn.
+        rows = await self.read_conn.fetch(view.sql)
         if rows:
             labels = pd.DataFrame(rec_cols(rows))
             df = df.merge(labels, on="industry_id", how="left")
@@ -249,19 +253,23 @@ class StockAttributionStep:
         # ---- Step 3: fetch source rows ---------------------------------
         logger.info("\n[sa3/6] Fetching stock_daily pct_change x industry map...")
         t_sql = time.time()
+        # SOURCE rows (stats.stock_basic_stats x sec_classification) —
+        # lag-gated read conn; the target table is only touched by the
+        # missing-date guard (own conn) and the write below.
         if incremental:
             sorted_dates = sorted(target_dates)
             view = render_sql_view(
                 "analysis/market_beta/stock_attribution/source_daily",
                 date_filter=frag("AND s.date = ANY($1::date[])"),
             )
-            rows = await self.conn.fetch(view.sql, *view.params, sorted_dates)
+            rows = await self.read_conn.fetch(
+                view.sql, *view.params, sorted_dates)
         else:
             view = render_sql_view(
                 "analysis/market_beta/stock_attribution/source_daily",
                 date_filter=frag(""),
             )
-            rows = await self.conn.fetch(view.sql)
+            rows = await self.read_conn.fetch(view.sql)
         logger.info(f"    -> {len(rows):,} source rows ({time.time() - t_sql:.1f}s)")
         if not rows:
             logger.info("    -> no source rows; skipping write.")
@@ -320,15 +328,19 @@ class StockAttributionStep:
 async def run_stock_attribution(
     conn,
     *,
+    read_conn,
     target_dates: Optional[Set[datetime.date]] = None,
     force: bool = False,
 ) -> None:
     """Run the stock-attribution step (see :class:`StockAttributionStep`).
 
     Reuses the caller's DB connection (does not open/close its own) so
-    the market_beta steps form a single atomic-ish batch. When
-    ``target_dates`` is None the step self-detects missing dates.
+    the market_beta steps form a single atomic-ish batch. ``read_conn``
+    (the lag-gated replica read route) serves the SOURCE reads;
+    ``conn`` keeps the missing-date guard (mixed read) and the writes.
+    When ``target_dates`` is None the step self-detects missing dates.
     """
     await StockAttributionStep(
-        conn, target_dates=target_dates, force=force,
+        conn, read_conn=read_conn,
+        target_dates=target_dates, force=force,
     ).run()

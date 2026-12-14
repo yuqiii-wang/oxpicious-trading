@@ -10,25 +10,37 @@
 --
 --  LAYOUT: this file carries the DDL only. The data rows live in the
 --  purpose-scoped sibling INSERT files, one per business area:
---    10_market_state          regime / side / px_speed / vol_state
+--    10_market_state          regime / side / px_speed / vol_state /
+--                             spread_verdict / ma_alignment /
+--                             roof_floor_method / rf_rebound_outcome /
+--                             valuation_type / valuation_sub_type /
+--                             valuation_horizon / valuation_side /
+--                             risk_type / risk_sub_type / risk_horizon /
+--                             risk_side / risk_target
 --    20_signal_detection      signal_type / signal_sub_type / action /
 --                             oracle_action / no_action_reason /
---                             signal_amplifier / signal_amplifier_type /
---                             signal_amplifier_margin /
 --                             analysis_cache_kind /
 --                             portfolio_type / portfolio_sub_type
 --    30_industry_aggregation  weighting / rank_side / pool_size /
 --                             attribution_type
 --    40_security_identity     sec_type / board / sec_owner_type /
+--                             sec_owner_sub_type / holder_list_type /
 --                             contract_type / macro_type / asset_class /
+--                             macro_source (stats.macro_classification) /
 --                             option_type / skew_type / credit_curve /
 --                             bond_tenor (the stats.debt_credit_curve axes)
 --                             / credit_rating (static.debt_classification)
---    50_trading               trade_side
+--                             / cds_index (the stats.debt_cds index axis)
+--    50_trading               trade_side / forecast_direction /
+--                             portfolio_mode / portfolio_category /
+--                             training_stage / holiday_kind /
+--                             holiday_name / code_scope (the holiday /
+--                             weekend study's closure taxonomy)
 --    60_monitoring_infra      ext_resource / ext_http_source /
 --                             ext_llm_provider / secret_type /
 --                             secret_sub_type / db_instance /
---                             db_replication_state / src_type
+--                             db_replication_state / src_type /
+--                             db_write_flag / db_stmt_kind
 --    07_text_llm              research_logic / prompt_type /
 --                             agent_context_kind / search_table /
 --                             news_category
@@ -64,7 +76,17 @@
 --    px_speed   analysis.mov_ave_price_vs_amt
 --    vol_state  analysis.mov_ave_price_vs_amt
 --    board      stats.stock_identity (NULLable), stats.sec_board_map
---    sec_owner_type  stats.sec_owners.type (NULLable)
+--    sec_owner_type  stats.sec_issuers.type (NULLable; the issuer registry
+--               itself only uses 0-5), stats.sec_holders.type +
+--               stats.sec_holder_positions.holder_type (NULLable —
+--               7-9 fund/state/individual cover the holder-domain classes)
+--    sec_owner_sub_type
+--               stats.sec_holders.sub_type +
+--               stats.sec_holder_positions.sub_type (NULLable): the
+--               STATE-OWNED refinement selected by the parent
+--               sec_owner_type — state_<business> = a state-owned entity
+--               at that business class; NULL = not state-owned
+--               (2026-12-02, the holder classification rework)
 --    contract_type  stats.futures_identity,
 --               analysis.futures_gap_quintiles
 --    option_type  stats.options_terms,
@@ -143,6 +165,64 @@
 --               analysis / 2 opinion / 3 statement / 99 other — the
 --               fake-news detector's classification lane (Jev read over
 --               source + title + content; 2026-11-17).
+--    valuation_type
+--               analysis.valuation / analysis.valuation_rules /
+--               analysis.valuation_performance (valuation_type): the
+--               VALUATION TYPE — WHICH valuation measure the curve / the
+--               rule reads — 0 pe (raw PE; equity scopes etf/index/
+--               stock/industry), 1 spread_treasury (credit yield minus
+--               same-tenor treasury, bp; no cgb rows), 2 spread_policy
+--               (yield minus the OMO policy step rate, bp) — the
+--               Signals Valuation page's type pick (2026-12-06).
+--    valuation_sub_type
+--               analysis.valuation_rules / analysis.valuation_performance
+--               (valuation_sub_type): the VALUATION SUB TYPE — WHICH
+--               RULE under the valuation type (one rule = one valuation
+--               curve): 0 level (the type's raw level curve, no
+--               parameter) — 2026-12-06.
+--    valuation_horizon
+--               analysis.valuation_performance (horizon): the FORECAST
+--               HORIZON of the valuation evaluation — over how many rows
+--               after an entry the forward high / low are measured —
+--               0 1y, 1 2y, 2 3y, 3 5y (252 / 504 / 756 / 1260 rows)
+--               — 2026-12-06.
+--    valuation_side
+--               analysis.valuation_performance (side): the VALUATION
+--               SIDE of the entries a snapshot measures — valuation does
+--               not trigger buy/sell, a rule's reading carries sides —
+--               0 cheap (the outer zone of the own-history rank at the
+--               rule's cheap end: PE low, a spread HIGH), 1 expensive
+--               (the outer zone at the other end) — 2026-12-06.
+--    risk_type
+--               analysis_signals.risk / analysis_signals.risk_rules /
+--               analysis_signals.risk_performance (risk_type): the
+--               RISK TYPE — WHICH risk measure the curve / the rule
+--               reads — 0 margin (the margin financing balance 融资余额,
+--               the stock of leveraged longs, yuan) — the Signals Risks
+--               page's type pick, the Valuation page's structural twin
+--               (2026-12-08).
+--    risk_sub_type
+--               analysis_signals.risk_rules / analysis_signals.
+--               risk_performance (risk_sub_type): the RISK SUB TYPE —
+--               WHICH RULE under the risk type (one rule = one risk
+--               curve): 0 balance (the type's raw balance-level curve,
+--               no parameter) — 2026-12-08.
+--    risk_horizon
+--               analysis_signals.risk_performance (horizon): the
+--               FORECAST HORIZON of the risk evaluation — over how many
+--               rows after an entry the forward high / low are measured
+--               — 0 1y, 1 2y, 2 3y, 3 5y (252 / 504 / 756 / 1260 rows)
+--               — 2026-12-08.
+--    risk_side
+--               analysis_signals.risk_performance (side): the RISK SIDE
+--               of the entries a forecast run measures — risk does not
+--               trigger buy/sell, a rule's reading carries sides; the
+--               generic positional pair (user-directed 2026-12-11
+--               "the side is only named high/low") — 0 high (the
+--               outer zone of the own-history rank at the HIGH end:
+--               the margin balance's leveraged reading), 1 low (the
+--               outer zone at the LOW end: the deleveraged reading)
+--               — 2026-12-08.
 --
 --  PENDING (vocabulary registered, columns STILL TEXT — convert table +
 --  writers before using the codes): skew_type

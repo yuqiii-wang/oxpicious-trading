@@ -1,9 +1,9 @@
 {
   "1": {
     "script": "strategy.singleton_trading",
-    "args": ["--algo", "bollinger,crowdedness,ma_cross,macd,momentum,mov_rsi,options_vix,options_wall,rebound,rf_break,volatility", "--sec-type", "index"],
+    "args": ["--algo", "ad,bollinger,cmf,crowdedness,custom,ma_cross,macd,mfi,momentum,mov_rsi,rebound,rf_break,seesaw,volatility,vwap", "--sec-type", "index"],
     "can_be_parallel": false,
-    "note": "EVERY-TRADING-DAY incremental strategy run — the nightly singleton strategy: the ALL-families mixed portfolio (comb stack ON by default) + its sub-algos over the index universe. Scope is a passed arg (--sec-type index for now), never coded. This step's --algo list is the SINGLE SOURCE of the nightly portfolio's identity (the UI's default selection is every recorded family): strategy.forecast_next_day's auto-link reuses these args verbatim, strategy_weekend (the Saturday-night weekly Train Model + full run) trains under the same portfolio:... config key, and the morning check's strategy_name param (daily_data_checks/strategy/singleton_trading.json) mirrors it — change the family list in ALL of them together. INCREMENTAL MISSING-DATE RUN (2026-11-28): ONE LIVE RUN per (strategy, sec_type, code, config), extended in place — before any fetch every code gets a verdict; a code whose live run already covers its bars is skipped, the others are recomputed whole (the signal sources revise history — analysis_signals unboundedly — so only a whole recompute is exact), the stored rows are verified against that recompute, and ONLY the missing / changed dates are written (the stored last bar's provisional LAST DAY SELL plus the bars that arrived). A stored head that differs → that run is rebuilt in place; a changed config (the weekly retrain's algo_configs row) → a NEW run with the old one kept as inactive history; --force → rebuild in place. The risk pass recomputes exactly the runs written (before: every seq incl. the superseded ones). Replaced the natural-key skip that never skipped (measured 2026-11-25: 523 codes, 0 skipped, ~5.8M strategy_daily rows rewritten nightly). Runs after analysis_daily so the analysis horizon the runner caps at is fresh. Needs step 10 of analysis_daily (analysis_signals) to have produced the signal history it picks up."
+    "note": "EVERY-TRADING-DAY incremental strategy run — the nightly singleton strategy (separate daily task from on-demand Train Model strategy.factors_and_algos._kernel.train): ALL 15 recorded index signal families (the standalone close-price + money-flow families + crowdedness + volatility + seesaw + custom rules on the gate kernel) combined by each code's resolved convolution kernels (gate + 5 history lags + amplification + valuation/risk/position today kernels from strategy.algo_configs, defaulting to the neutral kernel — naive gate, history/today off — until Train Model ships trained kernels for that code) + sub-algos over the index universe. Scope is a passed arg (--sec-type index), never coded. This step's --algo list is the SINGLE SOURCE of the nightly portfolio's identity (matching the UI's default selection of all recorded families): strategy.forecast_next_day's auto-link reuses these args verbatim, strategy_weekend (the Saturday-night incremental catch-up) runs the IDENTICAL list under the same portfolio:... config key, and the morning check's strategy_name param (daily_data_checks/strategy/singleton_trading.json) mirrors it — change the family list in ALL of them together. INCREMENTAL MISSING-DATE RUN: ONE LIVE RUN per (strategy, sec_type, code, config), extended in place; only missing / changed dates are written; a changed config (a kernel set shipped by Train Model) starts a NEW run with the old one kept as inactive history. Runs after analysis_daily (including analysis_signals, valuation, risks, custom)."
   },
   "2": {
     "script": "strategy.forecast_next_day",
@@ -16,5 +16,41 @@
     "args": ["--algo", "oracle", "--sec-type", "index"],
     "can_be_parallel": false,
     "note": "NIGHTLY ORACLE strategy run (2026-11-28, user-directed 'for all index codes should run incremental missing dates, run for signals and oracle as well'): the hindsight oracle replayed as the reference strategy over the index universe — --algo oracle is SOLO-ONLY (binary; never blended with the signal families), strategy_name oracle_ft10 at the pinned default fault tolerance. The SAME incremental missing-date run as step 1: one live run per code extended in place, only missing / changed dates written, risks recomputed for the runs written. Its signal source analysis.oracle_signals is built by analysis_daily step 13 (data-driven universe since the 2026-11-28 widening — every index code); the oracle's frontier pivots re-grade for ~25 bars, which the stored-head verification turns into an in-place rebuild of the affected run. Same service as step 1 (one arrangement verdict and one pre-check cover both steps; the step tag carries the step number). Its morning check: daily_data_checks/strategy/singleton_trading_oracle.json."
+  },
+  "4": {
+    "script": "strategy.singleton_trading",
+    "args": ["--algo", "ad,bollinger,cmf,custom,ma_cross,macd,mfi,momentum,mov_rsi,rebound,rf_break,volatility,vwap", "--sec-type", "stock", "--codes", "important"],
+    "can_be_parallel": false,
+    "note": "EVERY-TRADING-DAY incremental IMPORTANT STOCKS singleton strategy: ALL 13 recorded stock signal families (8 close-price + 4 money-flow + custom rules on the gate kernel) with per-code resolved convolution kernels (gate + history + amplification + valuation/risk/position today kernels) + sub-algos scoped strictly to curated important stocks (--codes important -> importance_rank <= 1 in stats.sec_importance_ranks). Auto-linked by step 5 (stock forecast) and checked by daily_data_checks/strategy/singleton_trading_stock.json."
+  },
+  "5": {
+    "script": "strategy.forecast_next_day",
+    "args": ["--sec-type", "stock", "--codes", "important"],
+    "can_be_parallel": false,
+    "note": "EVERY-TRADING-DAY IMPORTANT STOCKS next-day ±kσ scenario forecast (2026-12-03, user-directed): projects ±1/2/3σ next-day closes for curated important stocks (--codes important) and registers triggered rule cells. Auto-linked to step 4; checked by daily_data_checks/strategy/forecast_next_day_stock.json."
+  },
+  "6": {
+    "script": "strategy.singleton_trading",
+    "args": ["--algo", "oracle", "--sec-type", "stock", "--codes", "important"],
+    "can_be_parallel": false,
+    "note": "EVERY-TRADING-DAY IMPORTANT STOCKS oracle reference replay (2026-12-03, user-directed): replays analysis.oracle_signals (sec_type=2) over curated important stocks (--codes important), incremental missing-date mode. Checked by daily_data_checks/strategy/singleton_trading_stock_oracle.json."
+  },
+  "7": {
+    "script": "strategy.singleton_trading",
+    "args": ["--algo", "debt_rf_reject,debt_rf_touch,debt_rf_trendline_reject", "--sec-type", "debt"],
+    "can_be_parallel": false,
+    "note": "EVERY-TRADING-DAY incremental DEBT singleton strategy (2026-12-03, user-directed): 3-rule ChinaBond Roof/Floor Trendlines portfolio (debt_rf_reject, debt_rf_touch, debt_rf_trendline_reject; house debt axiom yield high = BUY / yield low = SELL; constant-duration par-bond total-return price image for P&L) over the standard ChinaBond curve×tenor universe. Auto-linked by step 8 (debt forecast); checked by daily_data_checks/strategy/singleton_trading_debt.json."
+  },
+  "8": {
+    "script": "strategy.forecast_next_day",
+    "args": ["--sec-type", "debt"],
+    "can_be_parallel": false,
+    "note": "EVERY-TRADING-DAY DEBT next-day ±kσ yield scenario forecast (2026-12-03, user-directed): additive ±1/2/3σ next-day yield scenarios from 20d Δy σ over the standard ChinaBond curve×tenor universe, evaluating the 3 Roof/Floor Trendlines rules against the anchor session's bands. Auto-linked to step 7; checked by daily_data_checks/strategy/forecast_next_day_debt.json."
+  },
+  "9": {
+    "script": "strategy.singleton_trading",
+    "args": ["--algo", "oracle", "--sec-type", "debt"],
+    "can_be_parallel": false,
+    "note": "EVERY-TRADING-DAY DEBT oracle reference replay (2026-12-03, user-directed): replays analysis.oracle_signals (sec_type=4) over the standard ChinaBond curve×tenor universe using the constant-duration par-bond total-return price image. Checked by daily_data_checks/strategy/singleton_trading_debt_oracle.json."
   }
 }

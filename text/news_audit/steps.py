@@ -391,10 +391,10 @@ class CoverageAuditStep:
 
     Articles roll FORWARD onto the SSE trading calendar (the shared
     text._common.calendar_roll core — the same alignment
-    text.news_text_daily reads): a weekend article counts on the next
+    text.news_text_daily uses): a weekend article counts on the next
     trading day. The audit is the coverage basis' single owner (the
-    2026-11-22 coverage migration): the daily panel reads this table
-    instead of scanning text.news itself.
+    2026-11-22 coverage migration): the daily panel's incremental run
+    takes its article-day target set from this table.
 
     Incremental targeting lives in __main__ (article-bearing trading
     days missing from the table + the grace tail); recomputed days are

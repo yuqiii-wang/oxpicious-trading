@@ -81,6 +81,8 @@ from downloads.etf.efunds._endpoints import (
     parse_intro_html,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 logger = setup_logger("efunds_intro")
 
 SERVICE = "downloads.etf.efunds.intro"
@@ -206,42 +208,61 @@ class EfundsIntroDownload(DownloadJob):
             stats.empty += 1
             return stats.to_dict(out_dir=str(out_dir), funds=0)
 
-        rows: List[Dict[str, str]] = []
-        for fund in universe:
-            code = fund["code"]
-            if not await_host_cooldown(proxy, FUND_PAGE_URL, logger):
-                summary = stats.to_dict(
-                    out_dir=str(out_dir), funds=len(universe),
-                    status="blocked", fund=code)
-                logger.warning("[intro] aborted (host blocked): %s", summary)
-                return summary
-            html_text = self.endpoints.fetch_fund_intro_html(
-                session, proxy, code, service=SERVICE, logger=logger)
-            if html_text is None:
-                stats.failed += 1
-                logger.warning("[intro %s] page fetch failed — fallback row only",
-                               code)
-                page_fields: Dict[str, str] = {}
-            else:
-                raw_path = raw_dir / f"efunds_page_{code}_{today:%Y%m%d}.html"
-                raw_path.write_text(html_text, encoding="utf-8", errors="replace")
-                page_fields = parse_intro_html(html_text)
-                if not page_fields:
-                    stats.failed += 1
-                    logger.warning("[intro %s] baseinfo-table not parsed", code)
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # fund — a killed / preempted run resumes past its done funds
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code", chunks=[f["code"] for f in universe]))
 
-            fb = fallbacks.get(code, {})
-            row: Dict[str, str] = {col: "" for col in INTRO_COLS}
-            for col in INTRO_COLS:
-                if col == "code":
-                    continue  # set from the universe below — never page/fb-filled
-                row[col] = page_fields.get(col, "") or (
-                    fb.get(col, "") if col in _PAGE_FALLBACK_FIELDS else "")
-            row["code"] = code
-            row["risk_level"] = fb.get("risk_level", "")
-            if not page_fields and not fb:
-                continue  # unknown code entirely — no row
-            rows.append(row)
+        rows: List[Dict[str, str]] = []
+        try:
+            for code in resume.todo:
+                progress.chunk_started(code)
+                if not await_host_cooldown(proxy, FUND_PAGE_URL, logger):
+                    progress.chunk_failed(code, "host blocked")
+                    summary = stats.to_dict(
+                        out_dir=str(out_dir), funds=len(universe),
+                        status="blocked", fund=code)
+                    logger.warning("[intro] aborted (host blocked): %s", summary)
+                    return summary
+                html_text = self.endpoints.fetch_fund_intro_html(
+                    session, proxy, code, service=SERVICE, logger=logger)
+                if html_text is None:
+                    stats.failed += 1
+                    logger.warning("[intro %s] page fetch failed — fallback row only",
+                                   code)
+                    page_fields: Dict[str, str] = {}
+                else:
+                    raw_path = raw_dir / f"efunds_page_{code}_{today:%Y%m%d}.html"
+                    raw_path.write_text(html_text, encoding="utf-8", errors="replace")
+                    page_fields = parse_intro_html(html_text)
+                    if not page_fields:
+                        stats.failed += 1
+                        logger.warning("[intro %s] baseinfo-table not parsed", code)
+
+                fb = fallbacks.get(code, {})
+                row: Dict[str, str] = {col: "" for col in INTRO_COLS}
+                for col in INTRO_COLS:
+                    if col == "code":
+                        continue  # set from the universe below — never page/fb-filled
+                    row[col] = page_fields.get(col, "") or (
+                        fb.get(col, "") if col in _PAGE_FALLBACK_FIELDS else "")
+                row["code"] = code
+                row["risk_level"] = fb.get("risk_level", "")
+                if not page_fields and not fb:
+                    progress.chunk_failed(code, "no intro data")
+                    continue  # unknown code entirely — no row
+                rows.append(row)
+                if page_fields:
+                    progress.chunk_done(code)
+                else:
+                    progress.chunk_failed(code, "page fetch/parse failed")
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+            return stats.to_dict(out_dir=str(out_dir), funds=len(universe),
+                                 status="interrupted")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
         if not rows:
             stats.empty += 1

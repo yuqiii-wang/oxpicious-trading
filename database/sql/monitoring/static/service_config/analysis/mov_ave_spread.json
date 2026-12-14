@@ -5,9 +5,13 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "daily",
+  "start_time": "21:00",
+  "dependent_prev_task": [
+    "builds_daily"
+  ],
   "priority": 70,
-  "schedule": "every A-share trading date, after builds_daily in the 16:00 nightly chain (analysis_daily loop order)",
-  "notes": "mov_ave_rsi is an internal step; feeds analysis_forecasts together with stats.*_tech_stats.",
+  "schedule": "every A-share trading date, after builds_daily in the 21:00 nightly chain (analysis_daily loop order)",
+  "notes": "the ma-spread family's parent pipeline — the core detail + trailing tables plus the internal TableStep family over the same source frame (rsi + ranks, holiday, ema, ohlc lines / gaps, roof-floor estimates + rebounds, trading_amt + ratios, momentum, price_vs_amt, high_low_pct + streaks, and since 2026-12-07 money_flow -> analysis.mov_ave_money_flow: VWAP / MFI / CMF / A-D, each row stamped with the OHLCV input mode its source carries — the value source of the analysis_signals money-flow families; --steps <detail_name> narrows a run to named steps). Feeds analysis_signals together with stats.*_tech_stats.",
   "source_ref": "scripts/orchestration/analysis_daily.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "updated_at": "2026-12-13T03:30:07.316025+00:00"
 }

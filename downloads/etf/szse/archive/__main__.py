@@ -82,6 +82,24 @@ class SzseEtfArchiveDownload(DownloadJob):
                              "sections as ETF reports. Ignored when --etf-code "
                              "is given or when --no-other-only is set (the "
                              "all-active branch already contains LOFs).")
+        parser.add_argument("--include-holders-reports", action="store_true",
+                        default=False,
+                        help="Reports: also download the 半年度/年度 fund reports "
+                             "(saved as {code}_{year}H1.pdf / {code}_{year}FY.pdf). "
+                             "Those carry the 前十名基金份额持有人 table the "
+                             "quarterly reports lack — the holders corpus for "
+                             "builds.financial_report. Default off (legacy "
+                             "quarterly-only behavior).")
+        parser.add_argument("--pdf-md-mode", type=str, default="hybrid",
+                        choices=["markitdown", "pymupdf4llm",
+                                 "pymupdf4llm_llm", "hybrid"],
+                        help="Reports: the PDF→Markdown lane for the "
+                             "beside-the-PDF .md (default: hybrid — NO LLM, "
+                             "markitdown bulk + pymupdf4llm exact on the "
+                             "holder-section pages; pymupdf4llm = the "
+                             "whole-document exact-text lane; "
+                             "pymupdf4llm_llm = the local-model host's "
+                             "PDF-Extract-Kit layout + table lane).")
 
     def run(self) -> None:
         if self.args.subcommand == "market":
@@ -104,6 +122,8 @@ class SzseEtfArchiveDownload(DownloadJob):
                 other_only=not self.args.no_other_only,
                 include_lof=not self.args.no_lof,
                 start_date=self.args.start_date,
+                include_holders_reports=self.args.include_holders_reports,
+                pdf_md_mode=self.args.pdf_md_mode,
             )
             logger.info(result)
 

@@ -38,10 +38,23 @@ export {
   appendRoofFloorTrendSeries,
 } from "./series";
 export {
+  buildRiseFallSlopeSegs,
+  appendRiseFallSlopeSeries,
+  riseSlopeName,
+  fallSlopeName,
+  type RiseFallSlopeSegs,
+  type RoofFloorMode,
+} from "./gaps";
+export {
   changeSinceLowName,
   changeSinceHighName,
   appendChangeSinceSeries,
   buildChangeSinceRightAxis,
   changeSinceMaxAbsOf,
 } from "./changeSince";
+export {
+  gapLowName,
+  gapHighName,
+  appendGapLinesSeries,
+} from "./gapLines";
 export { appendRoofFloorRows } from "./tooltipRows";

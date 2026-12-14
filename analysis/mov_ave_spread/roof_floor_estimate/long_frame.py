@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from analysis.mov_ave_spread._common import null_if_overflow_counted
+from analysis.mov_ave_spread.config import NUMERIC_WIDE_MAX_ABS
 from analysis.mov_ave_spread.config.roof_floor_estimate import (
     ESTIMATE_COLUMNS,
     ESTIMATE_METHOD_ORDER,
@@ -82,11 +83,14 @@ def build_estimate_long_frame(df: pd.DataFrame) -> pd.DataFrame:
         long_df["is_recently_breached"].astype(bool)
     )
 
-    # Overflow guard on the numeric columns (whole-column ops; same
-    # NUMERIC(18,6) safety net as the anchor table's melt).
+    # Overflow guard on the numeric columns (whole-column ops; the same
+    # NUMERIC(30,6) wide bound as the anchor table's melt — the macro
+    # scope's closes are YUAN since the 2026-12-09 consolidation, up to
+    # ~5e14, far past the old 1e12 that silently NULLed those rows).
     nulled: dict[str, int] = {}
     for c in ("today_close", "roof_estimate", "floor_estimate"):
-        clean, n = null_if_overflow_counted(long_df[c], max_abs=1e12, scale=6)
+        clean, n = null_if_overflow_counted(long_df[c],
+                                            max_abs=NUMERIC_WIDE_MAX_ABS, scale=6)
         long_df[c] = clean
         if n > 0:
             nulled[c] = n

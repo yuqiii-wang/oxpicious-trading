@@ -1,8 +1,10 @@
 /**
  * Option builder for the instance vitals trend — active connections
- * (left axis) + replay backlog in MB (right axis), one line per instance
- * over the trailing window (db_health samples ~1/instance/min). Pure:
- * option in, option out; theme comes in as `mode`.
+ * (left axis) + replay backlog in MB (dashed) and replay lag in seconds
+ * (dotted) on the right axis, one line per instance over the trailing
+ * window (db_health samples ~1/instance/min; lag is populated on the
+ * primary only — the replica-side time measure is idle-unsafe and
+ * banned). Pure: option in, option out; theme comes in as `mode`.
  */
 import type { EChartsOption } from "echarts";
 import type { ThemeMode } from "@/store/filters";
@@ -59,6 +61,20 @@ export function buildInstanceTrendOption(
             : Number(((m.get(s)!.replayBacklogBytes as number) / 1024 ** 2).toFixed(2)),
       ),
     });
+    series.push({
+      name: `${label} lag`,
+      type: "line",
+      yAxisIndex: 1,
+      showSymbol: false,
+      lineStyle: { color, width: 1.2, type: "dotted" },
+      itemStyle: { color },
+      data: stamps.map(
+        (s) =>
+          (m.get(s)?.replayLagMs ?? null) === null
+            ? null
+            : Number(((m.get(s)!.replayLagMs as number) / 1000).toFixed(2)),
+      ),
+    });
   }
   return baseChartOption(mode, {
     grid: commonGrid({ bottom: 40 }),
@@ -82,7 +98,7 @@ export function buildInstanceTrendOption(
       },
       {
         type: "value",
-        name: "backlog MB",
+        name: "backlog MB / lag s",
         nameTextStyle: { color: c.textColor, fontSize: 9 },
         axisLabel: { color: c.textColor, fontSize: 9 },
         splitLine: null,

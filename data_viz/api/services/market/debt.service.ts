@@ -16,6 +16,8 @@ import type {
   DebtDailyResponse,
   DebtCreditResponse,
   DebtCreditRow,
+  DebtCdsResponse,
+  DebtCdsRow,
   PbocOmaRow,
   PbocOmaResponse,
 } from "../../../shared/types.js";
@@ -311,4 +313,77 @@ export async function getDebtCreditDaily(
   });
   const rows = await queryRows<DbDebtCreditRow>(sql, params);
   return { rows: rows.map(transformCreditRow) };
+}
+
+// ----------------------------------------------------------------------------
+// ChinaMoney CDS indexes (stats.debt_cds — LONG grain)
+//   ONE index's full published term structure per fetch: the Debt page CDS
+//   panel's payload (~250 dates x 6-7 tenors). The cds_index code comes
+//   from the cds_index label domain; index and tenor labels decode
+//   through the label index in the SELECT (never CASE).
+// ----------------------------------------------------------------------------
+export interface DebtCdsQuery {
+  /** cds_index label slug (high_grade | private_ent | yrd | sci_tech |
+   *  carbon_neutral — unknown → empty rows). */
+  index?: string;
+  start_date?: string;
+  end_date?: string;
+}
+
+interface DbDebtCdsRow extends QueryResultRow {
+  date: Date | string;
+  cds_index: number;
+  index_label: string | null;
+  tenor: number;
+  tenor_label: string | null;
+  index_bp: number | null;
+}
+
+function transformCdsRow(r: DbDebtCdsRow): DebtCdsRow {
+  return {
+    date: formatDate(r.date),
+    cds_index: r.index_label ?? "",
+    tenor: r.tenor_label ?? "",
+    index_bp: toNum(r.index_bp),
+  };
+}
+
+export async function getDebtCdsDaily(
+  query_in: DebtCdsQuery,
+): Promise<DebtCdsResponse> {
+  const indexCode = query_in.index
+    ? encodeLabelParam("cds_index", query_in.index)
+    : null;
+  if (indexCode == null) return { rows: [] };
+
+  const params: unknown[] = [indexCode];
+  const where: string[] = ["c.cds_index = $1::smallint"];
+
+  const startDate = toDateParam(query_in.start_date);
+  const endDate = toDateParam(query_in.end_date);
+  if (startDate) {
+    where.push(`c.date >= $${params.length + 1}::date`);
+    params.push(startDate);
+  }
+  if (endDate) {
+    where.push(`c.date <= $${params.length + 1}::date`);
+    params.push(endDate);
+  }
+
+  const whereClause = `WHERE ${where.join(" AND ")}`;
+  const selectColumns = [
+    "c.date",
+    "c.cds_index",
+    `${labelDecodeSql("cds_index", "c.cds_index")} AS index_label`,
+    "c.tenor",
+    `${labelDecodeSql("bond_tenor", "c.tenor")} AS tenor_label`,
+    "c.index_bp",
+  ].join(", ");
+
+  const { sql } = renderSqlView("data_viz/api/services/debt/cds", {
+    select_columns: sqlFrag(selectColumns),
+    where_clause: sqlFrag(whereClause),
+  });
+  const rows = await queryRows<DbDebtCdsRow>(sql, params);
+  return { rows: rows.map(transformCdsRow) };
 }

@@ -8,7 +8,9 @@
 -- decoded back to the labels the UI speaks.
 -- Serves GET /api/live-data/trading-signals/rules.
 -- args:
---   code: value text — the code whose rule cells to list
+--   codes: value text[] — the code's STORED forms (a stock's bare pick +
+--     its exchange-suffix variants — the tables key stocks WITH the
+--     suffix; an etf / index code is itself), matched with = ANY(...)
 --   sec_type_decode: fragment — labelDecodeSql("sec_type", "r.sec_type")
 --   signal_type_decode: fragment — labelDecodeSql("signal_type", "r.signal_type")
 --   signal_sub_type_decode: fragment — labelDecodeSql("signal_sub_type", "r.signal_sub_type")
@@ -38,6 +40,6 @@ SELECT r.code,
      FROM analysis_signals.signal_rules r
      LEFT JOIN static.signal_rules_docs d
             ON d.signal_type = r.signal_type{{perf_join}}
-     WHERE r.sec_type = {{sec_type_code}} AND r.code = {{code}}
+     WHERE r.sec_type = {{sec_type_code}} AND r.code = ANY({{codes}}::text[])
      ORDER BY r.signal_type, r.signal_sub_type, r.trend,
               r.regime_state, r.action

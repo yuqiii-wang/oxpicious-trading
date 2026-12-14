@@ -82,6 +82,19 @@ export const INT_GTE1_OR_NULL: FieldRule = {
   },
 };
 
+/** Optional "HH:MM" (24h) clock time, blank = null — the service_config
+ *  start_time field (the arrangement's daily due boundary,
+ *  Asia/Shanghai; blank = the code fallback 15:30). */
+export const CLOCK_OR_NULL: FieldRule = {
+  hint: "HH:MM (24h) · blank = null (code fallback 15:30)",
+  error: (t) => {
+    if (isBlank(t)) return null;
+    return /^([01]\d|2[0-3]):([0-5]\d)$/.test(t.trim())
+      ? null
+      : "must be HH:MM (00:00–23:59) or blank (= null)";
+  },
+};
+
 /** Dotted service name — the name IS the tree path. "default" (the
  *  fallback file's name) is a plain single segment, so it passes too. */
 export const DOTTED_NAME: FieldRule = {

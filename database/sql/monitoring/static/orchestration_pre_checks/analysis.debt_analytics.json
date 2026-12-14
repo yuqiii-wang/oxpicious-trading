@@ -12,9 +12,6 @@
       "table": "analysis.debt_curve_pca"
     },
     {
-      "table": "analysis.debt_curve_pca_loadings"
-    },
-    {
       "table": "analysis.debt_carry"
     },
     {
@@ -28,6 +25,9 @@
     },
     {
       "table": "analysis.debt_roof_floor_estimates"
+    },
+    {
+      "table": "analysis.debt_rsi_ranks"
     }
   ],
   "notes": "Presence = the session's rows in the seven analysis.debt_* tables (the Debt tab's panels; PK date, the two per-index tables — the equity premium and the stock-bond see-saw — PK (code, date)). The two per-index slices carry NO code_scope: since 2026-11-29 the nightly run builds EVERY index code (its passed --codes default — the 10 study indices + the broad-market flagships before, when the slice was pinned to them so an on-demand --code row could not mask a missing nightly session; with every index built nightly any row of the session is the nightly pass's own). analysis.debt_yield_streaks (added 2026-11-29) is deliberately NOT listed: an EPISODES table (PK curve/tenor/period/pct_type/start_date/end_date, no date column) — a session where no series is in a band break legitimately has no rows, so a per-session presence probe would false-flag; its currency is watched by the daily_check view instead (a lag-tolerant max(end_date) frontier). analysis.debt_roof_floor_lines / analysis.debt_roof_floor_estimates ARE listed: they write on every published session (both start at each series' FIRST session; since 2026-12-01 the lines rows also carry the short-term signal rule columns — the former stand-alone analysis.debt_short_term_movements table, listed here until then, folded into them and was dropped), so a per-session presence probe cannot false-flag."

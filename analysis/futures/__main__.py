@@ -260,7 +260,8 @@ class FuturesExtAnalysis(DataAnalysis):
 
         # ---- Step 1: fetch futures + underlying data ---------------------
         logger.info("\n  [1/4] Fetching futures + underlying data...")
-        df = await fetch_futures_data(conn)
+        # SRC read — replica via the lag gate
+        df = await fetch_futures_data(self.read_conn)
         logger.info(f"    {len(df):,} (date, code) rows with valid underlying data")
         if df.empty:
             logger.info("    no data; skipping.")

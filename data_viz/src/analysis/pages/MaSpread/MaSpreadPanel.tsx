@@ -28,14 +28,15 @@
  *     the plot freezes under a translucent spinner (BaseChart
  *     freezeOnLoading); a pick on an unloaded section fetches its group
  *     first and applies when it lands.
- *   · The main plot and the MA-Chain Alignment section share one synced
- *     viewport + hover crosshair (zoomRange state threaded into both
- *     option builders + shared/charts/tooltipSync forwarding — manual
- *     sync, no echarts.connect): this plot's slider drives the alignment
- *     chart's window (the alignment chart has no slider) and a hover on
- *     either raises the vertical axisPointer + tooltip on both.
+ *   · The main plot and the TWO footer companion charts (MA-Chain
+ *     Alignment, Money-Flow Bases) share one synced viewport + hover
+ *     crosshair (zoomRange state threaded into the option builders +
+ *     shared/charts/tooltipSync forwarding — manual sync, no
+ *     echarts.connect): this plot's slider drives the companions'
+ *     windows (they have no slider) and a hover on any chart raises the
+ *     vertical axisPointer + tooltip on all three.
  */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Stack, Typography } from "@mui/material";
 import ChartCard from "@/shared/components/ChartCard";
 import AnalysisRunButton from "@/components/AnalysisRunButton";
@@ -57,7 +58,12 @@ import {
   computeStreakBandWindow,
 } from "@/shared/charts/streakBands";
 import type { PanelProps, ChartOverlay, ChartZoomRange } from "./types";
-import { RF_ESTIMATE_DEFAULT_METHOD } from "./constants";
+import {
+  RF_ESTIMATE_DEFAULT_METHOD,
+  rsiPeriodFillWindows,
+  rsiPeriodsKey,
+  type MoneyFlowBase,
+} from "./constants";
 import { syncTipTo } from "@/shared/charts/tooltipSync";
 import {
   shortLabel,
@@ -76,6 +82,7 @@ import {
   buildMomentumTrend,
   buildOhlcGapShades,
   buildRsiRankShades,
+  buildRsiPeriodShades,
   buildTrendShades,
   composeChartOption,
 } from "./shadeBuilders";
@@ -87,11 +94,14 @@ import { RsiTrendsSection } from "./sections/RsiTrendsSection";
 import { MomentumSection } from "./sections/MomentumSection";
 import { AlignmentSection } from "./sections/AlignmentSection";
 import { RoofFloorSection } from "./sections/RoofFloorSection";
+import { RoofFloorGapsSection } from "./sections/RoofFloorGapsSection";
+import type { RoofFloorMode } from "./chartOption/roofFloor";
 import { HighLowStreaksSection } from "./sections/HighLowStreaksSection";
 import { PxVolSection, PxVolCaption } from "./sections/PxVolSection";
 import { OhlcGapsSection } from "./sections/OhlcGapsSection";
 import { MarketRegimesSection } from "./sections/MarketRegimesSection";
 import { TrendSection } from "./sections/TrendSection";
+import { MoneyFlowBasesSection } from "./sections/MoneyFlowBasesSection";
 
 export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   // Reactive light/dark theme — single source of truth for every option
@@ -123,6 +133,8 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
     metricError,
     ensureMetric,
     ensureMetrics,
+    ensureRsiPeriods,
+    rsiPeriodsLoading,
     handleAnalysisRunCompleted,
   } = useMaSpreadData(code, secType, handlePairsLanded);
   const amtLoaded = extras.amtPairs != null;
@@ -134,7 +146,9 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   const [bollingerK, setBollingerK] = useState(2);
 
   // The chart's right-axis overlay switch (the Amt | Slopes | Curvatures
-  // group in the header) — see the ChartOverlay doc in ./types.
+  // group in the header) — see the ChartOverlay doc in ./types. A code
+  // with no trading amount (the macro scope) defaults to Slopes — the
+  // Amt option is disabled below.
   const [chartOverlay, setChartOverlay] = useState<ChartOverlay>("amt");
 
   // OHLC display mode — "percentage" (default) rebases OHLC + MAs to % change
@@ -171,8 +185,12 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   );
 
   // Enabled roof/floor window (trading days) — null = off; the trendlines
-  // converge on anchorIdx (declared with the pair pick above).
+  // converge on anchorIdx (declared with the pair pick above). rfMode says
+  // which row owns it — the Trendlines row (the (top, 2nd) trendlines +
+  // rebound audit) or the Gaps row (plus the rise/fall slope lines, no
+  // audit); the rows are exclusive through this one slot.
   const [roofFloorWindow, setRoofFloorWindow] = useState<number | null>(null);
+  const [roofFloorMode, setRoofFloorMode] = useState<RoofFloorMode>("trend");
 
   // Roof/floor Est-levels overlay (needs a roof/floor window enabled):
   // rfEstOn toggles the two horizontal estimated roof/floor lines at the
@@ -227,14 +245,18 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
     handlePxVolVolClick,
     rsiTopPct,
     handleRsiTopPctSelect,
+    rsiUnitMode,
+    handleRsiUnitModeSelect,
     clearAllShades,
   } = useShadeFamilies({
     code,
     secType,
     ensureMetric,
+    ensureRsiPeriods,
     ensureSpans,
     rsiDays,
     rsiRanksLoaded: extras.rsiRanks != null,
+    rsiPeriodsLoaded: extras.rsiPeriods != null,
   });
 
   // Trend-phase spans (analysis.trend_days) — the picked phases' shade
@@ -245,6 +267,12 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   // the fixed anchors + volatility-adaptive terms; the group auto-loads
   // with the chart blocks (the chips' lookback labels need it).
   const [momentumTerms, setMomentumTerms] = useState<MomentumTerm[]>([]);
+
+  // Money-Flow Bases section state (the footer's second companion chart):
+  // multi-pick of the bases the four money-flow signal families are
+  // computed from; the "money_flow" group loads on the first pick
+  // (fetch-through below).
+  const [moneyFlowBases, setMoneyFlowBases] = useState<MoneyFlowBase[]>([]);
 
   // Pure toggle (functional update — rapid clicks can't race the closure);
   // the pct arm/clear lifecycle lives in useShadeFamilies.
@@ -277,6 +305,38 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
     [ensureMetric, extras.momentum],
   );
 
+  // Money-Flow Bases pick — the fetch-through pattern (the first pick
+  // loads the "money_flow" group, the pick applies when it lands; the
+  // section disables a base the served rows cannot draw, and caps the
+  // picks at two — the handler guards the same cap for safety).
+  const handleMoneyFlowBaseToggle = useCallback(
+    (base: MoneyFlowBase) => {
+      const apply = () =>
+        setMoneyFlowBases((prev) => {
+          if (!prev.includes(base) && prev.length >= 2) return prev;
+          return prev.includes(base)
+            ? prev.filter((b) => b !== base)
+            : [...prev, base];
+        });
+      if (extras.moneyFlow == null) {
+        void ensureMetric("money_flow").then(apply);
+      } else {
+        apply();
+      }
+    },
+    [ensureMetric, extras.moneyFlow],
+  );
+
+  // Carried picks rehydrate after a code switch / refresh: the extras
+  // state resets per code, so picks left on re-fetch the group (the
+  // companion chart follows the pick across codes, like every other
+  // section's loaded group does).
+  useEffect(() => {
+    if (moneyFlowBases.length > 0 && extras.moneyFlow == null) {
+      void ensureMetric("money_flow");
+    }
+  }, [moneyFlowBases.length, extras.moneyFlow, ensureMetric]);
+
   // ---- Derived rows / lookups ----------------------------------------------
 
   // The first pair's rows — the card subtitle (date range + bar count)
@@ -287,6 +347,50 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   // the per-security build button (AnalysisRunButton). Loading counts as
   // "present" so the button doesn't bold-flicker on every fetch.
   const hasAnalysisData = loading || firstPairRows.length > 0;
+
+  // Per-code data-capability gates (2026-12-05, user-directed "for macro
+  // there is no ohlcv but just close price, so on missing ohlcv just show
+  // close price curve, and disable certain btn for missing data"). Derived
+  // from the loaded chart rows — never a hardcoded code list: the macro
+  // scope (sec_type 'macro') carries NO CNY trading_amount (its quote
+  // units are not turnover), and its close-only series (ust / sofr / iorb /
+  // the CN policy rates + operation amounts) carry no OHLC range either.
+  // The amount machinery (Amt overlay · Amt/MA chips · Px-Vol States) is
+  // disabled without trading_amount; the OHLC-range machinery (Top-10%
+  // OHLC Days · High/Low Streaks) without open/high/low — the close-price
+  // curve and every close-based section (pairs, RSI, momentum, roof/floor,
+  // alignment) render as usual.
+  const hasTradingAmt = useMemo(
+    () => firstPairRows.some((r) => r.trading_amount != null),
+    [firstPairRows],
+  );
+  const hasOhlcRange = useMemo(
+    () => firstPairRows.some((r) => r.high != null || r.low != null),
+    [firstPairRows],
+  );
+  // A code with no trading amount never shows the Amt overlay (the
+  // "clear to Amt" resets below included) — fall back to Slopes once the
+  // rows land (and after every reset that targets "amt"); when the code
+  // DOES carry amounts and the fallback fired before the data landed,
+  // restore Amt unless the user has manually picked an overlay.
+  const amtOverlayAvailable = hasTradingAmt;
+  const overlayTouchedRef = useRef(false);
+  const overlayAutoFellBackRef = useRef(false);
+  useEffect(() => {
+    if (!hasTradingAmt) {
+      if (chartOverlay === "amt") {
+        setChartOverlay("slope");
+        overlayAutoFellBackRef.current = true;
+      }
+    } else if (
+      overlayAutoFellBackRef.current &&
+      !overlayTouchedRef.current &&
+      chartOverlay === "slope"
+    ) {
+      setChartOverlay("amt");
+      overlayAutoFellBackRef.current = false;
+    }
+  }, [hasTradingAmt, chartOverlay]);
 
   // The full pairs list — the 18 default series plus the 5 Amt/MA series
   // once the "amt" extras group has loaded. Used for the pair chips, the
@@ -393,10 +497,28 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
     [gapMarks, extras.ohlcGaps, selectedPair],
   );
 
+  // The RSI Trends shade: "dates" = the by-date rank bands; "periods" =
+  // the incremental period counter's output (one rect per ≤5-day period
+  // — the builder draws nothing while the payload is mid-refetch for
+  // another pct / fill order).
   const rsiRankShades = useMemo(
-    () => buildRsiRankShades(rsiTopPct, rsiDays, extras.rsiRanks, selectedPair),
-    [rsiTopPct, rsiDays, extras.rsiRanks, selectedPair],
+    () =>
+      rsiUnitMode === "periods"
+        ? buildRsiPeriodShades(rsiTopPct, rsiDays, extras.rsiPeriods, selectedPair)
+        : buildRsiRankShades(rsiTopPct, rsiDays, extras.rsiRanks, selectedPair),
+    [rsiUnitMode, rsiTopPct, rsiDays, extras.rsiPeriods, extras.rsiRanks, selectedPair],
   );
+
+  // The periods caption's numbers: the counter's verdict once its
+  // payload answers the active pct + fill order (null = not landed /
+  // a fetch in flight).
+  const rsiPeriodMeta = useMemo(() => {
+    const settled = extras.rsiPeriods;
+    if (rsiTopPct == null || settled == null) return null;
+    return settled.key === rsiPeriodsKey(rsiTopPct, rsiPeriodFillWindows(rsiDays))
+      ? settled.meta
+      : null;
+  }, [extras.rsiPeriods, rsiTopPct, rsiDays]);
 
   const trendShades = useMemo(
     () => buildTrendShades(trendPicks, trendSpans),
@@ -427,6 +549,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
         momentumTrend,
         momentumLinesActive,
         roofFloorWindow,
+        roofFloorMode,
         anchorIdx,
         rfEstOn,
         rfEstMethod,
@@ -465,6 +588,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
       momentumLinesActive,
       ohlcMode,
       roofFloorWindow,
+      roofFloorMode,
       anchorIdx,
       extras.ohlc,
       extras.rfEstimates,
@@ -488,9 +612,11 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
 
   // ---- AI Ask — wire the OUTER card (the chart body is a bare BaseChart).
   const maAiAskRef = useRef<ECharts | null>(null);
-  // The alignment companion chart's instance + the re-entrancy guard for
-  // the cross-chart hover sync (shared/charts/tooltipSync).
+  // The companion charts' instances (MA-Chain Alignment + Money-Flow
+  // Bases) + the re-entrancy guard for the cross-chart hover sync
+  // (shared/charts/tooltipSync).
   const alignmentChartRef = useRef<ECharts | null>(null);
+  const basesChartRef = useRef<ECharts | null>(null);
   const syncingRef = useRef(false);
   const shortName = selectedPair ? shortLabel(selectedPair.ma_short, selectedPair.kind) : "";
   const longName = selectedPair
@@ -519,6 +645,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
         longName,
         bollingerK,
         roofFloorWindow,
+        roofFloorMode,
         rfEstOn,
         rfEstMethod,
         streakLabel,
@@ -542,6 +669,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
       longName,
       bollingerK,
       roofFloorWindow,
+      roofFloorMode,
       rfEstOn,
       rfEstMethod,
       streakLabel,
@@ -564,27 +692,38 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   });
 
   // ---- Cross-chart sync: shared zoom window + hover tooltip ------------------
-  // Hovering either chart forwards the hovered category index to the other
-  // as a pixel point (manual showTip/hideTip via shared/charts/tooltipSync),
-  // so both plots raise the vertical axisPointer + tooltip on the same
-  // date. The plot and the alignment chart share the exact same full-window
-  // date axis, so the index maps 1:1.
+  // Hovering any of the THREE charts (main plot, MA-Chain Alignment,
+  // Money-Flow Bases — all sharing the exact same full-window date axis,
+  // so the index maps 1:1) forwards the hovered category index to the
+  // other two as a pixel point (manual showTip/hideTip via
+  // shared/charts/tooltipSync), so every chart raises the vertical
+  // axisPointer + tooltip on the same date.
   const handleMainTipSync = useCallback(
     (params: unknown) => {
       syncTipTo(alignmentChartRef.current, params, syncingRef, maAiAskRef.current);
+      syncTipTo(basesChartRef.current, params, syncingRef, maAiAskRef.current);
     },
     [],
   );
   const handleAlignmentTipSync = useCallback(
     (params: unknown) => {
       syncTipTo(maAiAskRef.current, params, syncingRef, alignmentChartRef.current);
+      syncTipTo(basesChartRef.current, params, syncingRef, alignmentChartRef.current);
     },
     [],
   );
-  // Leaving either chart hides the tooltip + axis pointer on BOTH charts.
+  const handleBasesTipSync = useCallback(
+    (params: unknown) => {
+      syncTipTo(maAiAskRef.current, params, syncingRef, basesChartRef.current);
+      syncTipTo(alignmentChartRef.current, params, syncingRef, basesChartRef.current);
+    },
+    [],
+  );
+  // Leaving any chart hides the tooltip + axis pointer on ALL charts.
   const hideAllTips = useCallback(() => {
     maAiAskRef.current?.dispatchAction({ type: "hideTip", escapeConnect: true });
     alignmentChartRef.current?.dispatchAction({ type: "hideTip", escapeConnect: true });
+    basesChartRef.current?.dispatchAction({ type: "hideTip", escapeConnect: true });
   }, []);
   const mainChartEvents = useMemo(
     () => ({
@@ -601,6 +740,14 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
       globalout: hideAllTips,
     }),
     [handleZoom, handleAlignmentTipSync, hideAllTips],
+  );
+  const basesChartEvents = useMemo(
+    () => ({
+      dataZoom: handleZoom,
+      updateAxisPointer: handleBasesTipSync,
+      globalout: hideAllTips,
+    }),
+    [handleZoom, handleBasesTipSync, hideAllTips],
   );
 
   // ---- Sub-header + canvas interaction ---------------------------------------
@@ -632,10 +779,11 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   // the section's own "shade" chip and the clicked anchor survive.
   const handleRoofFloorWindowClick = useCallback(
     (w: number) => {
-      const turningOn = roofFloorWindow !== w;
+      const turningOn = roofFloorWindow !== w || roofFloorMode !== "trend";
       const apply = () => {
         if (!turningOn) {
           setRoofFloorWindow(null);
+          setRoofFloorMode("trend");
           return;
         }
         setChartOverlay("amt");
@@ -644,6 +792,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
         clearAllShades();
         if (amtPairSelected) setSelectedPairIdx(0);
         setRoofFloorWindow(w);
+        setRoofFloorMode("trend");
       };
       if (extras.ohlc == null) {
         void ensureMetrics(["ohlc", "rfaudit"]).then(apply);
@@ -653,7 +802,37 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
         apply();
       }
     },
-    [ensureMetric, ensureMetrics, extras.ohlc, extras.rfRebounds, roofFloorWindow, amtPairSelected, clearAllShades],
+    [ensureMetric, ensureMetrics, extras.ohlc, extras.rfRebounds, roofFloorWindow, roofFloorMode, amtPairSelected, clearAllShades],
+  );
+
+  // The Gaps row's window click — same exclusivity + fetch-through as the
+  // Trendlines handler, but claims the slot in "gaps" mode (the rise/fall
+  // slope lines; no rebound audit). Only the "ohlc" extras group is
+  // needed — the audit fetch is skipped.
+  const handleRoofFloorGapsWindowClick = useCallback(
+    (w: number) => {
+      const turningOn = roofFloorWindow !== w || roofFloorMode !== "gaps";
+      const apply = () => {
+        if (!turningOn) {
+          setRoofFloorWindow(null);
+          setRoofFloorMode("trend");
+          return;
+        }
+        setChartOverlay("amt");
+        setRsiDays([]);
+        setMomentumTerms([]);
+        clearAllShades();
+        if (amtPairSelected) setSelectedPairIdx(0);
+        setRoofFloorWindow(w);
+        setRoofFloorMode("gaps");
+      };
+      if (extras.ohlc == null) {
+        void ensureMetric("ohlc").then(apply);
+      } else {
+        apply();
+      }
+    },
+    [ensureMetric, extras.ohlc, roofFloorWindow, roofFloorMode, amtPairSelected, clearAllShades],
   );
 
   // ---- Pair chip clicks (fetch-through for the Amt/MA chips) -----------------
@@ -698,9 +877,13 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
               showBollinger={selectedPair.ma_short === 0 || selectedPair.kind === "amt"}
               bollingerK={bollingerK}
               onBollingerKChange={setBollingerK}
-              chartOverlay={chartOverlay}
-              onChartOverlayChange={setChartOverlay}
-              overlayDisabled={amtPairSelected}
+            chartOverlay={chartOverlay}
+            onChartOverlayChange={(o) => {
+              overlayTouchedRef.current = true;
+              setChartOverlay(o);
+            }}
+            overlayDisabled={amtPairSelected}
+            amtOverlayAvailable={amtOverlayAvailable}
               ohlcMode={ohlcMode}
               onOhlcModeChange={setOhlcMode}
             />
@@ -732,7 +915,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
         variant="bare"
         option={chartOption}
         height={420}
-        loading={loading || extrasLoading || regimesLoading}
+        loading={loading || extrasLoading || regimesLoading || rsiPeriodsLoading}
         freezeOnLoading
         error={error}
         emptyText={
@@ -747,21 +930,35 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
         }}
         footer={
           !loading && !error && pairs.length > 0 ? (
-            /* MA-Chain Alignment — beneath the main plot (its own mini
-               chart + verdict chip; see sections/AlignmentSection). The
-               shared zoomRange viewport + the hover-tip forwarding bind it
-               to this plot: the slider drives its window and a hover on
-               either chart raises the vertical axisPointer + tooltip on
-               both. */
-            <AlignmentSection
-              alignmentRows={extras.alignment}
-              loading={loadingMetrics.includes("alignment")}
-              zoom={zoomRange}
-              onReady={(c) => {
-                alignmentChartRef.current = c;
-              }}
-              onEvents={alignmentChartEvents}
-            />
+            /* Companion charts beneath the main plot, sharing the one
+               synced window + the hover crosshair: the MA-Chain
+               Alignment section, then the Money-Flow Bases section (the
+               bases the four money-flow signal families read; its pick
+               loads the "money_flow" group fetch-through). See
+               sections/AlignmentSection + sections/MoneyFlowBasesSection. */
+            <>
+              <AlignmentSection
+                alignmentRows={extras.alignment}
+                loading={loadingMetrics.includes("alignment")}
+                zoom={zoomRange}
+                onReady={(c) => {
+                  alignmentChartRef.current = c;
+                }}
+                onEvents={alignmentChartEvents}
+              />
+              <MoneyFlowBasesSection
+                moneyFlow={extras.moneyFlow}
+                picks={moneyFlowBases}
+                onToggleBase={handleMoneyFlowBaseToggle}
+                disabled={extrasLoading}
+                loading={loadingMetrics.includes("money_flow")}
+                zoom={zoomRange}
+                onReady={(c) => {
+                  basesChartRef.current = c;
+                }}
+                onEvents={basesChartEvents}
+              />
+            </>
           ) : undefined
         }
       >
@@ -777,6 +974,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
             amtPairSelected={amtPairSelected}
             disabled={extrasLoading}
             amtLoaded={amtLoaded}
+            amtAvailable={hasTradingAmt}
             onChipClick={handlePairChipClick}
             onAmtPlaceholderClick={handleAmtPlaceholderClick}
           />
@@ -788,6 +986,10 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
             rsiTopPct={rsiTopPct}
             onToggleDay={toggleRsiDay}
             onSelectPct={handleRsiTopPctSelect}
+            rsiUnitMode={rsiUnitMode}
+            onUnitModeSelect={handleRsiUnitModeSelect}
+            periodsLoading={rsiPeriodsLoading}
+            periodMeta={rsiPeriodMeta}
           />
 
           <MomentumSection
@@ -800,6 +1002,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
 
           <RoofFloorSection
             roofFloorWindow={roofFloorWindow}
+            roofFloorMode={roofFloorMode}
             onWindowClick={handleRoofFloorWindowClick}
             rfEstOn={rfEstOn}
             onEstToggle={handleRfEstToggle}
@@ -812,12 +1015,21 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
             rfRebounds={extras.rfRebounds}
           />
 
+          <RoofFloorGapsSection
+            roofFloorWindow={roofFloorWindow}
+            roofFloorMode={roofFloorMode}
+            onWindowClick={handleRoofFloorGapsWindowClick}
+            disabled={extrasLoading}
+            anchorIdx={anchorIdx}
+            firstPairRows={firstPairRows}
+          />
+
           <HighLowStreaksSection
             streakPeriod={streakPeriod}
             streakPct={streakPct}
             onPeriodClick={handleStreakPeriodClick}
             onPctClick={toggleStreakPct}
-            disabled={extrasLoading}
+            disabled={extrasLoading || !hasOhlcRange}
             streakWin={streakWin}
             longStreaks={longStreaks}
             anchorIdx={anchorIdx}
@@ -830,13 +1042,13 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
             pxVolVol={pxVolVol}
             onSpeedClick={handlePxVolSpeedClick}
             onVolClick={handlePxVolVolClick}
-            disabled={extrasLoading}
+            disabled={extrasLoading || !hasTradingAmt}
           />
 
           <OhlcGapsSection
             gapMarks={gapMarks}
             onToggle={handleGapMarkClick}
-            disabled={extrasLoading}
+            disabled={extrasLoading || !hasOhlcRange}
             counts={ohlcGapCounts}
           />
 

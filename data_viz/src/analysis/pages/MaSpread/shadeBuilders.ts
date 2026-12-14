@@ -63,14 +63,17 @@ import {
   type TrendSpansRecord,
   type TrendType,
 } from "./chartOption";
+import type { RoofFloorMode } from "./chartOption/roofFloor";
 import {
   MOMENTUM_TERM_COLORS,
   MOMENTUM_VALUE_KEYS,
   MOMENTUM_TERMS,
   RSI_SHADE_BASE_OPACITY,
   RSI_WINDOWS,
+  rsiPeriodFillWindows,
+  rsiPeriodsKey,
 } from "./constants";
-import type { ChartOverlay, ChartZoomRange, GapMarksState } from "./types";
+import type { ChartOverlay, ChartZoomRange, GapMarksState, MovAveSpreadRsiPeriodState } from "./types";
 
 /** A span-overlay entry structurally identical to ShadeOverlay (the
  *  regime/trend builders' local type — kept explicit to match the arrays
@@ -478,6 +481,58 @@ export function buildRsiRankShades(
 }
 
 /**
+ * The RSI Trends section's "periods" unit mode shades — the incremental
+ * period counter's output (GET /mov-ave-spread/rsi-periods at the picked
+ * pct + the days row's fill order): ONE rect PER PERIOD, a maximal run
+ * of consecutive same-side qualifying days of at most 5 days. Unlike the
+ * date mode the pct is a target in PERIOD units against the code's
+ * biz-day count — the counter widened the day threshold until both
+ * sides reached it — so the shaded dates are a different, wider set
+ * than buildRsiRankShades'. Every date sits in at most one period (the
+ * first window in fill order takes it), so the rects never stack: each
+ * draws the flat base fill. A payload settled for another (pct, fill
+ * order) — a fetch in flight — draws nothing.
+ */
+export function buildRsiPeriodShades(
+  rsiTopPct: number | null,
+  rsiDays: readonly number[],
+  periodsState: MovAveSpreadRsiPeriodState | undefined,
+  selectedPair: MovAveSpreadPairSeries | undefined,
+): ShadeOverlay[] {
+  if (rsiTopPct == null || periodsState == null || selectedPair == null) return [];
+  if (periodsState.key !== rsiPeriodsKey(rsiTopPct, rsiPeriodFillWindows(rsiDays))) {
+    return [];
+  }
+  const axisDates = new Set(selectedPair.rows.map((r) => r.date));
+  const rects = (side: "rise" | "drop", accent: string): ShadeOverlay["data"] =>
+    periodsState.periods
+      .filter(
+        (p) => p.side === side && axisDates.has(p.start_date) && axisDates.has(p.end_date),
+      )
+      .map((p) => [
+        {
+          xAxis: p.start_date,
+          itemStyle: { color: accent, opacity: RSI_SHADE_BASE_OPACITY },
+        },
+        { xAxis: p.end_date },
+      ]);
+  // The half pct in percent (e.g. picked 1% → 0.5) for the legend labels.
+  const halfPct = Math.round(rsiTopPct * 500) / 10;
+  const fill = periodsState.windows;
+  const wLabel = fill.length === 1 ? `RSI${fill[0]} ` : "";
+  const out: ShadeOverlay[] = [];
+  const riseRects = rects("rise", UP_COLOR);
+  const dropRects = rects("drop", DOWN_COLOR);
+  if (riseRects.length > 0) {
+    out.push({ label: `${wLabel}Rise periods ${halfPct}%`, accent: UP_COLOR, data: riseRects });
+  }
+  if (dropRects.length > 0) {
+    out.push({ label: `${wLabel}Drop periods ${halfPct}%`, accent: DOWN_COLOR, data: dropRects });
+  }
+  return out;
+}
+
+/**
  * The Trend section's SHADES — the signals tier's spans
  * (analysis.trend_days, the RSI re-entry classification; date-based rects
  * — no pair-row alignment needed, so the shades draw on the selected pair
@@ -523,6 +578,9 @@ export interface ComposeChartOptionArgs {
   momentumTrend: MomentumTrendSpec | null;
   momentumLinesActive: boolean;
   roofFloorWindow: number | null;
+  /** Which roof/floor row owns the enabled window (the rows' chart
+   *  branches). Default "trend". */
+  roofFloorMode: RoofFloorMode;
   anchorIdx: number | null;
   rfEstOn: boolean;
   rfEstMethod: RoofFloorEstimateMethod;
@@ -577,6 +635,7 @@ export function composeChartOption(args: ComposeChartOptionArgs): EChartsOption 
     momentumTrend,
     momentumLinesActive,
     roofFloorWindow,
+    roofFloorMode,
     anchorIdx,
     rfEstOn,
     rfEstMethod,
@@ -632,6 +691,7 @@ export function composeChartOption(args: ComposeChartOptionArgs): EChartsOption 
         momentumTrend,
         ohlcMode,
         roofFloorWindow,
+        roofFloorMode,
         roofFloorClickIdx: anchorIdx,
         roofFloorRows: ohlcRows,
         roofFloorEstRows: rfEstimates,

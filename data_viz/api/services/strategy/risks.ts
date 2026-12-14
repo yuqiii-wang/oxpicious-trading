@@ -6,7 +6,7 @@
 import { formatDate, toNum } from "../infra/db.service.js";
 import { querySqlView } from "@api/lib/sql-views";
 import type {
-  MaSpreadSecType,
+  StrategySecType,
   StrategyRiskSeq,
   StrategyRiskPeriod,
   StrategyRiskResponse,
@@ -181,7 +181,7 @@ export async function fetchStrategyRisks(
    *  of the latest/active run's. */
   seqId?: number | null,
 ): Promise<StrategyRiskResponse> {
-  const secType = (rawSecType as MaSpreadSecType) ?? "index";
+  const secType = (rawSecType as StrategySecType) ?? "index";
 
   // 1. Fetch the risk_seq row: the seq_id-selected run (run-history
   //    selector) when given, else the latest/active one.

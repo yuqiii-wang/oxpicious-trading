@@ -115,18 +115,18 @@ SSE_ETF_PREFIXES: Tuple[str, ...] = (
 )
 SZSE_ETF_PREFIXES: Tuple[str, ...] = ("158", "159")
 
-# Registry owner of this family — the per-fund services' default universe
+# Registry issuer of this family — the per-fund services' default universe
 # is the curated ACTIVE ETF registry (venue=etf entries of
 # database/sec_statics/active_funds/e_fund.json), NOT the whole listed-ETF
 # fundlist set. A missing/empty registry raises (never silently falls back
 # to an all-funds crawl). The daily trend stays all-funds regardless.
-ACTIVE_FUNDS_OWNER_ID = "e_fund"
+ACTIVE_FUNDS_ISSUER_ID = "e_fund"
 
 
 def active_etf_universe_codes() -> Tuple[str, ...]:
-    """Default per-fund universe — the owner's curated active ETF codes."""
+    """Default per-fund universe — the issuer's curated active ETF codes."""
     return tuple(sorted(
-        f.code for f in require_active_etf_funds(ACTIVE_FUNDS_OWNER_ID)))
+        f.code for f in require_active_etf_funds(ACTIVE_FUNDS_ISSUER_ID)))
 
 
 def filter_universe_to_active(

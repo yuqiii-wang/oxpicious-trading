@@ -1,0 +1,10 @@
+{
+  "service": "builds.pboc_stats",
+  "check": "db_source_freshness",
+  "params": {
+    "view": "server_cluster/monitor/non_daily/pboc_stats_fresh",
+    "max_age_days": 65
+  },
+  "rerun_args": [],
+  "notes": "The PBoC monthly statistics tables' frontier: the newest month-end carried by stats.pboc_monthly_identity + the five stats.pboc_* satellites must be younger than max_age_days. The monthly pass (the 1st) lands each new publication one month up (the PBoC publishes around the 13th of the following month), so the frontier ages to ~60 days right before a pass and resets to ~31 days after it — an age past 65 means a monthly pass did not advance the tables. Rebuild is the idempotent missing-month build (never --force)."
+}

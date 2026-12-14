@@ -6,17 +6,15 @@
  * each industry's non-this-industry price series and overlays green/red shades
  * between the benchmark curve and each industry's non-this-industry curve.
  *
- * A toggle (Today / Rolling) switches between:
- *   • Today    — raw close vs non_this_industry_price (daily snapshot).
- *   • Rolling  — 100-rebased benchmark vs the selected rolling_Xdays_price
- *                column (cumulative performance over the trailing X-day
- *                window).
+ * A toggle (Today / Rolling) switches the benchmark line's display between:
+ *   • Today    — raw close level.
+ *   • Rolling  — 100-rebased benchmark (percentage performance).
  *
- * A rolling-days DROPDOWN selects which trailing window drives the shade
- * overlay — only 60 trading days is offered (2026-11-21: the other window
- * options were removed). It picks one of the pre-materialized
- * benchmark_non_this_industry_rolling_{N}days_price columns from
- * analysis.industry_attributions.
+ * The shade overlay's trailing window is FIXED at 60 trading days — the
+ * only pre-materialized benchmark_non_this_industry_rolling_{N}days_price
+ * column left in analysis.industry_attributions (the 5/20/120/252/504d
+ * columns were consolidated away 2026-12-12; the dropdown had been down to
+ * this single option since 2026-11-21).
  *
  * The chart is CLICKABLE — clicking anywhere inside the plot grid selects the
  * nearest date (via onCanvasClick), which flows up to the parent and updates
@@ -41,9 +39,6 @@ import {
   Alert,
   Box,
   CircularProgress,
-  FormControl,
-  MenuItem,
-  Select,
   Stack,
   ToggleButton,
   ToggleButtonGroup,
@@ -62,12 +57,10 @@ import type {
   IndustryAttributionPriceSeriesResponse,
 } from "@shared/types";
 import type { ECharts } from "echarts";
-import type { BenchmarkPriceChartProps, RollingDays } from "./types";
+import type { BenchmarkPriceChartProps } from "./types";
 import {
-  ATTRIBUTION_ROLLING_DAYS,
+  ATTRIBUTION_ROLLING_FIELD,
   DEFAULT_ATTRIBUTION_ROLLING_DAYS,
-  ROLLING_DAYS_LABELS,
-  ROLLING_DAYS_FIELD,
 } from "./constants";
 import { buildBenchmarkPriceOption, type IndustryShadeData } from "./benchmarkPriceOption";
 
@@ -104,11 +97,11 @@ export function BenchmarkPriceChart({
   // highlighted at the bottom of the bar in the industry's color.
   const [showTradingAmt, setShowTradingAmt] = useState<boolean>(false);
 
-  // Rolling-days dropdown: which trailing window drives the shade overlay.
-  // Selects one of the pre-materialized non_this_industry_rolling_{N}days_price
-  // columns from the API response. Only 60d is offered (2026-11-21 — the
-  // other windows were removed from this chart's dropdown).
-  const [rollingDays, setRollingDays] = useState<RollingDays>(DEFAULT_ATTRIBUTION_ROLLING_DAYS);
+  // Rolling window driving the shade overlay — FIXED at 60 trading days.
+  // The DB materializes only this window (the 5/20/120/252/504d columns were
+  // consolidated away 2026-12-12) and the dropdown had been down to this
+  // single option since 2026-11-21, so the control is gone.
+  const rollingDays = DEFAULT_ATTRIBUTION_ROLLING_DAYS;
 
   // Fetch benchmark price when benchmarkCode changes.
   useEffect(() => {
@@ -189,9 +182,8 @@ export function BenchmarkPriceChart({
   const industryShades = useMemo<IndustryShadeData[]>(() => {
     if (!data || selectedIndustries.length === 0) return [];
     const benchmarkDates = data.rows.map((r) => r.date);
-    // Resolve the row field name for the selected rolling window ONCE so the
-    // inner loop doesn't re-evaluate the lookup per row.
-    const fieldKey = ROLLING_DAYS_FIELD[rollingDays];
+    // The fixed 60d field (the only materialized rolling window).
+    const fieldKey = ATTRIBUTION_ROLLING_FIELD;
 
     const shades: IndustryShadeData[] = [];
     for (const sel of selectedIndustries) {
@@ -229,7 +221,7 @@ export function BenchmarkPriceChart({
       });
     }
     return shades;
-  }, [data, selectedIndustries, industrySeries, rollingDays]);
+  }, [data, selectedIndustries, industrySeries]);
 
   // Check if the benchmark is broad-market (shades only available for broad).
   const isBroadMarket = useMemo(() => {
@@ -377,7 +369,7 @@ export function BenchmarkPriceChart({
     ? `${data.name} (${data.code}) — click any date to set the as-of date${selectedDate ? ` · selected: ${fmtDate(selectedDate)}` : ""}` +
       (hasIndustries
         ? shadesAvailable
-          ? ` · ${industryShades.length} industr${industryShades.length === 1 ? "y" : "ies"} shaded · window: ${ROLLING_DAYS_LABELS[rollingDays]}`
+          ? ` · ${industryShades.length} industr${industryShades.length === 1 ? "y" : "ies"} shaded · window: 60 days`
           : " · shades require broad-market (★) benchmark"
         : "") +
       (showTradingAmt
@@ -409,7 +401,7 @@ export function BenchmarkPriceChart({
       granularity: "daily",
       series: docs.series("ui.market-beta.benchmark-price"),
       notes: docs.notes("ui.market-beta.benchmark-price", undefined, {
-        windowLabel: ROLLING_DAYS_LABELS[rollingDays],
+        windowLabel: "60 days",
         rollingDays,
       }),
     }),
@@ -434,21 +426,6 @@ export function BenchmarkPriceChart({
       {/* Controls (always visible — the base renders them in every state) */}
       <Stack spacing={1}>
         <Box sx={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-          {showToggle && (
-            <FormControl size="small" sx={{ minWidth: 150 }}>
-              <Select
-                size="small"
-                value={rollingDays}
-                onChange={(e) => setRollingDays(Number(e.target.value) as RollingDays)}
-                sx={{ "& .MuiSelect-select": { py: 0.25, fontSize: "0.8rem" } }}
-                inputProps={{ "aria-label": "Rolling days window" }}
-              >
-                {ATTRIBUTION_ROLLING_DAYS.map((d) => (
-                  <MenuItem key={d} value={d}>{ROLLING_DAYS_LABELS[d]}</MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-          )}
           {showToggle && (
             <ToggleButtonGroup
               value={priceMode}

@@ -37,13 +37,9 @@ export {
   type TrainConfigRow,
   type TrainRunRow,
   type TrainTrialRow,
-  type WeightMatrix,
-  type OmegaBundle,
+  type KernelPayload,
   type CalmarBundle,
-  type GradeSummary,
   type GateBlock,
-  type PboBlock,
-  type KellyOutcome,
   type TrainReport,
 } from "./train-history.js";
 

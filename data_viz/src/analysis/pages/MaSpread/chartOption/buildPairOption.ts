@@ -21,7 +21,9 @@
  *       REPLACED, while a Roof/Floor Trendlines window button is enabled
  *       (no higher-precedence overlay), by that window's change-since-
  *       last-anchor bars — Δ Low above / Δ High below a dashed zero
- *       central line (roofFloor/changeSince.ts)
+ *       central line (roofFloor/changeSince.ts); in the Gaps row's mode
+ *       the window's gap-since-range-low/high lines replace them
+ *       (roofFloor/gapLines.ts)
  *
  *   For MA/MA pairs (ma_short === 5):
  *     - Short MA line + Long MA line
@@ -103,6 +105,9 @@ import {
   appendChangeSinceSeries,
   buildChangeSinceRightAxis,
   changeSinceMaxAbsOf,
+  gapLowName,
+  gapHighName,
+  appendGapLinesSeries,
 } from "./roofFloor";
 import {
   buildRoofFloorState,
@@ -110,6 +115,11 @@ import {
   appendRoofFloorTrendSeries,
   buildReboundAuditMarks,
   appendReboundAuditSeries,
+  buildRiseFallSlopeSegs,
+  appendRiseFallSlopeSeries,
+  riseSlopeName,
+  fallSlopeName,
+  type RoofFloorMode,
 } from "./roofFloor";
 import {
   computeStreakShading,
@@ -174,6 +184,14 @@ export interface BuildPairOptionArgs {
    *  When set, the window's rolling High/Low envelope is drawn and the
    *  roof/floor trendlines are armed. */
   roofFloorWindow?: number | null;
+  /** Which roof/floor row owns the enabled window — "trend" (default:
+   *  the Roof/Floor Trendlines row, the (top, 2nd) trendlines + the
+   *  rebound audit + the Δ-since-last-anchor plot) or "gaps" (the
+   *  Roof/Floor Gaps row: the envelope + the rise/fall slope segments
+   *  to the clicked close only — no (top, 2nd) trendlines or anchor
+   *  markers — and the gap-since-range-low/high plot owns the right
+   *  axis; no rebound audit). */
+  roofFloorMode?: RoofFloorMode;
   /** Index into pair.rows of the clicked chart date — the roof/floor
    *  trendlines are drawn from the window's (top, 2nd) extrema at this
    *  date and stop here. */
@@ -248,6 +266,7 @@ export function buildPairOption({
   momentumTrend = null,
   ohlcMode = "absolute",
   roofFloorWindow = null,
+  roofFloorMode = "trend",
   roofFloorClickIdx = null,
   roofFloorRows = null,
   roofFloorEstRows = null,
@@ -379,12 +398,17 @@ export function buildPairOption({
   const showBoll = boll.showBoll;
 
   // ---- roofFloor group -----------------------------------------------------
+  // GAPS mode (the Roof/Floor Gaps row) skips the (top, 2nd)-anchor
+  // trendlines and their anchor markers — that row draws only the
+  // rise/fall slope lines from the window's extreme to the clicked close.
+  const rfGapsOn = roofFloorMode === "gaps";
   const roofFloor = buildRoofFloorState({
     n,
     dates,
     highs,
     lows,
     roofFloorWindow,
+    trendlinesOn: !rfGapsOn,
     roofFloorClickIdx,
     roofFloorRows,
     textColor: c.textColor,
@@ -413,17 +437,35 @@ export function buildPairOption({
     ? buildReboundAuditMarks(roofFloorRebounds ?? null, roofFloorWindow, n, dates, roofFloorClickIdx)
     : null;
 
-  // ---- roofFloor change-since plot -----------------------------------------
-  // The enabled window's change-since-last-anchor lines own the right-axis
-  // slot (below the rsiTrend/derivTrend overlays): one shared scale maps
-  // both sides into the band, zero pinned mid-band as the central line.
+  // ---- roofFloor change-since / gap plot ------------------------------------
+  // The enabled window's lines own the right-axis slot (below the
+  // rsiTrend/derivTrend overlays): one shared scale maps both sides into
+  // the band, zero pinned mid-band as the central line. The Gaps row
+  // scales its gap-from-range-extreme lines; the Trendlines row its
+  // Δ-since-last-anchor lines.
   const changeSinceActive = roofFloor.rfAligned && roofFloor.rfW != null;
   const changeSinceMaxAbs = changeSinceActive
-    ? changeSinceMaxAbsOf([
-        roofFloor.roofFloorWinArrays?.changeSinceLastLow ?? [],
-        roofFloor.roofFloorWinArrays?.changeSinceLastHigh ?? [],
-      ])
+    ? changeSinceMaxAbsOf(
+        rfGapsOn
+          ? [
+              roofFloor.roofFloorWinArrays?.gapLow ?? [],
+              roofFloor.roofFloorWinArrays?.gapHigh ?? [],
+            ]
+          : [
+              roofFloor.roofFloorWinArrays?.changeSinceLastLow ?? [],
+              roofFloor.roofFloorWinArrays?.changeSinceLastHigh ?? [],
+            ],
+      )
     : 1;
+
+  // ---- roofFloor GAPS mode — the rise/fall slope lines ----------------------
+  // The stored trendlines from the WHOLE-window extreme to the clicked
+  // close, drawn backward over the window span (both converge at the
+  // clicked close and touch their side's extreme). A PRICE-pair overlay —
+  // the slopes are measured on close, which an MA/MA pair does not draw.
+  const rfGapsSegs = rfGapsOn && isPricePair
+    ? buildRiseFallSlopeSegs(roofFloor, shorts, roofFloorClickIdx ?? null)
+    : { riseSeg: null, fallSeg: null, riseExtreme: null, fallExtreme: null };
 
   // ---- streaks group ---------------------------------------------------
   const streakData = computeStreakShading(
@@ -444,6 +486,8 @@ export function buildPairOption({
     legendData.push(`High(${roofFloor.rfW}d)`, `Low(${roofFloor.rfW}d)`);
     if (roofFloor.roofSeg != null) legendData.push(`Roof(${roofFloor.rfW}d)`);
     if (roofFloor.floorSeg != null) legendData.push(`Floor(${roofFloor.rfW}d)`);
+    if (rfGapsSegs.fallSeg != null) legendData.push(fallSlopeName(roofFloor.rfW));
+    if (rfGapsSegs.riseSeg != null) legendData.push(riseSlopeName(roofFloor.rfW));
   }
   if (rsiTrendMode) {
     legendData.push(...rsiTrendSpecs.map((s) => s.name));
@@ -452,12 +496,17 @@ export function buildPairOption({
   } else if (momentumTrend != null) {
     legendData.push(...momentumTrend.lines.map((l) => l.name));
   } else if (changeSinceActive && roofFloor.rfW != null) {
-    // The roof/floor window's change-since-last-anchor plot owns the
-    // right-axis slot (replaces the amt bars).
-    legendData.push(
-      changeSinceLowName(roofFloor.rfW),
-      changeSinceHighName(roofFloor.rfW),
-    );
+    // The roof/floor window's lines own the right-axis slot (replace the
+    // amt bars): the Gaps row draws its gap-from-range-extreme lines,
+    // the Trendlines row the Δ-since-last-anchor lines.
+    if (rfGapsOn) {
+      legendData.push(gapLowName(roofFloor.rfW), gapHighName(roofFloor.rfW));
+    } else {
+      legendData.push(
+        changeSinceLowName(roofFloor.rfW),
+        changeSinceHighName(roofFloor.rfW),
+      );
+    }
   } else if (tradingAmtMode !== "off") {
     legendData.push("Amt Up", "Amt Down");
   }
@@ -554,10 +603,17 @@ export function buildPairOption({
   // Roof/floor-window overlay series (roofFloor group).
   appendRoofFloorTrendSeries(echartsSeries, roofFloor);
 
+  // GAPS mode: the rise/fall slope lines to the clicked close (the new
+  // row's own overlay).
+  if (rfGapsOn) {
+    appendRiseFallSlopeSeries(echartsSeries, roofFloor.rfW ?? 0, rfGapsSegs);
+  }
+
   // Rebound-audit marks (roofFloor group — larger triangles at the
   // rebounded extremes before the chosen date and near the median
-  // roof/floor; the enabled window's event cohort).
-  if (roofFloorWindow != null) {
+  // roof/floor; the enabled window's event cohort — the TRENDLINES row's
+  // audit; the Gaps row skips it).
+  if (roofFloorWindow != null && !rfGapsOn) {
     appendReboundAuditSeries(echartsSeries, rfAuditMarks, roofFloorWindow);
   }
 
@@ -592,10 +648,17 @@ export function buildPairOption({
     // slot, below rsiTrend/derivTrend in the precedence.
     appendMomentumTrendSeries(echartsSeries, momentumTrend, c.axisLineColor);
   } else if (changeSinceActive) {
-    // The enabled roof/floor window's change-since-last-anchor lines
-    // (roofFloor group) — Δ Low above / Δ High below the pinned zero
-    // central line — replace the amt bars while a window button is on.
-    appendChangeSinceSeries(echartsSeries, roofFloor, c.axisLineColor, changeSinceMaxAbs);
+    if (rfGapsOn) {
+      // The Gaps row's bottom plot: the gap-from-range-extreme lines
+      // (gapLines group) — Gap Low above / Gap High below the pinned
+      // zero central line.
+      appendGapLinesSeries(echartsSeries, roofFloor, c.axisLineColor, changeSinceMaxAbs);
+    } else {
+      // The Trendlines row's change-since-last-anchor lines (roofFloor
+      // group) — Δ Low above / Δ High below the pinned zero central
+      // line — replace the amt bars while a window button is on.
+      appendChangeSinceSeries(echartsSeries, roofFloor, c.axisLineColor, changeSinceMaxAbs);
+    }
   } else if (tradingAmtMode !== "off") {
     // Lowkey trading-amount bars (tradingAmt group).
     const { upData, downData } = splitAmtUpDown(amtBarData, isPricePair, opens, shorts, longs);
@@ -635,6 +698,7 @@ export function buildPairOption({
     ohlcHighs,
     ohlcLows,
     roofFloorWindow: roofFloor.rfAligned ? roofFloor.rfW : null,
+    roofFloorMode,
     roofFloorWinArrays: roofFloor.roofFloorWinArrays,
     ohlcGapInfo,
     trendSpans,

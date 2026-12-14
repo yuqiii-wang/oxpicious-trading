@@ -9,14 +9,17 @@
  * In-card two-plot layout (time-slider-dev): the main plot is the curve's
  * yield to maturity (%) and carries the ONLY time slider; the footer plot
  * is its spread in bp and follows the main plot's window through the
- * shared zoom broadcast (useZoomBroadcast). The tenor toggle (the curve's
- * published standard tenors) rides the card as an in-card control.
+ * shared zoom broadcast (useZoomBroadcast). The tenor pick (the curve's
+ * published standard tenors) rides the classification nav's Tenor row —
+ * the PAGE owns it (2026-12-01, user-directed "move Tenor to
+ * classification nav debt scope as the next level filter"; the card's
+ * in-card toggle is gone) and passes the effective tenor down.
  */
-import { useMemo, useState } from "react";
-import { Box, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
+import { useMemo } from "react";
+import { Box, Typography } from "@mui/material";
 import { BaseChart, useChartData, useChartThemeMode } from "@/shared/charts/base-chart";
 import { useZoomBroadcast } from "@/shared/charts/useZoomBroadcast";
-import { fetchDebtCurveSeries, fetchDebtCurveTenors } from "@/lib/api-client";
+import { fetchDebtCurveSeries } from "@/lib/api-client";
 import type { AiAskInstrument } from "@/shared/ai-ask";
 import type { DebtCurveSeriesResponse } from "@shared/types";
 import { buildCurveSpreadOption, buildYieldCurveOption } from "./chartOption/yieldCurveOption";
@@ -24,39 +27,25 @@ import { useDebtDocSpec } from "./specs";
 
 // Identity-stable memo inputs (a fresh [] per render dirties the memos).
 const NO_ROWS = [] as DebtCurveSeriesResponse["rows"];
-const NO_TENORS: string[] = [];
 const EMPTY_SERIES: DebtCurveSeriesResponse = {
   code: "", name: "", sector_label: "", industry_label: "", tenor: "", spread_kind: "term", rows: NO_ROWS,
 };
-
-/** A curve's default tenor: the 3Y belly of the curve where it publishes
- *  one (the DataViz ChinaBond panel's credit-family default), else the 1Y
- *  (the NCD family's), else its shortest published tenor. */
-function defaultTenor(tenors: readonly string[]): string | null {
-  if (tenors.includes("3y")) return "3y";
-  if (tenors.includes("1y")) return "1y";
-  return tenors[0] ?? null;
-}
 
 interface Props {
   /** Curve key (static.debt_classification.code). */
   code: string;
   /** Display name from the nav tree (the series response's name fills in). */
   name: string | undefined;
+  /** The picked tenor — the NAV's Tenor row owns the pick (the page
+   *  passes its effective pick; null until the curve publishes tenors). */
+  tenor: string | null;
   /** Bumped by the page shell's Refresh — refetches on the same cycle. */
   refreshKey: number;
 }
 
-export default function YieldCurveChart({ code, name, refreshKey }: Props) {
+export default function YieldCurveChart({ code, name, tenor, refreshKey }: Props) {
   const themeMode = useChartThemeMode();
   const zoom = useZoomBroadcast(2);
-
-  // The curve's published tenors; the picked tenor survives a curve switch
-  // while the new curve publishes it, else the default applies.
-  const tenorsQ = useChartData(() => fetchDebtCurveTenors(code), [code, refreshKey]);
-  const tenors = useMemo(() => tenorsQ.data?.tenors ?? NO_TENORS, [tenorsQ.data]);
-  const [picked, setPicked] = useState<string | null>(null);
-  const tenor = picked != null && tenors.includes(picked) ? picked : defaultTenor(tenors);
 
   const seriesQ = useChartData(
     () => (tenor == null
@@ -94,19 +83,16 @@ export default function YieldCurveChart({ code, name, refreshKey }: Props) {
   );
   const spec = useDebtDocSpec("ui.debt.yield-curves", instruments, askState);
 
-  const loading = tenorsQ.loading || seriesQ.loading;
-  const error = tenorsQ.error
-    ? `Failed to load the curve's tenors: ${tenorsQ.error}`
-    : seriesQ.error
-      ? `Failed to load the yield curve: ${seriesQ.error}`
-      : null;
+  const loading = seriesQ.loading;
+  const error = seriesQ.error
+    ? `Failed to load the yield curve: ${seriesQ.error}`
+    : null;
   const spreadNote = series?.spread_kind === "credit"
     ? "credit spread: curve yield − same-tenor CGB (信用利差)"
     : "term spread: tenor yield − 1Y CGB (期限利差)";
   const subtitle = axisDates.length > 0
     ? `${curveName} · ${tenor?.toUpperCase()} · ${axisDates[0]} → ${axisDates[axisDates.length - 1]} · ${rows.length} sessions`
     : `${curveName}`;
-  const toggleSx = { px: 1, py: 0.25, fontSize: "0.7rem" } as const;
 
   return (
     <BaseChart
@@ -142,22 +128,6 @@ export default function YieldCurveChart({ code, name, refreshKey }: Props) {
           />
         </Box>
       }
-    >
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", mb: 0.5 }}>
-        <ToggleButtonGroup
-          size="small"
-          exclusive
-          value={tenor}
-          onChange={(_, v: string | null) => { if (v) setPicked(v); }}
-          title="Standard tenor (标准期限) the curve publishes"
-        >
-          {tenors.map((t) => (
-            <ToggleButton key={t} value={t} sx={toggleSx}>
-              {t.toUpperCase()}
-            </ToggleButton>
-          ))}
-        </ToggleButtonGroup>
-      </Box>
-    </BaseChart>
+    />
   );
 }

@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 import requests
 
 from _common._holidays_and_weekdays import expected_publish_session
+from _common.service_heartbeat import eod_hour_for
 
 from downloads._common import (
     AntiBotProxy,
@@ -58,15 +59,18 @@ from downloads.index.cnindex.archive._history import (
 
 logger = setup_logger("bse_index_archive")
 
-# A row dated TODAY is only appended after the session is over (the kline's
-# last record is the live intraday row before close).
-SESSION_END_HOUR = 16
-
 # Retry backoff when the expected session is still missing (dead feed must
 # not re-hit the network on every run). Same value as cnindex.
 REFETCH_MIN_INTERVAL_HOURS = 6.0
 
 SERVICE = "downloads.index.bse.archive"
+
+# A row dated TODAY is only appended after the session is over (the kline's
+# last record is the live intraday row before close). The boundary lives
+# in the service's service_config ``eod_hour`` (2026-12-08 migration of
+# the hardcoded 16 — the source's finality hour, distinct from the 17:00
+# start_time due boundary) — the literal is the fail-soft fallback.
+SESSION_END_HOUR = eod_hour_for(SERVICE, fallback=16)
 
 # Anti-bot sleep between requests — resolved from the service's
 # external_request_config JSON row (sleep_sec), overridable per-run with

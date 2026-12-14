@@ -147,34 +147,21 @@ CREATE TABLE IF NOT EXISTS analysis.industry_attributions (
     --   price (today)  = benchmark_prev_close × (1 + non_industry_return_t).
     --                    Shows what today's close would be if ONLY non-shared
     --                    stocks moved today (shared stocks held flat).
-    --   rolling_Xdays_price = 100 × cumprod(1 + non_industry_return) over the
-    --                    trailing X-day window ending on `date` (X ∈
-    --                    {5, 20, 60, 252, 504}). Shows the cumulative
-    --                    performance of the non-shared portion over the last
-    --                    X trading days. Returns outside [-0.5, 0.5] are
-    --                    treated as 0 to prevent compounding artifacts.
+    --   rolling_60days_price = 100 × cumprod(1 + non_industry_return) over the
+    --                    trailing 60-day window ending on `date` — the only
+    --                    materialized window (2026-12-12 consolidation: the
+    --                    5/20/120/252/504-day columns had no reader — the
+    --                    UI shade overlay reads 60d, the hypes & drains
+    --                    build compounds its own periods from the 1-day
+    --                    price). Shows the cumulative performance of the
+    --                    non-shared portion over the last 60 trading days.
+    --                    Returns outside [-0.5, 0.5] are treated as 0 to
+    --                    prevent compounding artifacts.
     --   trading_amt    = benchmark.trading_amount - SUM(shared_stock.trading_amount).
     --                    The benchmark's turnover excluding the shared stocks.
     benchmark_non_this_industry_price      NUMERIC(20,4),
-    benchmark_non_this_industry_rolling_5days_price        NUMERIC(20,4),
-    benchmark_non_this_industry_rolling_20days_price       NUMERIC(20,4),
-    benchmark_non_this_industry_rolling_120days_price      NUMERIC(20,4),
     benchmark_non_this_industry_rolling_60days_price       NUMERIC(20,4),
-    benchmark_non_this_industry_rolling_252days_price      NUMERIC(20,4),
-    benchmark_non_this_industry_rolling_504days_price      NUMERIC(20,4),
     benchmark_non_this_industry_trading_amt NUMERIC(20,4),
-
-    -- Consolidated benchmark-offset primitive (added 2026-09-07) — read
-    -- STRAIGHT from stats.cross_stats (sec_type='industry', which
-    -- aggregates the pair-grain offsets over member indices): the
-    -- industry's daily close change minus the benchmark's (SUM over
-    -- member pairs), and its amount-weighted variant (offset × shared
-    -- stocks' turnover share of benchmark turnover). Broad-market rows
-    -- only; replaces the former local shared-weight recomputation for
-    -- the offset view — the return-decomposition columns above keep
-    -- their own semantics.
-    code_price_with_benchmark_offset                 NUMERIC(20,6),
-    code_price_with_benchmark_offset_by_weighted_amt NUMERIC(20,6),
 
     CONSTRAINT pk_industry_attributions PRIMARY KEY
         (industry_id, benchmark_code, date, attribution_type)
@@ -204,11 +191,7 @@ COMMENT ON COLUMN analysis.industry_attributions.attribution_type       IS 'Attr
 COMMENT ON COLUMN analysis.industry_attributions.industry_shared_weight  IS 'For attribution_type=''trading_amt'': SUM(code_sec_shared_weight) across member indices in the industry, from analysis.sec_alloc_perf_attribution (sec_type=''index''). Each member contributes its OWN weight on stocks shared with the benchmark. Can exceed 100 (sum of multiple member portfolios — expected, NOT double-counting). Self-pairs (member == benchmark) excluded by sec_alloc_perf_attribution. NULL when the benchmark has no composition data (all members'' code_sec_shared_weight are NULL). For attribution_type=''equal'': the same SUM divided by N (active member index count) = AVG(code_sec_shared_weight).';
 COMMENT ON COLUMN analysis.industry_attributions.benchmark_shared_weight IS 'SUM(benchmark weight_pct) on the UNION of stocks held by ANY industry member (latest stats.sec_composition snapshot, source_type=''index''). Each stock counted ONCE (union) -> no double-counting. Bounded [0, 100] (weight_pct is stored as a percent, 0-100, not a fraction): fraction of the benchmark''s weight in the industry''s stock union. NULL when the benchmark has no composition data; 0 when the benchmark has composition but no overlap with the industry''s stocks. Recomputed from sec_composition (NOT summed from sec_alloc_perf_attribution) to avoid double-counting stocks held by multiple members.';
 COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_price IS 'Benchmark close on the date with industry-shared stocks removed (today snapshot). Computed ONLY for broad-market benchmarks (is_broad_market=TRUE); NULL otherwise. Return-based decomposition: non_industry_return = (bench_return - swf × shared_portfolio_return) / (1 - swf), where swf = benchmark_shared_weight/100. price = bench_prev_close × (1 + non_industry_return). Shows what today''s close would be if only non-shared stocks moved today.';
-COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_rolling_5days_price IS 'Non-industry benchmark price rebased to 100, computed over the trailing 5-trading-day window ending on `date`. Computed ONLY for broad-market benchmarks (is_broad_market=TRUE); NULL otherwise. = 100 × cumprod(1 + non_industry_return) over the last 5 trading days. Returns outside [-0.5, 0.5] are treated as 0 to prevent compounding artifacts. Shows the short-term cumulative performance of the benchmark''s non-shared portion. The BenchmarkPriceChart dropdown lets the user pick which window (5/20/60/252/504) to overlay.';
-COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_rolling_20days_price IS 'Non-industry benchmark price rebased to 100, computed over the trailing 20-trading-day window ending on `date`. Computed ONLY for broad-market benchmarks (is_broad_market=TRUE); NULL otherwise. = 100 × cumprod(1 + non_industry_return) over the last 20 trading days. Returns outside [-0.5, 0.5] are treated as 0 to prevent compounding artifacts.';
-COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_rolling_60days_price IS 'Non-industry benchmark price rebased to 100, computed over the trailing 60-trading-day window ending on `date`. Computed ONLY for broad-market benchmarks (is_broad_market=TRUE); NULL otherwise. = 100 × cumprod(1 + non_industry_return) over the last 60 trading days. Returns outside [-0.5, 0.5] are treated as 0 to prevent compounding artifacts.';
-COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_rolling_252days_price IS 'Non-industry benchmark price rebased to 100, computed over the trailing 252-trading-day window ending on `date`. Computed ONLY for broad-market benchmarks (is_broad_market=TRUE); NULL otherwise. = 100 × cumprod(1 + non_industry_return) over the last 252 trading days (~1 year). Returns outside [-0.5, 0.5] are treated as 0 to prevent compounding artifacts.';
-COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_rolling_504days_price IS 'Non-industry benchmark price rebased to 100, computed over the trailing 504-trading-day window ending on `date`. Computed ONLY for broad-market benchmarks (is_broad_market=TRUE); NULL otherwise. = 100 × cumprod(1 + non_industry_return) over the last 504 trading days (~2 years). Returns outside [-0.5, 0.5] are treated as 0 to prevent compounding artifacts.';
+COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_rolling_60days_price IS 'Non-industry benchmark price rebased to 100, computed over the trailing 60-trading-day window ending on `date`. The ONLY materialized rolling window (2026-12-12 consolidation — the 5/20/120/252/504-day columns had no reader; the BenchmarkPriceChart shade overlay reads 60d and the hypes & drains build compounds its own periods from the 1-day price). Computed ONLY for broad-market benchmarks (is_broad_market=TRUE); NULL otherwise. = 100 × cumprod(1 + non_industry_return) over the last 60 trading days. Returns outside [-0.5, 0.5] are treated as 0 to prevent compounding artifacts.';
 COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_trading_amt IS 'Benchmark trading_amount on the date minus SUM of shared stocks'' trading_amount on the date. Computed ONLY for broad-market benchmarks. Shows the benchmark''s turnover excluding the industry''s shared stocks. NULL when the benchmark has no trading_amount data or no shared stock data on that date.';
 
 -- ----------------------------------------------------------------------------
@@ -234,4 +217,3 @@ ON CONFLICT (name) DO UPDATE SET
     summary_name      = EXCLUDED.summary_name,
     last_run_datetime = NOW(),
     description       = EXCLUDED.description;
-COMMENT ON COLUMN analysis.industry_attributions.benchmark_non_this_industry_rolling_120days_price IS 'Non-industry benchmark price rebased to 100, computed over the trailing 120-trading-day window ending on `date`. Computed ONLY for broad-market benchmarks (is_broad_market=TRUE); NULL otherwise. = 100 × cumprod(1 + non_industry_return) over the last 120 trading days (~6 months). Returns outside [-0.5, 0.5] are treated as 0 to prevent compounding artifacts. Default period for the BenchmarkPriceChart shade overlay and for analysis.industry_hypes_and_drains.';

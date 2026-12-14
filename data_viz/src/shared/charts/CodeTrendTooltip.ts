@@ -176,8 +176,9 @@ export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
     if (div) {
       const dps = div.dividend_per_share_pre_tax;
       const dpsStr = dps != null ? `¥${fmtNum(dps, 4)}/share` : "n/a";
-      const totStr = div.total_dividend_wan != null
-        ? ` · ¥${fmtNum(div.total_dividend_wan, 0)}万 total`
+      // total_dividend is stored in yuan — shown in 万 (÷1e4)
+      const totStr = div.total_dividend != null
+        ? ` · ¥${fmtNum(div.total_dividend / 1e4, 0)}万 total`
         : "";
       children.push(makeRow([
         React.createElement("span", { style: { color: DIVIDEND_COLOR } }, "◆"),

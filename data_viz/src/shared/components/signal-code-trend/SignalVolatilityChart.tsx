@@ -1,6 +1,6 @@
 /**
  * SignalVolatilityChart — the volatility FAMILY's chart on the
- * Short-Term Tech signals surfaces: the Commons Volatility page's TOP
+ * Short-Term Movs signals surfaces: the Commons Volatility page's TOP
  * chart (close + HV 20d + EWMA λ=0.94, percent annualized — the
  * realized-vol panel via /api/analysis/volatility/series) with the
  * family's signal events as the shared buy ▲ / sell ▼ / no-action /

@@ -62,6 +62,8 @@ from downloads.etf.huatai_pb._endpoints import (
     parse_fund_arr,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 logger = setup_logger("huatai_pb_intro")
 
 SERVICE = "downloads.etf.huatai_pb.intro"
@@ -152,33 +154,51 @@ class HuataiPbIntroDownload(DownloadJob):
         proxy = build_proxy(SERVICE, sleep_sec)
         stats = RunStats()
 
-        resp = proxy.get(session, COMMON_JS_URL, headers=None, logger=logger,
-                         log_tag="[intro]")
-        if resp is None or resp.status_code != 200:
-            logger.error("[intro] failed to fetch %s", COMMON_JS_URL)
-            return stats.to_dict(out_dir=str(out_dir))
+        # The chunk ledger (monitor.non_daily_progress): the run is one
+        # bulk fetch (one GET covers the whole family), so the whole run
+        # is the single "run" chunk — a killed / preempted run shows its
+        # partial state in the monitor and the next attempt re-runs it
+        progress = ChunkProgressSync(SERVICE, "run")
+        progress.begin(ChunkPlan(chunk_kind="run", chunks=["run"]))
 
-        raw_path = raw_dir / f"huatai_pb_common_{today:%Y%m%d}.js"
-        raw_path.write_text(resp.text, encoding="utf-8", errors="replace")
+        try:
+            progress.chunk_started("run")
+            resp = proxy.get(session, COMMON_JS_URL, headers=None, logger=logger,
+                             log_tag="[intro]")
+            if resp is None or resp.status_code != 200:
+                logger.error("[intro] failed to fetch %s", COMMON_JS_URL)
+                progress.chunk_failed("run", "common js fetch failed")
+                return stats.to_dict(out_dir=str(out_dir))
 
-        funds = parse_fund_arr(resp.text)
-        if not funds:
-            logger.error("[intro] FundArr parse yielded 0 funds")
-            stats.failed += 1
-            return stats.to_dict(out_dir=str(out_dir))
+            raw_path = raw_dir / f"huatai_pb_common_{today:%Y%m%d}.js"
+            raw_path.write_text(resp.text, encoding="utf-8", errors="replace")
 
-        frame = fund_arr_to_frame(funds, codes=None if all_funds else ACTIVE_ETF_CODES)
-        if frame.empty:
-            logger.warning("[intro] 0 funds after filter (all_funds=%s)", all_funds)
-            stats.empty += 1
-            return stats.to_dict(out_dir=str(out_dir))
+            funds = parse_fund_arr(resp.text)
+            if not funds:
+                logger.error("[intro] FundArr parse yielded 0 funds")
+                stats.failed += 1
+                progress.chunk_failed("run", "FundArr parse yielded 0 funds")
+                return stats.to_dict(out_dir=str(out_dir))
 
-        frame.to_csv(out_path, index=False, encoding=CSV_ENCODING)
-        stats.downloaded += 1
-        logger.info("[intro] saved %s (%d funds from %d FundArr entries)",
-                    out_path.name, len(frame), len(funds))
-        return stats.to_dict(out_path=str(out_path), out_dir=str(out_dir),
-                             funds_parsed=len(funds), funds_written=len(frame))
+            frame = fund_arr_to_frame(funds, codes=None if all_funds else ACTIVE_ETF_CODES)
+            if frame.empty:
+                logger.warning("[intro] 0 funds after filter (all_funds=%s)", all_funds)
+                stats.empty += 1
+                progress.chunk_failed("run", "0 funds after filter")
+                return stats.to_dict(out_dir=str(out_dir))
+
+            frame.to_csv(out_path, index=False, encoding=CSV_ENCODING)
+            stats.downloaded += 1
+            logger.info("[intro] saved %s (%d funds from %d FundArr entries)",
+                        out_path.name, len(frame), len(funds))
+            progress.chunk_done("run")
+            return stats.to_dict(out_path=str(out_path), out_dir=str(out_dir),
+                                 funds_parsed=len(funds), funds_written=len(frame))
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+            return stats.to_dict(out_dir=str(out_dir), status="interrupted")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
     def run(self) -> None:
         self.download_intro(

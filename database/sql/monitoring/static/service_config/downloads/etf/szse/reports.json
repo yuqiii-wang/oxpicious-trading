@@ -1,0 +1,14 @@
+{
+  "service": "downloads.etf.szse.reports",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "quarterly",
+  "dependent_prev_task": [],
+  "priority": 40,
+  "schedule": "quarterly refresh (quarterly + 半年度/年度 reports; the 90-day mtime markers make off-cycle re-runs cheap)",
+  "notes": "The dedicated quarterly identity for the SZSE ETF/fund reports mode (include_holders_reports always on, CSVs + .md). The reports refresh previously rode downloads.etf.szse.archive (freq once — its success closed the window forever, the semiannual step could never fire after 2026-12-02). 180s anti-bot cadence per PDF.",
+  "source_ref": "scripts/orchestration/downloads_quarterly.json",
+  "updated_at": "2026-12-13T03:29:18.864744+00:00"
+}

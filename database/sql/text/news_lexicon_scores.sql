@@ -8,10 +8,10 @@
 --  唐国豪 经济学(季刊) 2021), alongside the disagreement flag against
 --  the article's LLM digestion score (text.news_digestions.sentiment_level).
 --  Written ONLY by text.news_lexicon (incremental by missing news_id;
---  --force truncates + rescoring everything). The daily blend
---  (text.news_text_daily) reads lex_score and disagrees: a disagreeing
---  article (sign mismatch AND |llm - lex| >= 2) is down-weighted 0.5x in
---  every daily aggregate.
+--  --force truncates + rescoring everything). An audit of its own
+--  since the 2026-12-12 reshape: text.news_text_daily no longer reads
+--  lex_score / disagrees (the lexicon adds no market information next
+--  to the LLM read — the study behind the reshape).
 --
 --  STATIC-ish provenance: dict_version pins the dictionary seed state
 --  (the static/fin_sentiment_dict git state) and engine_version pins the
@@ -45,8 +45,8 @@ COMMENT ON TABLE text.news_lexicon_scores IS
   'dictionary score (unit-based, negation-aware, degree-adverb tiers; '
   'the CFSD paper 姜富伟等 2021 rule over static.fin_sentiment_dict) '
   'paired with the disagreement verdict against the article''s LLM '
-  'digestion score. Disagreeing articles carry half weight in the '
-  'daily news-text aggregates (text.news_text_daily). Source of '
+  'digestion score. An audit of its own: text.news_text_daily dropped '
+  'the lexicon blend 2026-12-12 and no longer reads these rows. Source of '
   'record: the text.news_lexicon pipeline — rows land only via '
   'its upserts (dict_version/engine_version pin the inputs; a '
   'recalibration re-scores --force, never hand-UPDATEs).';

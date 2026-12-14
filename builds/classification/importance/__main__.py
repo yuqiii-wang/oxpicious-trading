@@ -16,12 +16,17 @@ the finer ``SZSE`` = SZSE-published-index marker that routes the code
 to the SZSE downloader/streamer — csindex services skip it).
 
 TOP 2 RANKS ARE HAND-CURATED, not computed: ranks 0-1 of every sec_type
-come from hardcoded code lists in
+come from curated rule files in
 database/sec_statics/importance_rules/<sec_type>_<rank>_rank.json
-(loaded via database.sec_statics.importance_rules_store). Curated codes
-keep their listed rank verbatim — they override the quantitative ladder.
-The computed ladder NEVER assigns ranks 0-1 (SQL emits a -1 sentinel for
-curated codes; the overlay fills 0/1 in Python).
+(loaded via database.sec_statics.importance_rules_store). Each file lists
+explicit ``codes`` and, for stocks, may also declare
+``include_index_constituents`` (e.g. ``["000300", "000688"]`` — 沪深300
+and 科创50), expanded on every build from each index's latest snapshot in
+``stats.sec_composition`` so index rebalances stay in sync automatically.
+Curated codes keep their listed rank verbatim (lower rank wins: rank 0
+beats rank 1) — they override the quantitative ladder. The computed ladder
+NEVER assigns ranks 0-1 (SQL emits a -1 sentinel for curated codes; the
+overlay fills 0/1 in Python).
 
 Computed bands 2-9 (authoritative copy in the DDL header of
 database/sql/stats/07_sec_classification.sql):
@@ -42,7 +47,7 @@ and the ranks cache never lists them. Service-scoped exclusions
 skip them via database.sec_statics.exclusion_rules_store.
 
 Quantitative inputs (all monthly snapshot, trailing AMT_WINDOW_DAYS):
-  stats.sec_classification (type/is_active/is_dummy/aum_yi/exchange,
+  stats.sec_classification (type/is_active/is_dummy/aum/exchange,
   ETF parent),
   stats.sec_index_tags (broad flag, audit column only),
   stats.index_basic_stats.trading_amount / stats.etf_liquidity_margin.trading_amount,
@@ -73,7 +78,7 @@ from _common.data_pipeline import bootstrap_runtime
 
 bootstrap_runtime()
 
-from typing import Dict, List  # noqa: E402
+from typing import Dict, List, Tuple  # noqa: E402
 
 from builds.classification.__main__ import ClassificationBuild  # noqa: E402
 from _common.db_commons import (  # noqa: E402
@@ -83,19 +88,26 @@ from _common.db_commons import (  # noqa: E402
 from _common.importance import save_importance_ranks_cache  # noqa: E402
 from _common.labels import SEC_TYPE_CODE, SEC_TYPE_LABEL  # noqa: E402
 from _common.log_setup import setup_logging  # noqa: E402
+from _common.non_daily_progress import ChunkPlan, ChunkProgress  # noqa: E402
+from _common.sql_views import render_sql_view  # noqa: E402
 from database.sec_statics.exclusion_rules_store import (  # noqa: E402
     load_excluded_codes,
 )
 from database.sec_statics.importance_rules_store import (  # noqa: E402
     load_curated_exchanges,
+    load_curated_index_constituents,
     load_curated_ranks,
 )
 
 logger = setup_logging("classification_importance")
 
+SERVICE = "builds.classification.importance"
 TABLE = "stats.sec_importance_ranks"
 AMT_WINDOW_DAYS = 200  # calendar days ≈ 130 trading days of turnover
 CURATED_SENTINEL = -1  # SQL marker for "rank comes from the JSON overlay"
+_INDEX_CONSTITUENTS_VIEW = (
+    "builds/classification/importance/__main__/index_constituents"
+)
 
 # One row per code, final shape. $1 curated codes (JSON), $2 window start,
 # $3 as_of. Curated codes get CURATED_SENTINEL — never a computed 0/1.
@@ -103,7 +115,7 @@ CURATED_SENTINEL = -1  # SQL marker for "rank comes from the JSON overlay"
 RANK_SQL = f"""
 WITH cls AS (
     SELECT DISTINCT ON (code) code, type, is_active, is_dummy,
-           aum_yi::float8 AS aum_yi, exchange
+           aum::float8 AS aum, exchange
       FROM stats.sec_classification
      ORDER BY code, parent_index_code
 ),
@@ -161,7 +173,7 @@ idx_pct AS (
      WHERE is_active AND NOT is_dummy AND amt IS NOT NULL
 ),
 etf_pop AS (
-    SELECT c.code, c.is_active, a.amt, c.aum_yi, c.exchange,
+    SELECT c.code, c.is_active, a.amt, c.aum, c.exchange,
            (b.code IS NOT NULL) AS broad_parent
       FROM cls c
       LEFT JOIN etf_amt a ON a.code = c.code
@@ -224,7 +236,7 @@ idx_out AS (
            END::smallint AS importance_rank,
            p.amt, pc.pct AS liquidity_pct,
            NULL::float8 AS max_w, NULL::boolean AS etf_held,
-           p.is_broad, NULL::float8 AS aum_yi, p.exchange
+           p.is_broad, NULL::float8 AS aum, p.exchange
       FROM idx_pop p
       LEFT JOIN idx_sextile s ON s.code = p.code
       LEFT JOIN idx_pct pc ON pc.code = p.code
@@ -238,7 +250,7 @@ etf_out AS (
            END::smallint AS importance_rank,
            p.amt, pc.pct AS liquidity_pct,
            NULL::float8 AS max_w, NULL::boolean AS etf_held,
-           p.broad_parent AS is_broad, p.aum_yi, p.exchange
+           p.broad_parent AS is_broad, p.aum, p.exchange
       FROM etf_pop p
       LEFT JOIN etf_sextile s ON s.code = p.code
       LEFT JOIN etf_pct pc ON pc.code = p.code
@@ -257,7 +269,7 @@ stk_out AS (
            END::smallint AS importance_rank,
            NULL::float8 AS amt, NULL::float8 AS liquidity_pct,
            p.max_w, p.etf_held,
-           NULL::boolean AS is_broad, NULL::float8 AS aum_yi, p.exchange
+           NULL::boolean AS is_broad, NULL::float8 AS aum, p.exchange
       FROM stk_pop p
 )
 SELECT code, sec_type, exchange, importance_rank,
@@ -266,7 +278,7 @@ SELECT code, sec_type, exchange, importance_rank,
        max_w::numeric AS max_parent_weight_pct,
        etf_held,
        is_broad AS is_broad_market,
-       aum_yi::numeric AS aum_yi,
+       aum::numeric AS aum,
        $3::date AS as_of
   FROM (SELECT * FROM idx_out
         UNION ALL SELECT * FROM etf_out
@@ -384,8 +396,84 @@ class ImportanceBuild(ClassificationBuild):
                         n, sec_type)
         return kept
 
+    @staticmethod
+    async def _expand_index_constituents(
+        conn,
+        curated: Dict[Tuple[str, int], List[str]],
+        constituent_rules: Dict[Tuple[str, int], List[str]],
+    ) -> Dict[Tuple[str, int], List[str]]:
+        """Merge ``include_index_constituents`` members into curated rank lists.
+
+        Each configured index code is resolved from its latest snapshot in
+        ``stats.sec_composition`` (``source_type = 'index'``). Lower rank
+        always wins across both explicit ``codes`` and expanded index
+        constituents (e.g. a stock in ``stock_0_rank.json`` stays rank 0
+        even when it is also a constituent of an index listed in
+        ``stock_1_rank.json``).
+        """
+        if not constituent_rules:
+            return curated
+
+        all_indices: List[str] = sorted(
+            {idx for indices in constituent_rules.values() for idx in indices}
+        )
+        view = render_sql_view(
+            _INDEX_CONSTITUENTS_VIEW,
+            index_codes=all_indices,
+        )
+        records = await conn.fetch(view.sql, *view.params)
+        members_by_index: Dict[str, List[str]] = {}
+        for rec in records:
+            members_by_index.setdefault(str(rec["index_code"]), []).append(
+                str(rec["stock_code"])
+            )
+
+        expanded: Dict[Tuple[str, int], List[str]] = {}
+        sec_types: List[str] = sorted(
+            {st for st, _rank in curated}
+            | {st for st, _rank in constituent_rules}
+        )
+        for sec_type in sec_types:
+            ranks: List[int] = sorted(
+                {r for st, r in curated if st == sec_type}
+                | {r for st, r in constituent_rules if st == sec_type}
+            )
+            claimed: Dict[str, int] = {}
+            for rank in ranks:
+                merged: List[str] = []
+                for code in curated.get((sec_type, rank), []):
+                    if code not in claimed:
+                        claimed[code] = rank
+                        merged.append(code)
+                for idx_code in constituent_rules.get((sec_type, rank), []):
+                    members = members_by_index.get(idx_code, [])
+                    if not members:
+                        logger.warning(
+                            "curated %s rank %d: include_index_constituents "
+                            "index %s returned 0 rows from "
+                            "stats.sec_composition",
+                            sec_type, rank, idx_code,
+                        )
+                        continue
+                    added = 0
+                    for stock_code in members:
+                        if stock_code not in claimed:
+                            claimed[stock_code] = rank
+                            merged.append(stock_code)
+                            added += 1
+                    logger.info(
+                        "curated %s rank %d + index %s: %d constituents "
+                        "(+%d newly added, %d already in curated ranks <= %d)",
+                        sec_type, rank, idx_code, len(members),
+                        added, len(members) - added, rank,
+                    )
+                expanded[(sec_type, rank)] = merged
+        return expanded
+
     async def run(self) -> None:
         conn = await self.connect_db()
+        progress: ChunkProgress | None = None
+        success = False
         try:
             if not self.args.force and await self._already_built_this_month(conn):
                 logger.info(
@@ -394,16 +482,33 @@ class ImportanceBuild(ClassificationBuild):
                 )
                 return
 
+            # The chunk ledger (monitor.non_daily_progress): the rebuild
+            # is ONE bulk op (one ranking query + truncate + a single
+            # upsert), so the whole run is the single "run" chunk — a
+            # killed / preempted run re-runs whole
+            progress = ChunkProgress(conn, SERVICE, "run")
+            await progress.begin(ChunkPlan(chunk_kind="run", chunks=["run"]))
+
             curated = load_curated_ranks()
+            constituent_rules = load_curated_index_constituents()
+            curated = await self._expand_index_constituents(
+                conn, curated, constituent_rules
+            )
             curated_exchanges = load_curated_exchanges()
             curated_codes = sorted(
                 {code for codes in curated.values() for code in codes})
             excluded_all = load_excluded_codes(scopes=("all",))
             n_excluded = sum(len(v) for v in excluded_all.values())
+            rules_summary = (
+                f"; index-constituent rules "
+                f"({', '.join(f'{k[0]}r{k[1]}={v}' for k, v in sorted(constituent_rules.items()))})"
+                if constituent_rules else ""
+            )
             logger.info(f"[0/3] Curated top ranks from "
                   f"database/sec_statics/importance_rules: "
                   f"{len(curated_codes)} codes "
-                  f"({', '.join(f'{k[0]}r{k[1]}={len(v)}' for k, v in sorted(curated.items()))}); "
+                  f"({', '.join(f'{k[0]}r{k[1]}={len(v)}' for k, v in sorted(curated.items()))})"
+                  f"{rules_summary}; "
                   f"{len(curated_exchanges)} curated exchange overrides; "
                   f"{n_excluded} scope-all excluded codes "
                   f"({', '.join(f'{t}={len(v)}' for t, v in excluded_all.items())})")
@@ -450,7 +555,17 @@ class ImportanceBuild(ClassificationBuild):
             for key in sorted(counts):
                 logger.info(f"  {SEC_TYPE_LABEL[key[0]]:5s} r{key[1]}  "
                       f"{counts[key]:6,}  e.g. {examples[key]}")
+
+            await progress.chunk_done("run")
+            success = True
+        except Exception as exc:
+            if progress is not None:
+                await progress.chunk_failed(
+                    "run", f"{type(exc).__name__}: {exc}")
+            raise
         finally:
+            if progress is not None:
+                await progress.finish(success=success)
             await conn.close()
 
 

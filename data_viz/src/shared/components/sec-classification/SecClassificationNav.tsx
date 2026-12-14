@@ -7,8 +7,9 @@
  * (WHICH UNIVERSE — the shell's sec-type group plus page scope groups; each
  * option carries its tree shape, see ./navScope) and a Selection row (the
  * SELECTION GRAIN: Single / Pair / Multi); both rows hide when the page
- * offers a single option. A page passing neither gets the plain full-tree
- * navigator.
+ * offers a single option — except a page that opts in with `showSingleScope`
+ * (its one scope stays on screen as a locked toggle). A page passing
+ * neither gets the plain full-tree navigator.
  *
  * LEFT column:  L1 sector  → L2 industry  (is_industry_not_strategy=TRUE)
  * RIGHT column: L1 strategy → L2 theme    (is_industry_not_strategy=FALSE)
@@ -222,6 +223,13 @@ interface Props {
    *  and whether the Exchange row applies. The row renders only when the
    *  groups offer more than one option in total (hide-when-single). */
   scope?: readonly NavScopeGroup[];
+  /** Render the Scope row even when it offers a SINGLE option — for a
+   *  page whose scope IS one universe and says so (Trending Topics: News,
+   *  2026-12-13). The lone option renders as the filled, selected toggle
+   *  and is locked by construction (an exclusive group re-clicks to null,
+   *  which the group ignores). Default false — the hide-when-single row
+   *  every other page gets. */
+  showSingleScope?: boolean;
   /** Which selections the page OFFERS — the Selection row renders only
    *  when this lists more than one (hide-when-single). The ACTIVE grain is
    *  the `selection` prop. */
@@ -312,6 +320,7 @@ export default function SecClassificationNav({
   pairEntries = [],
   onPairEntriesChange,
   scope,
+  showSingleScope = false,
   selectionOptions,
   onSelectionChange,
   pick,
@@ -415,7 +424,8 @@ export default function SecClassificationNav({
       <CircularProgress size={14} sx={{ color: "text.secondary" }} />
     </Box>
   ) : null;
-  const scopeRowShown = scope !== undefined && scopeRowVisible(scope);
+  const scopeRowShown = scope !== undefined
+    && (showSingleScope || scopeRowVisible(scope));
   const scopeRow = scopeRowShown ? (
     <ChipRow label="Scope" chipSize={chipSize} endAdornment={loadingSpinner}>
       {scope!.map((g) => (

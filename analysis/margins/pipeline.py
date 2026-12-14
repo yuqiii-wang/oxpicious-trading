@@ -36,6 +36,8 @@ from analysis.margins.config import (
     INDUSTRY_STATS_NUMERIC_COLS,
     INDEX_SERIES_INSERT_COLUMNS,
     INDEX_SERIES_NUMERIC_COLS,
+    TRAILING_REWRITE_DATES,
+    INTERP_FETCH_EXPAND_DAYS,
 )
 from analysis.margins.fetch import (
     fetch_active_rongzi_codes,
@@ -47,6 +49,11 @@ from analysis.margins.fetch import (
 from analysis.margins.compute import (
     compute_tech_stats,
     compute_index_margin_series,
+)
+from analysis.margins.interpolate import (
+    MarginHistoryInterpolator,
+    MAX_INTERP_SPAN,
+    MAX_TRAILING_FILL_ROWS,
 )
 
 import logging
@@ -98,6 +105,35 @@ async def delete_tech_stats_for_sec_type(conn, sec_type: str) -> None:
         conn, TABLE_TECH_STATS,
         where_sql="sec_type = $1", params=(SEC_TYPE_CODE[sec_type],),
     )
+
+
+async def fetch_recent_source_dates(
+    conn,
+    tables: list[str],
+    k: int = TRAILING_REWRITE_DATES,
+) -> set:
+    """Return the ``k`` most recent DISTINCT dates across ``tables``.
+
+    The trailing-rewrite window (see detect_missing_dates): the margin
+    CSVs land T+1 and repair late, so the newest source dates are built
+    from incomplete data and the source rows are filled in later. The
+    incremental detector compares only "date present vs absent" — a
+    build-time hole whose rows exist is never revisited. Unioning these
+    recent dates into every incremental target set makes each nightly
+    run re-derive + upsert them from the now-repaired source (and
+    re-interpolate the series with the healed neighborhoods).
+    """
+    if not tables:
+        return set()
+    union = " UNION ALL ".join(
+        f"SELECT DISTINCT date FROM {t}" for t in tables
+    )
+    view = render_sql_view(
+        "analysis/margins/pipeline/recent_source_dates",
+        source_union=frag(union), k=k,
+    )
+    rows = await conn.fetch(view.sql, *view.params)
+    return {r["date"] for r in rows}
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +229,33 @@ async def detect_missing_dates(
         logger.info(f"    -> tech_stats[industry]: "
               f"{len(target_dates_industry_tech)} missing dates")
 
+    # ---- Trailing-rewrite window ---------------------------------------
+    # The margin CSVs land T+1 and repair late: the newest dates were
+    # built from incomplete data and their rows EXIST (often all-NULL),
+    # so the missing-date probe above never revisits them. Always
+    # re-derive the TRAILING_REWRITE_DATES most recent source dates —
+    # late-landing source rows replace the interpolated/ffilled
+    # estimates within a night or two, and the newest dates re-interpolate
+    # with their healed neighborhoods.
+    rewrite: set = set()
+    for st in sec_types:
+        rewrite |= await fetch_recent_source_dates(
+            conn, SEC_TYPE_SOURCE_TABLES[st],
+        )
+    if run_index:
+        rewrite |= await fetch_recent_source_dates(
+            conn, [SRC_TABLE_ETF, SRC_TABLE_STOCK],
+        )
+    if rewrite:
+        logger.info(f"    -> trailing rewrite window: "
+              f"{len(rewrite)} recent source dates")
+    for st in target_dates_tech:
+        target_dates_tech[st] = target_dates_tech[st] | rewrite
+    target_dates_index_series = target_dates_index_series | rewrite
+    target_dates_index_tech = target_dates_index_tech | rewrite
+    target_dates_industry = target_dates_industry | rewrite
+    target_dates_industry_tech = target_dates_industry_tech | rewrite
+
     return (
         target_dates_tech, target_dates_index_series,
         target_dates_index_tech, target_dates_industry,
@@ -206,6 +269,7 @@ async def detect_missing_dates(
 
 async def run_sec_type(
     conn,
+    read_conn,
     sec_type: str,
     ref_date: datetime.date,
     *,
@@ -215,6 +279,10 @@ async def run_sec_type(
     """Run the per-sec_type pipeline (universe filter -> history ->
     industry map -> tech_stats -> insert).
 
+    ``conn`` carries the writes; ``read_conn`` — the caller's lag-gated
+    read route — carries the SRC fetches (universe, history, industry
+    map).
+
     Returns (raw_history, industry_map, tech_stats) for use by the
     industry_stats aggregation step + the margin_changes detection step.
     The FULL tech_stats (all dates) is returned regardless of mode —
@@ -222,7 +290,8 @@ async def run_sec_type(
     is affected by ``force`` / ``target_dates``.
 
     Args:
-        conn: asyncpg connection.
+        conn: asyncpg connection (writes).
+        read_conn: lag-gated read connection (SRC fetches).
         sec_type: 'etf' or 'stock'.
         ref_date: reference date for the universe filter.
         force: when True, DELETE all sec_type rows then COPY-insert
@@ -237,8 +306,9 @@ async def run_sec_type(
     logger.info(f"    [a] Universe filter: codes with rz_balance > 0 in the "
           f"last {UNIVERSE_RECENT_DAYS} calendar days on or before "
           f"{ref_date}...")
+    # SRC read — replica via the lag gate
     active_codes = await fetch_active_rongzi_codes(
-        conn, sec_type, ref_date=ref_date
+        read_conn, sec_type, ref_date=ref_date
     )
     logger.info(f"        -> {len(active_codes):,} active {sec_type} codes")
 
@@ -247,12 +317,25 @@ async def run_sec_type(
     # incremental filter is applied AFTER computation, not here.
     logger.info(f"    [b] Fetching full rz_balance + rz_buy history for "
           f"{len(active_codes):,} codes...")
-    history = await fetch_margin_history(conn, sec_type, active_codes)
+    # SRC read — replica via the lag gate
+    history = await fetch_margin_history(read_conn, sec_type, active_codes)
     logger.info(f"        -> {len(history):,} rows")
+
+    # ---- Interpolate the member series (analysis-layer smoothing) ----
+    # The SRC rows keep their holes; this frame — the input to the
+    # per-code tech stats AND the industry SUM aggregation AND the
+    # margin_changes lookups — carries the interpolated series (linear
+    # bridges across short invalid runs, trailing hold over the
+    # not-yet-published newest dates). See interpolate.py.
+    logger.info(f"    [b2] Interpolating member series (bridges <= "
+          f"{MAX_INTERP_SPAN}-row gaps, trailing hold <= "
+          f"{MAX_TRAILING_FILL_ROWS} rows)...")
+    history = MarginHistoryInterpolator().run(history)
 
     # ---- Industry mapping --------------------------------------------
     logger.info(f"    [c] Fetching industry mapping for {sec_type}...")
-    industry_map = await fetch_industry_mapping(conn, sec_type)
+    # SRC read — replica via the lag gate
+    industry_map = await fetch_industry_mapping(read_conn, sec_type)
     n_mapped = history["code"].isin(industry_map["code"]).nunique() \
         if not history.empty else 0
     logger.info(f"        -> {len(industry_map):,} mapped codes "
@@ -321,6 +404,7 @@ async def run_sec_type(
 
 async def build_margin_index_series(
     conn,
+    read_conn,
     *,
     force: bool = True,
     target_dates: Optional[set] = None,
@@ -328,12 +412,14 @@ async def build_margin_index_series(
     """Build analysis.margin_index_series — the Python-vectorized
     replacement for the former VIEW aggregation.
 
-    Fetches RAW margin rows + classification (no in-SQL computation),
-    computes the per-(index_code, date) weighted-average series with
-    pandas (compute_index_margin_series), and inserts.
+    Fetches RAW margin rows + classification (no in-SQL computation) on
+    ``read_conn`` — the caller's lag-gated read route; ``conn`` carries
+    the write — computes the per-(index_code, date) weighted-average
+    series with pandas (compute_index_margin_series), and inserts.
 
     Args:
-        conn: asyncpg connection.
+        conn: asyncpg connection (writes).
+        read_conn: lag-gated read connection (SRC fetch).
         force: when True, truncate + COPY-insert (full recompute). When
             False, upsert only target_dates rows (incremental).
         target_dates: set of missing dates to build (incremental mode).
@@ -346,20 +432,49 @@ async def build_margin_index_series(
     logger.info("\n  --- margin_index_series TABLE (vectorized build) ---")
 
     # ---- Fetch RAW inputs ---------------------------------------------
+    # Incremental mode fetches a WIDENED window (target dates expanded
+    # by INTERP_FETCH_EXPAND_DAYS calendar days on both sides): the
+    # member-level interpolation is positional — a date's interpolated
+    # values need the neighboring dates' real rows as anchors. The
+    # computed output is filtered back to target_dates below, so only
+    # the target rows are written.
     logger.info("    [a] Fetching raw stock/etf margin rows + classification...")
-    dates = None if force else target_dates
+    dates: Optional[set] = None
+    if not force and target_dates is not None:
+        expand = datetime.timedelta(days=INTERP_FETCH_EXPAND_DAYS)
+        dates = {d + expand for d in target_dates} | \
+                {d - expand for d in target_dates} | set(target_dates)
+        logger.info(f"        -> fetch window widened to {len(dates)} dates "
+              f"(±{INTERP_FETCH_EXPAND_DAYS}d around targets)")
+    # SRC read — replica via the lag gate
     stock_margin, etf_margin, classification = await fetch_index_series_raw(
-        conn, dates,
+        read_conn, dates,
     )
     logger.info(f"        -> {len(stock_margin):,} stock rows, "
           f"{len(etf_margin):,} etf rows, "
           f"{len(classification):,} classification rows")
+
+    # ---- Interpolate the member series (analysis-layer smoothing; same
+    # pass as run_sec_type — the weighted averages must aggregate the
+    # as-if-reported series, not the hole-y one) ------------------------
+    logger.info(f"    [a2] Interpolating member series (bridges <= "
+          f"{MAX_INTERP_SPAN}-row gaps, trailing hold <= "
+          f"{MAX_TRAILING_FILL_ROWS} rows)...")
+    stock_margin = MarginHistoryInterpolator().run(stock_margin)
+    etf_margin = MarginHistoryInterpolator().run(etf_margin)
 
     # ---- Compute weighted-average series (pandas) ----------------------
     logger.info("    [b] Computing weighted-average index series (pandas)...")
     index_series = compute_index_margin_series(
         stock_margin, etf_margin, classification,
     )
+    if not force and target_dates is not None and not index_series.empty:
+        n_before = len(index_series)
+        index_series = index_series[
+            index_series["date"].isin(list(target_dates))
+        ].reset_index(drop=True)
+        logger.info(f"    -> incremental filter: {len(index_series):,} of "
+              f"{n_before:,} rows are in target_dates")
     n_codes = (
         index_series["index_code"].nunique()
         if not index_series.empty else 0

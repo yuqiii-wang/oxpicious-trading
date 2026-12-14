@@ -22,6 +22,7 @@ from ._shared import (
     PX_VOL_TABLE,
     _FIRST_DATE_SOURCE,
     amt_ratio_fragments,
+    fetch_lateral_input_rows,
     finalize_input_frame,
 )
 
@@ -79,7 +80,8 @@ async def fetch_boll_inputs(
     base, price_expr = PRICE_SOURCE[sec_type]
     st_code = SEC_TYPE_CODE[sec_type]
     ohl_est_filter = OHL_EST_FILTER[sec_type]
-    amt_select, amt_joins = amt_ratio_fragments(sec_type)
+    amt_select, amt_joins = amt_ratio_fragments(
+        sec_type, amount_alias="b")
     # analysis/analysis_signals/fetch/inputs/_boll_std/boll_inputs
     view = render_sql_view(
         "analysis/analysis_signals/fetch/inputs/_boll_std/boll_inputs",
@@ -93,7 +95,7 @@ async def fetch_boll_inputs(
         amt_joins=frag(amt_joins),
         ohl_est_filter=frag(ohl_est_filter),
     )
-    rows = await conn.fetch(view.sql, *view.params)
+    rows = await fetch_lateral_input_rows(conn, view.sql, codes)
     if not rows:
         return pd.DataFrame(columns=_BOLL_FETCH_COLUMNS)
     df = pd.DataFrame(

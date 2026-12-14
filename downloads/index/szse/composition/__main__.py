@@ -86,6 +86,8 @@ from downloads._common import (
 )
 from downloads._common.monthly import is_quarter_start
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 logger = setup_logger("szse_index_composition")
 
 # Service name for the external_request_config JSON row (pacing source).
@@ -602,12 +604,22 @@ class SzseIndexCompositionDownload(DownloadJob):
 
         results: List[Dict[str, Any]] = []
 
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # index code — a killed / preempted run resumes past its done
+        # chunks (the cached codes re-skip instantly either way)
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code",
+            chunks=[str(c).strip() for c in index_codes if str(c).strip()],
+        ))
+
         try:
-            for code in index_codes:
+            for code in resume.todo:
                 code = str(code).strip()
                 if not code:
                     continue
 
+                progress.chunk_started(code)
                 name = _get_szse_index_name(code)
                 logger.info("== Index %s (%s) ==", code, name)
 
@@ -624,12 +636,14 @@ class SzseIndexCompositionDownload(DownloadJob):
                                 "code": code, "name": name,
                                 "status": "cached", "file": str(latest_csv),
                             })
+                            progress.chunk_done(code)
                             continue
 
                 if proxy.is_blocked(SZSE_INDEX_API):
                     logger.warning("  [host-blocked] szse.cn blocked, skipping %s", code)
                     stats.failed += 1
                     results.append({"code": code, "name": name, "status": "blocked"})
+                    progress.chunk_failed(code, "host blocked")
                     continue
 
                 browser_profile = random_browser_profile()
@@ -644,6 +658,7 @@ class SzseIndexCompositionDownload(DownloadJob):
                         "code": code, "name": name,
                         "status": "download_failed",
                     })
+                    progress.chunk_failed(code, "download failed")
                     continue
 
                 # Save to CSV. On quarter-start refresh, stamp the CSV with
@@ -666,11 +681,14 @@ class SzseIndexCompositionDownload(DownloadJob):
                     "snapshot_date": override_date or result["snapshot_date"],
                     "quarter_start": quarter_start,
                 })
+                progress.chunk_done(code)
 
                 proxy.sleep(sleep_sec)
 
         except KeyboardInterrupt:
             logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
         summary = stats.to_dict(
             out_dir=str(out_dir),

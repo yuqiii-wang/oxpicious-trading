@@ -101,6 +101,13 @@ class DummyChatBackend(ModelBackend):
         the model stays honestly ``loaded``."""
         return None
 
+    def offload_if_idle(self) -> bool:
+        """The idle watchdog's step is a no-op here (nothing weighty to
+        free) — always False. Overridden because the base impl's
+        ``_offload_locked`` would flip the state to ``unloaded``, and
+        that would be the same fib."""
+        return False
+
     # -------------------------------------------------------- controls
     def controls(self) -> ControlResponse:
         return ControlResponse(

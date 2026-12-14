@@ -38,13 +38,43 @@ _DISCOVER_SQL = """
 
 async def discover_available_codes(conn, sec_type: str) -> List[str]:
     """Return all distinct codes available in the analysis detail table for
-    the given sec_type, sorted ascending.
+    the given sec_type (or standard curve×tenor series for ``debt``), sorted
+    ascending.
 
     Used by the ``--all`` flag so any strategy can backtest every security
     that has analysis data without manual --codes entry.
     """
+    if sec_type == "debt":
+        from _common.code_scope import CodeScope
+
+        return await CodeScope(kind="all").resolve(conn, "debt")
     rows = await conn.fetch(_DISCOVER_SQL, SEC_TYPE_CODE[sec_type])
     return [r["code"] for r in rows]
+
+
+async def validate_important_stock_codes(
+    conn, codes: List[str],
+) -> List[str]:
+    """Enforce that every stock code is an important stock
+    (``importance_rank <= 1`` in ``stats.sec_importance_ranks``).
+
+    Returns ``codes`` unchanged when valid; raises ``ValueError`` naming any
+    disallowed stock codes so non-important stocks cannot be backtested or
+    forecast.
+    """
+    from _common.importance import fetch_important_codes_async
+
+    allowed = await fetch_important_codes_async(conn, "stock")
+    disallowed = sorted({c for c in codes if c not in allowed})
+    if disallowed:
+        sample = ", ".join(disallowed[:10])
+        suffix = f" (+{len(disallowed) - 10} more)" if len(disallowed) > 10 else ""
+        raise ValueError(
+            "stock strategy/forecast runs are enabled for important stocks "
+            f"(importance_rank <= 1) only — disallowed code(s): {sample}{suffix}. "
+            "Pass --codes important or explicit rank 0-1 stock codes."
+        )
+    return codes
 
 
 # ---------------------------------------------------------------------------

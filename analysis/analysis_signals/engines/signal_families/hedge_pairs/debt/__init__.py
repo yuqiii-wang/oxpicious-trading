@@ -8,9 +8,13 @@ it stays in the INDUSTRY trio's rule) governed by the bond yield
 curve's LEVEL and the stock-bond SEE-SAW since the 2026-11-30
 yield-level refactor (user-directed "on low yield consider sell, high
 yield consider buy, totally refactor portfolio rules disregarding the
-current set up"). The methods are MERGED INTO the signal base class:
-DebtSub (DebtModeMixin + DebtWashMixin + DebtYieldHighMixin +
-DebtMembersMixin) is composed into HedgePairTrioEntry.
+current set up"), with the BLOW-OFF MIRROR running the pair's other
+direction since 2026-12-02 (user-directed "try both direction that for
+now only anchor debt curve sell only, also add buy as well, also do
+opposite for index curve"). The methods are MERGED INTO the signal base
+class: DebtSub (DebtModeMixin + DebtWashMixin + DebtYieldHighMixin +
+DebtBlowoffMixin + DebtMembersMixin) is composed into
+HedgePairTrioEntry.
 
   mode        the mode's ONE chunk — every debt pair built on the
               family's pair machinery, the yield leg's level / trend
@@ -32,11 +36,21 @@ DebtMembersMixin) is composed into HedgePairTrioEntry.
               yield turn (the yield back below its trailing-year band
               high after its HIGH streak); the response axis the bond
               leg's own forward blend.
+  blowoff     the hp_debt_blowoff run — the wash's MIRROR (2026-12-02):
+              SELL the index at its RSI blow-off top tail within the
+              anchor window of a yield-SPIKE signal class (a selloff
+              rung or the recently-low entry), under the mirrored veto
+              (the yield NOT pressing its year high) and the same
+              see-saw; the bond leg's stance by the SAME recent-high
+              determination — BOUGHT at the selloff events ("add buy as
+              well"); the response axis the index leg's own forward
+              blend.
   members     the events' member records — the index witness and the
               yield leg's witness for either rule, the regime readings
               (the level, the see-saw) and the premium riding as
               context.
 """
+from .blowoff import DebtBlowoffMixin
 from .members import DebtMembersMixin
 from .mode import DebtModeMixin
 from .wash import DebtWashMixin
@@ -44,11 +58,11 @@ from .yield_high import DebtYieldHighMixin
 
 
 class DebtSub(DebtModeMixin, DebtWashMixin, DebtYieldHighMixin,
-              DebtMembersMixin):
+              DebtBlowoffMixin, DebtMembersMixin):
     """The DEBT mode's methods, composed into HedgePairTrioEntry (a
     partial of it — never instantiated alone)."""
     pass
 
 
 __all__ = ["DebtSub", "DebtModeMixin", "DebtWashMixin",
-           "DebtYieldHighMixin", "DebtMembersMixin"]
+           "DebtYieldHighMixin", "DebtBlowoffMixin", "DebtMembersMixin"]

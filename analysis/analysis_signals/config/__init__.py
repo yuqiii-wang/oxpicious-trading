@@ -15,6 +15,17 @@ BOLL_WINDOWS.
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
+# the rules-review version (analysis.signals_monthly's fingerprint escape
+# hatch) — bump when a computation-affecting change is NOT carried by the
+# fingerprint's tracked surface (a config constant, a family engine/fetch
+# module, the shared measurement machinery or the trends classifier): a
+# formula edit inside a helper the tracked files don't include, a semantic
+# change arriving through an import outside the package, etc. The monthly
+# gate hashes this into every family's fingerprint.
+# ---------------------------------------------------------------------------
+RULES_VERSION = 1
+
+# ---------------------------------------------------------------------------
 # fetch-layer vocabulary (fetch/inputs/_shared.py + family fetchers)
 # ---------------------------------------------------------------------------
 SEC_TYPE_IDENTITY_TABLE = {
@@ -630,76 +641,6 @@ MOMENTUM_BAR_WINDOW_DAYS = 2520   # trailing 10y
 MOMENTUM_BAR_MIN_PERIODS = 252
 
 # ---------------------------------------------------------------------------
-# options_wall — the VRP-gated OI-wall family
-# ---------------------------------------------------------------------------
-# The breach width was a candidate grid {(0.25, 0.10), 2026-10-19} until
-# the sparsity study COLLAPSED it (docs/
-# options_wall_sparsity_study_2026-10-19.md): the wall-distance
-# distribution is lumpy (p1 -0.30% -> p5 +4.90%) and the dominant
-# wall's outer edge sits median ~12% from spot, so breach-day counts
-# were IDENTICAL across widths (put 41/41/37, call 15/15/14 over
-# {0.05, 0.10, 0.25}) — the width axis is not a coverage lever. The
-# single shallowest measured width stands. (The sub_type NAME's 025 is
-# historical label vocabulary only — the bar lives in bar_def.)
-OW_BREACH_WIDTH_PCTS = (0.10,)
-# the put-side VRP gate stays THE gate (put breaches never emit
-# ungated — the _rej twin records the fail population). The bar
-# LOOSENED twice on measured steps: 0.80 -> 0.70 (2026-10-19, the
-# gated population was EMPTY at the 80th) -> 0.60 (the same-day
-# sparsity study: p70 kept only 9/41 breach days — breach days' own
-# vrp_ratio runs LOWER than typical days, realized reprices faster
-# than implied — and p60 adds one event with the pooled edge intact
-# +4.04%; p50 halves it, do not go below 0.60 without new evidence)
-OW_VRP_PCTL_MIN = 0.60          # implied vol30 in its trailing top 40% vs realized
-OW_VRP_REALIZED_WINDOW = 20     # the realized-vol leg (rolling σ of spot returns)
-OW_VRP_PCTL_WINDOW = 252        # the VRP ratio's trailing percentile window
-# the VRP bar's WARMUP (the sparsity study's main lever): the
-# min_periods=252 window erased whole codes' breach history — 000016's
-# 10-of-11 put breach days fell in the NaN-bar warmup and its put side
-# was structurally empty. 120 and 60 measured IDENTICALLY (the rescued
-# 000016 population: n=6 +0.73% hit 83% — a passing buy cell; the
-# gated put pool 9 -> 15) — 120 is the more conservative warmup.
-OW_VRP_PCTL_MIN_PERIODS = 120
-OW_REENTRY_EXIT_DAYS = 0        # strict consecutive-day episodes
-
-# ---------------------------------------------------------------------------
-# options_vix — the vol-spike-in-fear-regime family
-# ---------------------------------------------------------------------------
-# The corr axis is the PUBLISHED series (analysis.
-# options_vol_index_vs_spot_price_corr corr_20d — Pearson of daily spot
-# log-return vs vol-index log-change over the trailing 20 joint-valid
-# sessions; a 5-session stride grid through history + the daily tail),
-# linearly interpolated per code onto every session IN-ENGINE — never
-# stored back to the DB. The stored grid never feeds a day-over-day
-# crossing directly.
-OVIX_CORR_BAR = -0.75           # the deep-fear corr20 tail; LOOSENED 2026-10-19
-                                # from -0.80 (user-directed) — the measured
-                                # ovix_spike_wide coverage play (2026-10-16
-                                # study: pooled n=21 dir_ave +1.17% positive)
-                                # and the 000852 Feb-2024 V-spike crisis whose
-                                # interp corr bottomed -0.74, just past the old bar
-OVIX_CORR_WINDOW = 20           # the published corr_20d session window
-OVIX_SPIKE_SLOPE = 0.10         # 5d vol slope > +10% (the panic spike)
-OVIX_HIVOL_Z = 1.0              # the vol-level z252 leg of the interaction
-OVIX_UNWIND_CORR = -0.50        # the sell's corr normalization bar
-OVIX_UNWIND_WITNESS = 40        # sessions of deep-fear witness the sell requires
-OVIX_Z_WINDOW = 252
-OVIX_SLOPE_WINDOWS = (3, 5)
-OVIX_REENTRY_EXIT_DAYS = 8      # crisis regimes fire daily; dedup at the regime scale
-# ovix_panic_peak — the vol30-value-space PEAK leg (2026-10-15): vol
-# escalates past its prior 120-session max by >= 5% while slope5 is
-# still > +10% AND spot sits below its 5-sessions-ago close (downside
-# fear, not upside euphoria). Measured (options index universe,
-# EpisodeDetector K=8 + the plain gate): fires a FRESH episode at the
-# crisis's new extreme — 000852/000300 2024-02-05 (the 000852 Feb-2024
-# crisis the corr axis never reached: its interp corr bottomed -0.74 vs
-# the -0.80 bar) — pooled n=14 dir_ave +3.55% hit 86%; per-code
-# 000852 n=5 +4.85% @80, 000300 n=4 +2.32% @75.
-OVIX_PEAK_ATH_WINDOW = 120      # the escalation lookback (prior max)
-OVIX_PEAK_ATH_MARGIN = 0.05     # the meaningful-new-extreme margin
-OVIX_PEAK_DN_WINDOW = 5         # the downside leg's slope-matched window
-
-# ---------------------------------------------------------------------------
 # rf_break — the roof/floor breakout family (2026-10-16)
 # ---------------------------------------------------------------------------
 # The breakout bar is STRUCTURAL (the prior day's roof/floor level from
@@ -1004,21 +945,6 @@ AMT_CLIMAX_HEAVY = 1.5       # ratio >= 1.5x the 252d turnover average
 AMT_CLIMAX_EXTREME = 2.5     # ratio >= 2.5x — the climax grade
 
 # ---------------------------------------------------------------------------
-# options_vix — the volatility-expansion (ATR) breakout leg (2026-10-16)
-# ---------------------------------------------------------------------------
-# ovix_atr_break BUY: the spot day-return in close-to-close ATR units
-# beyond the k bar while the vol index slope5 fires — the 2026-10-15
-# grind-down class (fast vol repricing from a LOW base, where the corr
-# leg (-0.75) and the vol-ATH leg (+5% over the 120d max) both stay
-# unmet). The ATR is close-to-close (analysis.options_spot_daily has no
-# OHLC); k is SELF-ADAPTIVE per cell from the candidate grid. The
-# LOOSENED 2026-10-19 grid adds k=1.5 — the shallowest candidate the
-# gate + pooled tier still judge on evidence (the measured 2026-10-15
-# class fired at -2.51 ATR, so 1.5 covers the milder expansions).
-OVIX_ATR_WINDOW = 20         # the |ret| mean window (the ATR analog)
-OVIX_ATR_KS = (1.5, 2.0, 2.5, 3.0)
-
-# ---------------------------------------------------------------------------
 # ma_cross — the market-level breadth rules (2026-10-16)
 # ---------------------------------------------------------------------------
 # Zweig Breadth Thrust (BUY): the 10d EMA of adv/(adv+dec) over the
@@ -1211,6 +1137,12 @@ HP_PORTFOLIO_SUB_TYPES: dict[str, tuple[str, str]] = {
     # pair (2026-11-30)
     "hp_debt_wash": ("debt_wash", HP_PORTFOLIO_NAME_DEBT),
     "hp_debt_yield_high": ("debt_wash", HP_PORTFOLIO_NAME_DEBT),
+    # the DEBT mode's MIRROR (2026-12-02, user-directed "try both
+    # direction — for now only anchor debt curve sell only, also add buy
+    # as well, also do opposite for index curve"): the blow-off SELL on
+    # its OWN portfolio rule row (unlike the two buy subs above) so the
+    # page's sub-type focus can isolate the sell direction
+    "hp_debt_blowoff": ("debt_blowoff", HP_PORTFOLIO_NAME_DEBT),
 }
 # THE DEBT MODE (2026-11-29, user-directed "in Hedge Pairs signals, set
 # up a new mode debt, in which yield curve and index curve and
@@ -1227,9 +1159,9 @@ HP_PORTFOLIO_SUB_TYPES: dict[str, tuple[str, str]] = {
 HP_DEBT_MODE = True
 HP_DEBT_FLAGSHIP_TAG = "benchmark_broadmarket"   # the equity-leg universe tag
 HP_DEBT_CURVE = "cgb"            # the treasury curve key (static.debt_classification.code)
-HP_DEBT_TENOR_COL = "cb_10y"     # stats.debt_treasury column — the premium's risk-free leg
-HP_DEBT_TENOR = "10y"            # its display token (the pair-code suffix)
-HP_DEBT_YIELD_LEG = f"{HP_DEBT_CURVE}_{HP_DEBT_TENOR}"   # 'cgb_10y': the benchmark leg
+HP_DEBT_TENOR_COL = "cb_long"    # stats.debt_treasury column — default composite long leg
+HP_DEBT_TENOR = "long"           # its display token (the pair-code suffix)
+HP_DEBT_YIELD_LEG = f"{HP_DEBT_CURVE}_{HP_DEBT_TENOR}"   # 'cgb_long': the default leg
 HP_DEBT_BOND_MATURITY = 10       # years — the par-bond maturity of the benchmark leg's price image
 HP_DEBT_TRADING_DAYS = 252       # the carry leg's annualization (r = y/252/100 − D·Δy/100)
 # THE RULE IS THE PAIR'S TWO LEGS (2026-11-29, user-directed "refactor the
@@ -1351,6 +1283,13 @@ HP_DEBT_LEVEL_WINDOW = 252          # rows — "the year": the trailing window o
 # hp_debt_rules_replay4_2026-11-30.py). 10bp clears the whole autumn
 # cluster on the 56 pairs at 15/56 floor-meeters; the ladder at 21/56
 HP_DEBT_LEVEL_LOW_BPS: tuple[int, ...] = (10, 5)
+# THE LEVEL VETO'S MIRROR (2026-12-02, the both-directions rule — the
+# hp_debt_blowoff cell): the yield within x bp BELOW its trailing
+# HP_DEBT_LEVEL_WINDOW-row HIGH. The blow-off mirror's veto rung: the
+# rule must not fire while the yield PRESSES its year high (that state
+# is the HIGH-yield turn rule's territory — hp_debt_yield_high), so the
+# ladder stays widest first like the low side
+HP_DEBT_LEVEL_HIGH_BPS: tuple[int, ...] = (10, 5)
 # THE RALLY LADDER — the yield leg's trend rungs (the z the yield sat at
 # or below against its trailing HP_DEBT_YIELD_TREND_WINDOW-row mean,
 # deepest first) with None the loosest AT-LEAST rung: no rally condition
@@ -1480,10 +1419,15 @@ HP_DEBT_RSI_RANK_MIN = 120        # rows — the rank bar's warm-up
 # a 10Y / 30Y one the policy-turn rebounds (+3.8% / +4.2%, n=9).
 HP_DEBT_YIELD_LEGS: tuple[tuple[str, str], ...] = (
     ("cgb", "1y"), ("cgb", "5y"), ("cgb", "10y"), ("cgb", "30y"),
+    ("cgb", "all"), ("cgb", "short"), ("cgb", "long"),
     ("mtn_aaa", "1y"), ("mtn_aaa", "3y"), ("mtn_aaa", "5y"),
+    ("mtn_aaa", "all"), ("mtn_aaa", "short"), ("mtn_aaa", "long"),
     ("lgbv_aaa", "1y"), ("lgbv_aaa", "3y"), ("lgbv_aaa", "5y"),
+    ("lgbv_aaa", "all"), ("lgbv_aaa", "short"), ("lgbv_aaa", "long"),
     ("t2_aa_plus", "1y"), ("t2_aa_plus", "3y"), ("t2_aa_plus", "5y"),
+    ("t2_aa_plus", "all"), ("t2_aa_plus", "short"), ("t2_aa_plus", "long"),
     ("ncd_aaa", "1y"),
+    ("ncd_aaa", "all"), ("ncd_aaa", "short"),
 )
 # the DEBT-mode subs' universe text on the portfolio fragment
 HP_DEBT_UNIVERSE = ("broad-market flagship indices (benchmark_broadmarket "
@@ -1521,11 +1465,6 @@ PF_CONF_CAP = 2.0         # the benefit-boost depth cap (max x1.5)
 # --codes argument (_common.code_scope.CodeScope: 'test' = the named test
 # scope, the 10 study indices — test runs only; or explicit codes). No
 # code list lives in this config.
-# the options families' universe is DATA-DRIVEN — the sec_type's option
-# underlyings from stats.options_terms, resolved per family at run time
-# (fetch/inputs._shared.resolve_options_universe; options_wall drops the
-# SSE ETF underlyings, whose chain OI is an accumulated-volume
-# estimator). The study indices carry no options data.
 
 # ---------------------------------------------------------------------------
 # volatility — the realized-vol tail family (2026-11-18)
@@ -1590,351 +1529,128 @@ VOL_CRUSH_HIGH_WINDOW = 60
 VOL_CRUSH_HIGH_FRAC = 0.98
 
 # ---------------------------------------------------------------------------
-# signal amplification — the amplifier tier (2026-11-18; the 2026-11-20
-# two-level amplifier axis + the margin type; the 2026-11-22 news type)
+# money flow — the four volume-weighted families (2026-12-07)
 # ---------------------------------------------------------------------------
-# The close-only signal families' intraday strengthener
-# (analysis_signals.signal_amplification_rules + _history, written by
-# python -m analysis.analysis_signals.signal_amplification): every
-# trigger in the nine standalone families reads the CLOSE (RSI, σ-depth,
-# MA gap, momentum, histogram); the intraday open/high/low and the
-# volume (trading_amount) ride along unused. This tier records the
-# recurring day-level anatomy (the amplifier) and BINDS it to the signal
-# families it strengthens/discounts. The amplifier axis is TWO-LEVEL:
-# the PARENT TYPE (ohlcv — K-line day anatomy / margin — 融资融券
-# margin-balance level / news — the daily news-text MARKET state / erp —
-# the broad-market equity-bond premium state) + the per-type SUB TYPE
-# vocabulary (SIGNAL_AMPLIFIER_CODE when ohlcv,
-# SIGNAL_AMPLIFIER_MARGIN_CODE when margin, SIGNAL_AMPLIFIER_NEWS_CODE
-# when news, SIGNAL_AMPLIFIER_ERP_CODE when erp).
-#
-# Two tables:
-#   signal_amplification_rules   one row per (code, sec_type, signal_type)
-#                                — the binding config (amplifiers[], bars,
-#                                base_bp, measured evidence).
-#   signal_amplification_history the ORIGINAL RECORD KEEPER — one row per
-#                                amplifier day (code, sec_type,
-#                                amplifier_type, sub_type, date) with the
-#                                day's anatomy facts + the per-binding
-#                                amplification applied.
-# Data sources: analysis.ohlcv_ext (this tier's own extended tech-stats
-# build from stats.*_basic_stats — gaps/wicks/close_pos/prev-day refs/
-# amt ratios) + the margin series (stats.{etf,stock}_liquidity_margin
-# .rz_balance; indices read analysis.margin_index_series' weighted
-# aggregate — NULL for codes without margin data, so no margin amplifier
-# days fire there) + history_signals (which bound families fired).
-#
-# Amplifier strength = base_bp depth-scaled, the CellGate convention:
-#   amplify_bp = round(base_bp * (1 + AMP_DEPTH_FACTOR * min(depth, AMP_DEPTH_CAP)))
-# capped at |AMP_CAP_BP|; dry_rebound's base is NEGATIVE (a discount).
-AMP_DEPTH_FACTOR = 0.5
-AMP_DEPTH_CAP = 2
-AMP_CAP_BP = 600
-# the per-binding measured-evidence floor (rules.evidence.is_valid):
-# an amplifier binding is valid when at least this many amplifier days
-# had a measurable bound-family response AND the amplifier-day forward
-# mean improves on the family's own base with the claimed sign
-AMP_EVIDENCE_MIN_N = 3
+# The four volume-weighted money-flow indicators the ma-spread pipeline
+# materializes in analysis.mov_ave_money_flow as rule cells, EACH its own
+# signal type (vwap / mfi / cmf / ad) so the Short-Term Movs pick strip
+# can disable the ones a security's source cannot compute:
+#   VWAP, MFI   need turnover            — close + turnover is enough
+#   CMF, A/D    also the published high/low — NOT computable on a
+#               close + turnover or close-only source
+# The family trades the SECURITY ITSELF (the crowdedness/volatility
+# precedent: the indicator columns are the TRIGGER, the fetch's price
+# the response axis). Universe = the requested --codes scope INTERSECTED
+# with the codes whose money-flow rows carry the family's inputs (data-
+# driven, so --codes test still works). REGIME-FREE + trend split, plain
+# K=5 absorb, ohlcv boost off (the volatility precedent).
+MONEY_FLOW_FAMILIES = ("vwap", "mfi", "cmf", "ad")
 
-# the anatomy bars (ohlcv_ext conventions):
-AMP_WICK_WINDOW = 252          # trailing window of the wick top-decile bar
-AMP_WICK_MIN_PERIODS = 120     # min trailing obs (the ohlc_gaps convention)
-AMP_WICK_Q = 0.90              # the top-decile quantile
-AMP_AMT_HEAVY_RATIO = 1.5      # 放量: amt_ratio_20 >= this (the AMT_CLIMAX_HEAVY grade)
-AMP_AMT_DRY_RATIO = 0.8        # 缩量: amt_ratio_20 <= this (the dry_rebound bar)
-AMP_GAP_OPEN_BAR = 0.005       # the up/down-open bar (±0.5% overnight gap)
-AMP_BREAKOUT_CLOSE_POS = 0.7   # breakout_confirm's strong-close bar
-AMP_BLOWOFF_CLOSE_POS = 0.3    # spike_blowoff's weak-close bar
-# the depth-sigma window (gap/breakout depth in the code's own trailing
-# return sigma, shifted one row — no look-ahead)
-AMP_RET_SIGMA_WINDOW = 252
-AMP_RET_SIGMA_MIN_PERIODS = 60
-
-# the MARGIN amplifier bars (the 'margin' parent type, 2026-11-20): the
-# 融资余额 (rz_balance; indices read analysis.margin_index_series'
-# weighted aggregate) LEVEL vs its own trailing quantile bars — LOW
-# balance = leverage washed out (low risk, lower price → BUY
-# amplification), HIGH balance = leverage crowding (fragility → SELL
-# amplification). Trailing window with the day's own row INCLUDED (the
-# anatomy module's wick-bar convention — post-close records, same-day
-# observable).
-AMP_MARGIN_WINDOW = 252          # trailing window of the margin quantile bars
-AMP_MARGIN_MIN_PERIODS = 120     # min trailing obs before a bar exists
-AMP_MARGIN_LOW_Q = 0.10          # margin_washout fires at/below this quantile
-AMP_MARGIN_HIGH_Q = 0.90         # margin_crowding fires at/above this quantile
-
-# The NEWS amplifier bars (the 'news' parent type, 2026-11-22 —
-# migrated from the deleted news_wash detection family the same day:
-# the news states AMPLIFY the existing families' signals, never create
-# their own). The daily news-text MARKET state panel
-# (text.news_text_daily, scope market_all) merged per DATE onto the
-# anatomy frame + the per-code weekly aggregates + the drop leg
-# (news_anatomy.NewsAnatomy). The performance verification that
-# graduated the bars (temp_scripts/
-# news_state_signal_vs_amplifier_study.py + the improvement/weekly
-# studies, the 10 study indices on the repo's forward-blend contract):
-# the deep NEGATIVE tails carry real excess over the +0.276% drift —
-# flow_neg >= 5 +1.87% (excess +1.60pp, t=6.70), lex_tone_z <= -1.5
-# +1.59% (+1.31pp, t=4.65), sent_z <= -2.0 +0.77% (+0.50pp, t=3.80),
-# flow_af <= -1.0 the honest marginal candidate (+0.26pp) — while the
-# SELL/euphoria states measured tops-continue (the equity asymmetry),
-# hence BUY-side amplifiers except the weekly tone-recovery exit. The
-# nested family bar grids COLLAPSED to their primary (deepest measured)
-# bars: the amplifier tier has no carve (each amplifier is an
-# independent day row) and the shallow remainders measured drift-only;
-# depth-scaled amplify_bp scales intensity past the bar.
-AMP_NEWS_Z_BAR = -2.0            # sent_shock: sent_z at-or-below
-AMP_NEWS_TONE_BAR = -1.5         # tone_panic: lex_tone_z at-or-below
-AMP_NEWS_FLOWNEG_BAR = 5         # neg_wave: flow_neg at-least
-AMP_NEWS_AF_CALM_BAR = -1.0      # quiet_cov: flow_af at-or-below
-# the POSITIVE-extreme divergence bars (the "good news can't lift it"
-# pair — euphoric state while the code's own curve falls; the study's
-# ungated euphoria states measured tops-continue, the drop-gated
-# divergence is the different claim the evidence block judges)
-AMP_NEWS_POS_Z_BAR = 1.5         # sent_euphoria: sent_z at-or-above
-AMP_NEWS_POS_TONE_BAR = 1.5      # tone_euphoria: lex_tone_z at-or-above
-# the INTERACTION bars (the Heston-Sinha flow-beats-tone /
-# interaction-is-the-edge finding, the options_vix corr x spike
-# precedent): the sentiment shock CONFIRMED by the negative-article
-# wave, confirmed again by cross-origin disagreement (disp_z), and the
-# tone panic with high disagreement. Measured on the 10 study indices,
-# drop-leg gated: z&flow +1.34% / excess +1.07pp / t=5.35; &disp
-# +1.74% / +1.46pp / t=6.87 / hit 64%; tone&disp +1.90% / +1.63pp /
-# t=7.09 / hit 73% — the measured strongest populations.
-AMP_NEWS_ZFLOW_Z_BAR = -1.5      # shock_wave: the shock leg, sent_z at-or-below
-AMP_NEWS_ZFLOW_NEG_BAR = 3       # shock_wave: the wave leg, flow_neg at-least
-AMP_NEWS_INTER_DISP_BAR = 1.0    # wave/tone_disagree: disp_z at-least
-AMP_NEWS_TONE_INTER_BAR = -1.5   # tone_disagree: the tone-panic leg
-# the WEEKLY-AGGREGATION bars (the Heston-Sinha horizon finding: daily
-# tone dies in <=2 days but weekly aggregation persists ~a quarter —
-# the rolling-5 trading-row aggregates, measured WITHOUT the drop leg:
-# the weekly aggregate already carries the persistence the leg
-# confirms daily): wfn >= 10 +0.77%/t=3.21 both regimes (fwd60 +4.18%);
-# wz <= -1 stress +1.85%/t=2.57 vs calm below-bar; wt <= -1 stress
-# +5.90%/t=4.51 hit 78% (fwd60 +10.13% — the quarter drift's strongest
-# carrier). The SELL companion: the weekly tone RECOVERY exit (wt
-# crosses up through 0 after a deep wt episode) — the ONE sell side
-# that cleared the bar (the euphoria/coverage sells measured
-# below-bar, tops continue).
-AMP_NEWS_WEEKLY_WINDOW = 5        # the trading-week rolling window
-AMP_NEWS_WEEKLY_Z_BAR = -1.0      # week_shock: mean(sent_z,5) at-or-below
-AMP_NEWS_WEEKLY_FLOWNEG_BAR = 10  # week_neg_wave: sum(flow_neg,5) at-least
-AMP_NEWS_WEEKLY_TONE_BAR = -1.0   # week_tone: mean(lex_tone_z,5) at-or-below
-AMP_NEWS_WEEKLY_TONE_REC_LOOKBACK = 10  # the recovery's deep-episode memory
-# the UNDERLYING DIRECTION FILTER leg of every DAILY news amplifier:
-# the code's own price below its N-rows-ago close (the volatility
-# VOL_SPIKE_LEG_WINDOW convention — trigger-time observable). The
-# improvement study's window grid {none, 3, 5, 10} measured FLAT (the
-# leg is a per-code confirmation, not a pooled filter) — 5 stands.
-AMP_NEWS_DROP_LEG_WINDOW = 5
-
-# The ERP amplifier bars (the 'erp' parent type, 2026-11-29 —
-# user-directed "study if it could get used as signal amplification",
-# the equity side "only study about broad market index such as 沪深300"):
-# the EQUITY-BOND PREMIUM (股债性价比 = 100/PE − the 10Y CGB yield) of
-# the broad-market SOURCE index as a MARKET-level valuation state,
-# merged per DATE onto every code (erp_anatomy.ErpAnatomy over
-# analysis.debt_equity_premium). The study that fixed the bars
-# (temp_scripts/erp_signal_vs_amplifier_study_2026-11-29.py — the
-# AmplificationEvidence convention on the 10 study indices, the 20-day
-# forward blend): as a stand-alone TRIGGER the premium has no edge at
-# this horizon (temp_scripts/hp_debt_erp_study_2026-11-29.py), as an
-# AMPLIFIER of the fired families it does — the CHEAP regime
-# (z756 >= +1.0: rf_break +1.47pp t=4.75, mov_rsi +0.71pp t=3.30,
-# momentum +0.70pp t=3.07, crowdedness +0.98pp t=2.75; deepening
-# monotonically with the z — >= +1.5 lifts +1.1..+2.8pp, concentrated
-# in the 2022-24 cheap regime), the premium ABOVE its own trailing
-# 60-row mean (cheapening in progress — CITIC's trend-confirmed pivot:
-# bollinger +0.78pp t=3.45, rf_break +0.59pp t=3.12, mov_rsi +0.14pp
-# t=2.38, 6 of 6 years positive — the most time-robust state), the RICH
-# regime (z756 <= -1.0) the momentum family's SELL only (+0.60pp
-# t=4.75) — it does NOT discount buys (the dip-buying signals still
-# work when equities are expensive; the hypothesised BUY-discount
-# measured flat). BUY-side amplifiers except the one momentum exit.
-AMP_ERP_SOURCE_CODE = "000300"    # the 沪深300 flagship — the sell-side textbook premium input
-AMP_ERP_CHEAP_Z = 1.0             # erp_cheap: erp_z_756 at-or-above
-AMP_ERP_RICH_Z = -1.0             # erp_rich: erp_z_756 at-or-below
-AMP_ERP_TREND_WINDOW = 60         # erp_rising: the premium's trailing-mean window (rows)
-
-# THE BINDING MATRIX — which amplifier strengthens which family, at
-# which action side, at what base strength (bp; NEGATIVE = discount).
-# NESTED per the two-level amplifier axis (2026-11-20): the outer key is
-# the PARENT TYPE (decodes via SIGNAL_AMPLIFIER_TYPE_CODE — "ohlcv" /
-# "margin"), the inner key the specific pattern ('signal_amplifier'
-# vocabulary when ohlcv, 'signal_amplifier_margin' vocabulary when
-# margin). Family labels decode via SIGNAL_TYPE_CODE. The v1 scope is
-# the standalone close-price families whose signals the day anatomy can
-# genuinely qualify — the options families (their own universe/derivative
-# axis), the portfolio tier (hedge_pairs / hp_rsi) and the market-level
-# breadth rules are out of scope. Bases are priors (the CellGate
-# convention: a measured base scaled by depth), not fitted — the
-# evidence block on the rules row is the honest verdict.
-AMP_BINDINGS: dict[str, dict[str, tuple[tuple[str, str, int], ...]]] = {
-    "ohlcv": {
-        # BUY-side reversion amplifiers — capitulation/washout anatomy
-        # strengthens the buy side of the reversion families
-        "flush_washout": (
-            ("mov_rsi", "buy", 150), ("bollinger", "buy", 120),
-            ("rebound", "buy", 180), ("rf_break", "buy", 120),
-            ("volatility", "buy", 100), ("crowdedness", "buy", 100),
-        ),
-        "gap_reclaim": (
-            ("mov_rsi", "buy", 120), ("bollinger", "buy", 100),
-            ("rebound", "buy", 150), ("macd", "buy", 100),
-        ),
-        # BUY continuation — a volume-confirmed breakout strengthens the
-        # breakout/continuation families' buy
-        "breakout_confirm": (
-            ("rf_break", "buy", 180), ("ma_cross", "buy", 120),
-            ("macd", "buy", 100), ("momentum", "buy", 100),
-            ("rebound", "buy", 100),
-        ),
-        # SELL-side exit amplifiers — blow-off/exhaustion anatomy
-        # strengthens the exit-timing sell
-        "spike_blowoff": (
-            ("mov_rsi", "sell", 120), ("bollinger", "sell", 100),
-            ("momentum", "sell", 100), ("volatility", "sell", 100),
-            ("crowdedness", "sell", 100),
-        ),
-        "exhaustion_gap": (
-            ("ma_cross", "sell", 100), ("macd", "sell", 100),
-            ("momentum", "sell", 100),
-        ),
-        # the BUY DISCOUNT — 缩量弱反弹 (an up close on shrinking
-        # participation) is fade-prone: the bound families' buy is
-        # DISCOUNTED (negative base), deeper dryness discounts harder
-        "dry_rebound": (
-            ("rebound", "buy", -120), ("ma_cross", "buy", -100),
-            ("macd", "buy", -100),
-        ),
-    },
-    "margin": {
-        # margin_washout (融资余额低位, 2026-11-20): rz_balance at/below
-        # its own trailing-252d q10 bar — leverage washed out. LOW
-        # margin indicates LOW risk and a LOWER price: the de-risked
-        # balance strengthens the reversion families' BUY (the
-        # flush_washout binding set — the same reversion thesis on the
-        # leverage axis)
-        "margin_washout": (
-            ("mov_rsi", "buy", 120), ("bollinger", "buy", 100),
-            ("rebound", "buy", 150), ("rf_break", "buy", 120),
-            ("volatility", "buy", 100), ("crowdedness", "buy", 100),
-        ),
-        # margin_crowding (融资余额高位, 2026-11-20): rz_balance at/above
-        # its own trailing-252d q90 bar — leverage crowding, the
-        # fragile side; strengthens the exit-timing families' SELL
-        # (the spike_blowoff binding set's mirror)
-        "margin_crowding": (
-            ("mov_rsi", "sell", 100), ("bollinger", "sell", 100),
-            ("momentum", "sell", 100), ("volatility", "sell", 100),
-            ("crowdedness", "sell", 120),
-        ),
-    },
-    "news": {
-        # the NEWS state amplifiers (2026-11-22, migrated from the
-        # deleted news_wash detection family): the daily news-text
-        # MARKET state amplifies the EXISTING families' signals —
-        # deep-negative states on the code's own drop leg mark the
-        # capitulation washout (BUY reversion), the weekly tone
-        # recovery marks the exit (SELL). BUY subs bind the reversion
-        # set (the flush_washout / margin_washout convention); bases
-        # scale with the studies' measured strength — priors, the
-        # evidence block is the honest verdict.
-        "tone_disagree": (          # tone&disp +1.90% t=7.09 — strongest
-            ("mov_rsi", "buy", 170), ("bollinger", "buy", 150),
-            ("rebound", "buy", 190), ("rf_break", "buy", 150),
-            ("volatility", "buy", 130), ("crowdedness", "buy", 130),
-        ),
-        "wave_disagree": (          # z&flow&disp +1.74% t=6.87
-            ("mov_rsi", "buy", 160), ("bollinger", "buy", 140),
-            ("rebound", "buy", 180), ("rf_break", "buy", 140),
-            ("volatility", "buy", 120), ("crowdedness", "buy", 120),
-        ),
-        "neg_wave": (               # flow_neg >= 5: +1.87% / excess +1.60pp
-            ("mov_rsi", "buy", 150), ("bollinger", "buy", 130),
-            ("rebound", "buy", 170), ("rf_break", "buy", 130),
-            ("volatility", "buy", 110), ("crowdedness", "buy", 110),
-        ),
-        "tone_panic": (             # lex_tone_z <= -1.5: +1.59% t=4.65
-            ("mov_rsi", "buy", 140), ("bollinger", "buy", 120),
-            ("rebound", "buy", 160), ("rf_break", "buy", 120),
-            ("volatility", "buy", 110), ("crowdedness", "buy", 110),
-        ),
-        "shock_wave": (             # sent_z & flow_neg: +1.34% t=5.35
-            ("mov_rsi", "buy", 130), ("bollinger", "buy", 110),
-            ("rebound", "buy", 150), ("rf_break", "buy", 110),
-            ("volatility", "buy", 100), ("crowdedness", "buy", 100),
-        ),
-        "sent_shock": (             # sent_z <= -2.0: +0.77% t=3.80
-            ("mov_rsi", "buy", 100), ("bollinger", "buy", 90),
-            ("rebound", "buy", 120), ("rf_break", "buy", 90),
-            ("volatility", "buy", 80), ("crowdedness", "buy", 80),
-        ),
-        "quiet_cov": (              # flow_af <= -1.0: marginal +0.26pp
-            ("mov_rsi", "buy", 60), ("bollinger", "buy", 50),
-            ("rebound", "buy", 70), ("rf_break", "buy", 50),
-            ("volatility", "buy", 40), ("crowdedness", "buy", 40),
-        ),
-        # the weekly aggregates (no drop leg — the aggregate carries
-        # the persistence): wt <= -1 stress +5.90% hit 78% (fwd60
-        # +10.13%), wz <= -1 stress +1.85%, wfn >= 10 +0.77% both
-        "week_tone": (
-            ("mov_rsi", "buy", 140), ("bollinger", "buy", 120),
-            ("rebound", "buy", 160), ("rf_break", "buy", 120),
-            ("volatility", "buy", 110), ("crowdedness", "buy", 110),
-        ),
-        "week_shock": (
-            ("mov_rsi", "buy", 110), ("bollinger", "buy", 100),
-            ("rebound", "buy", 130), ("rf_break", "buy", 100),
-            ("volatility", "buy", 90), ("crowdedness", "buy", 90),
-        ),
-        "week_neg_wave": (
-            ("mov_rsi", "buy", 100), ("bollinger", "buy", 90),
-            ("rebound", "buy", 120), ("rf_break", "buy", 90),
-            ("volatility", "buy", 80), ("crowdedness", "buy", 80),
-        ),
-        # the positive-extreme divergence pair ("good news can't lift
-        # a falling market" — euphoric state on the drop leg);
-        # faithful BUY-side migration, modest priors, the evidence
-        # block judges each binding
-        "sent_euphoria": (
-            ("mov_rsi", "buy", 80), ("bollinger", "buy", 70),
-            ("rebound", "buy", 90), ("rf_break", "buy", 70),
-            ("volatility", "buy", 60), ("crowdedness", "buy", 60),
-        ),
-        "tone_euphoria": (
-            ("mov_rsi", "buy", 80), ("bollinger", "buy", 70),
-            ("rebound", "buy", 90), ("rf_break", "buy", 70),
-            ("volatility", "buy", 60), ("crowdedness", "buy", 60),
-        ),
-        # the ONE sell side (exit timing): the weekly tone recovery —
-        # wt crosses up through 0 after a deep episode; binds the
-        # exit-timing set (the spike_blowoff convention)
-        "week_tone_recovery": (
-            ("mov_rsi", "sell", 100), ("bollinger", "sell", 100),
-            ("momentum", "sell", 100), ("volatility", "sell", 100),
-            ("crowdedness", "sell", 110),
-        ),
-    },
-    "erp": {
-        # The ERP state amplifiers (2026-11-29): the broad-market
-        # equity-bond premium (the 沪深300 premium, merged per DATE onto
-        # every code) AMPLIFIES the EXISTING families' signals — the
-        # CHEAP regime and the cheapening trend strengthen the BUY side,
-        # the RICH regime the momentum family's SELL. Bases scale with
-        # the study's measured deltas — priors, the evidence block is
-        # the honest verdict (temp_scripts/
-        # erp_signal_vs_amplifier_study_2026-11-29.py).
-        "erp_cheap": (              # z756 >= +1.0: rf_break +1.47pp t=4.75
-            ("rf_break", "buy", 150), ("crowdedness", "buy", 120),
-            ("mov_rsi", "buy", 120), ("momentum", "buy", 110),
-        ),
-        "erp_rising": (             # above the 60-row mean: bollinger +0.78pp, rf_break +0.59pp — 6/6 yrs
-            ("bollinger", "buy", 110), ("rf_break", "buy", 110),
-            ("mov_rsi", "buy", 70),
-        ),
-        "erp_rich": (               # z756 <= -1.0: momentum SELL +0.60pp t=4.75 — the one sell side
-            ("momentum", "sell", 100),
-        ),
-    },
+# the per-family "ready" predicate over a money-flow row (alias m): the
+# row carries the inputs the family's rules read — the universe and the
+# incremental-skip horizon are computed on it
+MONEY_FLOW_READY_SQL: dict[str, str] = {
+    "vwap": "m.vwap_20 IS NOT NULL",
+    "mfi": "m.mfi_14 IS NOT NULL",
+    "cmf": "m.cmf_20 IS NOT NULL",
+    "ad": "m.ad_mfv IS NOT NULL",
 }
+
+# --- vwap -------------------------------------------------------------------
+# VWAP(N) = sum(w*TP)/sum(w) over the last N valid rows (the rolling
+# volume-weighted average price); vwap_20_sd its volume-weighted sigma
+# band, vwap_20_dev the close's extension in sigma (the value table).
+VWAP_SLOPE_WINDOW = 5             # the cross's slope candidates: VWAP vs its N-rows-ago value
+VWAP_STRETCH_KS = (1.5, 2.0, 2.5)  # the band-stretch candidates (|vwap_20_dev| at least k)
+VWAP_BOUNCE_LOOKBACK = 3          # bounce / reject: the prior N closes strictly on one side
+VWAP_DEPTH_SIGMA = 1.0            # one unit of confidence depth per 1 sigma of the gap
+
+# --- mfi --------------------------------------------------------------------
+# MFI(N) = 100 P / (P + Ng) — the volume-weighted RSI; the tail grid is the
+# mov_rsi convention (per-code adaptive trailing quantiles, shifted one
+# row, nested widest-first carving).
+MFI_ENTRY_WINDOWS = (14, 10)
+MFI_TAIL_PCTS = (1, 2, 3, 5)
+MFI_BAR_WINDOW_DAYS = 2520        # trailing 10y (the RSI convention)
+MFI_BAR_MIN_PERIODS = 252
+MFI_FSWING_WINDOWS = (14, 10)     # the Wilder failure swing on the MFI (the mov_rsi graduate)
+MFI_FSWING_TAIL_PCT = 5           # ... riding the family's WIDEST tail's breach episodes
+MFI_DEPTH_SCALE = 10.0            # MFI points per unit of confidence depth
+
+# --- cmf --------------------------------------------------------------------
+# CMF(N) = sum(ad_mfv) / sum(turnover) in [-1, +1] — positive = buying
+# pressure prevailing. The cross candidates: the zero line and the
+# +/-0.10 strength line (a cross of the strength line is the cleaner
+# turn — the zero cross fires on every drift through the line).
+CMF_ENTRY_WINDOW = 20
+CMF_CROSS_BUFFERS = (0.0, 0.10)
+CMF_DEPTH_UNIT = 0.25             # one unit of confidence depth per 0.25 of CMF
+
+# --- ad ---------------------------------------------------------------------
+# ad_mfv = the day's money flow volume (the A/D line's increment); the
+# line = its running total (rebuilt in-engine); ad_osc = EMA3 - EMA10 of
+# the line (the Chaikin oscillator, yuan — normalized in-engine by its
+# own trailing mean |ad_osc|, shifted one row).
+AD_OSC_NORM_WINDOW = 60           # trailing mean |ad_osc| — the unit-free oscillator
+AD_OSC_CROSS_BUFFERS = (0.0, 0.5)  # the oscillator's cross candidates (normalized units)
+AD_SLOPE_WINDOW = 20              # the mismatch: the line's N-row change ...
+AD_SLOPE_NORM_WINDOW = 60         # ... in units of the trailing mean |ad_mfv| x N
+AD_MISMATCH_ZS = (0.25, 0.5)      # the mismatch candidates (the normalized slope)
+AD_DEPTH_UNIT = 1.0               # one unit of confidence depth per 1 normalized unit
+
+# --- the divergence scan (mfi14_div / cmf20_div / ad_div) --------------------
+# Two CONSECUTIVE price swing points (a pivot = the extreme of the
+# DIV_PIVOT_HALF_WIDTH rows on either side) at most DIV_MAX_PIVOT_GAP
+# rows apart: BUY = price lower low while the money-flow reading holds
+# HIGHER (accumulation under a lower price); SELL = price higher high
+# while the reading is LOWER (distribution under a higher price). The
+# trigger is the second pivot's CONFIRMATION day (half-width rows after
+# it — the first day the pivot is observable: no look-ahead).
+DIV_PIVOT_HALF_WIDTH = 3
+DIV_MAX_PIVOT_GAP = 60
+
+# ---------------------------------------------------------------------------
+# seesaw — the Stock-Bond See-Saw (股债跷跷板) family (2026-12-07)
+# ---------------------------------------------------------------------------
+# The see-saw as STANDALONE rule cells (user-directed "study Stock-Bond
+# See-Saw (股债跷跷板) and implement it to analysis signal short term
+# tech to debt and reversely non-debt as new signal rules"): the
+# flight-to-quality wash — the index in its own RSI bottom-tail
+# capitulation (the mov_rsi bar machinery verbatim) WHILE the code's
+# own see-saw gauge is ON. The gauge is the code's OWN rolling Pearson
+# corr of (daily return, 10Y CGB yield change bp) — the
+# analysis.debt_stock_bond_seesaw / hedge_pairs DEBT-mode definition
+# (HP_DEBT_SEESAW_WINDOW = 120, min half a window of pairs); POSITIVE
+# = the see-saw (stocks up -> yields up -> bonds down): the two assets
+# actually hedge, so an equity wash under it is a market-wide
+# de-risking, not the code's own story.
+#
+# Measured (temp_scripts/seesaw_signal_rules_study{,2}_2026-12-07.py,
+# 10 test indices + the 4 flagships, strict T+1 blends, K=5): the
+# see-saw ON gate improves every wash cell (pooled t 2.2-3.3 at > 0);
+# the STRONGER gauge c120 > 0.05 sharpens to t 3.2-3.8 (+1.4..+2.3%);
+# 4/6 years positive — 2022 and 2026 negative (the 2026 leg is the
+# year-low-yield cluster the hedge_pairs LEVEL VETO exists for;
+# recorded honestly). The TIME-SHIFTED placebo reads similar or better
+# — the same control result the hedge_pairs wash shipped with (its
+# value: the avoidance + the year count, not a per-day causal lift) —
+# so the gate ships as the rule's identity with the evidence stated,
+# never dressed. Sells (the blow-off side): measured negative twice in
+# the repo's record — the family is ALL-BUY (the rf_break precedent).
+# The candidates per cell are the GAUGE LADDER (strongest first): the
+# winner self-picked by the measured gate + frequency floor (the
+# hedge_pairs candidate precedent).
+SS_RSI_WINDOWS = (10, 14)          # the wash grid (the mov_rsi measured bests)
+SS_TAIL_PCTS = (1, 2, 3, 5)        # the bottom-tail grid (at-least — no nested carve: the gauge candidates replace it)
+SS_BAR_WINDOW_DAYS = 2520          # the mov_rsi convention: trailing 10y bars
+SS_BAR_MIN_PERIODS = 252
+SS_YIELD_LEG = "cb_10y"            # stats.debt_treasury column — the headline tenor
+SS_GAUGE_LADDER: tuple[tuple[int, float], ...] = (
+    # (corr window, min corr) — strongest first; the winner rides bar_def
+    (120, 0.05),
+    (120, 0.0),
+    (60, 0.05),
+)
+SS_SEESAW_MIN_PAIRS = 60           # min rolling pairs before the corr reads (half the headline window)
+SS_DEPTH_SIGMA_WINDOW = 2520       # the depth normalizer: the RSI's own trailing sigma
+SS_DEPTH_SIGMA_MIN = 252

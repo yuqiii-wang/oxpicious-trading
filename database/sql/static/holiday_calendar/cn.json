@@ -200,10 +200,34 @@
       "2026-10-05",
       "2026-10-06",
       "2026-10-07"
+    ],
+    "2027": [
+      "2027-01-01",
+      "2027-02-05",
+      "2027-02-06",
+      "2027-02-07",
+      "2027-02-08",
+      "2027-02-09",
+      "2027-02-10",
+      "2027-02-11",
+      "2027-02-12",
+      "2027-04-05",
+      "2027-05-03",
+      "2027-05-04",
+      "2027-05-05",
+      "2027-06-09",
+      "2027-09-15",
+      "2027-10-01",
+      "2027-10-02",
+      "2027-10-03",
+      "2027-10-04",
+      "2027-10-05",
+      "2027-10-06",
+      "2027-10-07"
     ]
   },
   "adjusted_workdays": {},
-  "notes": "Chinese A-share market CLOSURE calendar (SSE/SZSE/BSE sessions), not the State Council table verbatim: exchanges also close on pre-holiday eve / observed weekdays the State Council does not always list (e.g. 2024-02-09 CNY eve, 2025-01-28, 2025-10-08, 2022-01-03, 2023-01-02, 2021-09-20, 2024-09-16, 2026-02-16, 2026-06-19) — those dates are included; five former entries were real trading days and were REMOVED (2021-04-06, 2023-05-04, 2023-05-05, 2025-09-08, 2026-06-22). VERIFIED 2026-09-10 against actual exchange sessions (union of real, i.e. non-estimated, stats.index_basic_stats rows for 000001/399001, 2020-01-02 .. 2026-09-09). adjusted_workdays is intentionally EMPTY: the A-share market NEVER opens on weekend 调休 make-up workdays (zero real sessions on every listed date 2020-2026), so the labor calendar's make-up days are irrelevant to market data. Maintenance: update each January when the State Council publishes the next year's schedule; add eves/observed weekdays the exchanges actually close.",
+  "notes": "Chinese A-share market CLOSURE calendar (SSE/SZSE/BSE sessions), not the State Council table verbatim: exchanges also close on pre-holiday eve / observed weekdays the State Council does not always list (e.g. 2024-02-09 CNY eve, 2025-01-28, 2025-10-08, 2022-01-03, 2023-01-02, 2021-09-20, 2024-09-16, 2026-02-16, 2026-06-19) — those dates are included; five former entries were real trading days and were REMOVED (2021-04-06, 2023-05-04, 2023-05-05, 2025-09-08, 2026-06-22). VERIFIED 2026-09-10 against actual exchange sessions (union of real, i.e. non-estimated, stats.index_basic_stats rows for 000001/399001, 2020-01-02 .. 2026-09-09). adjusted_workdays is intentionally EMPTY: the A-share market NEVER opens on weekend 调休 make-up workdays (zero real sessions on every listed date 2020-2026), so the labor calendar's make-up days are irrelevant to market data. 2027 added 2026-12-13 from the State Council notice 国办发明电〔2026〕10号 (published 2026-11-05, gov.cn/zhengce/content/202611/content_7085101.htm): 元旦 Jan 1-3, 春节 Feb 5 (除夕) - Feb 13 (初八) 9 days 调休, 清明 Apr 3-5, 劳动 May 1-5 调休, 端午 Jun 9, 中秋 Sep 15, 国庆 Oct 1-7 调休; span-edge weekend days omitted (Jan 2-3, Feb 13, Apr 3-4, May 1-2) and interior weekends kept (Feb 6-7, Oct 2-3) per the 2025/2026 entry convention; the 调休 make-up workdays (Jan 31, Feb 14, May 8, Sep 26, Oct 9 — all weekend days) never carry sessions so adjusted_workdays stays empty. Maintenance: update each January when the State Council publishes the next year's schedule; add eves/observed weekdays the exchanges actually close.",
   "source_ref": "temp_scripts/make_holiday_calendar_json.py",
-  "updated_at": "2026-10-17"
+  "updated_at": "2026-12-13"
 }

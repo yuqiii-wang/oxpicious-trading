@@ -38,6 +38,7 @@ import {
 } from "@/analysis/pages/shared/valuationNav";
 import { PAGE_SIZE } from "./constants";
 import { PePanel } from "./PePanel";
+import type { PeSecType } from "@shared/types";
 
 export default function PePage() {
   return (
@@ -64,7 +65,7 @@ export default function PePage() {
       refreshTooltip="Refresh PE themes + codes + chart data (bypass cache)"
       errorPrefix="PE data"
       pageSize={PAGE_SIZE}
-      renderCode={(c) => <PePanel code={c.code} name={c.name} secType={c.secType} />}
+      renderCode={(c) => <PePanel code={c.code} name={c.name} secType={c.secType as PeSecType} />}
     />
   );
 }

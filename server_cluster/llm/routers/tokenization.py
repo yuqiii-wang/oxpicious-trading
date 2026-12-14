@@ -4,20 +4,27 @@ LLM as request/response (thin router over the segmenter backend).
 ``POST /v1/tokenization/segment`` — ``{texts}`` in, ``{words}`` out
 (the ``ChineseWordSegmenter.batch`` contract over HTTP): order
 preserved, non-Chinese texts pass through server-side as ``[text]`` —
-byte-identical to the in-process path. Blocking segmentation runs via
-``asyncio.to_thread``; a failed load surfaces as an actionable 503.
+byte-identical to the in-process path.
+
+The request is one item on the segmenter lane's queue
+(``app.state.batching`` — the request scheduler): the scheduler runs it
+when the model is free, alone or with the segmentation requests waiting
+beside it. A lane at its queue cap answers 429 ``host_busy`` at once; a
+failed load surfaces as an actionable 503.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
+from typing import Any
 
 from fastapi import APIRouter, Request
 
+from ..batching import QueueFullError
 from ..data_definitions.admin import SegmentRequest, SegmentResponse
+from ..data_definitions.batching_api import SegmentJob
 from ..manager import ModelManager
-from .deps import check_bearer, find_tokenization_backend
-from .errors import model_load_failed, openai_error
+from .deps import cancel_items, check_bearer, find_tokenization_backend
+from .errors import host_busy, model_load_failed, openai_error
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +44,16 @@ async def tokenization_segment(request: Request, body: SegmentRequest
             404, "no word-segmenter model is registered on this host.",
             code="model_not_found")
     manager.note_request(backend.model_id)
+    future = None
     try:
-        words = await asyncio.to_thread(
-            backend.segment_batch, list(body.texts), body.batch_size)
+        future = request.app.state.batching.segment(backend).submit(
+            SegmentJob(texts=list(body.texts), batch_size=body.batch_size))
+        words = (await future).words
+    except QueueFullError as exc:
+        manager.note_request(backend.model_id, error=True)
+        return host_busy(str(exc))
     except Exception as exc:  # noqa: BLE001 — surfaced as 503
+        cancel_items([future] if future is not None else [])
         manager.note_request(backend.model_id, error=True)
         logger.exception("segmentation failed")
         return model_load_failed(backend.model_id, exc)

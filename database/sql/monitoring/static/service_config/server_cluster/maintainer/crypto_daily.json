@@ -1,0 +1,7 @@
+{
+  "service": "server_cluster.maintainer.crypto_daily",
+  "start_time": "12:00",
+  "notes": "The every-day 12:00 crypto-tier fire (China time; 12:00 China = 04:00 UTC, positioned clear of the 07:15 and 20:00 groups) — drives on NON-trading days only, the trading-day nights ride the nightly chain. Migrated 2026-12-08 from crypto_daily.py's hardcoded DEFAULT_FIRE_AT (env override MAINTAINER_CRYPTO_DAILY_AT still wins; the py constant remains the fail-soft fallback). This file carries ONLY start_time — is_resident/freq/priority keep resolving from server_cluster/maintainer.json as before the file existed.",
+  "source_ref": "server_cluster/maintainer/crypto_daily.py DEFAULT_FIRE_AT",
+  "updated_at": "2026-12-08T13:23:54.266644+00:00"
+}

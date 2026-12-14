@@ -10,6 +10,7 @@ from downloads._common import (
     poll_interval_sec_for,
     sleep_sec_for,
 )
+from _common.service_heartbeat import start_time_clock_for
 
 # Dotted service name — keys the external_request_config JSON rows (one row
 # per source request_type) and the resource audit.
@@ -23,8 +24,10 @@ HOURLY_MODE_CUTOFF = time(15, 30)
 
 # Afternoon-only start: the streamer waits until this time on trading days
 # before entering the main loop. Morning/intraday data is already captured
-# by other streamers; we focus on post-close data.
-AFTERNOON_START = time(16, 0)
+# by other streamers; we focus on post-close data. The boundary lives in
+# the service's service_config start_time (2026-12-08 migration of the
+# hardcoded 16:00) — the literal is the fail-soft fallback.
+AFTERNOON_START = start_time_clock_for(SERVICE, fallback=time(16, 0))
 
 # SZSE indices always streamed every hour during hourly mode — the
 # flagship SZSE-published indices (399001 深证成指, 399006 创业板指).

@@ -5,17 +5,20 @@
  * detail page under /analysis/derivatives/<slug>. Add new derivatives
  * analyses to the DERIVATIVES_ANALYSES array below.
  */
-import { Box, Card, CardActionArea, CardContent, Typography } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 import { useNavigate } from "react-router-dom";
 import { TrendingUp } from "@mui/icons-material";
+import AnalysisCard from "@/shared/components/analysis-card/AnalysisCard";
 
 interface DerivativesAnalysis {
   /** Slug used in the URL: /analysis/derivatives/<slug>. */
   slug: string;
   /** Display title. */
   title: string;
-  /** Short description of what the analysis computes. */
+  /** One-sentence description of what the analysis computes. */
   description: string;
+  /** A few keyword tags. */
+  tags: string[];
 }
 
 export const DERIVATIVES_ANALYSES: DerivativesAnalysis[] = [
@@ -23,22 +26,25 @@ export const DERIVATIVES_ANALYSES: DerivativesAnalysis[] = [
     slug: "margin-trends",
     title: "Margin Trends",
     description:
-      "Per-security RONGZI (融资) margin flows: price with daily margin " +
-      "balance + buy, ma5/ma20/ma60, and slope. ETF + Stock only.",
+      "融资 margin flows over the industry and exchange scopes, with " +
+      "daily returns shaded by margin-buy intensity.",
+    tags: ["融资", "margin", "flows"],
   },
   {
     slug: "futures",
     title: "Futures Basis Analysis",
     description:
-      "CFFEX futures vs underlying: the price curves with the gap vs " +
-      "underlying in the tooltip, plus the 20-day rolling correlation.",
+      "CFFEX futures vs underlying price curves with the basis gap in " +
+      "the tooltip and the 20-day rolling correlation.",
+    tags: ["futures", "basis", "correlation"],
   },
   {
     slug: "options",
     title: "Options Analysis",
     description:
-      "Open-interest wall, volatility smile, and Greeks (Delta/Theta/Gamma/" +
-      "Vega/Rho) for SZSE ETF and CFFEX index options.",
+      "Open-interest wall, volatility smile, and Greeks for SZSE ETF " +
+      "and CFFEX index options.",
+    tags: ["OI wall", "vol smile", "Greeks"],
   },
 ];
 
@@ -80,24 +86,14 @@ export default function DerivativesPage() {
           }}
         >
           {DERIVATIVES_ANALYSES.map((a) => (
-            <Card key={a.slug} variant="outlined" sx={{ height: "100%" }}>
-              <CardActionArea
-                onClick={() => navigate(`/analysis/derivatives/${a.slug}`)}
-                sx={{ height: "100%" }}
-              >
-                <CardContent sx={{ height: "100%", display: "flex", flexDirection: "column", gap: 1 }}>
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                    <TrendingUp fontSize="small" color="primary" />
-                    <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                      {a.title}
-                    </Typography>
-                  </Box>
-                  <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>
-                    {a.description}
-                  </Typography>
-                </CardContent>
-              </CardActionArea>
-            </Card>
+            <AnalysisCard
+              key={a.slug}
+              icon={<TrendingUp fontSize="small" color="primary" />}
+              title={a.title}
+              description={a.description}
+              tags={a.tags}
+              onOpen={() => navigate(`/analysis/derivatives/${a.slug}`)}
+            />
           ))}
         </Box>
       )}

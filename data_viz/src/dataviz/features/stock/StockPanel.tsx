@@ -14,17 +14,23 @@
  * and the return badges; `hasOhlc`/`hasPe` are computed here only to drive the
  * subtitle (the chart recomputes them internally).
  */
-import { useMemo, useRef, useState } from "react";
-import { Alert, Box, Chip, Stack } from "@mui/material";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Box, Button, Chip, Stack } from "@mui/material";
+import { Business as BusinessIcon, People as PeopleIcon } from "@mui/icons-material";
 import type { ECharts } from "echarts";
 import ChartCard from "@/shared/components/ChartCard";
 import OhlcModeToggle from "@/shared/components/OhlcModeToggle";
+import RefreshButton from "@/components/RefreshButton";
+import SecHoldersTable from "@/components/SecHoldersTable";
+import SecIssuerPanel from "@/components/SecIssuerPanel";
+import { invalidateSecHoldersCache, invalidateSecIssuerCache } from "@/lib/api-client";
 import { OhlcChart } from "@/ui/OhlcChart";
 import { useAiAskAddon, INSIGHT_PAGES } from "@/shared/ai-ask";
 import type { AiAskSpec } from "@/shared/ai-ask";
 import { useDocs, compactDefined } from "@/shared/docs";
 import { fmtPct } from "@/lib/series";
 import { type OhlcMode } from "@/lib/ohlc";
+import { useExclusiveOpen } from "@/hooks/useExclusiveOpen";
 import { UP_COLOR, DOWN_COLOR } from "@/theme/chart-palette";
 import type { StockBundle } from "@shared/types";
 
@@ -42,6 +48,18 @@ interface Props {
    *  page overrides the PE default. */
   insightPage?: { tab: string; page: string };
 }
+
+/** The panel's expansion panels under the chart — the button row's
+ *  EXCLUSIVE accordion (useExclusiveOpen: one open at a time). */
+type ExpansionPanel = "issuer" | "holders";
+
+/** ChartCard height with every expansion panel folded. */
+const BASE_CARD_HEIGHT = 360;
+/** How much each expansion panel grows the card (the open one only). */
+const EXPANSION_PANEL_GROW: Record<ExpansionPanel, number> = {
+  issuer: 120,
+  holders: 440,
+};
 
 function retBadge(values: Array<number | null>, idxFromEnd: number): number | null {
   const finiteVals = values.filter((v): v is number => v != null && Number.isFinite(v));
@@ -94,6 +112,33 @@ export default function StockPanel({ stock, defaultStartDate, defaultEndDate, on
   // OHLC display mode — "percentage" (default) rebases OHLC + MAs to % change
   // from the first valid close; "absolute" shows raw prices.
   const [ohlcMode, setOhlcMode] = useState<OhlcMode>("percentage");
+  // The button row's expansion panels are EXCLUSIVE (useExclusiveOpen):
+  // at most one of Issuer / Holders is open — clicking a button opens that
+  // panel and folds the other. Issuer = who issues the stock (管理人 /
+  // 上市公司), Holders = who holds it (前十大股东); the open panel's content
+  // sets the ChartCard height (EXPANSION_PANEL_GROW).
+  const [openPanel, togglePanel, closePanels] = useExclusiveOpen<ExpansionPanel>();
+  const issuerOpen = openPanel === "issuer";
+  const holdersOpen = openPanel === "holders";
+  const [holdersRefreshKey, setHoldersRefreshKey] = useState(0);
+  const [holdersLoading, setHoldersLoading] = useState(false);
+  const [issuerRefreshKey, setIssuerRefreshKey] = useState(0);
+  const [issuerLoading, setIssuerLoading] = useState(false);
+
+  const handleHoldersRefresh = () => {
+    invalidateSecHoldersCache(stock.code);
+    setHoldersRefreshKey((k) => k + 1);
+  };
+  const handleIssuerRefresh = () => {
+    invalidateSecIssuerCache(stock.code);
+    setIssuerRefreshKey((k) => k + 1);
+  };
+
+  // Collapse the open expansion panel whenever the displayed stock or date
+  // window changes.
+  useEffect(() => {
+    closePanels();
+  }, [stock.code, allRows.length, defaultStartDate, defaultEndDate, closePanels]);
 
   // Initial dataZoom window. When defaultStartDate/defaultEndDate are
   // provided (aligned to the shortest common time range across sibling
@@ -184,6 +229,12 @@ export default function StockPanel({ stock, defaultStartDate, defaultEndDate, on
     getInstance: () => aiAskChartRef.current,
   });
 
+  // Dynamic card height: the ONE open expansion panel grows the card so
+  // its content fits inside the parent box (the panels are exclusive —
+  // never summed).
+  const cardHeight =
+    BASE_CARD_HEIGHT + (openPanel ? EXPANSION_PANEL_GROW[openPanel] : 0);
+
   return (
     <ChartCard
       title={`${stock.code} · ${stock.name}`}
@@ -195,7 +246,7 @@ export default function StockPanel({ stock, defaultStartDate, defaultEndDate, on
           <ReturnBadges stock={stock} />
         </Stack>
       }
-      height={360}
+      height={cardHeight}
     >
       <Box sx={{ width: "100%" }}>
         <OhlcChart
@@ -209,6 +260,59 @@ export default function StockPanel({ stock, defaultStartDate, defaultEndDate, on
           onChartReady={(c) => {
             aiAskChartRef.current = c;
           }}
+        />
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexWrap: "wrap" }}>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<BusinessIcon />}
+            onClick={() => togglePanel("issuer")}
+            sx={{ fontSize: "0.7rem", textTransform: "none", mt: 0.5 }}
+          >
+            {issuerOpen ? "Hide Issuer" : "Issuer"}
+          </Button>
+          {issuerOpen && (
+            <RefreshButton
+              onClick={handleIssuerRefresh}
+              loading={issuerLoading}
+              size="tiny"
+              tooltip={`Refresh issuer for ${stock.code}`}
+            />
+          )}
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<PeopleIcon />}
+            onClick={() => togglePanel("holders")}
+            sx={{ fontSize: "0.7rem", textTransform: "none", mt: 0.5 }}
+          >
+            {holdersOpen ? "Hide Holders" : "Holders"}
+          </Button>
+          {holdersOpen && (
+            <RefreshButton
+              onClick={handleHoldersRefresh}
+              loading={holdersLoading}
+              size="tiny"
+              tooltip={`Refresh holders for ${stock.code}`}
+            />
+          )}
+        </Box>
+        <SecIssuerPanel
+          code={stock.code}
+          open={issuerOpen}
+          onToggle={() => togglePanel("issuer")}
+          hideButton
+          refreshKey={issuerRefreshKey}
+          onLoadingChange={setIssuerLoading}
+        />
+        <SecHoldersTable
+          code={stock.code}
+          secType="stock"
+          open={holdersOpen}
+          onToggle={() => togglePanel("holders")}
+          hideButton
+          refreshKey={holdersRefreshKey}
+          onLoadingChange={setHoldersLoading}
         />
         {allRows.length < 40 && (
           <Alert severity="info" sx={{ mt: 0.5, py: 0.25 }} icon={false}>

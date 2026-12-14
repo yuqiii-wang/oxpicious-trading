@@ -213,42 +213,127 @@ class MaintenanceJob(ABC):
     fire_at: str | None = None
     """The job's own fire time (``HH:MM`` China time). ``None`` joins the
     shared ``MAINTAINER_FIRE_AT`` daily pass (03:30); a set time forms
-    its own fire group (the 07:00 fleet bring-up, the 16:00 nightly
-    pipeline chain)."""
+    its own fire group (the 07:00 fleet bring-up, the 21:00 nightly
+    pipeline chain). An ``interval_min`` job ignores this field — its
+    cadence is the interval grid, not a daily clock time."""
+    interval_min: int | None = None
+    """An INTERVAL cadence (minutes) instead of a daily ``fire_at``
+    boundary (2026-12-10, the proactive queue driver — the first
+    interval job): the scheduler enqueues the job at every elapsed
+    interval grid instant (``due_fire_for_interval``), serviced when a
+    pass started inside the trailing interval window, so the job runs
+    at most once per interval. ``None`` (default) = the daily fire
+    model."""
+    audit_service: str | None = None
+    """The job's ``monitor.service_audit`` service — the progress trail
+    the startup catch-up reads (its latest pass row vs the job's most
+    recent passed fire). Jobs that record their own rows with a custom
+    exit reason set ``audits_self``; the guarded ``run()`` records for
+    the rest."""
+    audits_self: bool = False
+    """The job writes its own ``monitor.service_audit`` row in ``_run``
+    (with its custom exit reason) — the guarded ``run()`` must not add
+    a second one."""
+    catch_up_priority: int = 0
+    """The queue / catch-up rank — higher runs earlier (bring-up 90 …
+    the 03:30 housekeeping 10); equal ranks keep registration order, so
+    the Saturday handover trio stays sequenced."""
+    lane: str = "lightweight"
+    """Execution lane in the unified MaintenanceScheduler: ``lightweight``
+    (seconds-to-minutes housekeeping / bring-up / daily check — never
+    starved behind an overnight chain) or ``orchestration`` (serial heavy
+    tier-driving jobs)."""
+    after_job: str | None = None
+    """A same-fire handover ACROSS lanes (2026-12-11): while the named
+    job holds a queued or running entry, this job's entry stays HELD.
+    The non-daily tiers job waits for the nightly chain job this way —
+    the daily tiers always run first, yet the two ride different lanes
+    so the non-daily pass never holds the daily lane. None = no
+    dependency."""
+    freq: str = "daily"
+    """The job's cadence for the UI's frequency filter (the
+    service_config ``freq`` vocabulary): ``daily`` for jobs that drive at
+    every fire of their ``fire_at`` group, ``weekly`` for the Saturday
+    gates (the 05:00 non-daily backfill + the 20:00 weekend trio — they
+    fire daily but their drive is the once-a-week Saturday pass).
+    ``Monthly`` and below have no maintainer job today; the field carries
+    the same vocabulary so the merged schedule panel filters uniformly."""
+
+    def catch_up_hold(self) -> str | None:
+        """Why a queued/catch-up run must wait (None = clear to run).
+        Default: never held. A job whose run would race another active
+        pass (the pipeline's resume / chain lock) overrides this."""
+        return None
+
+    def queue_hold(self) -> str | None:
+        """Runtime queue hold check (defaults to :meth:`catch_up_hold`).
+        A non-None reason keeps the job queued in ``held`` state instead
+        of dropping it — the worker re-checks as soon as running jobs
+        finish."""
+        return self.catch_up_hold()
 
     def __init__(self) -> None:
         self.last_result: JobResult | None = None
+        self.running_since: datetime | None = None
+        self._for_fire_at: datetime | None = None
+
+    def set_fire_context(self, for_fire_at: datetime | None) -> None:
+        """Attach the scheduled fire instant (China local) this run is
+        servicing so delayed / past-due runs evaluate day gates against
+        their fire date rather than wall-clock now."""
+        self._for_fire_at = for_fire_at
+
+    def current_fire_at(self) -> datetime | None:
+        return self._for_fire_at
 
     def run(self) -> JobResult:
         """One timed, guarded pass — a failed job is logged and returns
         ``ok=False``, never takes the server down."""
         started = datetime.now(timezone.utc)
+        self.running_since = started
         try:
-            deleted, detail = self._run()
-            result = JobResult(
-                job=self.name, started_at=started,
-                duration_s=(datetime.now(timezone.utc) - started)
-                .total_seconds(),
-                ok=True, detail=detail, deleted=deleted)
-        except Exception as exc:  # noqa: BLE001 — a job must never
-            logger.exception("maintenance job %s failed", self.name)
-            result = JobResult(
-                job=self.name, started_at=started,
-                duration_s=(datetime.now(timezone.utc) - started)
-                .total_seconds(),
-                ok=False, detail=f"{type(exc).__name__}: {exc}")
-            # The failure is a caution too (monitor.caution_log) — the
-            # in-memory JobResult is wiped on restart; the caution row
-            # keeps it queryable in the Cautions tab.
-            record_service_error(
-                f"maintenance job {self.name} failed: "
-                f"{type(exc).__name__}: {exc}",
-                dedupe_key=f"job:{self.name}",
-                detail={"job": self.name, "error": f"{type(exc).__name__}: {exc}"},
-                service="server_cluster.maintainer",
-            )
-        self.last_result = result
-        return result
+            try:
+                deleted, detail = self._run()
+                result = JobResult(
+                    job=self.name, started_at=started,
+                    duration_s=(datetime.now(timezone.utc) - started)
+                    .total_seconds(),
+                    ok=True, detail=detail, deleted=deleted)
+            except Exception as exc:  # noqa: BLE001 — a job must never
+                logger.exception("maintenance job %s failed", self.name)
+                result = JobResult(
+                    job=self.name, started_at=started,
+                    duration_s=(datetime.now(timezone.utc) - started)
+                    .total_seconds(),
+                    ok=False, detail=f"{type(exc).__name__}: {exc}")
+                # The failure is a caution too (monitor.caution_log) — the
+                # in-memory JobResult is wiped on restart; the caution row
+                # keeps it queryable in the Cautions tab.
+                record_service_error(
+                    f"maintenance job {self.name} failed: "
+                    f"{type(exc).__name__}: {exc}",
+                    dedupe_key=f"job:{self.name}",
+                    detail={"job": self.name, "error": f"{type(exc).__name__}: {exc}"},
+                    service="server_cluster.maintainer",
+                )
+            self.last_result = result
+            self._record_pass(started, result)
+            return result
+        finally:
+            self.running_since = None
+            self._for_fire_at = None
+
+    def _record_pass(self, started: datetime, result: JobResult) -> None:
+        """The pass row for jobs without their own audit (``audits_self``
+        False, an ``audit_service`` set) — best-effort like every audit
+        write. EVERY pass writes a row (a cadence skip included — the
+        skip is the pass's ``detail``), which is what makes the job's
+        progress judgeable as "no row at/after the fire" — the startup
+        catch-up's test (:mod:`.catch_up`)."""
+        if self.audit_service is None or self.audits_self:
+            return
+        PassAudit().record(self.audit_service, started, result.ok,
+                           f"{self.name} pass")
 
     @abstractmethod
     def _run(self) -> tuple[list[str], str]:
@@ -266,6 +351,8 @@ class LogCleanupJob(MaintenanceJob):
     working set — are never purged)."""
 
     name = "log_cleanup"
+    audit_service = "server_cluster.maintainer.log_cleanup"
+    catch_up_priority = 10
     description = ("Delete logs/ files and date dirs older than one "
                    "month; purge monitor.caution_log rows resolved "
                    "older than the caution retention window.")
@@ -368,6 +455,8 @@ class StatsDbBackupJob(MaintenanceJob):
     unintended."""
 
     name = "stats_db_backup"
+    audit_service = "server_cluster.maintainer.stats_db_backup"
+    catch_up_priority = 10
     description = ("Robocopy-mirror temps/ to D:\\oxpicious-stats-db-"
                    "backup at disk speed (/MT, no per-file pause); one "
                    "audit row per batch in maintenance.src_data_backup; "
@@ -482,6 +571,8 @@ class DbTableAuditArchiveJob(MaintenanceJob):
     """
 
     name = "db_table_audit_archive"
+    audit_service = "server_cluster.maintainer.db_table_audit_archive"
+    catch_up_priority = 10
     description = ("Aggregate monitor.db_table_audit into "
                    "monitor.db_table_audit_archive — one record per (GMT "
                    "day, table, instance): day sums of row/scan deltas, "
@@ -514,6 +605,8 @@ class HostHealthArchiveJob(MaintenanceJob):
     """
 
     name = "host_health_archive"
+    audit_service = "server_cluster.maintainer.host_health_archive"
+    catch_up_priority = 10
     description = ("Aggregate monitor.host_health intraday samples into "
                    "their archive mode — one row per (UTC day, host): "
                    "daily averages (mem_total/cpu_count: max), the day's "

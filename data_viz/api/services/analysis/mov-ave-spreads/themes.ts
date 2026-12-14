@@ -9,7 +9,9 @@ import { stripExchangeSuffix, matchesExchange } from "@api/lib/classify-etf";
 import {
   buildIndustryClassifiedThemes,
   buildIndustryStrategyThemes,
+  buildSectorThemesFromRows,
   buildStrategyThemesFromRows,
+  type StrategyThemeInputRow,
 } from "@api/services/_shared";
 import { listIndustryEntityClassRows } from "@api/services/infra/classification-cache.js";
 import type {
@@ -24,6 +26,8 @@ import { MA_SPREAD_META_TYPE, type DbMaSpreadMetaRow } from "./meta.js";
 const CODES_LIST_VIEW = "data_viz/api/services/analysis/mov-ave-spreads/codes/codes_list";
 const META_CLASSIFIED_ROWS_VIEW =
   "data_viz/api/services/analysis/mov-ave-spreads/meta/classified_rows";
+const MACRO_CLASSIFIED_ROWS_VIEW =
+  "data_viz/api/services/analysis/mov-ave-spreads/meta/macro_classified_rows";
 
 // ----------------------------------------------------------------------------
 //  listMovAveSpreadThemes — two-level L1 sector → L2 industry → items tree for
@@ -53,6 +57,20 @@ export async function listMovAveSpreadThemes(
       { sec_type: secTypeParam(secType) });
     const classRows = await listIndustryEntityClassRows(rows.map((r) => r.code));
     return buildIndustryClassifiedThemes(rows, classRows);
+  }
+  // Macro: the series under their stats.macro_classification tree (L1
+  // macro scope US/GLOBAL → L2 asset class → the series items), restricted
+  // to the per-code summary universe. No exchange filter (a macro series
+  // has no listing venue) and no strategy column — the nav hides its right
+  // column (strategyThemes returns [] for macro).
+  if (secType === "macro") {
+    const rows = await querySqlView<DbCodeRow>(CODES_LIST_VIEW,
+      { sec_type: secTypeParam(secType) });
+    const universe = rows.map((r) => r.code);
+    if (universe.length === 0) return [];
+    const classRows = await querySqlView<StrategyThemeInputRow>(
+      MACRO_CLASSIFIED_ROWS_VIEW, { codes: universe });
+    return buildSectorThemesFromRows(classRows, { preserveOrder: true });
   }
   const exFilter = (rawExchange ?? "").trim() || null;
   const metaType = MA_SPREAD_META_TYPE[secType];
@@ -132,6 +150,9 @@ export async function listMovAveSpreadStrategyThemes(
   rawExchange?: string | null,
 ): Promise<StrategyNode[]> {
   const secType = normalizeSecType(rawSecType);
+  // Macro has no strategy column (every series is industry-primary) —
+  // the nav hides its right column for the scope.
+  if (secType === "macro") return [];
   // Industry: the strategy-primary entity ids (BROAD_*, DIV_*, …) under
   // their strategy → theme classification — the same grouped-by-industry_id
   // read as the LEFT column, just the other is_industry_not_strategy side.

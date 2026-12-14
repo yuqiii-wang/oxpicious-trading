@@ -538,7 +538,7 @@ def compute_options_bands(
         ctx["atm_iv"] = np.nan
     # implied_vol is fractional in the source (0.20 = 20 vol points) —
     # store em5 in PERCENT to match ret5_pct. Below the plausibility
-    # floor (ETF greeks miscalibration): NULL em5/flag.
+    # floor (a chain whose ATM IV cannot be solved): NULL em5/flag.
     plausible = ctx["atm_iv"] >= BANDS_IV_MIN_FRACTION
     ctx["em5_pct"] = (
         ctx["atm_iv"]

@@ -223,23 +223,15 @@ router.post("/singleton/run", wrapAsync(async (req: Request, res: Response) => {
   res.json(result);
 }));
 
-// Train Model — the weight-matrix trainer (`_optm_engine`), submitted to
-// the server-cluster strategist. `algo` is a serialized selection of two
-// or more families ("macd,mov_rsi"): the trainer optimizes ONE param —
-// the diagonal of the pairwise weight matrix (each family 0 / 0.5 / 1 /
-// 2; the all-1.0 naive matrix is the equal blend). Search (Optuna, in-
-// sample Omega) → top-K → Kelly → out-of-sample Calmar grade → the
-// train gate (the winner vs the naive matrix on the untouched tail). On
-// a gate PASS the winning matrix is upserted into strategy.algo_configs
-// under the ft-less config name; the next "Run Strategy" picks it up
-// automatically. The trainer's FINAL STEP on a pass is the trained
-// strategy's own run (it spawns the run-once CLI,
-// strategy.singleton_trading, with --force at the pinned default FT) —
-// a finished training leaves a real run-history record without anyone
-// clicking Run. The response resolves at the cluster accept (one job
-// covers train + run; the run tag never becomes active) — train + run
-// take minutes, so the outcome is polled via process-status /
-// process-result under the train tag.
+// Train Model — the kernel trainer (`_kernel.train`), submitted to
+// the server-cluster strategist. Trains the convolution kernels (gate incl.
+// custom, 5 history lags, amplification, valuation/risk/position today
+// kernels) → OOS grade → strict OOS + block-bootstrap CI ship gate (upserts
+// trained kernels on PASS, keeps active config on FAIL) → chains the final
+// `strategy.singleton_trading --force` run through the code trend with the
+// finished active model config params. One job covers train + final run
+// under the train tag; the UI Refresh button triggers the separate
+// incremental strategy run (`POST /singleton/run?force=false`).
 router.post("/singleton/train", wrapAsync(async (req: Request, res: Response) => {
   const { code, rawSecType } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
@@ -291,7 +283,7 @@ router.get("/singleton/process-result", wrapAsync(async (req: Request, res: Resp
 }));
 
 // Train Model history — default + trained algo_configs rows, training run
-// headers, and the tried weight matrices (one row per tried matrix) for
+// headers, and the evaluated kernels (one row per evaluated kernel) for
 // the latest (or ?run_id) run.
 // GET /api/strategy/singleton/train-info?sec_type=index&code=000001&strategy_name=macd,mov_rsi[&run_id=1]
 router.get("/singleton/train-info", wrapAsync(async (req: Request, res: Response) => {

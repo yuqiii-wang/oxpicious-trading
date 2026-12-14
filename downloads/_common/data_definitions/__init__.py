@@ -16,7 +16,10 @@ _EXPORTS = {
     "DayDownloadPlan": "day_download_plan",
     "DayDownloadPlanItem": "day_download_plan_item",
     "HostStatus": "host_status",
+    "RequestTally": "request_tally",
+    "THROTTLE_STATUS_CODES": "request_tally",
     "RunStats": "run_stats",
+    "StockReport": "stock_report",
     "YearDownloadPlan": "year_download_plan",
     "YearDownloadPlanItem": "year_download_plan_item",
 }

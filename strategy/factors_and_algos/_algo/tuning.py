@@ -30,6 +30,17 @@ import pandas as pd
 
 # Minimum |signal_confidence| required to fire a trade. Signals below this
 # magnitude are treated as no-signal (zeroed) before the engine runs.
+# 5.0 — restored 2026-12-10 (user-confirmed; it had been loosened to 1.0
+# the same day). The 2026-12-10 training-loss reliability study measured
+# the champion comb on the 10 test indices at 1 / 2 / 3 / 5 / 8: 1.0 adds
+# ~50% decisions and is the WORST point on both the in-sample span and the
+# untouched tail (IS Calmar +0.123 vs +0.383, tail return −16.5% vs −6.7%,
+# tail DD 34.8% vs 25.0%) — the earlier "the [1, 5) band is rarely used"
+# reading came from a single-index study and does not hold on the
+# 14-family portfolio, where a third of all decisions sit in that band
+# and lose money in absolute terms (skill singleton-strategy-tuning
+# Part 22). Any change to this constant needs the pooled threshold sweep
+# on the TEST scope first.
 SIGNAL_CONFIDENCE_THRESHOLD: float = 5.0
 
 

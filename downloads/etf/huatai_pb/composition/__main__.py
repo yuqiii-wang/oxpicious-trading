@@ -94,6 +94,8 @@ from downloads.etf.huatai_pb._endpoints import (
     resolve_stock_market,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 logger = setup_logger("huatai_pb_composition")
 
 SERVICE = "downloads.etf.huatai_pb.composition"
@@ -263,27 +265,56 @@ class HuataiPbCompositionDownload(DownloadJob):
             start = datetime.strptime(backfill_start, "%Y-%m-%d").date()
             days = business_days(start, today, reverse=False)
             logger.info("[backfill] %s → %s: %d trading days", start, today, len(days))
-            for code in codes:
-                for day in days:
-                    if proxy.is_blocked(PCF_URL):
-                        logger.warning("[backfill %s] host blocked, stopping", code)
-                        break
-                    ymd = day.strftime("%Y%m%d")
-                    csv_cached = _snapshot_csv_path(out_dir, ymd, code)
-                    if is_valid_file(csv_cached, min_bytes=64):
-                        stats.skipped_cached += 1
-                        continue
-                    payload = fetch_pcf_payload(
-                        session, proxy, code, day.isoformat(), service=SERVICE,
-                        logger=logger)
-                    if payload is None:
-                        stats.failed += 1
-                        continue
-                    ok, _status = _save_snapshot(out_dir, payload, code)
-                    if ok:
-                        stats.downloaded += 1
+
+            # The chunk ledger (monitor.non_daily_progress): one chunk per
+            # fund (its whole trading-day walk) — a killed / preempted run
+            # resumes past its done funds (cached days re-skip instantly)
+            progress = ChunkProgressSync(SERVICE, "code")
+            resume = progress.begin(ChunkPlan(chunk_kind="code", chunks=codes))
+
+            try:
+                for code in resume.todo:
+                    progress.chunk_started(code)
+                    fund_got = False
+                    fund_had_failure = False
+                    fund_blocked = False
+                    for day in days:
+                        if proxy.is_blocked(PCF_URL):
+                            logger.warning("[backfill %s] host blocked, stopping", code)
+                            fund_blocked = True
+                            break
+                        ymd = day.strftime("%Y%m%d")
+                        csv_cached = _snapshot_csv_path(out_dir, ymd, code)
+                        if is_valid_file(csv_cached, min_bytes=64):
+                            stats.skipped_cached += 1
+                            fund_got = True
+                            continue
+                        payload = fetch_pcf_payload(
+                            session, proxy, code, day.isoformat(), service=SERVICE,
+                            logger=logger)
+                        if payload is None:
+                            stats.failed += 1
+                            fund_had_failure = True
+                            continue
+                        ok, _status = _save_snapshot(out_dir, payload, code)
+                        if ok:
+                            stats.downloaded += 1
+                            fund_got = True
+                        else:
+                            stats.empty += 1
+                    if fund_had_failure:
+                        progress.chunk_failed(code, "day fetch failed")
+                    elif fund_blocked:
+                        progress.chunk_failed(code, "host blocked")
+                    elif not fund_got:
+                        progress.chunk_done(code, "no snapshots")
                     else:
-                        stats.empty += 1
+                        progress.chunk_done(code)
+            except KeyboardInterrupt:
+                logger.warning("Interrupted by user")
+            finally:
+                progress.finish(success=stats.failed == 0)
+
             summary = stats.to_dict(out_dir=str(out_dir), funds=len(codes))
             logger.info("Done PCF backfill: %s", summary)
             return summary
@@ -294,45 +325,67 @@ class HuataiPbCompositionDownload(DownloadJob):
         # snapshot per fund; later runs in the same quarter skip via the quarter
         # guard. --force-quarter-start bypasses it for a manual re-fetch.
         probe_days = business_days(today - timedelta(days=12), today)[:FALLBACK_DAYS + 1]
-        for code in codes:
-            got = False
-            if not force_quarter_start:
-                latest_cached = _latest_cached_date_for_code(out_dir, code)
-                if latest_cached is not None and in_same_quarter(latest_cached, today):
-                    stats.skipped_cached += 1
-                    logger.info(
-                        "[pcf %s] cached snapshot %s already covers the current "
-                        "quarter — skipping (use --force-quarter-start to re-fetch)",
-                        code, latest_cached.isoformat())
-                    continue
-            for day in probe_days:
-                payload = fetch_pcf_payload(
-                    session, proxy, code, day.isoformat(), service=SERVICE,
-                    logger=logger)
-                if payload is None:
-                    stats.failed += 1
-                    break
-                trade_day, rows = pcf_to_combined_rows(payload)
-                if not rows:
-                    continue
-                csv_cached = _snapshot_csv_path(
-                    out_dir, trade_day.replace("-", ""), code)
-                if is_valid_file(csv_cached, min_bytes=64):
-                    stats.skipped_cached += 1
-                    got = True
-                    logger.info("[pcf %s] cached snapshot %s", code, trade_day)
-                    break
-                ok, _status = _save_snapshot(out_dir, payload, code)
-                if ok:
-                    stats.downloaded += 1
-                    got = True
-                    logger.info("[pcf %s] saved snapshot %s (%d holdings)",
-                                code, trade_day, len(rows))
-                    break
-            if not got:
-                logger.warning("[pcf %s] no published PCF found in last %d business days",
-                               code, len(probe_days))
-                stats.empty += 1
+
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # fund — a killed / preempted run resumes past its done funds
+        # (the quarter guard re-skips them instantly either way)
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(chunk_kind="code", chunks=codes))
+
+        try:
+            for code in resume.todo:
+                progress.chunk_started(code)
+                got = False
+                had_failure = False
+                if not force_quarter_start:
+                    latest_cached = _latest_cached_date_for_code(out_dir, code)
+                    if latest_cached is not None and in_same_quarter(latest_cached, today):
+                        stats.skipped_cached += 1
+                        logger.info(
+                            "[pcf %s] cached snapshot %s already covers the current "
+                            "quarter — skipping (use --force-quarter-start to re-fetch)",
+                            code, latest_cached.isoformat())
+                        progress.chunk_done(code)
+                        continue
+                for day in probe_days:
+                    payload = fetch_pcf_payload(
+                        session, proxy, code, day.isoformat(), service=SERVICE,
+                        logger=logger)
+                    if payload is None:
+                        stats.failed += 1
+                        had_failure = True
+                        break
+                    trade_day, rows = pcf_to_combined_rows(payload)
+                    if not rows:
+                        continue
+                    csv_cached = _snapshot_csv_path(
+                        out_dir, trade_day.replace("-", ""), code)
+                    if is_valid_file(csv_cached, min_bytes=64):
+                        stats.skipped_cached += 1
+                        got = True
+                        logger.info("[pcf %s] cached snapshot %s", code, trade_day)
+                        break
+                    ok, _status = _save_snapshot(out_dir, payload, code)
+                    if ok:
+                        stats.downloaded += 1
+                        got = True
+                        logger.info("[pcf %s] saved snapshot %s (%d holdings)",
+                                    code, trade_day, len(rows))
+                        break
+                if not got:
+                    logger.warning("[pcf %s] no published PCF found in last %d business days",
+                                   code, len(probe_days))
+                    stats.empty += 1
+                    if had_failure:
+                        progress.chunk_failed(code, "fetch failed")
+                    else:
+                        progress.chunk_done(code, "no published PCF")
+                else:
+                    progress.chunk_done(code)
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
         summary = stats.to_dict(out_dir=str(out_dir), funds=len(codes))
         logger.info("Done PCF quarterly: %s", summary)

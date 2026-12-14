@@ -45,6 +45,8 @@ from downloads._common import (
 )
 from downloads._common.monthly import QUARTER_MONTHS, is_quarter_start, most_recent_trading_day
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 
 SERVICE = "downloads.etf.szse.composition"
 
@@ -887,15 +889,29 @@ class SzseEtfCompositionDownload(DownloadJob):
             antibot_config_for(SERVICE), base_sleep_sec=auto_sleep,
         ))
 
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # target month — a killed / preempted run resumes past its done
+        # months (the cached dates re-skip instantly either way)
+        progress = ChunkProgressSync(SERVICE, "month")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="month",
+            chunks=[d.strftime("%Y-%m") for d in target_dates],
+        ))
+        _todo_months = set(resume.todo)
+        todo_dates = [d for d in target_dates if d.strftime("%Y-%m") in _todo_months]
+
         dates_processed = 0
         try:
             if tqdm:
-                dates_iter = tqdm(target_dates, desc="Processing dates", unit="date", leave=True)
+                dates_iter = tqdm(todo_dates, desc="Processing dates", unit="date", leave=True)
             else:
-                dates_iter = target_dates
+                dates_iter = todo_dates
             for d in dates_iter:
+                month_key = d.strftime("%Y-%m")
+                progress.chunk_started(month_key)
                 if proxy.is_blocked(LIST_API_URL):
                     logger.warning("  [host-blocked] szse.cn blocked, stopping download")
+                    progress.chunk_failed(month_key, "host blocked")
                     break
 
                 ymd = d.strftime("%Y%m%d")
@@ -907,6 +923,7 @@ class SzseEtfCompositionDownload(DownloadJob):
                 if d in cached_dates:
                     logger.info("  Date %s already cached, skipping list API call", d)
                     dates_processed += 1
+                    progress.chunk_done(month_key)
                     continue
 
                 items = self.fetch_all_etfs_for_date(session, d, base_headers, proxy)
@@ -914,6 +931,7 @@ class SzseEtfCompositionDownload(DownloadJob):
                     logger.info("  No ETF items found for %s, skipping", d)
                     dates_processed += 1
                     proxy.sleep(auto_sleep * 0.3)
+                    progress.chunk_done(month_key, "no etf items")
                     continue
 
                 # On quarter-start, stamp items for dl_date with today's date so
@@ -987,9 +1005,12 @@ class SzseEtfCompositionDownload(DownloadJob):
                 )
                 dates_processed += 1
                 proxy.sleep(auto_sleep)
+                progress.chunk_done(month_key)
 
         except KeyboardInterrupt:
             logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
         summary = stats.to_dict(
             out_dir=str(out_dir),

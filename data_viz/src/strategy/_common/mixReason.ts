@@ -3,17 +3,19 @@
  *
  * signal_reason prefixes:
  * - "__MIX__<json>__<human-readable>" — mixed mode. The JSON carries
- *   per-algo contributions so any tooltip (the action marker tooltip,
+ *   per-algo contributions (the kernel comb's gate shares × each family's
+ *   raw signal) plus — when the kernel comb wrote its evidence columns —
+ *   the kernel decision state, so any tooltip (the action marker tooltip,
  *   the DecisionTable's structured breakdown) can render one row per
- *   family.
- * - "__ADHOC__<json>__<human-readable>" — the singleton strategy's
- *   self-proposed ad-hoc action (the position/profit-aware trim). The
- *   JSON is the plan-time evidence (lots / cap / pnl / r5 / sell).
+ *   family + the gate / history verdict.
+ * - "__ADHOC__<json>__<human-readable>" — REMOVED with the ad-hoc trim
+ *   module (2026-12-12); kept parsing for history rows whose stored
+ *   reasons carry the old prefix.
  *
  * Binary mode (no prefix) is returned as-is.
  *
- * The upstream builders are AlgoSignalCollector.build_signal_reason and
- * _comb/adhoc.py wrap_reason_fn (strategy/factors_and_algos/).
+ * The upstream builder is AlgoSignalCollector.build_signal_reason
+ * (strategy/factors_and_algos/).
  */
 
 export interface MixContribution {
@@ -24,11 +26,52 @@ export interface MixContribution {
   n: number;     // net contribution = w * c (signed)
 }
 
+export interface KernelEvidence {
+  state: string;   // inactive | gate | amplify | nullify
+  gate: number;    // the raw gate score (the weighted today signal)
+  hist: number;    // the raw history score (the lag-kernel sum)
+  amplify: number; // the configured amplification factor
+  /** The TODAY KERNELS' evidence on this decision (2026-12-13) — present
+   *  only when the blend ran its today stage (a kernel with a live
+   *  valuation / risk / position weight). They SCALE the confidence of a
+   *  decision the gate already fired — never fire one, never cancel one. */
+  today?: TodayEvidence;
+}
+
+/** One decision's today-kernel readings (Python:
+ *  AlgoSignalCollector.build_signal_reason → kernel_data["today"]). */
+export interface TodayEvidence {
+  val: number;          // valuation score: −1 dear … +1 cheap (0 = no reading)
+  risk: number;         // risk score: −1 low … +1 high (0 = no reading)
+  pos: number | null;   // position level: −1 empty … +1 full (null = the
+                        //  position kernel is inert)
+  tilt: number;         // the weighted tilt Σ (positive favours the BUY side)
+  scale: number;        // the factor ACTUALLY applied to this decision's
+                        // confidence (kernel_scale: after the gate-control
+                        // clamp kept it within [threshold, 100] on its side)
+}
+
+/** The today kernels' one-line evidence — "val +0.40 · risk -0.20 · pos
+ *  -0.50 → tilt +0.32 · ×1.32". The DecisionTable's row and the action
+ *  marker's tooltip line share it. A zero reading (no curve value carried
+ *  to the day) and the position level when its kernel is inert stay out. */
+export function fmtTodayEvidence(t: TodayEvidence): string {
+  const signed = (v: number): string => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
+  const parts: string[] = [];
+  if (t.val !== 0) parts.push(`val ${signed(t.val)}`);
+  if (t.risk !== 0) parts.push(`risk ${signed(t.risk)}`);
+  if (t.pos !== null && t.pos !== undefined) parts.push(`pos ${signed(t.pos)}`);
+  parts.push(`→ tilt ${signed(t.tilt)} · ×${t.scale.toFixed(2)}`);
+  return parts.join(" · ");
+}
+
 export interface MixData {
   algos: MixContribution[];
-  blended: number;  // sum of contributions = blended signal
-  netted: boolean;  // some algos BUY, some SELL on the same bar
-  side: string;     // BUY or SELL (the netted side)
+  blended: number;          // sum of contributions = blended signal
+  netted: boolean;          // some algos BUY, some SELL on the same bar
+  side: string;             // BUY or SELL (the netted side)
+  kernel?: KernelEvidence;  // the kernel comb's decision state (absent on
+                            // the disabled-kernel fallback + old rows)
 }
 
 export interface AdhocData {

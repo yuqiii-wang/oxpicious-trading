@@ -63,13 +63,21 @@ class TokenizationBackend(ModelBackend):
         self._engine.segment_batch(["本地模型宿主预热"])
 
     # ------------------------------------------------------------ inference
+    def segment_locked(self, texts: list[str],
+                       chunk_size: Optional[int] = None) -> list[list[str]]:
+        """The request scheduler's lock-held entry: the engine's forward
+        chunks of ``chunk_size`` texts (None = the configured size).
+        Lock held by caller (:meth:`segment_batch` is the lock-taking
+        original)."""
+        return self._engine.segment_batch(texts, batch_size=chunk_size)
+
     def segment_batch(self, texts: list[str],
                       batch_size: Optional[int] = None) -> list[list[str]]:
         """Texts -> word lists (order preserved; non-Chinese pass
         through as ``[text]`` — the engine's contract, so this endpoint
         matches the in-process ``ChineseWordSegmenter`` byte for byte)."""
         return self.run_locked(
-            lambda: self._engine.segment_batch(texts, batch_size=batch_size))
+            lambda: self.segment_locked(texts, chunk_size=batch_size))
 
     # --------------------------------------------------------------- status
     def _status_detail(self) -> dict:

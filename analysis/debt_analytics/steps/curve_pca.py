@@ -1,7 +1,7 @@
 """Treasury-curve PCA step — the level / slope / curvature principal
 components of the ChinaBond treasury curve's daily changes ->
-analysis.debt_curve_pca (cumulative scores + variance shares) and
-analysis.debt_curve_pca_loadings (the day's loadings per tenor).
+analysis.debt_curve_pca (cumulative scores + the evidenced variance
+shares).
 
 POINT-IN-TIME (no look-ahead): each date's loadings are the
 eigenvectors of the covariance of the daily yield changes over an
@@ -17,11 +17,20 @@ metric (level -> the average yield; slope -> the longest-minus-shortest
 spread; curvature -> belly minus half the two wings) and cumulated from
 the curve's first date (base 0), so every score reads in yield units.
 
+KEPT COLUMNS (the 2026-12-06 study's evidence bar,
+temp_scripts/treasury_curve_pca_signal_study*_2026-12-06.*): the three
+cumulative scores, the SLOPE factor's variance share (the beyond-calm
+regime conditioning — the one per-factor share with measured ordering)
+and the TOP-3 share (the decomposition-quality metric, ~90%+). The
+near-constant level / curvature shares and the per-tenor loadings table
+(formerly analysis.debt_curve_pca_loadings) carried none and are no
+longer persisted — the loadings stay internal: the projections need
+them, nothing else does.
+
 Layout per cudf-dtypes: the eigendecomposition has no cuDF-native form —
 the whole fit is ONE sanctioned host-numpy core. The nine-tenor matrix
 is unwrapped once via host_array at entry; the scores go back onto the
-curve's own date frame and the loadings materialize through the
-DataFrame ctor from plain host arrays (float64 / int16 / datetime64)."""
+curve's own date frame."""
 from __future__ import annotations
 
 import numpy as np
@@ -30,19 +39,15 @@ import pandas as pd
 from _common.df_utils import host_array
 
 from analysis.debt_analytics import config
-from analysis.debt_analytics.data_definitions import (
-    CURVE_PCA_LOADINGS_OUT_COLUMNS,
-    CURVE_PCA_OUT_COLUMNS,
-)
+from analysis.debt_analytics.data_definitions import CURVE_PCA_OUT_COLUMNS
 
 # Column index of each labelled factor inside the loading matrix.
 _LEVEL, _SLOPE, _CURVATURE = 0, 1, 2
 
 
 class CurvePcaStep:
-    """Builds the analysis.debt_curve_pca scores frame and the
-    analysis.debt_curve_pca_loadings frame from the treasury curve
-    frame (the config's tenor columns)."""
+    """Builds the analysis.debt_curve_pca scores frame from the treasury
+    curve frame (the config's tenor columns)."""
 
     def __init__(self, cfg: config.DebtAnalyticsConfig,
                  curve: pd.DataFrame) -> None:
@@ -58,20 +63,16 @@ class CurvePcaStep:
         self.cfg = cfg
         self.curve = curve
 
-    def build(self) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """Returns (scores frame, loadings frame) over the curve's full
-        history; a date with any tenor missing has no curve and drops
-        out."""
+    def build(self) -> pd.DataFrame:
+        """Returns the scores frame over the curve's full history; a
+        date with any tenor missing has no curve and drops out."""
         columns = list(self.cfg.curve_columns)
         curve = self.curve.dropna(subset=columns)
         if len(curve) < 2:
-            return (pd.DataFrame(columns=CURVE_PCA_OUT_COLUMNS),
-                    pd.DataFrame(columns=CURVE_PCA_LOADINGS_OUT_COLUMNS))
+            return pd.DataFrame(columns=CURVE_PCA_OUT_COLUMNS)
         curve = curve.sort_values("date").reset_index(drop=True)
 
         n_tenor = len(columns)
-        n_date = len(curve)
-        dates = host_array(curve["date"].to_numpy())
         yields = np.column_stack([
             host_array(curve[col].to_numpy(dtype=np.float64, na_value=np.nan))
             for col in columns])                              # (T, n), in %
@@ -84,31 +85,19 @@ class CurvePcaStep:
         named = projections * self._named_metric_scale(loadings)
 
         # The first date is the base (0); it and the first change dates
-        # share the initial-window fit for the shares / loadings.
+        # share the initial-window fit for the shares.
+        n_date = len(curve)
         scores = np.zeros((n_date, 3))
         scores[1:] = np.cumsum(named, axis=0)
         share_rows = np.vstack([shares[0], shares]) * 100.0
-        loading_rows = np.vstack([loadings[0][None, :, :], loadings])
 
         scores_frame = curve[["date"]].copy()
         scores_frame["level"] = scores[:, _LEVEL]
         scores_frame["slope"] = scores[:, _SLOPE]
         scores_frame["curvature"] = scores[:, _CURVATURE]
-        scores_frame["var_share_level"] = share_rows[:, _LEVEL]
         scores_frame["var_share_slope"] = share_rows[:, _SLOPE]
-        scores_frame["var_share_curvature"] = share_rows[:, _CURVATURE]
         scores_frame["var_share_top3"] = share_rows.sum(axis=1)
-
-        loadings_frame = pd.DataFrame({
-            "date": np.repeat(dates, n_tenor),
-            "tenor": np.tile(
-                np.asarray(self.cfg.curve_tenor_codes, dtype=np.int16), n_date),
-            "level_load": loading_rows[:, :, _LEVEL].reshape(-1),
-            "slope_load": loading_rows[:, :, _SLOPE].reshape(-1),
-            "curvature_load": loading_rows[:, :, _CURVATURE].reshape(-1),
-        })
-        return (scores_frame[CURVE_PCA_OUT_COLUMNS],
-                loadings_frame[CURVE_PCA_LOADINGS_OUT_COLUMNS])
+        return scores_frame[CURVE_PCA_OUT_COLUMNS]
 
     # -- host core ---------------------------------------------------------
 

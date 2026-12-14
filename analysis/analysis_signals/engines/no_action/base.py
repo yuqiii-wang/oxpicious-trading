@@ -1,4 +1,4 @@
-"""The NO-ACTION overlay tier's rule base (analysis.
+"""The NO-ACTION tier's rule base (analysis.
 analysis_signals.engines.no_action — 2026-11-18, user-directed:
 "for no action and rejection for negative confidence, ensure they
 sit in a diff independent module, every signal type computed as
@@ -6,23 +6,27 @@ independent from its regular positive confidence computation").
 
 The SECOND negative-confidence layer beside engines/reject.py
 (cell-level measured means): this one is DAY-level — per-family
-trigger-time INVALIDATION conditions (the band walks, the squeeze
-breakdown, the whipsaw chop, the PE dead zone, the macd chop) plus
-the cross-family FATIGUE filter (too many same-type fired days in
-the code's recent traded rows). Every rule marks FIRED POSITIVE
-days only (overlay — a no-action row never exists without its
-positive twin, and positive rows are never suppressed, rewritten,
-or discounted); rows go to analysis_signals.no_action_signals, the
-tier's OWN table, so the strategy/live seams that read
-history_signals never see them by construction.
+trigger-time INVALIDATION conditions (the quiet-market rules, the
+participation rules) plus the cross-family FATIGUE filter (retired
+behind its config gate). Every rule marks FIRED POSITIVE days only
+(overlay semantics — a mark never exists without its positive twin,
+and positive rows are never suppressed, rewritten, or discounted).
+Since the 2026-12-13 migration (user-directed "migrate them out to
+as independent sub signal type rules ... follow the same set up
+logic as a proper rule ... but it is for no action with negative
+confidence score") the marks are STANDARD history_signals rows under
+each rule's OWN signal_sub_type (the 7000+ label block,
+NO_ACTION_SUB_TYPE_CODE) — emitted through the family's rule entry
+(sibling module entry.py) beside the positive cells, never a
+separate table: the strategy/live seams that filter confidence >= 0
+exclude them by the sign, the exact convention the reject tier
+pioneered.
 
 INDEPENDENCE CONTRACT — the module builds its own masks from the
 prepared frame's raw columns (price / trend / gaps / pe / macd_hist)
 with the shared _common.df_utils + analysis.trends LIBRARY helpers;
 it never imports a family engine, CellGate, run_cells, or any
-positive-path verdict/confidence code, and it must leave
-signal_rules / history_signals / history_signal_performance
-bit-identical (the A/B md5 bar). Shared libraries are allowed;
+positive-path verdict/confidence code. Shared libraries are allowed;
 positive-path logic is not.
 
 LAYOUT (cudf-dtypes): conditions are whole-frame grouped ops on the
@@ -44,7 +48,7 @@ import pandas as pd
 from _common.df_utils import host_array
 from _common.labels import (
     ACTION_CODE,
-    NO_ACTION_REASON_CODE,
+    NO_ACTION_SUB_TYPE_CODE,
     SIGNAL_SUB_TYPE_CODE,
 )
 
@@ -188,21 +192,27 @@ class NoActionRule(ABC):
 
 
 def materialize(row: dict, rule: NoActionRule) -> dict:
-    """One no_action_signals row: the fired row's own identity +
-    values (overlay — the row re-states what fired), the declined
-    action, the reason code, and the rule's negative confidence."""
+    """One history_signals row under the RULE'S OWN sub type (the
+    7000+ block — the 2026-12-13 migration: the mark is an independent
+    sub signal type rule, no longer an overlay row riding the twin's
+    identity): the fired twin's identity + values restated (the
+    OVERLAY semantics — a mark never suppresses its twin, both rows
+    stay visible), the declined action, and the rule's fixed NEGATIVE
+    confidence (config NO_ACTION_CONF_BP — the marker is the product,
+    the magnitude a severity hint)."""
     return {
         "code": row["code"], "sec_type": row["sec_type"],
         "signal_type": row["signal_type"],
-        "signal_sub_type": row["signal_sub_type"],
-        "action": row["action"],
-        "reason_code": NO_ACTION_REASON_CODE[rule.REASON],
+        "signal_sub_type": NO_ACTION_SUB_TYPE_CODE[rule.REASON],
         "date": row["date"], "time": row["time"],
+        "is_in_portfolio": False,
+        "action": row["action"],
         "signal": row["signal"],
         "signal_reference": row["signal_reference"],
         "confidence": rule.confidence_bp(),
+        "is_day_close_trigger": row.get("is_day_close_trigger", True),
         "regime_state": row.get("regime_state"),
-        "rule_params": rule.params(),
+        "is_typical": row.get("is_typical"),
     }
 
 

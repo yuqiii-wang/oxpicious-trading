@@ -213,6 +213,12 @@ class ResidentSupervisor:
             pid = self._pids.get(service)
             if pid is not None and not self._processes.alive(pid, service):
                 logger.info("%s: resident pid %d is gone", service, pid)
+                # Reap OUR spawn handle for the dead child (poll pops +
+                # waits it out; an adopted child has no handle and this
+                # is a harmless None) — without it the handle sits
+                # forever and the dead resident piles up as a zombie in
+                # this server's process table (2026-12-08).
+                self._processes.poll(pid)
                 pid = None
             if pid is None:
                 # adopt an externally-started instance before spawning
@@ -352,6 +358,7 @@ class ResidentSupervisor:
             # run the delegated/burst-guarded start.
             if self._processes.alive(pid, service):
                 self._processes.terminate(pid, service)
+            self._processes.poll(pid)  # reap our handle (no zombies)
             self._pids.pop(service, None)
             self._adopted.discard(service)
             self._start_resident(service)
@@ -482,6 +489,7 @@ class ResidentSupervisor:
             # _start_resident run the delegated/burst-guarded start.
             if self._processes.alive(pid, service):
                 self._processes.terminate(pid, service)
+            self._processes.poll(pid)  # reap our handle (no zombies)
             self._pids.pop(service, None)
             self._adopted.discard(service)
             self._start_resident(service)
@@ -544,6 +552,7 @@ class ResidentSupervisor:
         if desired == "stopped":
             if alive:
                 self._processes.terminate(pid, service)
+                self._processes.poll(pid)  # reap our handle (no zombies)
             self._pids.pop(service, None)
             self._adopted.discard(service)
         else:  # running — explicit intent bypasses the crash backoff
@@ -568,6 +577,8 @@ class ResidentSupervisor:
         pid = self._pids.get(service)
         if pid is not None and self._processes.alive(pid, service):
             self._processes.terminate(pid, service)
+        if pid is not None:
+            self._processes.poll(pid)  # reap our handle (no zombies)
         self._pids.pop(service, None)
         self._adopted.discard(service)
         self._desired[service] = "running"

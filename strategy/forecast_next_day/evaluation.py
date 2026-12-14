@@ -40,6 +40,9 @@ from pydantic import BaseModel
 from _common.labels import ACTION_CODE, REGIME_CODE, TREND_CODE
 
 from analysis.analysis_signals.config import (
+    MFI_BAR_MIN_PERIODS,
+    MFI_BAR_WINDOW_DAYS,
+    MFI_DEPTH_SCALE,
     MOMENTUM_BAR_MIN_PERIODS,
     MOMENTUM_BAR_WINDOW_DAYS,
     RSI_BAR_MIN_PERIODS,
@@ -55,6 +58,7 @@ logger = logging.getLogger(__name__)
 # the engines' depth normalizers (the confidence formula's per-family
 # unit — see the module docstring)
 RSI_DEPTH_UNIT = 10.0
+MFI_DEPTH_UNIT = MFI_DEPTH_SCALE
 GDEPTH_DEPTH_UNIT = 0.08
 
 # the ma_cross gdepth windows that ride the scenario space (the cross /
@@ -70,6 +74,23 @@ MOMENTUM_ANCHOR_ROWS = {"mom5": 5, "mom20": 20}
 VOL_SPIKE_LEG_WINDOW = 5
 VOL_CRUSH_HIGH_WINDOW = 60
 VOL_CRUSH_HIGH_FRAC = 0.98
+
+
+def mfi_tail_window(sub_type: str) -> int | None:
+    """The window of an mfi TAIL sub type (mfi14_1pct → 14) — None for
+    every other shape. The fswing twins (mfi14_fswing / mfi10_fswing)
+    SHARE the tail cells' rolling_quantile bar_def kind but trigger on
+    swing patterns, not tail breaches: the sub_type shape is what gates
+    their scenario evaluability (the live tier's same-named parser)."""
+    if not sub_type.startswith("mfi") or not sub_type.endswith("pct"):
+        return None
+    digits = ""
+    for ch in sub_type[3:]:
+        if ch.isdigit():
+            digits += ch
+        elif digits:
+            break
+    return int(digits) if digits else None
 
 # the engine's SELL gate default (STRATEGY_PARAMS.min_holding_period —
 # the nightly portfolio's trading layer)
@@ -140,6 +161,8 @@ class ScenarioBars(BaseModel):
     # volatility: ('hv20'|'ewma', tail_pct, side) → the vol tail bar
     volatility: dict[tuple[str, int, str], float]
     volatility_sigma: dict[str, float]
+    # mfi: (window, tail_pct, 'buy'|'sell') → the MFI tail bar
+    mfi: dict[tuple[int, int, str], float] = {}
 
 
 class PositionState(BaseModel):
@@ -313,6 +336,13 @@ class ForecastCellEvaluator:
             elif family == "macd" and kind == "macd_cross":
                 fired = self._eval_macd(cell, values, synth_close,
                                         position)
+            elif family == "vwap" and kind == "vwap_stretch":
+                fired = self._eval_vwap_stretch(
+                    cell, bar_def, values, synth_close, position,
+                )
+            elif family == "mfi" and kind == "rolling_quantile":
+                fired = self._eval_mfi(cell, bar_def, values,
+                                       synth_close, position)
             else:
                 continue
             if fired is not None:
@@ -466,3 +496,61 @@ class ForecastCellEvaluator:
         return self._fired(
             cell, state.hist_pct, 0.0, sigma_pct, position,
         )
+
+    def _eval_vwap_stretch(
+        self, cell: dict, bar_def: dict, values: ScenarioValues,
+        synth_close: float, position: PositionState,
+    ) -> FiredSignal | None:
+        """The money-flow stretch band at the synthetic day: the close's
+        σ-depth in the volume-weighted band (values.vwap_dev) against
+        the cell's FIXED ±k (the k rides rule_params top level — the
+        fixed_sigma convention)."""
+        k = cell.get("k")
+        if k is None:
+            return None
+        window = int(bar_def.get("window")
+                     or cell.get("window")
+                     or self._sub_type_window(cell["signal_sub_type"]) or 0)
+        if window < 2:
+            return None
+        value = values.vwap_dev(window, synth_close)
+        if value is None:
+            return None
+        bar = float(k) if cell["action"] == ACTION_CODE["sell"] \
+            else -float(k)
+        triggered = (
+            value > bar if cell["action"] == ACTION_CODE["sell"]
+            else value < bar
+        )
+        if not triggered:
+            return None
+        # the depth unit is the band σ itself (the live tier's
+        # vwap_stretch DEPTH_NORM_UNIT 1.0 — the same convention)
+        return self._fired(cell, value, bar, 1.0, position)
+
+    def _eval_mfi(
+        self, cell: dict, bar_def: dict, values: ScenarioValues,
+        synth_close: float, position: PositionState,
+    ) -> FiredSignal | None:
+        """The mfi tail cells at the synthetic day: the recomputed
+        MFI(window) against the per-code ADAPTIVE percentile tail over
+        the REAL stored MFI history (the mov_rsi rolling_quantile
+        construction). The fswing twins share the bar_def kind but
+        trigger on swing patterns — the tail sub_type shape gates."""
+        window = mfi_tail_window(cell["signal_sub_type"])
+        if window is None:
+            return None
+        value = values.mfi(window, synth_close)
+        if value is None:
+            return None
+        pct = int(bar_def["tail_pct"])
+        bar = self.bars.mfi.get((window, pct, cell["action_label"]))
+        if bar is None:
+            return None
+        triggered = (
+            value > bar if cell["action"] == ACTION_CODE["sell"]
+            else value < bar
+        )
+        if not triggered:
+            return None
+        return self._fired(cell, value, bar, MFI_DEPTH_UNIT, position)

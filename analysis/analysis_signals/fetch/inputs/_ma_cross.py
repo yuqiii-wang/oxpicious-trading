@@ -25,6 +25,7 @@ from ._shared import (
     PATTERN_TABLE,
     PX_VOL_TABLE,
     amt_ratio_fragments,
+    fetch_lateral_input_rows,
     fetch_market_breadth,
     finalize_input_frame,
 )
@@ -74,8 +75,11 @@ async def fetch_ma_inputs(
     )
     # the amt_ratio's 252d turnover-MA denominator rides the trading-
     # amount table's own t-join (the 2026-11-08 detail split moved the
-    # amt columns off the gap table)
-    amt_select, amt_joins = amt_ratio_fragments(sec_type, base_alias="d")
+    # amt columns off the gap table); the INDEX amount rides the base
+    # stats alias b (the former b2 self-join re-probed the same table
+    # this template already joins — monitor.sql_audit P3.1)
+    amt_select, amt_joins = amt_ratio_fragments(
+        sec_type, base_alias="d", amount_alias="b")
     # analysis/analysis_signals/fetch/inputs/_ma_cross/ma_inputs
     view = render_sql_view(
         "analysis/analysis_signals/fetch/inputs/_ma_cross/ma_inputs",
@@ -90,7 +94,7 @@ async def fetch_ma_inputs(
         amt_select=frag(amt_select),
         amt_joins=frag(amt_joins),
     )
-    rows = await conn.fetch(view.sql, *view.params)
+    rows = await fetch_lateral_input_rows(conn, view.sql, codes)
     if not rows:
         return pd.DataFrame(columns=_MA_FETCH_COLUMNS)
     df = pd.DataFrame(

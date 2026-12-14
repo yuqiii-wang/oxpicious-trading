@@ -13,7 +13,9 @@
  *
  * Types (secret_type, mirror of static.label_dim 'secret_type'): llm
  * (chat credentials — model REQUIRED), jev (the local-model host's
- * Jev / System One decision model — model REQUIRED) and tokenization
+ * Jev / System One decision model — model REQUIRED), ocr (its
+ * PaddleOCR-VL image transcriber — model REQUIRED), pdf_parse (its
+ * PDF-Extract-Kit parsing model — model REQUIRED) and tokenization
  * (its StructBERT word segmenter — model informational) all draw
  * their provider from ext_llm_provider; web_search (search
  * credentials) draws from ext_http_source with model = the engine,
@@ -115,6 +117,10 @@ const PROVIDER_OPTIONS: Record<SecretType, Array<{ code: number; label: string }
     { code: 2, label: "local" },
     { code: 99, label: "other" },
   ],
+  pdf_parse: [
+    { code: 2, label: "local" },
+    { code: 99, label: "other" },
+  ],
   web_search: [
     { code: 15, label: "zhipu" },
     { code: 13, label: "zhihu" },
@@ -128,6 +134,7 @@ const TYPE_OPTIONS: Array<{ value: SecretType; hint: string }> = [
   { value: "jev", hint: "decision-model credentials (the local host's System One surface)" },
   { value: "tokenization", hint: "segmenter credentials (the local host's word segmenter)" },
   { value: "ocr", hint: "image-transcription credentials (the local host's PaddleOCR-VL)" },
+  { value: "pdf_parse", hint: "PDF-parsing credentials (the local host's PDF-Extract-Kit: layout + table recognition)" },
   { value: "web_search", hint: "search credentials (online search providers)" },
 ];
 
@@ -136,10 +143,11 @@ const TYPE_OPTIONS: Array<{ value: SecretType; hint: string }> = [
 const isLlmHostType = (t: SecretType): boolean => t !== "web_search";
 
 /** Types whose model id the request payload NEEDS (llm chat payloads;
- *  jev's systemone `model` routing). tokenization resolves the host's
- *  single segmenter without one, web_search rows carry an engine. */
+ *  jev's systemone `model` routing; the ocr / pdf_parse `model`
+ *  routing). tokenization resolves the host's single segmenter without
+ *  one, web_search rows carry an engine. */
 const isModelRequiredType = (t: SecretType): boolean =>
-  t === "llm" || t === "jev" || t === "ocr";
+  t === "llm" || t === "jev" || t === "ocr" || t === "pdf_parse";
 
 /** The sub-type-select's options ('secret_sub_type' mirror — the
  *  credential service tier). */
@@ -713,7 +721,9 @@ export default function SecretsPage() {
                     ? "the host's registered model id, e.g. onejev-1.6-4b"
                     : form?.secretType === "ocr"
                       ? "the host's registered model id, e.g. paddleocr-vl-1.6"
-                      : form?.secretType === "tokenization"
+                    : form?.secretType === "pdf_parse"
+                      ? "the host's registered model id, e.g. pdf-extract-kit-1.0"
+                    : form?.secretType === "tokenization"
                         ? "the host's model id, e.g. word-segmenter-zh · blank ok (the endpoint serves one segmenter)"
                         : "the search engine, e.g. search_pro · blank = none (zhihu names none)"
               }

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from _common.df_utils import host_array, host_unique
+from builds._commons.units import YUAN_PER_YI
 from builds.classification.sector_industry.exchange import _exchange_from_listed_at
 from builds.classification.sector_industry.paths import CSV_DIR
 
@@ -47,7 +48,8 @@ def load_etf_index_csv(csv_path: str) -> List[Dict[str, Any]]:
 
     Returns a list of dicts with keys:
         etf_code (bare 6-digit), etf_name, index_code, index_name, exchange,
-        aum_yi (net asset value in 亿元, or None), manager (管理人 legal name)
+        aum (net asset value in yuan, or None — scaled ×1e8 from the CSV's
+        亿元), manager (管理人 legal name)
     """
     df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig")
     # Normalize column names (strip BOM, whitespace)
@@ -79,11 +81,13 @@ def load_etf_index_csv(csv_path: str) -> List[Dict[str, Any]]:
     hk = (exchange == "HK") & etf_code.str.contains(" HK", regex=False)
     etf_code = etf_code.where(~hk, etf_code.str.split(" ").str[0])
 
-    # Parse AUM (资产净值 in 亿元): '' → None, non-numeric → None, and a NaN
-    # cell → float('nan') — the exact ``float(aum_str) if aum_str else None``
-    # per-row semantics (the string 'nan' parses to NaN, it is not empty).
+    # Parse AUM (资产净值 in 亿元 → yuan): '' → None, non-numeric → None,
+    # and a NaN cell → float('nan') — the exact
+    # ``float(aum_str) if aum_str else None`` per-row semantics (the string
+    # 'nan' parses to NaN, it is not empty). Scaled ×1e8 (2026-12-09 unit
+    # consolidation).
     aum_txt = _txt("资产净值（亿元）")
-    aum_yi = pd.to_numeric(aum_txt, errors="coerce").astype(object).where(
+    aum = pd.to_numeric(aum_txt, errors="coerce").astype(object).where(
         aum_txt != "", None)
 
     etf_name = _txt("产品名称")
@@ -96,7 +100,7 @@ def load_etf_index_csv(csv_path: str) -> List[Dict[str, Any]]:
             "index_code": ic,
             "index_name": inm,
             "exchange": ex if ex else None,
-            "aum_yi": None if a is None else float(a),
+            "aum": None if a is None else float(a) * YUAN_PER_YI,
             "manager": mg,
         }
         for ec, en, ic, inm, ex, a, mg in zip(
@@ -105,7 +109,7 @@ def load_etf_index_csv(csv_path: str) -> List[Dict[str, Any]]:
             host_array(index_code[keep]),
             host_array(index_name[keep]),
             host_array(exchange[keep]),
-            host_array(aum_yi[keep]),
+            host_array(aum[keep]),
             host_array(manager[keep]),
         )
     ]

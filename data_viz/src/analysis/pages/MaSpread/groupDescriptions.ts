@@ -17,8 +17,10 @@ export type MaSpreadGroupId =
   | "momentum"
   | "alignment"
   | "roofFloorWindow"
+  | "roofFloorGaps"
   | "highLowStreaks"
   | "pxVolStates"
   | "ohlcGaps"
   | "marketRegimes"
-  | "trendBands";
+  | "trendBands"
+  | "moneyFlowBases";

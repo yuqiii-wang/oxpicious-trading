@@ -1,0 +1,14 @@
+{
+  "service": "downloads.macro.us_index.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-time setup/backfill; no recurring schedule (re-run on demand)",
+  "notes": "One-time full-history (2020+) US equity index archive (SPX/IXIC/DJI via sina -> tencent -> eastmoney); daily updates run via downloads.macro.us_index.",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-13T03:29:19.238681+00:00"
+}

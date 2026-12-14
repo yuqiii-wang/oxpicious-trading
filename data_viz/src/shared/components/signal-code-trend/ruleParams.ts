@@ -45,6 +45,20 @@ function baseBarWord(barDef: Record<string, unknown>): string {
       return tail == null ? "own tail quantile"
         : `own ${tail}% tail · ${String(barDef.window_days ?? "")}d`;
     }
+    case "rsi_tail_seesaw": {
+      // the seesaw family (2026-12-07): the RSI(w) bottom-tail wash
+      // (the mov_rsi bar machinery) gated by the code's own see-saw
+      // gauge — bar_def.window / tail_pct / gauge_window /
+      // gauge_min_corr (the corr of the code's daily return with the
+      // 10Y CGB yield change above the gauge bar)
+      const tail = num("tail_pct");
+      const gw = num("gauge_window");
+      const gc = num("gauge_min_corr");
+      return `RSI ${String(barDef.window ?? "")} ≤ own `
+        + `${tail != null ? tail : "?"}% tail · see-saw `
+        + `c${gw != null ? gw : "?"}`
+        + (gc != null ? ` > ${gc}` : "");
+    }
     case "recent_extreme": {
       // the crowdedness family's v3 recent-extreme state: the crowd at
       // its trailing-window low/high gated by the underlying's own
@@ -91,33 +105,6 @@ function baseBarWord(barDef: Record<string, unknown>): string {
     case "episode_gap": {
       const gap = num("max_gap_days");
       return gap == null ? "retest window" : `retest gap ≤ ${gap}d`;
-    }
-    case "wall_dist_pct": {
-      // the wall distances arrive in PERCENT units (put_dist/call_dist
-      // are (price/wall - 1) x 100) — plain numbers, never x100
-      const below = num("below");
-      const above = num("above");
-      if (below != null) return `dist ≤ ${fmtNum(below)}%`;
-      if (above != null) return `dist ≥ +${fmtNum(above)}%`;
-      return "wall breach";
-    }
-    case "corr_slope_interaction":
-    case "corr_slope_z_interaction": {
-      const corr = num("corr_below");
-      const slope = num("slope5_gt");
-      const z = num("z252_gt");
-      const parts = [
-        corr != null ? `corr < ${corr}` : null,
-        slope != null ? `slope > +${fmtPct(slope)}%` : null,
-        z != null ? `z > ${z}` : null,
-      ].filter((p): p is string => p !== null);
-      return parts.length > 0 ? parts.join(" & ") : "axis interaction";
-    }
-    case "corr_cross_up": {
-      const through = num("through");
-      const witness = num("witness_sessions");
-      return `corr ≥ ${through ?? "−0.5"}`
-        + (witness != null ? ` · witness ${witness}d` : "");
     }
     // the hedge_pairs trio (2026-10-24; the tail grid widened and the
     // BOTH-WINDOWS union cell landed 2026-10-25): all THREE curves
@@ -168,7 +155,7 @@ function baseBarWord(barDef: Record<string, unknown>): string {
           + (win != null ? ` · ${win}d` : "");
     }
     // hedge_pairs (2026-10-18 market-decoupled rework): the legs'
-    // gauge is the Short-Term-Tech signal itself — Wilder RSI vs the
+    // gauge is the Short-Term-Movs signal itself — Wilder RSI vs the
     // leg's OWN adaptive percentile tail (the mov_rsi convention);
     // tail_pct arrives in percent. (The per-code component rules are
     // REAL mov_rsi rows — their bar_def kind "rolling_quantile" is
@@ -262,48 +249,12 @@ function baseBarWord(barDef: Record<string, unknown>): string {
       const ma = num("ma_window");
       return `weak leg re-crosses MA${ma ?? 60}`;
     }
-    case "vol_ath_escalation": {
-      const win = num("ath_window");
-      const margin = num("ath_margin_pct");
-      const slope = num("slope5_gt");
-      const dn = num("downside_window");
-      const parts = [
-        win != null && margin != null
-          ? `vol > ${win}d max +${fmtPct(margin / 100)}%` : null,
-        slope != null ? `slope > +${fmtPct(slope)}%` : null,
-        dn != null ? `spot < ${dn}d-ago` : null,
-      ].filter((p): p is string => p !== null);
-      return parts.length > 0 ? parts.join(" & ") : "vol escalation";
-    }
-    // the panic-peak mirror (ovix_euphoria_peak, 2026-10-19): the same
-    // escalation bar with the spot leg ABOVE its anchor — the
-    // blow-off-top exit
-    case "vol_ath_euphoria": {
-      const win = num("ath_window");
-      const margin = num("ath_margin_pct");
-      const slope = num("slope5_gt");
-      const up = num("upside_window");
-      const parts = [
-        win != null && margin != null
-          ? `vol > ${win}d max +${fmtPct(margin / 100)}%` : null,
-        slope != null ? `slope > +${fmtPct(slope)}%` : null,
-        up != null ? `spot > ${up}d-ago` : null,
-      ].filter((p): p is string => p !== null);
-      return parts.length > 0 ? parts.join(" & ") : "vol euphoria";
-    }
-    case "atr_multiple": {
-      const k = num("multiple");
-      const slope = num("slope5_gt");
-      return (k != null ? `ret ≤ −${fmtNum(k)}×ATR` : "ATR breakout")
-        + (slope != null ? ` & slope > +${fmtPct(slope)}%` : "");
-    }
     // the rebound family (2026-10-26): the drop→rebound→resolution
     // cells — the drop bar (min_drop_pct below the trailing-Wd high)
     // resolved by capit / fail / reclaim
     // (the news_wash family's news_state / news_interaction bar
-    // decoders were removed 2026-11-22 — the family was migrated into
-    // the amplifier tier and its bar words render on the Signal
-    // Amplification page)
+    // decoders were removed 2026-11-22 with the family; the amplifier
+    // tier that absorbed its rules was itself removed 2026-12-09)
     case "rebound_resolution": {
       const d = num("min_drop_pct");
       const win = num("window");
@@ -325,6 +276,69 @@ function baseBarWord(barDef: Record<string, unknown>): string {
       return "signal-line cross"
         + (s != null && l != null && g != null
           ? ` · EMA${fmtNum(s)}/${fmtNum(l)}/${fmtNum(g)}` : "");
+    }
+    // the money-flow families (2026-12-07, over analysis.mov_ave_money_
+    // flow): the VWAP cross / stretch / slope legs, the CMF cross, the
+    // A-D oscillator cross + trend mismatch, and the price / reading
+    // DIVERGENCE the mfi / cmf / ad families share (bar_def.reading
+    // names the indicator leg)
+    case "vwap_cross": {
+      // the close crossing a VWAP line (bar_def.line: vwap_20 / the
+      // month-to-date vwap_month)
+      const line = String(barDef.line ?? "");
+      const leg = line === "vwap_month"
+        ? "VWAP (month-to-date)"
+        : `VWAP(${line.replace("vwap_", "")})`;
+      return `close crosses ${leg}`;
+    }
+    case "vwap_stretch": {
+      // the close k·σ stretched from the VWAP (σ = the volume-weighted
+      // band sd; the k candidates 1.5 / 2 / 2.5 ride the cell params)
+      const win = num("window");
+      return `close stretched k·σ from VWAP(${win ?? 20})`;
+    }
+    case "vwap_slope": {
+      // the slope-confirmed VWAP touch: BUY the low dipping a rising
+      // VWAP and holding above it / SELL the high popping a falling one
+      const low = barDef.leg === "low_dip";
+      return low
+        ? "low dips a rising VWAP(20) · holds above"
+        : "high pops a falling VWAP(20) · holds below";
+    }
+    case "divergence": {
+      // the reading leg: mfi_W / cmf_W → MFI(W) / CMF(W), ad_line
+      const raw = String(barDef.reading ?? "");
+      const m = /^(mfi|cmf)_(\d+)$/.exec(raw);
+      const reading = raw === "ad_line"
+        ? "A/D line"
+        : m != null ? `${m[1]!.toUpperCase()}(${m[2]})` : raw;
+      const half = num("pivot_half_width");
+      const gap = num("max_pivot_gap");
+      return `price / ${reading} divergence`
+        + (half != null ? ` · pivots ±${half}` : "")
+        + (gap != null ? ` · ≤ ${gap}d apart` : "");
+    }
+    case "cmf_cross": {
+      // CMF crossing zero (the buffered candidates cross above +b /
+      // below −b for b in 0 / 0.10 — the buffers ride the cell params)
+      return `CMF(${num("window") ?? 20}) crosses 0`;
+    }
+    case "ad_osc_cross": {
+      // the Chaikin oscillator (EMA fast − EMA slow of the A-D line)
+      // crossing zero, read in its own trailing-|osc| units
+      const f = num("fast");
+      const s = num("slow");
+      return "A/D oscillator crosses 0"
+        + (f != null && s != null ? ` · EMA${fmtNum(f)}−EMA${fmtNum(s)}` : "");
+    }
+    case "trend_mismatch": {
+      // the A/D line's N-row slope against the price's own N-row change
+      // — opposite signs (BUY the line rising under a non-rising price,
+      // SELL the line falling under a non-falling price; the z bar —
+      // units of the line's mean |ad_mfv| × N — rides the cell params)
+      const sw = num("slope_window");
+      return `A/D line ${sw ?? 20}d slope vs price ${sw ?? 20}d change`
+        + " · opposite signs";
     }
     default:
       return kind ? kind : "—";

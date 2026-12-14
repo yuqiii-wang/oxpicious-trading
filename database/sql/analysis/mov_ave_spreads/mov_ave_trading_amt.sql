@@ -102,6 +102,17 @@ CREATE TABLE analysis.mov_ave_trading_amt (
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p15
 SELECT public.create_hash_partitions('analysis', 'mov_ave_trading_amt', 16);
 
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_trading_amt_sec_type_date
+    ON analysis.mov_ave_trading_amt (sec_type, date);
+
 COMMENT ON TABLE  analysis.mov_ave_trading_amt              IS 'Trading-amount analysis (WIDE format): one row per (code, sec_type, date) with 5 trading-amount MA columns + 5 trading-amount Bollinger band σ columns (rolling population std of trading_amt_maW over W days) + 5 market-share MA columns + 6 slope columns (raw trading_amt_slope + 5 fractional MA slopes) + 5 market-share-vs-MA gap columns. sec_type ∈ {etf, index, stock}. Liquidity-impact ratio columns live in the companion table analysis.mov_ave_trading_amt_ratios.';
 COMMENT ON COLUMN analysis.mov_ave_trading_amt.sec_type   IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry).';
 COMMENT ON COLUMN analysis.mov_ave_trading_amt.code         IS 'Ticker. ETFs bare 6-digit (e.g. "510050"); indices bare code (e.g. "000300"); stocks keep their exchange suffix (e.g. "600008.SS").';

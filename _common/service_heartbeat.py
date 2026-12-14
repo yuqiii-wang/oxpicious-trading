@@ -101,8 +101,10 @@ import signal
 import sys
 import threading
 import time
+from datetime import datetime, time as clock_time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from _common.db_commons import get_db_connection
 from _common.labels import PROGRESS_PHASE_CODE, PROGRESS_STATE_CODE, \
@@ -860,6 +862,21 @@ def _note_all(reason: str, normal: bool) -> None:
         _exit_info.setdefault(service, (reason, normal))
 
 
+def note_exit(reason: str, normal: bool = False) -> None:
+    """Declare THIS process's exit reason and normality ahead of the exit
+    hooks — for a run that finishes its loop cleanly but did NOT achieve
+    its job, so the audit row (monitor.service_audit) must not read as a
+    normal exit. The exit hooks only ever see signals and unhandled
+    exceptions; a run that swallowed its failures — a source-throttled
+    sweep that stopped at the verdict
+    (downloads/_common/gating.py) — has no other way to say so, and a
+    normal exit there would satisfy every cadence gate that keys on
+    ``is_normal_exit``. An exit already noted (a signal, an exception)
+    wins: the first note is the truthful one. Best effort — an
+    unregistered process (autoregister refused) has no row to annotate."""
+    _note_all(reason, normal)
+
+
 def _install_exit_hooks() -> None:
     """Install the atexit/SIGTERM/excepthook hooks once, chaining any
     handler that existed before (the app keeps its own semantics)."""
@@ -903,8 +920,8 @@ def _install_exit_hooks() -> None:
 # service_config/ — a per-service DIRECTORY TREE like
 # external_request_config/: the dotted service name is the path, each file
 # one object {service, max_parallel, included_parallel_services,
-# excluded_parallel_services, is_resident, freq, priority, schedule,
-# notes, source_ref, updated_at} — is_resident true marks an ALWAYS-LIVE
+# excluded_parallel_services, is_resident, freq, priority, start_time,
+# schedule, notes, source_ref, updated_at} — is_resident true marks an ALWAYS-LIVE
 # service (freq null: cadence does not apply); false marks a one-time
 # task whose freq orchestrates when it starts; the tree-root default.json
 # is the FALLBACK carrying the repo-wide cap and the repo-wide parallel
@@ -1176,6 +1193,7 @@ FREQ_PRIORITY: dict[str, int] = {
     "monthly": 50,
     "quarterly": 40,
     "semiannually": 30,
+    "annually": 25,
     "once": 20,
     "occasionally": 10,
     "on_demand": 0,
@@ -1233,6 +1251,215 @@ def has_own_service_config(service: str) -> bool:
     unconfigured step keeps the run-every-pass behavior instead of being
     silently skipped off the default.json ``on_demand`` freq."""
     return _service_config_files(service)[0].is_file()
+
+
+# The per-service daily START time (2026-12-06): a ``"HH:MM"`` (24h,
+# Asia/Shanghai) time-of-day in the service_config/ file — on a due date
+# the ``daily`` service becomes due at its own start_time (both the
+# arrangement's daily calendar boundary in
+# server_cluster/monitor/arrangement.py AND the data pre-check's
+# expected-session rollover in server_cluster/monitor/pre_check.py — no
+# 15:00 query). Post-close / intraday-published downloads carry 15:30
+# (the 15:00 market close + 30m cushion, also the FALLBACK for a daily
+# service whose file carries no ``start_time``), later-publishing
+# downloads (SZSE / CFFEX / CSIndex / CDS / ChinaBond / SSE PE / news &
+# ai_daily) carry 17:00, and the nightly-chain stages (builds / text /
+# analysis / strategy daily) carry 21:00 (the chain fire). Only the
+# ``daily`` freq consumes it — the week / month / quarter / semiannual
+# calendar boundaries stay midnight (a same-day start_time there would
+# push a boundary past the passes that catch the non-daily tasks up: the
+# Saturday 05:00 backfill — no pass runs late evening on a non-trading
+# day).
+#
+# Sibling key ``eod_hour`` (2026-12-08): a service's source PUBLICATION
+# hour — when the day's data is expected to exist (expected_publish_session
+# rollovers, marker-confirmation clocks) — NOT a due boundary. Morning
+# sources carry a smaller hour than their own start_time (SHIBOR fixings
+# 11:00 → 12; PBoC bulletins ~09:00 → 10); afternoon publishers match it
+# (17). Read through eod_hour_for (fallback = the site's migrated
+# constant); start_time stays the when-the-service-runs boundary alone.
+
+DEFAULT_START_TIME = "15:30"
+
+_START_TIME_RE = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+
+
+def start_time_for(service: str) -> str:
+    """The service's daily ``start_time`` (``"HH:MM"`` Asia/Shanghai)
+    from the static service_config/ tree — same file-then-default.json
+    chain and fail-soft contract as :func:`freq_for`: absent, malformed
+    or unreadable falls to :data:`DEFAULT_START_TIME` (the historical
+    repo-wide daily rollover), so a config problem never shifts when a
+    daily service comes due."""
+    raw = start_time_in_config(service)
+    return raw if raw is not None else DEFAULT_START_TIME
+
+
+def start_time_in_config(service: str) -> "str | None":
+    """The service's ``start_time`` (``"HH:MM"`` Asia/Shanghai) straight
+    from the static service_config/ tree — file-then-default.json chain,
+    NO fallback: ``None`` when no file in the chain carries a valid
+    value. The raw read for consumers whose own constant (the previous
+    hardcoded start time, migrated into the config 2026-12-08) stays the
+    fail-soft fallback — a config problem keeps the site's historical
+    behavior instead of the repo-wide 15:30."""
+    for file in _service_config_files(service):
+        try:
+            doc = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict):
+            raw = doc.get("start_time")
+            if isinstance(raw, str) and _START_TIME_RE.fullmatch(raw):
+                return raw
+    return None
+
+
+def start_time_clock_for(service: str, fallback: clock_time) -> clock_time:
+    """The service's ``start_time`` as a ``datetime.time`` — the config
+    value when present and well-formed, else the caller's fail-soft
+    fallback (its own previous constant). For in-process daily gates
+    (a poller's wait-until start, a re-check anchor) that key off the
+    same config field the arrangement keys due boundaries on."""
+    raw = start_time_in_config(service)
+    if raw is None:
+        return fallback
+    try:
+        hh, mm = raw.split(":")
+        return clock_time(int(hh), int(mm))
+    except (ValueError, AttributeError):
+        return fallback
+
+
+# The ``daily`` skip/postpone window: an arrangement pass skips /
+# postpones a daily service only while its last successful exit is
+# younger than this (user-directed 2026-12-11 "update 4hr to 1hr" —
+# was the 4h of 2026-12-10 "daily skip/postpone only if last run <
+# 4 hr, not 24 hr", and the ~24h start_time rollover before that). The
+# arranger's verdict keys on it (server_cluster/monitor/arrangement.py)
+# and so does the proactive queue driver; the TS mirror is
+# DAILY_RERUN_WINDOW_MS (data_viz/api/routes/monitor/_shared.ts).
+DAILY_RERUN_WINDOW = timedelta(hours=1)
+
+_START_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def daily_due_at(last_success: datetime, service: str) -> datetime:
+    """When a DAILY service's next SCHEDULED run starts after
+    ``last_success`` (an aware datetime; the answer is Asia/Shanghai):
+    the service's own ``start_time`` boundary — the first one after the
+    last success — and never earlier than the end of the rerun window
+    (user-directed 2026-12-11 "should not it start from 17:00": the
+    17:00 service that last ran at 21:01 is next due at 17:00 tomorrow,
+    not at 01:01). A last run inside the rerun window before its own
+    boundary (a manual run at 14:00) keeps the window's end as its due
+    time — the service is not held a full day.
+
+    This is the SCHEDULED start — the board's next due and what the
+    proactive driver waits for. It is not the skip rule: a chain /
+    backfill pass may still re-run a daily service before it once the
+    rerun window has elapsed (the arranger's state)."""
+    local = last_success.astimezone(_START_TZ)
+    hh, mm = (int(part) for part in start_time_for(service).split(":"))
+    boundary = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if boundary <= local:
+        boundary += timedelta(days=1)
+    return max(boundary, local + DAILY_RERUN_WINDOW)
+
+
+_EOD_HOUR_RE = re.compile(r"([01]?\d|2[0-3])")
+
+
+def eod_hour_for(service: str, *, fallback: int) -> int:
+    """The service's ``eod_hour`` from its service_config/ file — the
+    local hour at/after which the service's SOURCE has published the
+    day's data (``expected_publish_session``'s rollover boundary and
+    the sibling marker-confirmation clocks). Distinct semantics from
+    ``start_time`` (when the SERVICE comes due): a morning-published
+    source (SHIBOR 11:00 fixings, PBoC ~09:00 bulletins) carries a
+    smaller hour than its 15:30 due time. Absent or malformed in the
+    whole file chain → the caller's ``fallback`` (its previous constant;
+    same fail-soft contract as every config read)."""
+    for file in _service_config_files(service):
+        try:
+            doc = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict):
+            raw = doc.get("eod_hour")
+            if isinstance(raw, int) and _EOD_HOUR_RE.fullmatch(str(raw)):
+                return raw
+    return fallback
+
+
+# --- dependent_prev_task — a task's orchestration DEPENDENCIES -----------
+#
+# (user-directed 2026-12-13: "in service config to consolidate
+# orchestration, every service config orchestration of a task besides a
+# start time, also has a dependent_prev_task field, that on all data
+# loaded shall start"). ``start_time`` says when a daily task may
+# start; ``dependent_prev_task`` says WHAT must be loaded first — the
+# nightly chain and the proactive queue driver start TASKS (not whole
+# tier files) through this graph, in the order the daily downloads
+# outrank everything (user-directed the same day: "check daily task
+# downloads must be of higher priority, for many tasks are dependent on
+# full daily downloads").
+#
+# The VALUE is a list of entries naming the tasks whose DATA must be
+# loaded before this one may start — the same rooted dotted-prefix
+# vocabulary as the parallel-services lists, plus the bare TIER name:
+#
+#   "downloads.stock.sse.trend"   one task (its full service name)
+#   "downloads.stock"             every task under that dotted prefix
+#   "downloads_daily"             every task of that orchestration tier
+#                                 file (scripts/orchestration/<name>.json
+#                                 — a bare name, no dot)
+#
+# WHICH tasks an entry names, the task universe and cycle safety live in
+# server_cluster/maintainer/task_graph.py (the dependency-driven task
+# driver's graph); this module only reads the field. Absent or malformed
+# reads as NO dependency (a config problem never holds a pipeline back —
+# the fail-soft contract of every other read here). Only the DAILY
+# driver consumes it: a non-daily task never gates a daily one
+# (user-directed 2026-12-11 "non-daily task do not block daily tasks").
+DEPENDENT_PREV_TASK_KEY = "dependent_prev_task"
+
+
+def _clean_task_entries(value: object) -> tuple[str, ...]:
+    """JSON list → validated dependency entries (deduped, first
+    occurrence wins): a bare tier name ([A-Za-z0-9_-]+, no dot) or a
+    task name / rooted dotted prefix (each segment [A-Za-z0-9_-]).
+    Anything else in the list is dropped — a malformed entry must never
+    hold a task back."""
+    if not isinstance(value, list):
+        return ()
+    out: list[str] = []
+    for v in value:
+        if not isinstance(v, str) or not v or v in out:
+            continue
+        if _SERVICE_SEGMENT_RE.fullmatch(v):
+            out.append(v)  # a bare tier name
+            continue
+        segments = v.split(".")
+        if all(s and _SERVICE_SEGMENT_RE.fullmatch(s) for s in segments):
+            out.append(v)  # a task name or a rooted dotted prefix
+    return tuple(out)
+
+
+def dependent_prev_task_for(service: str) -> tuple[str, ...]:
+    """The service's ``dependent_prev_task`` entries from the static
+    service_config/ tree — same file-then-default.json chain and
+    fail-soft contract as :func:`freq_for`: no file in the chain
+    carrying a list reads as NO dependency."""
+    for file in _service_config_files(service):
+        try:
+            doc = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and isinstance(
+                doc.get(DEPENDENT_PREV_TASK_KEY), list):
+            return _clean_task_entries(doc[DEPENDENT_PREV_TASK_KEY])
+    return ()
 
 
 def derive_priority(service: str, freq: object,

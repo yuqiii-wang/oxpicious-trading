@@ -20,6 +20,11 @@ _URLS = service_urls(SERVICE)
 KLINE_URL: str = _URLS["kline_url"]
 CLIST_URL: str = _URLS["clist_url"]
 REFERER_URL: str = _URLS["referer_url"]
+SINA_KLINE_URL: str = _URLS["sina_futures_kline"]
+SINA_REFERER_URL: str = _URLS["sina_futures_page"]
+SINA_HQ_URL: str = _URLS["sina_hq_url"]
+SINA_CONTINUOUS_SYMBOL: str = "CHA50CFD"
+SINA_HQ_SYMBOL: str = "hf_CHA50CFD"
 
 # Eastmoney secid market prefix for SGX global futures (104) — the A50
 # index itself lives under 100 (100.XIN9), the futures chain under 104.

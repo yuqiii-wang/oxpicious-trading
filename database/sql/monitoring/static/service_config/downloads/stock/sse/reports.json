@@ -1,0 +1,14 @@
+{
+  "service": "downloads.stock.sse.reports",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "quarterly",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "quarterly sweep (periodic reports land ~every 3 months; the 90-day per-code skip makes off-cycle re-runs cheap)",
+  "notes": "IMPORTANT SS stocks only (importance rank <= 1, the holders scope user-directed 2026-12-02); periodic reports (Q1/H1/Q3/FY) from the company-bulletin JSONP with the acw challenge solved on the PDF host; PDFs paced 180s each (user-directed 2026-12-02 cadence). Full history = downloads.reports.sse.archive (once).",
+  "source_ref": "scripts/orchestration/downloads_quarterly.json",
+  "updated_at": "2026-12-13T00:00:00.000000+00:00"
+}

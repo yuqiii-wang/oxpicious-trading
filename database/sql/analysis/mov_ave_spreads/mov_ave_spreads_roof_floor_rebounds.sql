@@ -84,7 +84,7 @@ CREATE TABLE analysis.mov_ave_spreads_roof_floor_rebounds (
     period            INTEGER      NOT NULL,  -- event scale: trailing-window size in trading days {60, 120, 252, 504, 756, 1260}
     event_date        DATE         NOT NULL,  -- the episode extreme's date (the recorded min/max)
 
-    level             NUMERIC(18,6) NOT NULL, -- the recorded extreme CLOSE on event_date
+    level             NUMERIC(30,6) NOT NULL, -- the recorded extreme CLOSE on event_date
     outcome           SMALLINT     NOT NULL,  -- label code (static.label_dim 'rf_rebound_outcome')
     rebound_date      DATE,                   -- first close at level*(1±5%) within 60d (NULL for no_rebound)
     retest_date       DATE,                   -- first zone touch after the rebound (NULL for no_rebound / never_retested)

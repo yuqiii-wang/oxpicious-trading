@@ -70,9 +70,6 @@ CREATE TABLE IF NOT EXISTS analysis.industry_etf_contribution (
     industry_id               TEXT          NOT NULL,
     pool_size                 SMALLINT      NOT NULL,  -- label code (static.label_dim 'pool_size'): 0=small 1=mid 2=large 3=all
 
-    -- Display label (denormalized)
-    industry_label            TEXT          NOT NULL DEFAULT '',
-
     -- Number of member indices with non-NULL total_etf_trading_amount
     -- contributing to this (date, industry_id, pool_size) slice.
     industry_etf_count         INTEGER,

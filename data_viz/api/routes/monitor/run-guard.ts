@@ -14,6 +14,7 @@ import { renderSqlView } from "@api/lib/sql-views";
 import {
   isPythonProcessRunning,
   runPythonModule,
+  stopClusterJob,
 } from "../../services/infra/py-runner.service.js";
 import { serviceConfigLooseFor } from "../../services/infra/static-config.service.js";
 import { FREQ_PERIOD_MS, SKIP_ANY_SUCCESS, STALE_AFTER_S, isRunnableModule } from "./_shared.js";
@@ -28,7 +29,9 @@ const router = Router();
 //  registers by its entry module, scripts/*.sh run the same loop). Unless
 //  force is set, the run is AUTO-SKIPPED when the service's configured
 //  freq (service_config/ static tree) says the last successful exit is
-//  still inside the current period — daily = last 24h, monthly = last 30d,
+//  still inside the current period — daily = last 1h (2026-12-11,
+//  user-directed "update 4hr to 1hr"; 4h from 2026-12-10, was 24h),
+//  monthly = last 30d,
 //  quarterly = last 92d, semiannually = last 183d, once = any success
 //  ever; residents (freq null — always live) / occasionally / on_demand
 //  never auto-skip. Force rerun
@@ -275,13 +278,18 @@ router.post("/stream/run", wrapAsync(async (req: Request, res: Response) => {
     args.length > 8 ||
     args.some(
       (a: unknown) =>
-        typeof a !== "string" || a === "" || a.length > 64 || !/^[\w.,:=@+-]+$/.test(a),
+        typeof a !== "string" || a === "" || a.length > 128 || !/^[\w.,:=@+-]+$/.test(a),
     )
   ) {
+    // 128/token, not 64: the tier step args this route re-posts verbatim
+    // (the Orchestration page's step Run) carry comma-joined algo lists —
+    // strategy_daily step 1's 11-family list is ~110 chars — and the
+    // spawn is the cluster's argv list (no shell), so length is the only
+    // dimension the cap guards.
     throw new HttpError(
       400,
       "INVALID_PARAM",
-      "args must be <= 8 short CLI tokens (letters/digits/_ . , : = @ + -) — they are joined into the bash -lc command verbatim",
+      "args must be <= 8 CLI tokens of <= 128 chars (letters/digits/_ . , : = @ + -), passed to the cluster spawn as one argv each",
     );
   }
   if (!service || !/^[A-Za-z0-9_.-]+$/.test(service) || !isRunnableModule(service)) {
@@ -354,6 +362,51 @@ router.post("/stream/run", wrapAsync(async (req: Request, res: Response) => {
     message: `spawned python -m ${service}${args.length ? ` ${args.join(" ")}` : ""}${
       force ? " (force rerun)" : ""
     } — first heartbeat beat within ~60s`,
+  });
+}));
+
+/** POST /api/monitor/stream/run/stop { service, tag } — stop ONE
+ *  registered run on its owning cluster area (the registry's graceful
+ *  SIGTERM — the run's heartbeat/audit rows close as a stop, never a
+ *  "died without an exit record" kill). The run surface's missing
+ *  counterpart (2026-12-08: a first-run history fill sat inside the
+ *  nightly tier for hours with no operator way to stop it): kills the
+ *  run, never restarts it — resumable pipelines continue from their
+ *  stored rows on the next spawn. `service` only routes the request to
+ *  the owning area (the dotted-prefix map); `tag` is the registry tag
+ *  of the run to stop (a UI run's `service-run:<service>`, an
+ *  orchestration step's `orchestration:<tier>:<epoch>:<n>:<script>`). */
+router.post("/stream/run/stop", wrapAsync(async (req: Request, res: Response) => {
+  const service = typeof req.body?.service === "string" ? req.body.service.trim() : "";
+  const tag = typeof req.body?.tag === "string" ? req.body.tag.trim() : "";
+  if (!service || !/^[A-Za-z0-9_.-]+$/.test(service) || !isRunnableModule(service)) {
+    throw new HttpError(
+      400,
+      "INVALID_PARAM",
+      `service must be a runnable dotted module path, got '${service}'`,
+    );
+  }
+  if (!tag || !/^[\w:@.+=-]{1,200}$/.test(tag)) {
+    // the registry tag charset (same as the cluster's RunAccepted guard)
+    throw new HttpError(
+      400,
+      "INVALID_PARAM",
+      "tag must be 1-200 chars of letters/digits/_ . : @ + = -",
+    );
+  }
+  const out = await stopClusterJob(service, tag);
+  console.log(
+    `[monitor/stream/run/stop] ${service} tag=${tag} -> ` +
+      (out.stopped ? "stopped" : `not stopped (${out.refused ?? "no active run"})`),
+  );
+  res.json({
+    success: out.stopped,
+    stopped: out.stopped,
+    service,
+    tag,
+    message: out.stopped
+      ? `stop sent to ${service}'s owning area for tag ${tag}`
+      : `not stopped — ${out.refused ?? "no active run with that tag (already finished?)"}`,
   });
 }));
 

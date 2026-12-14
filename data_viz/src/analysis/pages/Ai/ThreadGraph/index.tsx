@@ -113,6 +113,7 @@ import {
 import { buildThreadGraphOption, defaultGraphView, ZOOM_MAX } from "./threadGraphOption";
 import type { ThreadGraphModel } from "./graphModel";
 import type { AgentLlmUsage } from "@/lib/api-client/aiThreads";
+import { fmtTime } from "@/shared/datetime";
 import StatusChip from "./StatusChip";
 import RunHeartbeat from "./RunHeartbeat";
 
@@ -876,7 +877,7 @@ export default function ThreadGraphView({
             </span>
           </Tooltip>
           {model?.active && (
-            <Tooltip title={`Live — 60s poll refresh (websocket disabled)${fetchedAt ? ` · last ${fetchedAt.toLocaleTimeString()}` : ""}`}>
+            <Tooltip title={`Live — 60s poll refresh (websocket disabled)${fetchedAt ? ` · last ${fmtTime(fetchedAt.getTime())}` : ""}`}>
               <Chip
                 size="small"
                 color="primary"

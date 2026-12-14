@@ -78,7 +78,7 @@ different-src claims never give way to each other (same-rank runs stay
 concurrent, as before).
 
 GPU headroom: every pipeline's resource pre-check
-(:mod:`_common.pre_check`) needs 16 GiB free VRAM, and the local-model
+(:mod:`_common.pre_check`) needs 8 GiB free VRAM, and the local-model
 host keeps a model on the GPU for 600 s after its last use — a
 Jev-using step (builds.text's digestions) or a host restart's warm-up
 leaves it there, with its generation cache, right across the start of
@@ -217,6 +217,13 @@ _EXIT_ALREADY_RUNNING = 10
 _EXIT_RESOURCE = 11
 _EXIT_RESOURCE_RAM = 12
 _RESOURCE_EXIT_CODES = (_EXIT_RESOURCE, _EXIT_RESOURCE_RAM)
+
+# Step states in which a step has LEFT its run for good (exited — done
+# or failed — or was never going to spawn). Every other state (pending,
+# waiting_priority, running, queued_resource) still holds the step, so
+# a task-level run naming it overlaps the run that holds it
+# (OrchestrationRunner.start).
+_LEFT_RUN = frozenset({"done", "failed", "skipped_not_due"})
 
 
 @dataclass(frozen=True)
@@ -446,26 +453,60 @@ class OrchestrationRunner:
     # ------------------------------------------------------------------
 
     def start(self, file: str,
-              skip_services: set[str] | None = None) -> OrchestrationRunAccepted:
+              skip_services: set[str] | None = None,
+              only_services: list[str] | None = None,
+              group: str | None = None) -> OrchestrationRunAccepted:
         """Begin one tier run (a second run of the SAME file while one
         is in flight is refused — the steps' own max_parallel claims
         backstop the module-level dedupe). ``skip_services`` is the
         ARRANGEMENT's not-due set (the maintainer-driven run path): the
         listed steps are pre-marked ``skipped_not_due`` and never spawned
-        — the run records them without counting them as failures."""
+        — the run records them without counting them as failures.
+
+        A TASK-level run (``only_services`` non-empty — the dependency-
+        driven task driver's, server_cluster/maintainer/task_driver.py)
+        holds only the plan's steps of the named services: the file's
+        other steps are not part of the run, and the refusal is per
+        STEP — 409 only while another in-flight run of the same file
+        still holds one of this run's steps (the tier-file-wide refusal
+        of a whole-tier run would make one long step veto every other
+        task of its tier for hours: the 2026-12-11 re-drive loop, where
+        ONE outstanding sweep re-spawned 24 unrelated steps of
+        downloads_daily every ten minutes). ``group`` stamps the drive
+        group (same-group runs never give way to each other — see
+        :meth:`priority_claims`)."""
         plan = self.plan(file)
         skip = skip_services or set()
-        tag = f"orchestration:{file}:{int(time.time())}"
+        only = frozenset(only_services or ())
+        steps = [s for s in plan.steps if not only or s.script in only]
+        tag = self._new_tag(file, task_level=bool(only))
         with self._lock:
-            running = [r for r in self._runs.values()
-                       if r["file"] == file and r["state"] == "running"]
-            if running:
+            self._prune_finished_locked()
+            if only:
+                clash = next(
+                    (r for r in self._runs.values()
+                     if r["file"] == file and r["state"] == "running"
+                     and any(rec["state"] not in _LEFT_RUN
+                             and rec["script"] in only
+                             for rec in r["steps"].values())),
+                    None)
+                why = ("already in flight under tag "
+                       f"{clash['tag']}" if clash is not None else "")
+            else:
+                clash = next(
+                    (r for r in self._runs.values()
+                     if r["file"] == file and r["state"] == "running"),
+                    None)
+                why = (f"is already running under tag {clash['tag']}"
+                       if clash is not None else "")
+            if clash is not None:
                 raise HTTPException(
                     status_code=409,
-                    detail=f"orchestration file {file!r} is already "
-                           f"running under tag {running[0]['tag']}")
+                    detail=f"orchestration file {file!r} {why}")
             self._runs[tag] = {
                 "tag": tag, "file": file, "state": "running",
+                "group": group,
+                "scope": "tasks" if only else "tier",
                 "steps": {
                     s.num: {"num": s.num, "script": s.script,
                             "src_host": s.src_host,
@@ -474,13 +515,45 @@ class OrchestrationRunner:
                                       else "pending"),
                             "tag": None, "exit_code": None,
                             "retry_at": None}
-                    for s in plan.steps},
+                    for s in steps},
             }
         threading.Thread(
             target=self._run_steps, name=f"orchestration-{file}",
-            args=(tag, plan, skip), daemon=True).start()
+            args=(tag, plan, skip, steps), daemon=True).start()
         return OrchestrationRunAccepted(
-            tag=tag, file=file, steps=plan.steps)
+            tag=tag, file=file, steps=steps)
+
+    # Run-record states in which a step has LEFT its run (exited, or
+    # was never going to spawn) — a step in any other state is still
+    # held by the run and overlaps a new task-run naming it.
+    _TASK_SEQ = 0
+
+    def _new_tag(self, file: str, *, task_level: bool) -> str:
+        """The new run's tag. A whole-tier run keeps the historical
+        ``orchestration:<file>:<epoch>``; a task-level run appends a
+        sequence number — the driver starts several tasks of one tier
+        inside the same second, and a tag IS the run's key (a collision
+        would overwrite the first run's record under it)."""
+        if not task_level:
+            return f"orchestration:{file}:{int(time.time())}"
+        with self._lock:
+            type(self)._TASK_SEQ += 1
+            return (f"orchestration:{file}:{int(time.time())}"
+                    f":t{type(self)._TASK_SEQ}")
+
+    _FINISHED_RUN_RETAIN_S = 6 * 3600.0
+
+    def _prune_finished_locked(self) -> None:
+        """Drop long-finished run records (caller holds ``_lock``). The
+        table is in-memory and used to hold a handful of tier runs per
+        night; task-level runs add one record per task, so an ended run
+        is forgotten after ``_FINISHED_RUN_RETAIN_S`` — its status is
+        no longer polled past the driver's own pass."""
+        cutoff = time.time() - self._FINISHED_RUN_RETAIN_S
+        for tag in [t for t, r in self._runs.items()
+                    if r["state"] != "running"
+                    and r.get("ended_at", cutoff) < cutoff]:
+            del self._runs[tag]
 
     # ------------------------------------------------------------------
     # GPU headroom
@@ -520,7 +593,8 @@ class OrchestrationRunner:
         return offloaded
 
     def _run_steps(self, tag: str, plan: OrchestrationPlan,
-                   skip: set[str]) -> None:
+                   skip: set[str],
+                   steps: list[OrchestrationStep] | None = None) -> None:
         """The runner thread: run the tier's due steps through the
         per-source schedule (:class:`StepSchedule`) — each step starts
         when its ``after`` dependencies have exited, its ``not_before``
@@ -534,14 +608,25 @@ class OrchestrationRunner:
         ``skipped_not_due`` from the start) never enter the schedule but
         count as exited for ``after``. The model host's loaded weights
         are offloaded to disk (:meth:`_reclaim_model_vram`) before the
-        tier and again before the retry pass."""
-        runnable = [s for s in plan.steps if s.script not in skip]
+        tier and again before its retry pass. ``steps`` narrows the run
+        to those plan steps (a task-level run's scope — None = the whole
+        plan)."""
+        scoped = plan.steps if steps is None else steps
+        runnable = [s for s in scoped if s.script not in skip]
         if skip:
             logger.info("orchestration %s: %d step(s) skipped by the "
                         "arrangement (not due): %s", plan.file, len(skip),
                         " ".join(sorted(skip)))
         self._reclaim_model_vram(plan.file, "before the tier")
-        schedule = StepSchedule(runnable, skipped=tuple(sorted(skip)),
+        # A task-level run carries its steps' ``after`` ordering as already
+        # satisfied: the task driver's dependency graph settled those tasks
+        # before it started this one (the in-tier ``after`` ordering is the
+        # whole-tier run's own concern — left standing here it would hold
+        # the task's step forever on a step that is not part of the run).
+        pre_exited = set(skip)
+        if steps is not None:
+            pre_exited.update(dep for s in runnable for dep in s.after)
+        schedule = StepSchedule(runnable, skipped=tuple(sorted(pre_exited)),
                                 width_cap=_width_cap())
         logger.info("orchestration %s: %d step(s) on the per-source "
                     "schedule (cap %d): %s", plan.file, len(runnable),
@@ -578,6 +663,7 @@ class OrchestrationRunner:
                 "a dependency never exited")
         with self._lock:
             self._runs[tag]["state"] = "failed" if failed else "done"
+            self._runs[tag]["ended_at"] = time.time()
         logger.info("orchestration %s: %s (%d step(s) failed)",
                     plan.file, "failed" if failed else "ok", failed)
 
@@ -634,9 +720,11 @@ class OrchestrationRunner:
         # run (a dead child's closed audit row is never adopted).
         unknown_since: dict[str, float] = {}
         gated_logged: set[str] = set()
+        group = self._group_of(tag)
         while True:
-            failed += self._admit(tag, file, schedule, pending, held)
-            failed += self._resume_held(tag, file, schedule, pending, held)
+            failed += self._admit(tag, file, schedule, pending, held, group)
+            failed += self._resume_held(tag, file, schedule, pending, held,
+                                        group)
             if not pending and not held:
                 # Nothing in flight: what remains is nothing, a
                 # dependency parked in the resource-retry queue (the
@@ -655,7 +743,7 @@ class OrchestrationRunner:
                     # admit once more on a fresh clock before handing the
                     # remainder back to the retry loop.
                     failed += self._admit(tag, file, schedule, pending,
-                                          held)
+                                          held, group)
                     if not pending and not held:
                         break
                     continue
@@ -706,7 +794,8 @@ class OrchestrationRunner:
                 unknown_since.pop(entry_tag, None)
                 if status is not None and status.get("running", True):
                     blocker = self._blocking_claimant(step.priority,
-                                                      step.src_host, tag)
+                                                      step.src_host, tag,
+                                                      group)
                     if blocker is None:
                         continue
                     yields[step.num] = yields.get(step.num, 0) + 1
@@ -791,7 +880,7 @@ class OrchestrationRunner:
 
     def _admit(self, tag: str, file: str, schedule: StepSchedule,
                pending: dict[str, tuple[OrchestrationStep, StepRoute]],
-               held: dict[str, str]) -> int:
+               held: dict[str, str], group: str | None = None) -> int:
         """Submit every step the schedule admits right now; the
         priority board may hold one back (``held`` — its slot stays
         reserved in the schedule). Returns the counted-failure
@@ -799,7 +888,7 @@ class OrchestrationRunner:
         failed = 0
         for step in schedule.admissible(datetime.now(CHINA_TZ)):
             blocker = self._blocking_claimant(step.priority, step.src_host,
-                                              tag)
+                                              tag, group)
             if blocker is not None:
                 self._hold_step(tag, file, step.num,
                                 f"priority board ({blocker})")
@@ -818,14 +907,15 @@ class OrchestrationRunner:
 
     def _resume_held(self, tag: str, file: str, schedule: StepSchedule,
                      pending: dict[str, tuple[OrchestrationStep, StepRoute]],
-                     held: dict[str, str]) -> int:
+                     held: dict[str, str],
+                     group: str | None = None) -> int:
         """Submit the held steps whose blocker has cleared. Returns the
         counted-failure delta."""
         failed = 0
         for num in list(held):
             step = schedule.active(num)
             blocker = self._blocking_claimant(step.priority, step.src_host,
-                                              tag)
+                                              tag, group)
             if blocker is not None:
                 continue
             del held[num]
@@ -876,7 +966,8 @@ class OrchestrationRunner:
         with self._lock:
             self._external_claims.pop(tag, None)
 
-    def priority_claims(self, exclude_tag: str | None = None
+    def priority_claims(self, exclude_tag: str | None = None,
+                        exclude_group: str | None = None
                         ) -> PriorityBoard:
         """The give-way board over the RUNNING steps of in-flight runs
         PLUS the registered external claims (the /non-daily drive's
@@ -884,19 +975,31 @@ class OrchestrationRunner:
         runner's lower-ranked steps (and the drive itself) poll.
         ``exclude_tag`` drops the caller's own tag: same-run steps never
         block each other (a run's schedule already orders its own steps),
-        and a drive excludes its own registered claim."""
+        and a drive excludes its own registered claim. ``exclude_group``
+        drops the runs of the caller's own DRIVE GROUP from the
+        strictly-higher test only (``OrchestrationRunRequest.group``):
+        the task driver that started them has already ordered its tasks
+        by dependency and priority — a build's downloads are settled
+        before it starts — so an unrelated higher-rank task-run of the
+        same pass must neither park nor stop it (a news crawl beside a
+        data build). The same-src rule keeps applying across groups and
+        within one: two children of one host group never overlap."""
         with self._lock:
             claims: dict[int, list[str]] = {}
             src_claims: dict[str, list[str]] = {}
             for run in self._runs.values():
                 if run["state"] != "running" or run["tag"] == exclude_tag:
                     continue
+                same_group = (exclude_group is not None
+                              and run.get("group") == exclude_group)
                 for record in run["steps"].values():
                     if record["state"] != "running":
                         continue
                     label = (f"{run['file']}#{record['num']} "
                              f"{record['script']}")
-                    claims.setdefault(record["priority"], []).append(label)
+                    if not same_group:
+                        claims.setdefault(record["priority"],
+                                          []).append(label)
                     src_host = record.get("src_host")
                     if src_host:
                         src_claims.setdefault(src_host, []).append(label)
@@ -910,15 +1013,25 @@ class OrchestrationRunner:
                         claim["label"])
             return PriorityBoard(claims=claims, src_claims=src_claims)
 
+    def _group_of(self, tag: str) -> str | None:
+        """The drive group of the run under ``tag`` (None for an
+        ordinary tier run or an unknown tag)."""
+        with self._lock:
+            run = self._runs.get(tag)
+            return run.get("group") if run is not None else None
+
     def _blocking_claimant(self, priority: int, src_host: str | None,
-                           exclude_tag: str) -> str | None:
+                           exclude_tag: str,
+                           group: str | None = None) -> str | None:
         """The blocker for a would-run step, if any (None = clear to
         run). A claim STRICTLY above ``priority`` blocks as before; a
         claim on the SAME ``src_host`` blocks too — same-src children
         never overlap regardless of rank (the equal-priority case the
         rank alone cannot order). Equal-priority, different-src claims
-        never block — same-rank runs stay concurrent, as before."""
-        board = self.priority_claims(exclude_tag)
+        never block — same-rank runs stay concurrent, as before. Runs of
+        the caller's own drive ``group`` are left out of the
+        strictly-higher test (:meth:`priority_claims`)."""
+        board = self.priority_claims(exclude_tag, exclude_group=group)
         top = max((p for p in board.claims if p > priority), default=None)
         if top is not None:
             return f"{board.claims[top][0]} [P{top}]"
@@ -1141,10 +1254,18 @@ class OrchestrationRunner:
     def in_flight(self) -> OrchestrationInFlightResponse:
         """Every currently-running tier run — the maintainer's nightly
         chain adopts a same-file run instead of racing it (the old
-        per-tier flock await)."""
+        per-tier flock await). A task-level run reports scope
+        ``tasks`` with the step scripts it still holds: it stands for
+        ONE task, never for its tier."""
         with self._lock:
             return OrchestrationInFlightResponse(runs=[
-                OrchestrationInFlightRun(tag=r["tag"], file=r["file"])
+                OrchestrationInFlightRun(
+                    tag=r["tag"], file=r["file"],
+                    scope=r.get("scope", "tier"),
+                    services=(sorted({rec["script"]
+                                      for rec in r["steps"].values()
+                                      if rec["state"] not in _LEFT_RUN})
+                              if r.get("scope") == "tasks" else []))
                 for r in self._runs.values() if r["state"] == "running"])
 
 
@@ -1181,14 +1302,16 @@ def run_orchestration(request: Request, req: OrchestrationRunRequest
     first upserts the tier's arrangement verdicts
     (monitor.orchestration_task_state) and skips the not-due steps;
     ``force`` records the arrangement but runs every step anyway (the
-    manual re-run escape hatch)."""
+    manual re-run escape hatch). ``only_services`` makes it a
+    task-level run and ``group`` its drive group."""
     skip: set[str] = set()
     if req.arrange:
         arranged = request.app.state.arrangement.arrange([req.file])
         if not req.force:
             skip = set(arranged.not_due_services)
-    return request.app.state.orchestration.start(req.file,
-                                                 skip_services=skip)
+    return request.app.state.orchestration.start(
+        req.file, skip_services=skip, only_services=req.only_services,
+        group=req.group)
 
 
 @router.get("/orchestration/run/{tag}",

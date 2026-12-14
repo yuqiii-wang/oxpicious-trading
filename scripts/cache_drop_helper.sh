@@ -22,8 +22,11 @@
 #   /sys/fs/cgroup/memory.reclaim in STEP_BYTES steps until
 #   non_free_pct = (MemTotal-MemFree)/MemTotal rests at <= UNTIL_PCT, or
 #   only FLOOR_BYTES of reclaimable cache is left (WSL's definition:
-#   Active(file)+Inactive(file)+SReclaimable), or MAX_BYTES dropped;
-#   then vm.compact_memory so free-page reporting hands large blocks
+#   Active(file)+Inactive(file)+SReclaimable), or the kernel REFUSES a
+#   step after progress (meminfo's estimate overstates the drop-able
+#   cache — mapped file pages never leave — so an over-ask errors out;
+#   that refusal IS the real floor), or MAX_BYTES dropped; then
+#   vm.compact_memory so free-page reporting hands large blocks
 #   back. swappiness=0: anonymous and shared memory (PG buffers) are
 #   NEVER touched; the request cannot OOM-kill.
 #
@@ -104,7 +107,17 @@ while [ "$_free" -gt 0 ]; do
     [ "$_bytes" -gt "$_room" ] && _bytes=$_room
   fi
   if ! echo "$_bytes swappiness=0" > "$RECLAIM_KNOB" 2>/dev/null; then
-    _error="memory.reclaim write failed"
+    # A refused write AFTER progress = the kernel reclaimed everything it
+    # will give: meminfo's file-cache estimate overstates what the knob
+    # can drop (mapped / in-use file pages never leave), so an over-ask
+    # makes no reclaim progress and the write returns an error (observed
+    # 2026-12-02: 2 x 1GiB steps ok, step 3 refused, mislabeled degraded).
+    # That is the loop's REAL-floor stop — ok, like the FLOOR_BYTES break.
+    # A step-0 refusal is the knob itself (permissions / no cgroup v2)
+    # and stays a failure.
+    if [ "$_steps" -eq 0 ]; then
+      _error="memory.reclaim write failed"
+    fi
     break
   fi
   _reclaimed=$((_reclaimed + _bytes))

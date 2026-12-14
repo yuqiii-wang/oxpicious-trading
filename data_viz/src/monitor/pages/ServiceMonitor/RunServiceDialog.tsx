@@ -132,6 +132,19 @@ export default function RunServiceDialog({
           fire-and-forget: the run shows up as “running” in the heartbeat
           table within ~60s and lands in the row's run history on exit.
         </Typography>
+        {proc?.chunkRunState === "interrupted" && (proc?.chunksTotal ?? 0) > 0 && (
+          <Alert severity="warning">
+            Interrupted repair — {proc?.chunksDone ?? 0} of{" "}
+            {proc?.chunksTotal ?? 0} chunks done. This run resumes past
+            the finished chunks (the chunk ledger skips them).
+          </Alert>
+        )}
+        {proc?.chunkRunState === "failed" && (proc?.chunksFailed ?? 0) > 0 && (
+          <Alert severity="warning">
+            {proc?.chunksFailed ?? 0} chunk(s) failed last run — this run
+            retries exactly those (the done chunks are skipped).
+          </Alert>
+        )}
         {guardLoading && <CircularProgress size={18} sx={{ my: 1 }} />}
         {guardError != null && (
           <Alert severity="warning">

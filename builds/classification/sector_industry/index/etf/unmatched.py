@@ -197,8 +197,8 @@ def classify_unmatched_funds(
             "sector_id": sector_id,
             "industry_id": industry_id,
             "is_industry_not_strategy": is_ind,
-            "aum_yi": None,
-            "owner_id": None,
+            "aum": None,
+            "issuer_id": None,
         }
         n_added += 1
 

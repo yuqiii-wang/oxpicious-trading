@@ -1,232 +1,69 @@
 /**
- * Global Macro page — daily bars by asset class (precious metals / energy /
- * crypto), mirroring the builds.macro pipeline (downloads.macro.gold_silver
- * → stats.macro_*). The plotted history starts 2020-01-01
- * (MACRO_AXIS_START) — the date axis / ticks never reach further back.
+ * Macro page (/dataviz/macro) — the DataViz home of the macro
+ * classification scope: ONE page for the US / Global / CN macro series,
+ * its content shown by the classification nav (user-directed 2026-12-04
+ * "merge the three cn us global macro as one macro in data viz UI, then
+ * classification nav show scope macro by which to dynamically show the
+ * content" — it replaces the former Global Macro / US Macro / CN Macro
+ * tabs; /dataviz/usmacro and /dataviz/cnmacro redirect here).
  *
- * Layout — each asset-class section renders as ONE parent box with the
- * section's plots stacked inside (the in-card multi-plot pattern, the
- * time-slider-dev skill / shared useZoomBroadcast hook):
- *   Precious Metals 贵金属
- *     • Gold 黄金 — SGE Au99.99 (CNY/克, left axis) + COMEX GC (USD/ozt,
- *       right axis) — carries the ONLY time slider
- *     • Silver 白银 — SGE Ag99.99 (CNY/kg, left) + COMEX SI (USD/ozt,
- *       right) — footer plot, NO slider: follows the gold plot's window
- *       through the dataZoom broadcast
- *   Energy 能源
- *     • Natural Gas 天然气 — NYMEX NG (USD/MMBtu) — the slider
- *     • Crude Oil 原油 — NYMEX CL (USD/bbl) — footer, synced
- *   Crypto 加密货币
- *     • Bitcoin 比特币 — Binance BTC (USD) — the slider
- *     • Ethereum 以太坊 — Binance ETH (USD) — footer, synced
+ * The nav kit (useSecNav + SecNavShell) renders the `macro` tree — L1
+ * region US 美国宏观 / GLOBAL 全球宏观 / CN 中国宏观 → L2 asset class → L3
+ * series (GET /api/macro/themes, MACRO_NAV_SOURCE) — in its unscoped
+ * `allowAll` mode: the page opens on "All (N)" with nothing pre-selected.
+ * ./regions.ts maps the selection to the panels to mount:
  *
- * Every plot joins the connected group "macro" so the crosshair tooltip
- * and the zoom window stay shared across sections (same x-axis date);
- * echarts.connect alone cannot reach the slider-less footer plots — the
- * in-box broadcast is the zoom carrier there. The metal plots ride twin
- * y-axes; the energy / crypto plots a single USD axis — quote units are
- * never placed on one scale, and units come from the data
- * (macro_identity.unit) without client-side conversion.
+ *   All (N)                        every region stacked, the nav's L1 order
+ *   L1 picked                      that region — all its panels
+ *   L2 (asset class) picked        the region's panels plotting that class's series
+ *   L3 (series) picked / searched  the panel plotting that series
+ *
+ * Each region owns its data and its chart group (usmacro / macro / cnmacro
+ * — different calendars, so the slider and the crosshair sync stay INSIDE a
+ * region) and declares which classified series its panels plot; nothing
+ * else on this page knows a code. One Refresh (the shell's) refreshes
+ * everything: onInvalidateCache wipes the panel caches, the nav reloads the
+ * tree, and `refreshKey` re-runs every mounted region's fetches. A region
+ * is keyed by its visible panel set so its charts (re)mount together on one
+ * default window — a chart re-joining a zoomed region would otherwise open
+ * unzoomed beside zoomed siblings.
  */
-import { useCallback, useMemo, useRef } from "react";
-import { Alert, Box, CircularProgress, Stack, Typography } from "@mui/material";
-import RefreshButton from "@/components/RefreshButton";
-import { fetchMacroDaily, invalidateCacheForUrl } from "@/lib/api-client";
-import { BaseChart, useChartData, useChartThemeMode } from "@/shared/charts/base-chart";
-import { stripZoomSlider } from "@/shared/charts/dataZoom";
-import { useZoomBroadcast } from "@/shared/charts/useZoomBroadcast";
+import { useMemo, useRef } from "react";
+import { Alert, Box, Stack, Typography } from "@mui/material";
+import { invalidateCacheForPrefix, invalidateCacheForUrl } from "@/lib/api-client";
 import { useChartWidth } from "@/shared/charts/useChartWidth";
-import { useDateTickGranularity } from "@/shared/charts/useDateTickGranularity";
-import type { MacroDailyResponse } from "@shared/types";
 import {
-  MACRO_SGE_COLOR,
-  MACRO_COMEX_COLOR,
-  MACRO_ENERGY_COLOR,
-  MACRO_CRYPTO_COLOR,
-  commonGrid,
-} from "@/theme/chart-palette";
-import { buildBaseOption, MACRO_TWIN_AXES, macroSingleAxis, type MacroAxisSpec } from "./base-option";
+  MACRO_NAV_SOURCE,
+  SecNavShell,
+  useSecNav,
+  type SecNavState,
+} from "@/shared/components/sec-nav";
+import { findMacroSeries, MACRO_REGIONS, resolveMacroRegions } from "./regions";
 
-const CHART_GROUP = "macro";
-
-/** The page's date axis (and every panel's ticks) starts here — pre-2020
- *  history stays in stats.macro_* but is not plotted on this page. */
-const MACRO_AXIS_START = "2020-01-01";
-
-interface MacroSeriesSpec {
-  code: string;
-  label: string;
-  color: string;
-  yAxisIndex: number;
+/** The panel caches behind the three regions — ONE entry per endpoint
+ *  family; the nav's Refresh wipes them right before `refreshKey` re-runs
+ *  the fetches (the tree's own cache rides MACRO_NAV_SOURCE.invalidate). */
+function invalidatePanelCaches(): void {
+  invalidateCacheForUrl("/api/macro"); // Global daily bars
+  invalidateCacheForUrl("/api/usmacro"); // US treasury curve
+  invalidateCacheForPrefix("/api/usmacro/index"); // US equity indices + dollar index
+  invalidateCacheForUrl("/api/usmacro/rates"); // US overnight rates
+  invalidateCacheForUrl("/api/debt"); // CN PBoC panels (/api/debt/oma is the strip's own refresh)
+  invalidateCacheForPrefix("/api/pboc"); // CN PBoC monthly statistics
 }
 
-/** One plot inside a section box: [0] is the main plot (the card's own
- *  chart, the ONLY time slider); the rest render as slider-less footer
- *  plots that follow the main plot's window. Module-level constants — the
- *  option memos key on this identity (ui-charts: never a fresh array per
- *  render). */
-interface MacroPlotSpec {
-  /** Main plot: the card title · footer plots: the caption title. */
-  title: string;
-  /** Main plot: the card subtitle · footer plots: the caption note. */
-  subtitle: string;
-  series: MacroSeriesSpec[];
-  axes: MacroAxisSpec[];
+/** The subtitle's scope — the nav's label for a region / class pick, the
+ *  series for an L3 pick, the unscoped total otherwise. */
+function scopeLabel(nav: SecNavState, total: number): string {
+  if (nav.searchCode) {
+    const series = findMacroSeries(nav.sectors, nav.searchCode);
+    const label = series ? `${series.name} (${series.code})` : nav.searchCode;
+    return nav.sectorId ? `${nav.headerLabel} / ${label}` : label;
+  }
+  return nav.sectorId ? nav.headerLabel : `All (${total})`;
 }
 
-const METALS_PLOTS: MacroPlotSpec[] = [
-  {
-    title: "Gold 黄金 — SGE spot vs COMEX main continuous",
-    subtitle: "Au99.99 (CNY/克, left) · GC (USD/ozt, right)",
-    axes: MACRO_TWIN_AXES,
-    series: [
-      { code: "Au99.99", label: "SGE Au99.99 (CNY/克)", color: MACRO_SGE_COLOR, yAxisIndex: 0 },
-      { code: "GC", label: "COMEX GC (USD/ozt)", color: MACRO_COMEX_COLOR, yAxisIndex: 1 },
-    ],
-  },
-  {
-    title: "Silver 白银 — SGE spot vs COMEX main continuous",
-    subtitle: "Ag99.99 (CNY/kg, left) · SI (USD/ozt, right)",
-    axes: MACRO_TWIN_AXES,
-    series: [
-      { code: "Ag99.99", label: "SGE Ag99.99 (CNY/kg)", color: MACRO_SGE_COLOR, yAxisIndex: 0 },
-      { code: "SI", label: "COMEX SI (USD/ozt)", color: MACRO_COMEX_COLOR, yAxisIndex: 1 },
-    ],
-  },
-];
-
-const ENERGY_PLOTS: MacroPlotSpec[] = [
-  {
-    title: "Natural Gas 天然气 — NYMEX Henry Hub main continuous",
-    subtitle: "NG (USD/MMBtu)",
-    axes: macroSingleAxis("USD/MMBtu"),
-    series: [
-      { code: "NG", label: "NYMEX NG (USD/MMBtu)", color: MACRO_ENERGY_COLOR, yAxisIndex: 0 },
-    ],
-  },
-  {
-    title: "Crude Oil 原油 — NYMEX WTI main continuous",
-    subtitle: "CL (USD/bbl)",
-    axes: macroSingleAxis("USD/bbl"),
-    series: [
-      { code: "CL", label: "NYMEX CL (USD/bbl)", color: MACRO_ENERGY_COLOR, yAxisIndex: 0 },
-    ],
-  },
-];
-
-const CRYPTO_PLOTS: MacroPlotSpec[] = [
-  {
-    title: "Bitcoin 比特币 — Binance daily",
-    subtitle: "BTC (USD)",
-    axes: macroSingleAxis("USD"),
-    series: [
-      { code: "BTC", label: "BTC (USD)", color: MACRO_CRYPTO_COLOR, yAxisIndex: 0 },
-    ],
-  },
-  {
-    title: "Ethereum 以太坊 — Binance daily",
-    subtitle: "ETH (USD)",
-    axes: macroSingleAxis("USD"),
-    series: [
-      { code: "ETH", label: "ETH (USD)", color: MACRO_CRYPTO_COLOR, yAxisIndex: 0 },
-    ],
-  },
-];
-
-/** One asset-class section: ONE parent box, the section's plots stacked —
- *  the main plot carries the ONLY time slider, the footer plots strip it
- *  and follow through the dataZoom broadcast (useZoomBroadcast). */
-function MacroSectionBox(
-  { plots, data, chartWidth }:
-  { plots: MacroPlotSpec[]; data: MacroDailyResponse; chartWidth?: number },
-) {
-  const themeMode = useChartThemeMode();
-  const dates = data.dates;
-  // All plots share the date axis and the width → ONE zoom-aware tick
-  // granularity (re-densifies year → quarter → month as the window narrows).
-  const ticks = useDateTickGranularity(dates, chartWidth);
-  const { chartOnReady, broadcastEvents } = useZoomBroadcast(plots.length);
-
-  const options = useMemo(() => {
-    // The union date axis bridges the different calendars (SGE follows the
-    // China calendar, COMEX the US one, crypto trades 7 UTC days a week):
-    // each series is null on the other markets' days and connectNulls
-    // bridges its own gaps.
-    const closeByDate = (code: string): Map<string, number | null> => {
-      const out = new Map<string, number | null>();
-      for (const r of data.rows) {
-        if (r.code === code) out.set(r.date, r.close);
-      }
-      return out;
-    };
-    return plots.map((plot, i) => {
-      const series = plot.series.map((s) => {
-        const close = closeByDate(s.code);
-        return {
-          type: "line" as const,
-          name: s.label,
-          yAxisIndex: s.yAxisIndex,
-          data: dates.map((d) => close.get(d) ?? null),
-          connectNulls: true,
-          smooth: false,
-          symbol: "none",
-          lineStyle: { color: s.color, width: 1.1 },
-          z: 3,
-        };
-      });
-      const base = buildBaseOption(dates, themeMode, ticks.granularity, {
-        // No slider under a footer plot → a tighter bottom margin.
-        ...(i > 0 ? { grid: commonGrid({ left: 64, right: 64, top: 28, bottom: 34 }) } : {}),
-        series,
-      }, plot.axes);
-      return i > 0 ? stripZoomSlider(base) : base;
-    });
-  }, [plots, data, dates, themeMode, ticks.granularity]);
-
-  const events = useMemo(
-    () => plots.map((_, i) => broadcastEvents(i, ticks.onEvents.datazoom)),
-    [broadcastEvents, ticks.onEvents, plots],
-  );
-
-  const [main, ...footers] = plots;
-  return (
-    <BaseChart
-      title={main.title}
-      subtitle={main.subtitle}
-      height={320}
-      option={options[0]}
-      group={CHART_GROUP}
-      onReady={chartOnReady(0)}
-      onEvents={events[0]}
-      footer={
-        <Box sx={{ mt: 0.75 }}>
-          {footers.map((plot, k) => (
-            <Box key={plot.title} sx={k > 0 ? { mt: 1.5 } : undefined}>
-              <Box sx={{ display: "flex", alignItems: "baseline", gap: 1, flexWrap: "wrap", mb: 0.25 }}>
-                <Typography variant="caption" sx={{ fontWeight: 700, fontSize: "0.8rem" }}>
-                  {plot.title}
-                </Typography>
-                <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.75rem" }}>
-                  {plot.subtitle}
-                </Typography>
-              </Box>
-              <BaseChart
-                variant="bare"
-                height={260}
-                option={options[k + 1]}
-                group={CHART_GROUP}
-                onReady={chartOnReady(k + 1)}
-                onEvents={events[k + 1]}
-              />
-            </Box>
-          ))}
-        </Box>
-      }
-    />
-  );
-}
-
-function SectionHeader({ title, caption }: { title: string; caption: string }) {
+function RegionHeader({ title, caption }: { title: string; caption: string }) {
   return (
     <Box sx={{ mt: 1 }}>
       <Typography variant="h6" sx={{ fontWeight: 700 }}>
@@ -240,93 +77,61 @@ function SectionHeader({ title, caption }: { title: string; caption: string }) {
 }
 
 export default function MacroPage() {
-  // Fetch all data, then slice to MACRO_AXIS_START below (the plotted
-  // history starts 2020-01-01; the slider handles windowing within it).
-  // The shared kit hook owns the loading / error / stale-response lifecycle;
-  // the fetcher has no deps, so it re-runs only on refresh().
-  const { data: fullData, loading, error, refresh } = useChartData(
-    () => fetchMacroDaily(),
-    [],
-  );
-  // Page content width → the panels' width-adaptive date ticks (quarter
-  // by default, loosened to year-start on a narrower chart).
+  // Single scope ("macro"), unscoped mode: no default pick, the L1 "All (N)"
+  // tag, the code search matching the tree case-insensitively.
+  const nav = useSecNav({
+    themesSources: { macro: MACRO_NAV_SOURCE },
+    defaultSecType: "macro",
+    onInvalidateCache: invalidatePanelCaches,
+  });
+  // Page content width → the regions' width-adaptive date ticks.
   const rootRef = useRef<HTMLDivElement>(null);
   const chartWidth = useChartWidth(rootRef);
 
-  const handleRefresh = useCallback(() => {
-    // One fetch covers all panels: removing the /api/macro cache entry +
-    // refresh() forces a fresh DB read.
-    invalidateCacheForUrl("/api/macro");
-    refresh();
-  }, [refresh]);
-
-  // The page plots from MACRO_AXIS_START — the shared date axis and every
-  // panel's ticks start there (ISO dates compare lexicographically).
-  const data = useMemo(() => {
-    if (!fullData) return fullData; // pre-fetch — the JSX empty-state guards handle the rest
-    const dates = fullData.dates.filter((d) => d >= MACRO_AXIS_START);
-    const rows = fullData.rows.filter((r) => r.date >= MACRO_AXIS_START);
-    return { ...fullData, dates, rows };
-  }, [fullData]);
+  const { picks, note } = useMemo(
+    () => resolveMacroRegions(MACRO_REGIONS, nav.sectors, {
+      sectorId: nav.sectorId,
+      industrySlug: nav.industrySlug,
+      code: nav.searchCode,
+    }),
+    [nav.sectors, nav.sectorId, nav.industrySlug, nav.searchCode],
+  );
+  const total = useMemo(
+    () => nav.sectors.reduce((n, s) => n + s.count, 0),
+    [nav.sectors],
+  );
 
   return (
-    <Stack spacing={2} ref={rootRef}>
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 1, flexWrap: "wrap" }}>
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700 }}>
-            Global Macro
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Precious metals 贵金属 · Energy 能源 · Crypto 加密货币 — grouped daily bars (SGE onshore spot CNY, offshore main continuous USD, crypto USD), interactive mirror of the builds/macro pipeline
-          </Typography>
-        </Box>
-        <RefreshButton
-          onClick={handleRefresh}
-          loading={loading}
-          label="Refresh"
-          tooltip="Refresh all macro panels (bypass cache)"
-        />
-      </Box>
-
-      {loading && (
-        <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
-          <CircularProgress size={32} />
-        </Box>
-      )}
-      {error && (
-        <Alert severity="error" variant="filled">
-          Failed to load macro data: {error}
-        </Alert>
-      )}
-      {!loading && !error && data && (
-        data.rows.length === 0 ? (
-          <Alert severity="warning">No data available.</Alert>
-        ) : (
-          <>
-            <Typography variant="caption" color="text.secondary">
-              {data.rows.length} rows · {data.dates[0]} → {data.dates[data.dates.length - 1]}
-            </Typography>
-
-            <SectionHeader
-              title="Precious Metals 贵金属"
-              caption="SGE onshore spot (CNY) vs COMEX offshore main continuous (USD)"
-            />
-            <MacroSectionBox plots={METALS_PLOTS} data={data} chartWidth={chartWidth} />
-
-            <SectionHeader
-              title="Energy 能源"
-              caption="NYMEX main continuous — natural gas · WTI crude oil"
-            />
-            <MacroSectionBox plots={ENERGY_PLOTS} data={data} chartWidth={chartWidth} />
-
-            <SectionHeader
-              title="Crypto 加密货币"
-              caption="Binance public-mirror daily bars (USDT pair as the USD proxy)"
-            />
-            <MacroSectionBox plots={CRYPTO_PLOTS} data={data} chartWidth={chartWidth} />
-          </>
-        )
-      )}
-    </Stack>
+    <SecNavShell
+      nav={nav}
+      title="Macro"
+      allowAll
+      subtitle={`${scopeLabel(nav, total)} — US 美国宏观 · GLOBAL 全球宏观 · CN 中国宏观: pick a region, an asset class or a series to narrow the panels`}
+      errorPrefix="macro classification"
+      refreshTooltip="Refresh every macro panel and the classification (bypass cache)"
+    >
+      <Stack spacing={2} ref={rootRef}>
+        {note && <Alert severity="info">{note}</Alert>}
+        {picks.length === 0 && (
+          <Alert severity="warning">No macro panels for this region.</Alert>
+        )}
+        {picks.map(({ region, panelIds, focusCode }) => {
+          const title =
+            nav.sectors.find((s) => s.sector_id === region.sectorId)?.sector_label
+            ?? region.sectorId;
+          return (
+            <Box key={`${region.sectorId}:${panelIds.join("|")}`}>
+              <RegionHeader title={title} caption={region.caption} />
+              <region.Region
+                panelIds={panelIds}
+                chartWidth={chartWidth}
+                refreshKey={nav.refreshKey}
+                focusCode={focusCode}
+              />
+            </Box>
+          );
+        })}
+      </Stack>
+    </SecNavShell>
   );
 }

@@ -51,6 +51,17 @@ FROM (VALUES
     ('text.news_content_audit',   'text.news',             'computed_from', 'for_item_grain'),
     ('text.news_content_audit',   'text.news_digestions',  'computed_from', 'for_sentiment_fake'),
     ('text.news_content_audit',   'text.news_keywords',    'computed_from', 'for_keyword_counts'),
+    -- The keyword-presence panel (text.news_topics, 2026-12-13): the topic
+    -- grain rolls the per-article keyword rows through the category map
+    -- (an article counts for every topic its keywords map to), the day
+    -- ledger and the digest basis read the digestions (digested, non-fake,
+    -- non-blocked origin)
+    ('text.news_topic_presence', 'text.news_keywords',   'computed_from', 'for_keyword_rows'),
+    ('text.news_topic_presence', 'static.keyword_maps',  'computed_from', 'for_category_map'),
+    ('text.news_topic_presence', 'text.news_digestions', 'computed_from', 'for_digest_basis'),
+    ('text.news_topic_keywords', 'text.news_keywords',   'computed_from', 'for_keyword_rows'),
+    ('text.news_topic_keywords', 'static.keyword_maps',  'computed_from', 'for_category_map'),
+    ('text.news_topic_days',     'text.news_digestions', 'computed_from', 'for_digest_basis'),
     -- The rules docs tables document their rule stores (2026-11-09: the
     -- edges predate this seed's restructure — folded in here; the
     -- signals docs read through static.signal_rules_docs /

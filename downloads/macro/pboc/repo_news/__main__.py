@@ -49,6 +49,9 @@ from downloads.macro.pboc.repo_news.data_definitions import (
     URLS,
     _instruments_data_to_str,
 )
+
+from _common.service_heartbeat import eod_hour_for
+
 _PROJECT_ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -75,7 +78,12 @@ EMPTY_PLACEHOLDER_SUFFIX = "_empty.md"
 # skipped by the 16:00 chain for good — on 2026-11-28 six November sessions
 # sat behind such markers, three inside a serial gap (#217 on 11-10, #222 on
 # 11-17, #225 on 11-20 were never fetched; debt_omo stopped at 11-23).
-PUBLISH_HOUR = 10
+# The hour lives in the service's service_config ``eod_hour``
+# (downloads.macro.pboc.repo_news.json — 2026-12-08 migration of the
+# hardcoded 10, deliberately NOT start_time: the ~09:00 bulletin
+# precedes the 15:30 due boundary) — the literal is the fail-soft
+# fallback.
+PUBLISH_HOUR = eod_hour_for(SERVICE, fallback=10)
 
 RE_PUBDATE_META = re.compile(r"(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}")
 

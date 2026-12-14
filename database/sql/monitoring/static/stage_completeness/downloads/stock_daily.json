@@ -1,0 +1,6 @@
+{
+  "view": "server_cluster/maintainer/stage_completeness/downloads/stock_daily",
+  "needs_session": true,
+  "tier": "downloads_daily",
+  "notes": "Stock bars frontier-session completeness (stats.stock_basic_stats close IS NOT NULL, whole universe — bars are source data, the compute scope is important-only downstream): the expected session wholly absent = missing date; coverage under 0.9 of the previous session's = missing codes. The StageGate data phase reads it before the builds tiers."
+}

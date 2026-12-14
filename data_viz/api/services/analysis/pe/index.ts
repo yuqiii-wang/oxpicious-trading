@@ -7,11 +7,13 @@
  *   codes.ts    listValuationCodes (shared /valuation route)
  *   chart.ts    getPeChart
  *   streaks.ts  listPeStreaks
+ *   ratio.ts    getPeRatio (PE ratio vs the SSE Composite benchmark)
  *   themes.ts   the two shared ThemeSelector trees
  */
 export { listValuationCodes } from "./codes.js";
 export { getPeChart } from "./chart.js";
 export { listPeStreaks } from "./streaks.js";
+export { getPeRatio } from "./ratio.js";
 export {
   listValuationThemes,
   listValuationStrategyThemes,

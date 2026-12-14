@@ -604,7 +604,11 @@ class MomentumStep(TableStep):
         # ---- Phase 1: regimes -> lookbacks -> momentum ----------------------
         logger.info("\n[m1] Attaching regimes + deriving adaptive lookbacks "
               "(per (code, regime) median vol, equal-expected-move targets)...")
-        regimes = await _fetch_market_regimes(run.conn, sec_types[0])
+        # SOURCE read (stats.market_regimes) — rides the run's lag-gated
+        # read conn (replica while its WAL backlog is small, else primary);
+        # the planner probes above stay on the write conn (own target).
+        regimes = await _fetch_market_regimes(run.read_conn or run.conn,
+                                              sec_types[0])
         logger.info(f"    -> fetched {len(regimes):,} regime registry rows")
         frame = frame.sort_values(
             ["sec_type", "code", "date"]).reset_index(drop=True)

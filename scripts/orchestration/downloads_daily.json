@@ -1,185 +1,210 @@
 {
- "1": {
-  "script": "downloads.stock.szse.trend",
-  "src_host": "szse",
-  "can_be_parallel": false
- },
- "2": {
-  "script": "downloads.etf.szse.trend",
-  "src_host": "szse",
-  "can_be_parallel": false
- },
- "3": {
-  "script": "downloads.index.szse.trend",
-  "src_host": "szse",
-  "can_be_parallel": false
- },
- "4": {
-  "script": "downloads.index.sse.trend",
-  "src_host": "sse",
-  "can_be_parallel": false
- },
- "5": {
-  "script": "downloads.stock.sse.trend",
-  "src_host": "sse",
-  "can_be_parallel": false
- },
- "6": {
-  "script": "downloads.stock.bse.price",
-  "src_host": "bse",
-  "can_be_parallel": false
- },
- "7": {
-  "script": "downloads.etf.sse.trend",
-  "src_host": "sse",
-  "can_be_parallel": false
- },
- "8": {
-  "script": "downloads.margin.szse",
-  "src_host": "szse",
-  "can_be_parallel": false
- },
- "9": {
-  "script": "downloads.margin.sse",
-  "src_host": "sse",
-  "can_be_parallel": false
- },
- "10": {
-  "script": "downloads.bond.shibor",
-  "src_host": "shibor",
-  "can_be_parallel": false
- },
- "11": {
-  "script": "downloads.bond.chinabond",
-  "src_host": "chinabond",
-  "can_be_parallel": false
- },
- "12": {
-  "script": "downloads.macro.ai_daily",
-  "src_host": "zhihu",
-  "can_be_parallel": false,
-  "note": "the AI daily answers feed the embedded topic-search phase (per-topic Zhihu question-mode searches stored as temps/zhihu_news/search_*.json artifacts) — src_host zhihu for exactly that phase, so no other run's zhihu step overlaps it (it ran in the serial slot until 2026-11-28, which under the per-source schedule would have pushed it to the tier's tail). Artifact-only (temps/ai_daily/*.json); builds.text (the news_daily tier) loads them into text.news / llm.llm_qa. Runs before the news crawls by design: they are the news_daily tier, after builds_daily, so chain order keeps this step first"
- },
- "13": {
-  "script": "downloads.macro.pboc.repo_news",
-  "src_host": "pboc",
-  "can_be_parallel": false
- },
- "14": {
-  "script": "downloads.options.sse.price",
-  "src_host": "sse",
-  "can_be_parallel": false
- },
- "15": {
-  "script": "downloads.options.sse.risk",
-  "src_host": "sse",
-  "can_be_parallel": false
- },
- "16": {
-  "script": "downloads.options.szse.trend",
-  "src_host": "szse",
-  "can_be_parallel": false
- },
- "17": {
-  "script": "downloads.options.cffex.trend",
-  "src_host": "cffex",
-  "can_be_parallel": false
- },
- "18": {
-  "script": "downloads.macro.pboc.lpr_news",
-  "src_host": "pboc",
-  "can_be_parallel": false
- },
- "19": {
-  "script": "downloads.macro.pboc.oma",
-  "src_host": "pboc",
-  "can_be_parallel": false,
-  "note": "PBoC Open Market Announcements 公开市场业务公告 (the infrequent policy notices — tool introductions, dealer lists, rate-framework changes) → temps/pboc_oma_news/oma_combined.csv; builds.bond truncate-reloads stats.pboc_oma from it every run. Not in any tier from 2026-07 to 2026-11-28 — the table froze at 2026-07-24 (the 2026-10-30 overnight-repo framework notice never landed). Full list walk each run, but a notice already on disk is skipped before its detail request (slug-keyed), so the steady-state cycle is the ~11 list pages"
- },
- "21": {
-  "script": "downloads.stream.sse.price",
-  "args": [
-   "--options-eod"
-  ],
-  "src_host": "sse",
-  "can_be_parallel": false,
-  "not_before": "16:35",
-  "note": "post-close tstyle snapshot once (published ~16:29): gives the day's temps/sse_options_intraday CSV a >=15:00 sample so builds.options' finality gate accepts the date; idempotent upsert; kept serial — same module as the always-on stream poller. not_before holds it past the publication — the per-source schedule would otherwise start it at the 16:00 fire; a run far from the gate (the 07:15 back-fill) ignores it. Steps 19-20 (the zhihu / gov news crawls) left for the news_daily tier 2026-11-28; their numbers stay free so existing references hold"
- },
- "22": {
-  "script": "downloads.index.cnindex.archive",
-  "src_host": "cnindex",
-  "can_be_parallel": false
- },
- "23": {
-  "script": "downloads.index.bse.archive",
-  "src_host": "bse",
-  "can_be_parallel": false
- },
- "24": {
-  "script": "downloads.etf.huatai_pb.trend",
-  "src_host": "huatai",
-  "can_be_parallel": false
- },
- "25": {
-  "script": "downloads.futures.cffex.trend",
-  "src_host": "cffex",
-  "can_be_parallel": false,
-  "note": "current-month CFFEX daily futures/options CSVs into temps/cffex_trend (Playwright, anti-bot paced) — builds.futures globs archive + trend, builds.options.cffex reads the trend options files; keep before the builds tier"
- },
- "26": {
-  "script": "downloads.futures.sgx_a50",
-  "src_host": "eastmoney",
-  "can_be_parallel": false,
-  "note": "SGX FTSE China A50 daily bars (Eastmoney klines, curl_cffi) — writes the shared futures tables directly (family CN%), self-contained; the CFFEX-format CSV drop is audit-only"
- },
- "27": {
-  "script": "downloads.futures.hkex.msci_a50",
-  "src_host": "hkex",
-  "can_be_parallel": false,
-  "note": "HKEX MSCI China A 50 Connect daily bars per contract month (Daily Market Report zips mcaf/mcafa) — writes the shared futures tables directly (family MCA%); the same-day report publishes ~21:18 HKT and the AH file ~03:15, so the run refreshes the latest stored date to complete its volume — run before publication it simply skips the not-yet-final date (404) and a later run picks it up, so it carries no not_before gate (one would hold the whole tier past 21:20)"
- },
- "28": {
-  "script": "downloads.etf.efunds.trend",
-  "src_host": "efunds",
-  "can_be_parallel": false,
-  "note": "E Fund fund-site all-funds NAV snapshot — ONE fundlist.json GET per day (efunds family: composition and intro quarterly)"
- },
- "29": {
-  "script": "downloads.stock.sse.pe_latest",
-  "src_host": "sse",
-  "can_be_parallel": false,
-  "note": "latest-missing-date PE auto-load for the IMPORTANT SSE stocks only (curated importance rank 0-1): appends the latest biz date's 静态市盈率 row to temps/sse_archive/{code}_pe.csv; builds.stock's PE pass auto-loads the missing tail, keeping the important stocks' estimation anchors fresh. Position within the tier is free (needs only the importance rank map + calendar) — the gap-anchor crawl (quarterly snapshots + big jumps) is the weekly downloads.stock.sse.pe step in downloads_weekend, driven by the maintainer's weekend_downloads job every Saturday night (moved out of the Monday-anchored downloads_weekly 2026-11-30; the archive module's former PE half, its own service since 2026-11-23)"
- },
- "30": {
-  "script": "downloads.index.csindex.price",
-  "src_host": "csindex",
-  "can_be_parallel": false,
-  "not_before": "17:00",
-  "note": "the daily csindex PRICE sweep (service split 2026-11-23 — the former downloads.index.csindex.quote; the PE fetch is the WEEKLY downloads.index.csindex.pe step in downloads_weekly): default increment — from2020 cached-skip + content-gated 1m window + intraday, the daily-bar fallback for CSI-native codes the snapshot ladder does not cover. not_before 17:00 is the sweep's own EOD_EXPECT_HOUR: it resolves the expected session ONCE at start, so a run started at/after 17:00 expects TODAY's session (same-night CSI frontier) where an earlier start expects the previous one; a run far from the gate (the 07:15 back-fill) ignores it. The tier's long pole — on a slow night only this tail risks the tier cap; a same-host claim by the Saturday composition re-run (non-daily drive) parks it in waiting_priority"
- },
- "31": {
-  "script": "downloads.macro.gold_silver",
-  "src_host": "sge",
-  "can_be_parallel": false,
-  "note": "Macro daily bars by asset class — SGE Au99.99/Ag99.99 spot OHLC (POST graph/Dailyhq) + sina COMEX/NYMEX GC/SI/NG/CL main-continuous daily klines + Binance-mirror BTC/ETH daily klines (full history per instrument) → temps/gold_silver/*.csv; builds.macro (builds_daily step 12) upserts stats.macro_identity/basic_stats"
- },
- "32": {
-  "script": "downloads.bond.chinamoney",
-  "src_host": "chinamoney",
-  "can_be_parallel": false,
-  "note": "ChinaMoney repo fixing rates 回购定盘利率 — FrrHis POST JSON, yearly chunks → temps/chinamoney/frr_his_*.json (+ canonical CSV siblings); builds.bond upserts stats.debt_repo_fixing (fixing publishes 11:30, the nightly chain always catches it)"
- },
- "33": {
-  "script": "downloads.macro.ustreasury",
-  "src_host": "ustreasury",
-  "can_be_parallel": false,
-  "note": "US Treasury daily par yield curve — one CSV GET per year over home.treasury.gov (13 published tenors 1 Mo..30 Yr, par yields in %) → temps/us_treasury/yields_*.csv; builds.us_macro upserts stats.us_treasury. The US date-T curve publishes by ~07:00 Beijing T+1, so the 16:00 chain run always has the previous US business day"
- },
- "34": {
-  "script": "downloads.macro.us_index",
-  "src_host": "eastmoney",
-  "can_be_parallel": false,
-  "note": "US equity index daily klines — eastmoney push2his per index-year windows (100.SPX→SPX 标普500, 100.NDX→IXIC 纳斯达克综合 NOT the NDX 100, 100.DJIA→DJI 道琼斯; RUT not on the eastmoney board, deferred) → temps/us_index/eastmoney_*.csv; builds.us_macro upserts stats.us_index"
- }
+  "1": {
+    "script": "downloads.stock.szse.trend",
+    "src_host": "szse",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "SZSE publishes daily EOD xlsx after ~16:30 CST (a run before publication returns a header-only 0-row workbook, leaving builds.stock with SSE+BSE only — 2717/5660 — until the 07:15 backfill); not_before 17:00 holds pre-publication runs (the pre-2026-12-04 16:00 fire needed it; the 21:00 fire starts past it) at zero extra tier wall time (step 30 already gates at 17:00; 07:15 backfill ignores gates >3h away)"
+  },
+  "2": {
+    "script": "downloads.etf.szse.trend",
+    "src_host": "szse",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "SZSE daily ETF EOD xlsx publishes after ~16:30 CST (header-only before publication, leaving builds.etf partial until 07:15 backfill); gated at 17:00 alongside step 1"
+  },
+  "3": {
+    "script": "downloads.index.szse.trend",
+    "src_host": "szse",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "SZSE daily index EOD xlsx publishes after ~16:30 CST (header-only before publication); gated at 17:00 alongside step 1"
+  },
+  "4": {
+    "script": "downloads.index.sse.trend",
+    "src_host": "sse",
+    "can_be_parallel": false
+  },
+  "5": {
+    "script": "downloads.stock.sse.trend",
+    "src_host": "sse",
+    "can_be_parallel": false
+  },
+  "6": {
+    "script": "downloads.stock.bse.price",
+    "src_host": "bse",
+    "can_be_parallel": false
+  },
+  "7": {
+    "script": "downloads.etf.sse.trend",
+    "src_host": "sse",
+    "can_be_parallel": false
+  },
+  "8": {
+    "script": "downloads.margin.szse",
+    "src_host": "szse",
+    "can_be_parallel": false
+  },
+  "9": {
+    "script": "downloads.margin.sse",
+    "src_host": "sse",
+    "can_be_parallel": false
+  },
+  "10": {
+    "script": "downloads.bond.shibor",
+    "src_host": "shibor",
+    "can_be_parallel": false
+  },
+  "11": {
+    "script": "downloads.bond.chinabond",
+    "src_host": "chinabond",
+    "can_be_parallel": false
+  },
+  "13": {
+    "script": "downloads.macro.pboc.repo_news",
+    "src_host": "pboc",
+    "can_be_parallel": false
+  },
+  "14": {
+    "script": "downloads.options.sse.price",
+    "src_host": "sse",
+    "can_be_parallel": false
+  },
+  "15": {
+    "script": "downloads.options.sse.risk",
+    "src_host": "sse",
+    "can_be_parallel": false
+  },
+  "16": {
+    "script": "downloads.options.szse.trend",
+    "src_host": "szse",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "SZSE daily options EOD xlsx publishes after ~16:30 CST (header-only before publication); gated at 17:00 alongside step 1"
+  },
+  "17": {
+    "script": "downloads.options.cffex.trend",
+    "src_host": "cffex",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "CFFEX publishes daily settlement CSVs after ~16:30 CST (a pre-publication run gets 'No data found'); gated at 17:00 alongside step 25"
+  },
+  "18": {
+    "script": "downloads.macro.pboc.lpr_news",
+    "src_host": "pboc",
+    "can_be_parallel": false
+  },
+  "19": {
+    "script": "downloads.macro.pboc.oma",
+    "src_host": "pboc",
+    "can_be_parallel": false,
+    "note": "PBoC Open Market Announcements 公开市场业务公告 (the infrequent policy notices — tool introductions, dealer lists, rate-framework changes) → temps/pboc_oma_news/oma_combined.csv; builds.bond truncate-reloads stats.pboc_oma from it every run. Not in any tier from 2026-07 to 2026-11-28 — the table froze at 2026-07-24 (the 2026-10-30 overnight-repo framework notice never landed). Full list walk each run, but a notice already on disk is skipped before its detail request (slug-keyed), so the steady-state cycle is the ~11 list pages"
+  },
+  "21": {
+    "script": "downloads.stream.sse.price",
+    "args": [
+      "--options-eod"
+    ],
+    "src_host": "sse",
+    "can_be_parallel": false,
+    "not_before": "16:35",
+    "note": "post-close tstyle snapshot once (published ~16:29): gives the day's temps/sse_options_intraday CSV a >=15:00 sample so builds.options' finality gate accepts the date; idempotent upsert; kept serial — same module as the always-on stream poller. not_before holds it past the publication — the per-source schedule would otherwise start it at the 16:00 fire; a run far from the gate (the 07:15 back-fill) ignores it. Steps 19-20 (the zhihu / gov news crawls) left for the news_daily tier 2026-11-28; their numbers stay free so existing references hold"
+  },
+  "22": {
+    "script": "downloads.index.cnindex.archive",
+    "src_host": "cnindex",
+    "can_be_parallel": false
+  },
+  "23": {
+    "script": "downloads.index.bse.archive",
+    "src_host": "bse",
+    "can_be_parallel": false
+  },
+  "24": {
+    "script": "downloads.etf.huatai_pb.trend",
+    "src_host": "huatai",
+    "can_be_parallel": false
+  },
+  "25": {
+    "script": "downloads.futures.cffex.trend",
+    "src_host": "cffex",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "current-month CFFEX daily futures/options CSVs into temps/cffex_trend (Playwright, anti-bot paced) — builds.futures globs archive + trend, builds.options.cffex reads the trend options files; keep before the builds tier. CFFEX publishes after ~16:30 CST (16:00 fire gets 'No data found', leaving futures at 5/33 offshore-only rows until backfill), so gated at 17:00"
+  },
+  "26": {
+    "script": "downloads.futures.sgx_a50",
+    "src_host": "eastmoney",
+    "can_be_parallel": false,
+    "note": "SGX FTSE China A50 daily bars (Eastmoney klines primary, automatic failover to Sina GlobalFuturesService CHA50CFD for CN00Y when push2his drops) — writes the shared futures tables directly (family CN%), self-contained; the CFFEX-format CSV drop is audit-only"
+  },
+  "27": {
+    "script": "downloads.futures.hkex.msci_a50",
+    "src_host": "hkex",
+    "can_be_parallel": false,
+    "note": "HKEX MSCI China A 50 Connect daily bars per contract month (Daily Market Report zips mcaf/mcafa) — writes the shared futures tables directly (family MCA%); the same-day report publishes ~21:18 HKT and the AH file ~03:15, so the run refreshes the latest stored date to complete its volume — run before publication it simply skips the not-yet-final date (404) and a later run picks it up, so it carries no not_before gate (one would hold the whole tier past 21:20)"
+  },
+  "28": {
+    "script": "downloads.etf.efunds.trend",
+    "src_host": "efunds",
+    "can_be_parallel": false,
+    "note": "E Fund fund-site all-funds NAV snapshot — ONE fundlist.json GET per day (efunds family: composition and intro quarterly)"
+  },
+  "29": {
+    "script": "downloads.stock.sse.pe_latest",
+    "src_host": "sse",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "missing-tail PE auto-load for the IMPORTANT SSE stocks only (curated importance rank 0-1): per stock appends the 静态市盈率 rows of the trading sessions its temps/sse_archive/{code}_pe.csv still lacks — every session of the trailing 20 days, newest first, at most 5 per sweep, the stock's walk stopping at its first no-data answer; builds.stock's PE pass auto-loads the missing tail, keeping the important stocks' estimation anchors fresh. Position within the tier is free (needs only the importance rank map + calendar) — the gap-anchor crawl (quarterly snapshots + big jumps) is the weekly downloads.stock.sse.pe step in downloads_weekend, driven by the maintainer's weekend_downloads job every Saturday night (moved out of the Monday-anchored downloads_weekly 2026-11-30; the archive module's former PE half, its own service since 2026-11-23). THROTTLE BACKOFF (2026-12-05, T+1 — user-directed): a sweep whose requests repeatedly failed the over-requesting way (3+ answers of 429/400/403, one followed by a host block, or 10 failures in a row) STOPS at the verdict and exits NORMAL with the 'source throttled' marker in monitor.service_audit — a NON-normal exit here would re-run the daily tier and block the builds at the nightly stage gate; the next start is held until T+1, which in practice only a same-day re-start (a manual run, the morning back-fill) ever meets. --force bypass MISSING-TAIL REPAIR + PUBLISHED TARGET (2026-12-05): the target is the newest session SSE has PUBLISHED by now (published_target_date — today's only from 17:00 China time on a trading day, SSE's 成交统计 lands ~16:30; before that and on non-trading days the previous session); the former last_business_day(today) target made every pre-publication fire fetch nothing (the 07:15-07:45 / 16:03-16:05 fires burned 154-476 requests each) and, the universe being importance-ordered, starved the SAME first ~90 stocks every such evening; the old newest-only step never revisited a date below the file's newest row, so publication-lag holes and a lagging frontier waited for the Saturday crawl (49 important stocks were 13 sessions behind)."
+  },
+  "30": {
+    "script": "downloads.index.csindex.price",
+    "src_host": "csindex",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "the daily csindex PRICE sweep (service split 2026-11-23 — the former downloads.index.csindex.quote; the PE fetch is the WEEKLY downloads.index.csindex.pe step in downloads_weekly): default increment — from2020 cached-skip + content-gated 1m window (intraday dropped 2026-12-02: live stream pollers own stats.index_intraday_5min), the daily-bar fallback for CSI-native codes the snapshot ladder does not cover. not_before 17:00 is the sweep's own EOD_EXPECT_HOUR: it resolves the expected session ONCE at start, so a run started at/after 17:00 expects TODAY's session (same-night CSI frontier) where an earlier start expects the previous one; a run far from the gate (the 07:15 back-fill) ignores it. The tier's long pole — on a slow night only this tail risks the tier cap; a same-host claim by the Saturday composition re-run (non-daily drive) parks it in waiting_priority"
+  },
+  "31": {
+    "script": "downloads.macro.gold_silver",
+    "src_host": "sge",
+    "can_be_parallel": false,
+    "note": "Macro daily bars by asset class — SGE Au99.99/Ag99.99 spot OHLC (POST graph/Dailyhq) + sina COMEX/NYMEX GC/SI/NG/CL main-continuous daily klines + Binance-mirror BTC/ETH daily klines (full history per instrument) → temps/gold_silver/*.csv; builds.macro (builds_daily step 12) upserts stats.macro_identity/basic_stats"
+  },
+  "32": {
+    "script": "downloads.bond.chinamoney",
+    "src_host": "chinamoney",
+    "can_be_parallel": false,
+    "note": "ChinaMoney repo fixing rates 回购定盘利率 — FrrHis POST JSON, yearly chunks → temps/chinamoney/frr_his_*.json (+ canonical CSV siblings); builds.bond upserts stats.debt_repo_fixing (fixing publishes 11:30, the nightly chain always catches it)"
+  },
+  "33": {
+    "script": "downloads.macro.ustreasury",
+    "src_host": "ustreasury",
+    "can_be_parallel": false,
+    "note": "US Treasury daily incremental (1 tiny GET: home.treasury.gov current-month.csv ~500B -> eastmoney_datacenter pageSize=15 -> FRED 20d tail) -> temps/us_treasury/daily_yields_<year>.csv; full 2020+ archive lives in downloads_once (downloads.macro.ustreasury.archive)"
+  },
+  "34": {
+    "script": "downloads.macro.us_index",
+    "src_host": "tencent",
+    "can_be_parallel": false,
+    "note": "US equity index daily incremental (tencent 10-day settled tail ~2KB -> sina 1-day quote hq.sinajs.cn gb_inx/gb_ixic/gb_dji 800B -> sina kline tail) -> temps/us_index/*_daily_*.csv; full 2020+ archive lives in downloads_once (downloads.macro.us_index.archive)"
+  },
+  "35": {
+    "script": "downloads.macro.usd_index",
+    "src_host": "sina",
+    "can_be_parallel": false,
+    "note": "US Dollar Index daily incremental (sina 1-day direct DINIW quote 113B -> frankfurter 14-day range ~700B -> sina 6-pair 1-day FX quote 1KB) -> temps/us_index/*_daily_dxy.csv; full 2020+ archive lives in downloads_once (downloads.macro.usd_index.archive)"
+  },
+  "36": {
+    "script": "downloads.bond.cds",
+    "src_host": "chinamoney",
+    "can_be_parallel": false,
+    "not_before": "17:00",
+    "note": "ChinaMoney CDS index family daily incremental (CFETS-SHCH CDS指数: day-quote snapshot one request all five indexes -> content-gated paged CDSIndexHis walk for month chunks that owe a date; one calendar month per request) -> temps/chinamoney/cds/cds_his_<slug>_*.json+csv; full-depth archive lives in downloads_once (downloads.bond.cds.archive)"
+  },
+  "37": {
+    "script": "downloads.macro.us_short_rate",
+    "src_host": "nyfed",
+    "can_be_parallel": false,
+    "note": "US overnight rates daily incremental (complementary pair, BOTH fetched nightly: NY Fed last/30.json ~10KB SOFR rate+percentiles+volume -> FRED SOFR+IORB 20d tails — fred carries the only keyless IORB and the SOFR failover) -> temps/us_short_rate/*_daily_*.csv; full 2018+ archive lives in downloads_once (downloads.macro.us_short_rate.archive); builds.us_macro (builds_daily step 13) upserts stats.us_short_rate; SOFR publishes T+1 ~08:00 ET so the frontier lands the next chain pass"
+  }
 }

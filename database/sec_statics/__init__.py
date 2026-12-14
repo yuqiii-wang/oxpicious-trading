@@ -1,4 +1,4 @@
-"""sec_statics -- security classification rules, JSON catalogs, and owner registry.
+"""sec_statics -- security classification rules, JSON catalogs, and issuer registry.
 
 Consolidates the static (non-computed) classification assets:
 
@@ -17,7 +17,7 @@ Consolidates the static (non-computed) classification assets:
                               catalog/<NN_sector>.json and
                               indices/<sector>/<industry>.json (formerly the
                               single sec_classification.json)
-  - sec_owners.json         : curated ETF manager / company owner registry
+  - sec_issuers.json         : curated ETF manager / company issuer registry
 
 Lives under ``database/sec_statics/`` (migrated from the ``_common/``
 subpackage).

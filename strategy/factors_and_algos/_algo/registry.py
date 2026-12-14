@@ -27,12 +27,25 @@ ALGO_REGISTRY: dict[str, str] = {
     # The ORACLE mode (2026-11-19): the hindsight local-min/max pivot
     # tier (analysis.oracle_signals source, swing-proportional
     # confidence; see _oracle/algo.py's docstring). Its former
-    # dedicated optimizer is DEMISED (2026-11-21): the existing
-    # _optm_engine trainer optimizes the oracle's confidence-scaling
-    # knobs via TUNABLE_SPACE, always binary/solo — this registry
-    # entry (dedicated fetch + reason phrasing) stays the mode's ONLY
-    # footprint outside its package.
+    # dedicated optimizer is DEMISED (2026-11-21) and the weight-matrix
+    # trainer (2026-12-10) rejects oracle — it trains mixed portfolios
+    # of at least two signal families, and oracle is never blended — so
+    # this registry entry (dedicated fetch + reason phrasing) stays the
+    # mode's ONLY footprint outside its package.
     "oracle": "strategy.factors_and_algos._oracle",
+    # The CUSTOM rules tier (2026-12-13, user-directed "add custom signal
+    # to gate kernel"): the Analysis Signals "Custom" page's fires. A
+    # dedicated entry because its events live in analysis_signals
+    # .custom_signals, not history_signals — the generic family pickup
+    # below would read nothing for signal_type 20. In a mixed portfolio
+    # it rides the gate kernel at t only (a today-only family: never a
+    # history lag input).
+    "custom": "strategy.factors_and_algos._custom",
+    # ChinaBond yield-curve Roof/Floor Trendlines rules (sec_type='debt',
+    # 2026-12-03; house debt axiom: yield high = BUY, yield low = SELL).
+    "debt_rf_reject": "strategy.factors_and_algos._debt.reject",
+    "debt_rf_touch": "strategy.factors_and_algos._debt.touch",
+    "debt_rf_trendline_reject": "strategy.factors_and_algos._debt.trendline_reject",
 }
 
 # ---------------------------------------------------------------------------
@@ -42,6 +55,10 @@ ALGO_REGISTRY: dict[str, str] = {
 ALGO_ABBR: dict[str, str] = {
     "macd": "macd",
     "oracle": "oracle",
+    "custom": "custom",
+    "debt_rf_reject": "debt_rf_reject",
+    "debt_rf_touch": "debt_rf_touch",
+    "debt_rf_trendline_reject": "debt_rf_trendline_reject",
 }
 
 # ---------------------------------------------------------------------------

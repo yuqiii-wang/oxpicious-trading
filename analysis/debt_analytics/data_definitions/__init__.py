@@ -22,6 +22,7 @@ _TEXT_AND_DATE_COLUMNS = (
     "code", "date", "curve", "start_date", "end_date",
     "high_date_over_period", "low_date_over_period",
     "high_2nd_date_over_period", "low_2nd_date_over_period",
+    "driver_code",
 )
 
 
@@ -99,28 +100,19 @@ class DebtStockBondSeesawRow(BaseModel):
 
 
 class DebtCurvePcaRow(BaseModel):
-    """One analysis.debt_curve_pca row (grain: date)."""
+    """One analysis.debt_curve_pca row (grain: date). Only the slope
+    factor's variance share and the three-factor share are persisted —
+    the 2026-12-06 study measured no content in the near-constant
+    level / curvature shares (and the loadings table was dropped with
+    them)."""
 
     date: object
 
     level: float
     slope: float
     curvature: float
-    var_share_level: float
     var_share_slope: float
-    var_share_curvature: float
     var_share_top3: float
-
-
-class DebtCurvePcaLoadingsRow(BaseModel):
-    """One analysis.debt_curve_pca_loadings row (grain: date x tenor)."""
-
-    date: object
-    tenor: int = Field(description="the 'bond_tenor' label code")
-
-    level_load: float
-    slope_load: float
-    curvature_load: float
 
 
 class DebtCarryRow(BaseModel):
@@ -266,16 +258,63 @@ class DebtRoofFloorLineRow(BaseModel):
     change_since_last_low: Optional[float] = None
     days_since_last_low: Optional[int] = None
 
-    # The SHORT-TERM SIGNAL RULE (period-invariant).
+    # The SHORT-TERM SIGNAL RULE (period-invariant): the legacy per-
+    # window triple (the UI overlay's contract — the primary top-2% bar's
+    # high side) + the DETERMINATION LATTICE per (window x tail) — the
+    # shifted top / bottom rank bars, the recently-high / low states and
+    # their 0→1 entry edges, the vocabulary the hedge_pairs debt rules
+    # read from this table (2026-12-02, user-directed "debt signal
+    # should check from analysis debt data rather than ad-hoc
+    # computation from somewhere else"; rsi6 added the same day,
+    # user-directed "rsi 6 should also be present").
     range_pos_252: Optional[float] = None
     dist_high_252_bp: Optional[float] = None
     dist_low_252_bp: Optional[float] = None
     yrsi_30: Optional[float] = None
     yrsi_bar_30: Optional[float] = None
     recent_high_30: Optional[int] = None
+    yrsi_bar_h2_30: Optional[float] = None
+    yrsi_bar_l2_30: Optional[float] = None
+    recent_high2_30: Optional[int] = None
+    recent_low2_30: Optional[int] = None
+    recent_high_ent2_30: Optional[int] = None
+    recent_low_ent2_30: Optional[int] = None
+    yrsi_bar_h5_30: Optional[float] = None
+    yrsi_bar_l5_30: Optional[float] = None
+    recent_high5_30: Optional[int] = None
+    recent_low5_30: Optional[int] = None
+    recent_high_ent5_30: Optional[int] = None
+    recent_low_ent5_30: Optional[int] = None
     yrsi_25: Optional[float] = None
     yrsi_bar_25: Optional[float] = None
     recent_high_25: Optional[int] = None
+    yrsi_bar_h2_25: Optional[float] = None
+    yrsi_bar_l2_25: Optional[float] = None
+    recent_high2_25: Optional[int] = None
+    recent_low2_25: Optional[int] = None
+    recent_high_ent2_25: Optional[int] = None
+    recent_low_ent2_25: Optional[int] = None
+    yrsi_bar_h5_25: Optional[float] = None
+    yrsi_bar_l5_25: Optional[float] = None
+    recent_high5_25: Optional[int] = None
+    recent_low5_25: Optional[int] = None
+    recent_high_ent5_25: Optional[int] = None
+    recent_low_ent5_25: Optional[int] = None
+    yrsi_6: Optional[float] = None
+    yrsi_bar_6: Optional[float] = None
+    recent_high_6: Optional[int] = None
+    yrsi_bar_h2_6: Optional[float] = None
+    yrsi_bar_l2_6: Optional[float] = None
+    recent_high2_6: Optional[int] = None
+    recent_low2_6: Optional[int] = None
+    recent_high_ent2_6: Optional[int] = None
+    recent_low_ent2_6: Optional[int] = None
+    yrsi_bar_h5_6: Optional[float] = None
+    yrsi_bar_l5_6: Optional[float] = None
+    recent_high5_6: Optional[int] = None
+    recent_low5_6: Optional[int] = None
+    recent_high_ent5_6: Optional[int] = None
+    recent_low_ent5_6: Optional[int] = None
 
 
 class DebtRoofFloorEstimateRow(BaseModel):
@@ -302,17 +341,127 @@ class DebtRoofFloorEstimateRow(BaseModel):
     is_recently_breached: bool = False
 
 
+class DebtRsiRankRow(BaseModel):
+    """One analysis.debt_rsi_ranks row (grain: curve x tenor x date) —
+    ordinal rank of each Wilder yield-RSI window (30 primary / 25
+    secondary / 6 the fastest, 2026-12-02 user-directed "rsi 6 should
+    also be present") within the (curve, tenor) series' own full
+    non-null RSI history: 1 = highest yield-RSI, N = lowest, earlier
+    session wins ties, dense 1..N; NULL where that window's yrsi_<w>
+    is NULL."""
+
+    curve: str
+    tenor: int = Field(description="the 'bond_tenor' label code")
+    date: object  # datetime.date at the write boundary
+
+    rank_yrsi_30: Optional[int] = None
+    rank_yrsi_25: Optional[int] = None
+    rank_yrsi_6: Optional[int] = None
+
+
+class DebtPolicyBoundRow(BaseModel):
+    """One analysis.debt_policy_bound row (grain: curve x tenor x date) —
+    the policy-bound signal (政策利率边界): the yield's spread to the
+    policy LABEL rate (the 7D OMO step through 2026-10-30, then the
+    overnight reverse repo 1.25% from 2026-11-02), its trailing-504
+    band (P + q05/q95 of the PRIOR sessions' spreads) and percentile
+    rank, and the episode-first hysteresis machine on the rank (2026-12-13
+    density study: BUY the top-zone entry, graded band_entry_deep when it
+    opens at >= .95; SELL the hysteresis exit at <= .60; the deep_test
+    context marker while held). All state columns are NULL until their
+    windows warm up (the rank/band at 404 observed spreads, the stance at
+    the 120th row). stance / event_action are static.label_dim 'action'
+    codes (0 buy | 1 sell); event_action is non-NULL only on the emitted
+    trigger days, with event_rule the static.label_dim 'debt_pb_rule'
+    class code of the rule that fired. The treasury legs (curve 'cgb')
+    carry the band/rank context only — their stance/event columns are
+    NULL (every CGB machine cell measured placebo-grade)."""
+
+    curve: str
+    tenor: int = Field(description="the 'bond_tenor' label code")
+    date: object  # datetime.date at the write boundary
+
+    yield_pct: float
+    policy_rate: Optional[float] = None
+    spread_bp: Optional[float] = None
+    band_lower_pct: Optional[float] = None
+    band_upper_pct: Optional[float] = None
+    spread_rank: Optional[float] = None
+    zone_top_peak_rank: Optional[float] = None
+    zone_floor_trough_rank: Optional[float] = None
+    stance: Optional[int] = None
+    event_action: Optional[int] = None
+    event_rule: Optional[int] = Field(
+        default=None,
+        description="the fired rule class ('debt_pb_rule' label code); "
+        "non-NULL only where event_action is non-NULL")
+
+
+class DebtSeesawSignalRow(BaseModel):
+    """One analysis.debt_seesaw_signal row (grain: curve x tenor x
+    date) — the Stock-Bond See-Saw signal (股债跷跷板, 2026-12-07;
+    refactored onto the 2026-12-13 density study): the bond's own
+    see-saw rule classes per ChinaBond yield series. BUY (action 0) =
+    the yield-high turn ladder — high_turn (back inside its
+    point-in-time trailing-year 10/90 band after >= 3 rows above),
+    graded high_turn_deep when the ended streak was >= 5 rows above
+    the 5/95 band, plus high_turn_120 (the quarter-band turn); SELL
+    (action 1) = the DRIVER index's blow-off (its Wilder RSI past its
+    own shifted trailing top-tail bar) episode-first (K=5) while the
+    yield sits in its bottom-third trailing-year zone and the see-saw
+    gate is on (c120 > 0.05 — the risk-appetite rotation). The see-saw
+    corr gauges (the driver's daily return vs the series' yield change)
+    ride the rows as CONTEXT. The driver's state columns ride every row
+    (the panel's live logic state). stance / event_action are
+    static.label_dim 'action' codes (0 buy | 1 sell); stance is NULL
+    until the first event (the type makes no default claim);
+    event_action is non-NULL only on the emitted trigger days, with
+    event_rule the static.label_dim 'debt_ss_rule' class code.
+    hi_streak / hi_turn / driver_blowoff are 0/1 flags (plain state
+    bits, no label vocabulary)."""
+
+    curve: str
+    tenor: int = Field(description="the 'bond_tenor' label code")
+    date: object  # datetime.date at the write boundary
+
+    yield_pct: float
+    driver_code: str = Field(description="the equity driver (config "
+                             "seesaw_signal_driver_code)")
+    driver_rsi: Optional[float] = None
+    driver_rsi_bar: Optional[float] = None
+    driver_blowoff: Optional[int] = None  # 0/1
+    seesaw_c60: Optional[float] = None
+    seesaw_c120: Optional[float] = None
+    yield_pos: Optional[float] = None
+    yield_dlo_bp: Optional[float] = None
+    band_hi_pct: Optional[float] = Field(
+        default=None,
+        description="the REGULAR band's high — the prior-252-row 90th "
+        "pct, shifted (the 10/90 band the turn rule reads)")
+    hi_streak: Optional[int] = None  # 0/1
+    high_run: Optional[int] = None
+    hi_turn: Optional[int] = None  # 0/1
+    stance: Optional[int] = None
+    event_action: Optional[int] = None
+    event_rule: Optional[int] = Field(
+        default=None,
+        description="the fired rule class ('debt_ss_rule' label code); "
+        "non-NULL only where event_action is non-NULL")
+
+
 _MODELS = {
     config.EQUITY_PREMIUM_TABLE: DebtEquityPremiumRow,
     config.STOCK_BOND_SEESAW_TABLE: DebtStockBondSeesawRow,
     config.CURVE_PCA_TABLE: DebtCurvePcaRow,
-    config.CURVE_PCA_LOADINGS_TABLE: DebtCurvePcaLoadingsRow,
     config.CARRY_TABLE: DebtCarryRow,
     config.NCD_POLICY_SPREAD_TABLE: DebtNcdPolicySpreadRow,
     config.CN_US_SPREAD_TABLE: DebtCnUsSpreadRow,
     config.YIELD_STREAKS_TABLE: DebtYieldStreaksRow,
     config.DEBT_ROOF_FLOOR_LINES_TABLE: DebtRoofFloorLineRow,
     config.DEBT_ROOF_FLOOR_ESTIMATES_TABLE: DebtRoofFloorEstimateRow,
+    config.DEBT_RSI_RANKS_TABLE: DebtRsiRankRow,
+    config.POLICY_BOUND_TABLE: DebtPolicyBoundRow,
+    config.SEESAW_SIGNAL_TABLE: DebtSeesawSignalRow,
 }
 
 # The DB column order per table (the frame's write boundary contract).
@@ -320,8 +469,8 @@ OUT_COLUMNS: dict[str, list[str]] = {
     table: list(model.model_fields.keys()) for table, model in _MODELS.items()
 }
 
-# The columns the write boundary treats as numbers per table (floats,
-# plus the loadings' int16 tenor code — ints stay python ints there).
+# The columns the write boundary treats as numbers per table (floats;
+# the int-typed model fields stay python ints at the boundary).
 OUT_NUMERIC_COLUMNS: dict[str, list[str]] = {
     table: [c for c in cols if c not in _TEXT_AND_DATE_COLUMNS]
     for table, cols in OUT_COLUMNS.items()
@@ -332,7 +481,6 @@ KEY_COLUMNS: dict[str, list[str]] = {
     config.EQUITY_PREMIUM_TABLE: ["code", "date"],
     config.STOCK_BOND_SEESAW_TABLE: ["code", "date"],
     config.CURVE_PCA_TABLE: ["date"],
-    config.CURVE_PCA_LOADINGS_TABLE: ["date", "tenor"],
     config.CARRY_TABLE: ["date"],
     config.NCD_POLICY_SPREAD_TABLE: ["date"],
     config.CN_US_SPREAD_TABLE: ["date"],
@@ -341,16 +489,21 @@ KEY_COLUMNS: dict[str, list[str]] = {
     config.DEBT_ROOF_FLOOR_LINES_TABLE: ["curve", "tenor", "date", "period"],
     config.DEBT_ROOF_FLOOR_ESTIMATES_TABLE: [
         "curve", "tenor", "date", "period", "method"],
+    config.DEBT_RSI_RANKS_TABLE: ["curve", "tenor", "date"],
+    config.POLICY_BOUND_TABLE: ["curve", "tenor", "date"],
+    config.SEESAW_SIGNAL_TABLE: ["curve", "tenor", "date"],
 }
 
 # Shorthands for the step modules.
 EQUITY_PREMIUM_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.EQUITY_PREMIUM_TABLE]
 STOCK_BOND_SEESAW_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.STOCK_BOND_SEESAW_TABLE]
 CURVE_PCA_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.CURVE_PCA_TABLE]
-CURVE_PCA_LOADINGS_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.CURVE_PCA_LOADINGS_TABLE]
 CARRY_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.CARRY_TABLE]
 NCD_POLICY_SPREAD_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.NCD_POLICY_SPREAD_TABLE]
 CN_US_SPREAD_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.CN_US_SPREAD_TABLE]
 YIELD_STREAKS_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.YIELD_STREAKS_TABLE]
 ROOF_FLOOR_LINES_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.DEBT_ROOF_FLOOR_LINES_TABLE]
 ROOF_FLOOR_ESTIMATES_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.DEBT_ROOF_FLOOR_ESTIMATES_TABLE]
+RSI_RANKS_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.DEBT_RSI_RANKS_TABLE]
+POLICY_BOUND_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.POLICY_BOUND_TABLE]
+SEESAW_SIGNAL_OUT_COLUMNS: list[str] = OUT_COLUMNS[config.SEESAW_SIGNAL_TABLE]

@@ -6,5 +6,5 @@
       "table": "text.news_text_daily"
     }
   ],
-  "notes": "Presence = the session in text.news_text_daily (pk date, scope_kind, scope_code) — the market scopes carry a row every trading day."
+  "notes": "Presence = the session in text.news_text_daily (pk date, scope_kind, scope_code, source_class) — the produced scope (kind 0) carries a row for every trading day in each of the four source classes."
 }

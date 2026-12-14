@@ -28,7 +28,7 @@
  *
  *   Security Classification tab — database/sec_statics/ (hand-edited
  *   classification_rules/*.json + importance_rules/*.json curated top
- *   ranks + sec_owners.json, plus the GENERATED sec_classification/
+ *   ranks + sec_issuers.json, plus the GENERATED sec_classification/
  *   shard tree). Raw-text per-file GET/PUT; only files already in the
  *   tree are writable (JSON-validated, verbatim write) — shard creation
  *   stays with builds.classification.

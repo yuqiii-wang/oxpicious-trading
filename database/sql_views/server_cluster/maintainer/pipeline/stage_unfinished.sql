@@ -6,12 +6,19 @@
 -- rows and the heartbeat table's rows for the name pattern, so a build
 -- started by hand (never arranged) counts while it runs and a queued
 -- step nobody is running still counts.
--- The chain reads it before its first analysis tier (pattern builds.%)
--- and before its first strategy tier (analysis.%): analysis never
--- starts over a running or queued build, strategy never over analysis.
+-- The chain reads it before its first builds tier (pattern downloads.%),
+-- before its first analysis tier (builds.%) and before its first
+-- strategy tier (analysis.%): builds never start over a running or
+-- queued download of the chain, analysis never over a running or queued
+-- build, strategy never over analysis. The view is the board's plain
+-- name match; the downloads gate narrows what it holds on in Python
+-- (StageGate._judges: the DAILY tier's services only — the non-daily
+-- download tiers, the archive backfills and the always-live stream
+-- residents are not part of the rule and never hold the builds).
 -- Serves server_cluster/maintainer/pipeline.py (StageGate).
 -- args:
---   prefix: value text — the stage's service-name prefix (builds. | analysis.)
+--   prefix: value text — the stage's service-name prefix
+--           (downloads. | builds. | analysis.)
 --   due_code: value int — the label_dim orchestration_plan_state code for due
 --   beat_window_s: value float — a heartbeat beat younger than this is live
 WITH stage_services AS (

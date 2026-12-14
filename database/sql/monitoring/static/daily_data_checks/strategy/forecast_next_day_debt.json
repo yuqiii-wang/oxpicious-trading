@@ -1,0 +1,7 @@
+{
+  "view": "server_cluster/maintainer/daily_check/strategy/forecast_next_day_debt",
+  "params": {
+    "min_closes": 21
+  },
+  "notes": "strategy_daily step 8 (debt next-day yield forecast): strategy.forecast_next_day max(anchor_date) per standard ChinaBond curve×tenor series (>=21 sessions) vs analysis.debt_roof_floor_lines frontier (1-day slack)."
+}

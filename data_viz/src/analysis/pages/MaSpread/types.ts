@@ -6,6 +6,7 @@ import type {
   MovAveSpreadHighLowStreak,
   MovAveSpreadMomentumDay,
   MovAveSpreadAlignmentDay,
+  MovAveSpreadMoneyFlowGroup,
   MovAveSpreadOhlcGapDay,
   MovAveSpreadOhlcRow,
   MovAveSpreadPairSeries,
@@ -13,6 +14,8 @@ import type {
   MovAveSpreadRoofFloorEstimateRow,
   MovAveSpreadRoofFloorRebound,
   MovAveSpreadRsiRankDay,
+  RsiRankPeriod,
+  RsiRankPeriodsMeta,
 } from "@shared/types";
 
 /** Props for the MaSpreadPanel component. */
@@ -46,7 +49,36 @@ export interface ExtrasState {
   rsiRanks?: MovAveSpreadRsiRankDay[];
   momentum?: MovAveSpreadMomentumDay[];
   alignment?: MovAveSpreadAlignmentDay[];
+  /** The money_flow group — the VWAP / MFI / CMF / A-D series + the
+   *  per-family availability verdict (the group the Short-Term Movs
+   *  signals panel consumes; plumbed here for the panel's own money-flow
+   *  section). */
+  moneyFlow?: MovAveSpreadMoneyFlowGroup;
+  /** The RSI "periods" unit mode's payload — fetched per (pct, fill
+   *  order) (both are part of the incremental period count). */
+  rsiPeriods?: MovAveSpreadRsiPeriodState;
 }
+
+/** The incremental period counter's settled payload + the request key
+ *  it answers (pct + the windows' fill order — the ensure fetch-through
+ *  and the shade builder compare it before skipping / drawing). */
+export interface MovAveSpreadRsiPeriodState {
+  key: string;
+  pct: number;
+  windows: number[];
+  periods: RsiRankPeriod[];
+  meta: RsiRankPeriodsMeta | null;
+}
+
+/** The RSI Trends section's unit mode — what ONE shade unit is:
+ *  "dates" = the by-date Top-% rank shading (every qualifying day
+ *  counts); "periods" = the incremental period counter (the pct is a
+ *  target in PERIOD units against the code's business-day count: the
+ *  day threshold widens 5% at a time until ceil(pct/2 × N) rise and as
+ *  many drop periods of ≤5 consecutive same-side days have formed —
+ *  so a trend that pins the RSI in a tail shades far more than the
+ *  date mode). */
+export type RsiUnitMode = "dates" | "periods";
 
 /** The panel's single shade slot's families — activating one clears every
  *  other family's picks (trend phases, RSI Top-% pct, High/Low Streaks,

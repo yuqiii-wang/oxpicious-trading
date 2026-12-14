@@ -2,8 +2,9 @@
 --  Knowledge-graph seed — namespace 0 (DB semantics): the rest of the
 --  mov_ave_spread study family beyond the three tables seeded in 01/02 —
 --  EMA spreads, OHLC gap anatomy, percentile bands and streaks, price×volume
---  states, trading-amount studies, RSI ranks/holiday, and the roof/floor
---  trio. Conventions: .agents/skills/kg-db-semantics. DDL:
+--  states, trading-amount studies, RSI ranks/holiday, the roof/floor
+--  trio, and the money-flow indicators (VWAP / MFI / CMF / A-D, 2026-12-07).
+--  Conventions: .agents/skills/kg-db-semantics. DDL:
 --  kg_entities.sql + kg_edges.sql.
 --
 --  Idempotent — entities upsert on uq_kg_entities_ns_type_name; edges
@@ -75,7 +76,19 @@ FROM (VALUES
     ('analysis.mov_ave_rsi_holiday', 'stats.index_basic_stats', 'computed_from', 'for_ohlcv'),
     ('analysis.mov_ave_spreads_roof_and_floor_lines', 'stats.index_basic_stats', 'computed_from', 'for_close'),
     ('analysis.mov_ave_spreads_roof_floor_estimates', 'stats.index_basic_stats', 'computed_from', 'for_close'),
-    ('analysis.mov_ave_spreads_roof_floor_rebounds', 'stats.index_basic_stats', 'computed_from', 'for_close')
+    ('analysis.mov_ave_spreads_roof_floor_rebounds', 'stats.index_basic_stats', 'computed_from', 'for_close'),
+    -- the money_flow step (2026-12-07): the VWAP / MFI / CMF / A-D
+    -- indicators off the close, the published high/low and the house
+    -- turnover (trading_amount; the etf/stock amounts live in the
+    -- liquidity-margin stores, etf bounds in the adjusted columns)
+    ('analysis.mov_ave_money_flow', 'stats.index_basic_stats', 'computed_from', 'for_ohlcv'),
+    ('analysis.mov_ave_money_flow', 'stats.index_basic_stats', 'computed_from', 'for_trading_amount'),
+    ('analysis.mov_ave_money_flow', 'stats.etf_basic_stats', 'computed_from', 'for_ohlcv'),
+    ('analysis.mov_ave_money_flow', 'stats.etf_adjustment', 'computed_from', 'for_adjusted_close'),
+    ('analysis.mov_ave_money_flow', 'stats.etf_liquidity_margin', 'computed_from', 'for_trading_amount'),
+    ('analysis.mov_ave_money_flow', 'stats.stock_basic_stats', 'computed_from', 'for_ohlcv'),
+    ('analysis.mov_ave_money_flow', 'stats.stock_liquidity_margin', 'computed_from', 'for_trading_amount'),
+    ('analysis.mov_ave_money_flow', 'stats.industry_basic_stats', 'computed_from', 'for_ohlcv')
 ) AS e(subject, object, relation, sub_relation)
 JOIN llm.kg_entities a ON a.namespace = 0 AND a.name = e.subject
 JOIN llm.kg_entities b ON b.namespace = 0 AND b.name = e.object

@@ -289,14 +289,18 @@ _GROUP_KEYS = ["benchmark_code", "industry_id"]
 #  Fetch
 # ---------------------------------------------------------------------------
 
-async def _fetch_frames(conn, benchmark_codes: list[str], *,
+async def _fetch_frames(conn, read_conn, benchmark_codes: list[str], *,
                         min_date: datetime.date) -> tuple[
         pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Fetch the three raw frames (epoch-transport + float casts).
 
-    Dates arrive as native float8 (extract(epoch)::float8 — the DB-read
-    convention) and are materialized to datetime64[us] in ONE host pass;
-    NUMERIC legs arrive as Decimal and are cast to float64 vectorized.
+    ``conn`` serves the attr_daily read (analysis.industry_attributions —
+    the attributions step wrote it THIS run, so it must not ride the
+    replica); ``read_conn`` (lag-gated replica route) serves the two
+    SOURCE reads. Dates arrive as native float8
+    (extract(epoch)::float8 — the DB-read convention) and are
+    materialized to datetime64[us] in ONE host pass; NUMERIC legs arrive
+    as Decimal and are cast to float64 vectorized.
 
     ``min_date`` is the inclusive fetch floor: the 510td+45d warm-up
     start of the earliest missing target date (incremental) or
@@ -310,16 +314,19 @@ async def _fetch_frames(conn, benchmark_codes: list[str], *,
         benchmark_codes=benchmark_codes,
         min_date=min_date,
     )
-    bench_rows = await conn.fetch(view_bench.sql, *view_bench.params)
+    # SOURCE read (stats.index_basic_stats) — read conn.
+    bench_rows = await read_conn.fetch(view_bench.sql, *view_bench.params)
     view_attr = render_sql_view(
         "analysis/market_beta/hypes_and_drains/attr_daily",
         min_date=min_date,
     )
+    # Written by the attributions step earlier this run — own conn.
     attr_rows = await conn.fetch(view_attr.sql, *view_attr.params)
     view_labels = render_sql_view(
         "analysis/market_beta/hypes_and_drains/industry_labels",
     )
-    label_rows = await conn.fetch(view_labels.sql)
+    # SOURCE read (stats.sec_classification) — read conn.
+    label_rows = await read_conn.fetch(view_labels.sql)
 
     bench_df = pd.DataFrame(
         rec_cols(bench_rows),
@@ -643,12 +650,18 @@ def _extend_refresh_forward(
 async def run_hypes_and_drains(
     conn,
     *,
+    read_conn,
     force: bool = False,
     refresh_dates: Collection[datetime.date] = (),
 ) -> None:
     """Run the industry hypes & drains ranking pipeline.
 
-    Reuses the caller's DB connection. Incremental (default) detects the
+    Reuses the caller's DB connection. ``read_conn`` (the lag-gated
+    replica read route) serves the SOURCE fetches (bench_daily,
+    industry_labels) inside _fetch_frames; every read of
+    analysis.industry_attributions — written by the attributions step
+    earlier this run — and ALL writes stay on ``conn``. Incremental
+    (default) detects the
     missing target dates first, fetches only their 510td warm-up window,
     computes, and COPY-inserts the slice — the steady-state daily run
     (one new trading date) costs seconds instead of the former ~18-min
@@ -794,13 +807,15 @@ async def run_hypes_and_drains(
     else:
         # Warm-up floor: the 510td (max PERIODS 504 + margin) + 45d
         # suspension slack before the earliest missing date — reuses the
-        # attributions step's incremental lookback resolution.
+        # attributions step's incremental lookback resolution. SOURCE
+        # calendar read (stats.index_basic_stats x sec_index_tags) —
+        # read conn (a lag-stale floor only widens the warm-up fetch).
         fetch_floor = await fetch_incremental_lookback_date(
-            conn, target_dates[0])
+            read_conn, target_dates[0])
         logger.info(f"        -> fetching source frames from {fetch_floor} "
               f"(510td warm-up + suspension margin)")
     bench_df, attr_df, label_df = await _fetch_frames(
-        conn, benchmark_codes, min_date=fetch_floor)
+        conn, read_conn, benchmark_codes, min_date=fetch_floor)
     logger.info(f"[hd4/6] Fetched bench={len(bench_df):,} rows, "
           f"attr={len(attr_df):,} rows, labels={len(label_df):,} — "
           f"computing rankings (periods={list(PERIODS)})...")

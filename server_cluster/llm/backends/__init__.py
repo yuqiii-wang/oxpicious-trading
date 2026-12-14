@@ -3,8 +3,10 @@ and the spec→backend factory (:func:`build_backend`).
 
 Kinds: ``dummy`` (the offline provider simulation), ``tokenization``
 (the StructBERT word segmenter), ``jev`` (a Jev / System One decision
-model — OneJev fine-tunes on transformers) and ``ocr`` (an OCR /
-vision-language transcription model — PaddleOCR-VL on transformers)."""
+model — OneJev fine-tunes on transformers), ``ocr`` (an OCR /
+vision-language transcription model — PaddleOCR-VL on transformers) and
+``pdf_parse`` (a PDF parsing kit — PDF-Extract-Kit: layout detection +
+table recognition, on transformers)."""
 from __future__ import annotations
 
 from ..config import ModelBackendSpec
@@ -12,6 +14,7 @@ from .base import ModelBackend
 from .dummy import DummyChatBackend
 from .jev import JevBackend
 from .ocr import OcrBackend
+from .pdf_parse import PdfParseBackend
 from .tokenization import TokenizationBackend
 
 _BACKEND_CLASSES = {
@@ -19,6 +22,7 @@ _BACKEND_CLASSES = {
     "tokenization": TokenizationBackend,
     "jev": JevBackend,
     "ocr": OcrBackend,
+    "pdf_parse": PdfParseBackend,
 }
 
 
@@ -37,5 +41,5 @@ def build_backend(spec: ModelBackendSpec,
 
 __all__ = [
     "DummyChatBackend", "JevBackend", "ModelBackend", "OcrBackend",
-    "TokenizationBackend", "build_backend",
+    "PdfParseBackend", "TokenizationBackend", "build_backend",
 ]

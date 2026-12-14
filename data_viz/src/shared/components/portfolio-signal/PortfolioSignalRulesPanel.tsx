@@ -28,7 +28,8 @@
  * the portfolio rows whose legs sit in the codes and expands the ids
  * to FULL rule rows; each portfolio's LATEST
  * history_portfolio_signal_performance audit snapshot joins laterally.
- * The roster fetch (all managed codes) fills the no-match empty state.
+ * The roster fetch (all managed codes, the LIGHT codes read — never
+ * the per-row census) fills the no-match empty state.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useDocs } from "@/shared/docs";
@@ -42,7 +43,7 @@ import {
 } from "@mui/material";
 import {
   fetchPortfolioSignals,
-  fetchSignalPortfolios,
+  fetchSignalPortfolioCodes,
   type PortfolioSignalGroup,
   type SignalRule,
 } from "@/lib/api-client";
@@ -99,6 +100,9 @@ export default function PortfolioSignalRulesPanel({
   const [portfolios, setPortfolios] = useState<PortfolioSignalGroup[]>([]);
   const [rules, setRules] = useState<SignalRule[]>([]);
   const [roster, setRoster] = useState<string[]>([]);
+  // the roster fetch (the LIGHT managed-codes read) is surfaced
+  // separately: it must not hold the table behind a spinner
+  const [rosterLoading, setRosterLoading] = useState(true);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   // the expanded MEMBER rule inside the open portfolio's content
   const [openMember, setOpenMember] = useState<string | null>(null);
@@ -139,17 +143,23 @@ export default function PortfolioSignalRulesPanel({
     };
   }, [joined, secType, reloadKey]);
 
-  // the managed roster (the no-match empty state's hint) — per reload
+  // the managed roster (the no-match empty state's hint) — per reload;
+  // the LIGHT codes read (the hint consumes only the codes — the heavy
+  // /portfolios census stays for genuine census consumers)
   useEffect(() => {
     let cancelled = false;
-    fetchSignalPortfolios(secType)
+    setRosterLoading(true);
+    fetchSignalPortfolioCodes(secType)
       .then((resp) => {
         if (!cancelled) {
-          setRoster((resp.portfolios ?? []).map((p) => p.code));
+          setRoster(resp.codes ?? []);
         }
       })
       .catch(() => {
         if (!cancelled) setRoster([]);
+      })
+      .finally(() => {
+        if (!cancelled) setRosterLoading(false);
       });
     return () => {
       cancelled = true;
@@ -284,14 +294,23 @@ export default function PortfolioSignalRulesPanel({
 
   return (
     <Paper variant="outlined" sx={{ px: 1.5, py: 1.25 }}>
-      <Typography
-        variant="caption"
-        color="text.secondary"
-        sx={{ display: "block", mb: 0.75, px: 0.5 }}
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: 0.75,
+          mb: 0.75,
+          px: 0.5,
+        }}
       >
-        Portfolio signal rules · {visiblePortfolios.length} — click a row to
-        expand its construction + cells
-      </Typography>
+        <Typography variant="caption" color="text.secondary">
+          Portfolio signal rules · {visiblePortfolios.length} — click a row to
+          expand its construction + cells
+        </Typography>
+        {rosterLoading && (
+          <CircularProgress size={14} sx={{ color: "text.secondary" }} />
+        )}
+      </Box>
       {error && (
         <Alert severity="warning" sx={{ mb: 1 }}>
           Failed to load portfolio signals: {error}
@@ -308,7 +327,9 @@ export default function PortfolioSignalRulesPanel({
             ? "Pick codes to load their portfolio signal rules."
             : `No portfolio for these codes (${
                 codes.filter((c) => c.trim()).join(", ")
-              }). Managed: ${roster.join(", ") || "(none yet)"}`}
+              }). Managed: ${
+                rosterLoading ? "(loading…)" : roster.join(", ") || "(none yet)"
+              }`}
         </Alert>
       )}
       {!error && !loading && portfolios.length > 0 && (

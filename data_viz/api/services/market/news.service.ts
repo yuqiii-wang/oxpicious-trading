@@ -42,6 +42,7 @@ import type {
   NewsDayCount,
   NewsItem,
   NewsItemDetail,
+  NewsVerdictKey,
   SectorNode,
 } from "@shared/types";
 import { cachedRows } from "../infra/classification-cache.js";
@@ -123,6 +124,20 @@ interface NewsFilters {
    *  big_market_mv pass: |day change| >= 3% AND RSI(3) pinned, 5-td
    *  cooldown per industry). */
   bigFluctuationOnly?: boolean;
+  /** true = only articles carrying a policy-IMPORTANCE rank >= 1
+   *  (text.news_digestions.importance_rank: ministry = 1, central = 2 —
+   *  the top-tier official meetings / top-leadership statements and the
+   *  ministries' policy moves; a correlated EXISTS like the verdicts, so
+   *  undigested rows and NULL-ranked rows never match). */
+  importanceOnly?: boolean;
+  /** The jev verdicts that must be TRUE (text.news_digestions.is_<key> —
+   *  a closed-key list, NEWS_VERDICT_KEYS: stimulus = the article carries
+   *  content that could stimulate a market, market / industry = the
+   *  market-relevance / industry-relevance reads). Empty/absent leaves
+   *  every verdict unfiltered; several keys AND together. Undigested rows
+   *  and rows not yet read (p_<key> NULL) never match (the correlated
+   *  EXISTS). */
+  verdicts?: readonly NewsVerdictKey[];
   /** Opt OUT of the API's default exclusions (both default false):
    *  includeFake keeps articles whose digestion flagged is_fake_news;
    *  includeBlocked keeps rows whose ORIGIN (source, COALESCE(author, ''))
@@ -229,6 +244,32 @@ async function buildFilterSql(
   }
   if (filters.bigFluctuationOnly) {
     clauses.push(`n.is_big_fluctuation`);
+  }
+  if (filters.importanceOnly) {
+    // The policy-importance rank (importance_rank >= 1: ministry / central
+    // — the news_importance domain's 0 general stays out) — a correlated
+    // EXISTS (the verdict idiom): tree counts / calendar / authors /
+    // providers select FROM text.news alone, so only a self-contained
+    // subquery binds everywhere. Undigested rows and NULL-ranked rows
+    // (below the keyword gate / not yet read) never match.
+    clauses.push(
+      `EXISTS (SELECT 1 FROM text.news_digestions dir` +
+      ` WHERE dir.news_id = n.news_id AND dir.importance_rank >= 1)`,
+    );
+  }
+  if (filters.verdicts?.length) {
+    // The digestion table's jev verdicts — a correlated EXISTS (the
+    // default-exclusion idiom), NOT a `d.` column reference: several
+    // callers of buildFilterSql (tree counts / calendar / authors /
+    // providers) select FROM text.news alone and never JOIN
+    // news_digestions, so only a self-contained subquery binds everywhere.
+    // A key is always a member of NEWS_VERDICT_KEYS (the route builds the
+    // list from it), so the column names below are never request text.
+    const verdictSql = filters.verdicts.map((key) => `dfr.is_${key}`).join(" AND ");
+    clauses.push(
+      `EXISTS (SELECT 1 FROM text.news_digestions dfr` +
+      ` WHERE dfr.news_id = n.news_id AND ${verdictSql})`,
+    );
   }
   // Type filters — through the provider-level registry row (author=''),
   // which the registry sync guarantees for every source. The labels were
@@ -685,6 +726,10 @@ async function finishItems(
       // label_dim decode of d.category (news_category: discussion /
       // analysis / opinion / statement / other) — rows stay string-typed.
       category_decode: sqlFrag(labelDecodeSql("news_category", "d.category")),
+      // label_dim decode of d.importance_rank (news_importance: general /
+      // ministry / central) — the card's importance chip label; NULL rank
+      // decodes to NULL.
+      importance_decode: sqlFrag(labelDecodeSql("news_importance", "d.importance_rank")),
     }).sql,
     params,
   );

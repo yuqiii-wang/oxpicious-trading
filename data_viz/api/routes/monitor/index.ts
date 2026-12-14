@@ -126,7 +126,14 @@
  *       within freq window | once — done | ran since arranged | no
  *       window) — each row enriched with its service_config
  *       schedule/sourceRef. An empty (never-arranged) table bootstraps
- *       through one arrangement pass before the read.
+ *       through one arrangement pass before the read. Every read first
+ *       asks the monitor area to REAP dead chunked runs (2026-12-06,
+ *       throttled + best effort — `_shared.reapDeadLedgerRuns`): a
+ *       chunked run whose child died reads `interrupted` on the poll
+ *       after it died, with its ledger counts (chunks, the data units
+ *       under them, `ndLedgerFinished`, the capped remaining samples —
+ *       the row's Progress bar) instead of staying `running` until the
+ *       Saturday evaluate pass.
  *
  *   POST /api/monitor/orchestration/arrange
  *     → one arrangement pass over every tier file NOW (the page's
@@ -347,9 +354,10 @@
  *       BOTH instances by database/sql_audit.py — every client: pipelines,
  *       this API, the MCP server, psql), keyed by sha256 of the
  *       normalized statement text (literals -> $n) with delta-accumulated
- *       call / total / avg / max exec time / row totals. order maps
- *       through a route whitelist to the ORDER BY; q narrows to a text
- *       substring or a sql_hash prefix.
+ *       call / total / avg / max exec time / row totals and the decoded
+ *       write-vs-read kind (db_stmt_kind). order maps through a route
+ *       whitelist to the ORDER BY; q narrows to a text substring or a
+ *       sql_hash prefix.
  *
  *   GET /api/monitor/db/instances?hours=24
  *     → the DB tab's instance vitals panel: the LATEST monitor.db_health
@@ -399,6 +407,27 @@
  *       A resolved row is history — never re-opened; a recurrence opens
  *       a fresh row.
  *
+ *   GET /api/monitor/workload
+ *     → the continuous high-workload watch's last detector pass
+ *       (2026-12-08): every monitored life's continuous-high streak
+ *       (seconds at/over the CPU-cores / GPU-utilization thresholds,
+ *       from monitor.service_resource_audit via the monitor area's
+ *       GET /workload) — one low sample resets a life's clock; the
+ *       recycle fires only at a full continuous hour while still high.
+ *
+ *   POST /api/monitor/workload/scan
+ *     → one detector pass NOW (firing included): recompute the streaks
+ *       and, for any life past the one-hour continuous mark, file the
+ *       warning caution and POST the maintainer's
+ *       /processes/{service}/recycle (kill → two minutes → restart;
+ *       deferred while a nightly chain pass runs).
+ *
+ *   POST /api/monitor/workload/recycle/:service
+ *     → the manual recycle trigger (the maintainer's high-workload
+ *       recycle face): kill the service's process, rest it two minutes,
+ *       restart. Refusals surface as 502 carrying the maintainer's
+ *       detail.
+ *
  * Reads monitor.service_heartbeat / monitor.service_audit /
  * monitor.external_resource_stats / monitor.external_resource_audit /
  * monitor.src_data_audit / monitor.caution_log on
@@ -426,6 +455,8 @@ import aiAuditRouter from "./ai-audit.js";
 import dbAuditRouter from "./db-audit.js";
 import cautionsRouter from "./cautions.js";
 import llmHostRouter from "./llm-host.js";
+import workloadRouter from "./workload.js";
+import maintainerRouter from "./maintainer.js";
 
 const router = Router();
 
@@ -445,6 +476,8 @@ router.use(aiAuditRouter);
 router.use(dbAuditRouter);
 router.use(cautionsRouter);
 router.use(llmHostRouter);
+router.use(workloadRouter);
+router.use(maintainerRouter);
 
 // Re-exported for server.ts, which imports the boot auto-start helpers
 // from routes/monitor/index.js.

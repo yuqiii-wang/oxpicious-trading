@@ -21,7 +21,9 @@ _VIEW_ROOT = "analysis/debt_analytics/fetch/"
 class DebtSources:
     """The pipeline's source readers — every source is a full-history
     frame (the analytics are point-in-time over the whole curve history,
-    and the debt family is ~1.7k dates)."""
+    and the debt family is ~1.7k dates). Constructed with the run's
+    lag-gated read connection — every fetch is a SRC read (stats.* /
+    other pipelines' analysis.* this run never writes)."""
 
     def __init__(self, conn, cfg: config.DebtAnalyticsConfig) -> None:
         self.conn = conn
@@ -53,9 +55,10 @@ class DebtSources:
             codes=list(codes))
 
     async def fetch_treasury_curve(self) -> pd.DataFrame:
-        """The ChinaBond treasury curve — [date, cb_1y .. cb_30y] (the
-        config's tenor columns)."""
-        cols = list(self.cfg.curve_columns)
+        """The ChinaBond treasury curve — [date, cb_1y .. cb_30y, cb_all,
+        cb_short, cb_long] (the config's fetched treasury columns; PCA and
+        Carry slice cfg.curve_columns explicitly)."""
+        cols = list(self.cfg.treasury_fetch_columns)
         select_columns = ",\n           ".join(
             f"t.{col}::float8 AS {col}" for col in cols)
         return await self._frame(

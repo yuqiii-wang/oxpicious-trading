@@ -17,7 +17,7 @@
  * (top_stocks evidence; the hot set ranks by 60-day mean amount).
  *
  * RELOCATED from the MarketCrowdedness page dir (2026-11-16): the
- * crowdedness SIGNAL family's chart (Short-Term Tech's crowdedness
+ * crowdedness SIGNAL family's chart (Short-Term Movs' crowdedness
  * pick — the family's markers ride the crowdedness curves, not the
  * plain OHLC code trend) renders the same option plus the shared
  * signal-event scatter layer (signalMarker.ts — buy ▲ / sell ▼ / the

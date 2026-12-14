@@ -24,7 +24,8 @@ import OppositeIndustryCorrelationsPage from "@/analysis/pages/Composites/Opposi
 import AiMarketQaPage from "@/analysis/pages/Text/AiMarketQa/AiMarketQaPage";
 import MarketSentimentNewsPage from "@/analysis/pages/Text/MarketSentimentNews/MarketSentimentNewsPage";
 import NewsTextStatesPage from "@/analysis/pages/Text/NewsTextStates/NewsTextStatesPage";
-import SignalRulesAuditPage from "@/analysis/pages/Composites/SignalRulesAudit/SignalRulesAuditPage";
+import TrendingTopicsPage from "@/analysis/pages/Text/TrendingTopics/TrendingTopicsPage";
+import SignalRulesAuditPage from "@/analysis/pages/Signals/SignalRulesAudit/SignalRulesAuditPage";
 import MaSpreadPage from "@/analysis/pages/MaSpreadPage";
 import MarketBetaPage from "@/analysis/pages/MarketBetaPage";
 import PePage from "@/analysis/pages/PePage";
@@ -33,6 +34,7 @@ import EtfHoldingsPage from "@/analysis/pages/EtfHoldingsPage";
 import EntityPage from "@/analysis/pages/EntityPage";
 import MarketCrowdednessPage from "@/analysis/pages/MarketCrowdednessPage";
 import VolatilityPage from "@/analysis/pages/VolatilityPage";
+import HolidayPage from "@/analysis/pages/HolidayPage";
 // The Composites "Macro" card (the dataviz /dataviz/macro MacroPage above
 // is a different page — the import paths keep the two apart).
 import CompositesMacroPage from "@/analysis/pages/Composites/Macro/MacroPage";
@@ -47,6 +49,7 @@ import OraclePage from "@/analysis/pages/Oracle";
 import DebtSignalsPage from "@/analysis/pages/DebtSignals";
 import ValuationPage from "@/analysis/pages/Signals/Valuation";
 import RisksPage from "@/analysis/pages/Signals/Risks";
+import CustomSignalsPage from "@/analysis/pages/Signals/Custom";
 import DebtLandingPage from "@/analysis/pages/Debt";
 import DebtYieldCurvesPage from "@/analysis/pages/Debt/YieldCurvesPage";
 import DebtEquityPremiumPage from "@/analysis/pages/Debt/EquityPremiumPage";
@@ -124,6 +127,7 @@ export default function App() {
           <Route path="/analysis/commons/entity" element={<EntityPage />} />
           <Route path="/analysis/commons/market-crowdedness" element={<MarketCrowdednessPage />} />
           <Route path="/analysis/commons/volatility" element={<VolatilityPage />} />
+          <Route path="/analysis/commons/holiday" element={<HolidayPage />} />
           <Route path="/analysis/derivatives" element={<DerivativesPage />} />
           <Route path="/analysis/derivatives/margin-trends" element={<MarginTrendsPage />} />
           <Route path="/analysis/derivatives/futures" element={<FuturesAnalysisPage />} />
@@ -160,7 +164,6 @@ export default function App() {
             path="/analysis/composites/news-text-states"
             element={<Navigate to="/analysis/text/news-text-states" replace />}
           />
-          <Route path="/analysis/composites/signal-rules-audit" element={<SignalRulesAuditPage />} />
           <Route path="/analysis/text" element={<TextPage />} />
           {/* The two split sentiments items — separate pages (dirs
               AiMarketQa / MarketSentimentNews) sharing the composition in
@@ -170,6 +173,7 @@ export default function App() {
           <Route path="/analysis/text/ai-market-qa" element={<AiMarketQaPage />} />
           <Route path="/analysis/text/market-sentiment-news" element={<MarketSentimentNewsPage />} />
           <Route path="/analysis/text/news-text-states" element={<NewsTextStatesPage />} />
+          <Route path="/analysis/text/trending-topics" element={<TrendingTopicsPage />} />
           <Route path="/analysis/signals" element={<SignalsPage />} />
           <Route path="/analysis/signals/recent-movements" element={<RecentMovementsPage />} />
           <Route path="/analysis/signals/hedge-pairs" element={<HedgePairsPage />} />
@@ -177,6 +181,15 @@ export default function App() {
           <Route path="/analysis/signals/debt" element={<DebtSignalsPage />} />
           <Route path="/analysis/signals/valuation" element={<ValuationPage />} />
           <Route path="/analysis/signals/risks" element={<RisksPage />} />
+          <Route path="/analysis/signals/custom" element={<CustomSignalsPage />} />
+          {/* The Signal Rules Audit moved here from the Composites tab
+              (2026-12-13); the old /analysis/composites/signal-rules-audit
+              deep link redirects to its new /analysis/signals home. */}
+          <Route path="/analysis/signals/signal-rules-audit" element={<SignalRulesAuditPage />} />
+          <Route
+            path="/analysis/composites/signal-rules-audit"
+            element={<Navigate to="/analysis/signals/signal-rules-audit" replace />}
+          />
           {/* Debt tab — a landing page of cards, one dedicated page per analysis */}
           <Route path="/analysis/debt" element={<DebtLandingPage />} />
           <Route path="/analysis/debt/yield-curves" element={<DebtYieldCurvesPage />} />

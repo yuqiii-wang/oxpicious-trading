@@ -112,6 +112,56 @@ class AreaConfig(BaseModel):
         default=262144, ge=1024,
         description="How much of a run's service log the result endpoint "
         "returns as its output tails.")
+    # --- workload watch (monitor area) + recycle (maintainer area) -------
+    # The continuous high-workload rule (2026-12-08, user-directed): a
+    # process high on CPU or GPU for one CONTINUOUS hour is recycled by
+    # the maintainer — killed, two minutes' rest, restarted. The monitor
+    # server's WorkloadWatch reads the knobs below (any sample BELOW a
+    # threshold resets that process's clock); the maintainer's recycle
+    # face honors recycle_wait_s for the kill→restart gap.
+    high_cpu_cores: float = Field(
+        default=0.75, gt=0.0, le=64.0,
+        description="Workload watch: a process sample counts as CPU-high "
+        "when its beat cpu_pct (percent of the whole machine) translates "
+        "to at least this many busy CORES (the ps/top convention — a "
+        "single-core spin on a 24-core machine reads ~4% machine-wide). "
+        "Default 0.75 cores: a steady three-quarters of one core for one "
+        "continuous hour.")
+    high_gpu_util_pct: float = Field(
+        default=70.0, gt=0.0, le=100.0,
+        description="Workload watch: a process sample counts as GPU-high "
+        "when the host reporter's device-wide utilization at that minute "
+        "is at least this percent AND the process's pid held GPU memory "
+        "at the sample (per-process GPU utilization is not observable "
+        "under WSL — the pid-membership attribution is device-coarse).")
+    high_sustain_s: float = Field(
+        default=3600.0, ge=60.0,
+        description="Workload watch: how long a process must stay "
+        "continuously high before the maintainer recycle fires (the "
+        "user's one hour). ANY sample below a threshold resets the "
+        "process's clock; a gap of MISSING samples up to "
+        "streak_gap_s is tolerated (a lost beat is not a rest).")
+    streak_gap_s: float = Field(
+        default=200.0, ge=0.0,
+        description="Workload watch: the largest gap between two "
+        "consecutive HIGH samples that keeps the streak alive (3 beats at "
+        "the 60s cadence — a DB hiccup must not reset a real hour).")
+    workload_scan_s: float = Field(
+        default=120.0, ge=30.0,
+        description="Workload watch: cadence of the monitor server's "
+        "detector pass (the audit gains ~2 rows per service between "
+        "passes at the 60s beat).")
+    recycle_cooldown_s: float = Field(
+        default=7200.0, ge=0.0,
+        description="Workload watch: minimum time between two recycle "
+        "requests for the SAME service — bounds a kill-restart flap when "
+        "a service ramps high again right after a recycle.")
+    recycle_wait_s: float = Field(
+        default=120.0, ge=1.0,
+        description="Maintainer recycle: seconds between the kill leg and "
+        "the restart leg (the user's two minutes — VRAM release / "
+        "machine settle). The plan survives a maintainer restart via the "
+        "_state pending-recycles file.")
     # --- restart execution -----------------------------------------------
     # DEPRECATED 2026-11-21 (control unification plan Phase 2 — executor
     # demotion): the maintainer is back to clock + janitor + EMERGENCY

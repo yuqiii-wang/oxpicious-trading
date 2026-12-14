@@ -17,6 +17,7 @@
 \ir external_resource_stats.sql
 \ir host_health.sql
 \ir non_daily_task_state.sql
+\ir non_daily_progress.sql
 \ir orchestration_task_state.sql
 \ir service_audit.sql
 \ir service_resource_audit.sql

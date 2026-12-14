@@ -91,7 +91,7 @@ class VolatilityAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
-        self.add_sec_type_arg(parser)
+        self.add_sec_type_arg(parser, choices=tuple(config.SEC_TYPE_SOURCES))
         self.add_code_arg(parser)
         CodeScope.add_arg(parser)
 
@@ -147,7 +147,10 @@ class VolatilityAnalysis(DataAnalysis):
         write scope (--force purge / per-code incremental plan) → fetch +
         compute → write. Returns the rows written."""
         sec_code = SEC_TYPE_CODE[sec_type]
-        sources = VolatilitySources(self.conn, sec_type, codes=[])
+        # SOURCE reads (daily/intraday bars, universe + scope resolution)
+        # — lag-gated read conn; the planner (mixed frontier read) and
+        # the writes stay on self.conn.
+        sources = VolatilitySources(self.read_conn, sec_type, codes=[])
         codes = ([single_code] if single_code
                  else await sources.resolve_codes(self.scope))
         sources.codes = codes

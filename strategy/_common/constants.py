@@ -8,8 +8,11 @@ from __future__ import annotations
 
 # ---------------------------------------------------------------------------
 # Security universe — the three sec_types backed by analysis.mov_ave_spreads_detail
+# plus 'debt' (ChinaBond yield curves backed by analysis.debt_roof_floor_lines).
 # ---------------------------------------------------------------------------
 ALL_SEC_TYPES: tuple = ("index", "etf", "stock")
+DEBT_SEC_TYPE = "debt"
+VALID_STRATEGY_SEC_TYPES: tuple = ("index", "etf", "stock", "debt")
 
 # Default sec_type for a generic test run (per project convention: test with
 # index first; re-run for etf/stock once verified).

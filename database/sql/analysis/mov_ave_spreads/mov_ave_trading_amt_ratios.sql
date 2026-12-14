@@ -104,6 +104,17 @@ CREATE TABLE analysis.mov_ave_trading_amt_ratios (
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p15
 SELECT public.create_hash_partitions('analysis', 'mov_ave_trading_amt_ratios', 16);
 
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_trading_amt_ratios_sec_type_date
+    ON analysis.mov_ave_trading_amt_ratios (sec_type, date);
+
 COMMENT ON TABLE  analysis.mov_ave_trading_amt_ratios              IS 'Liquidity-impact ratios (WIDE format): one row per (sec_type, code, date) with 10 capital-per-movement ratio columns — 6 slope ratios ((trading_amt or trading_amt_maW) / 1M yuan) / (price_slope or maW_slope), matching-timescale) + range ratio ((trading_amt / 1M) / (high - low)) + overnight-gap ratio ((trading_amt / 1M) / (open - prev close)) + MA5 versions of both. Reciprocal of the Amihud illiquidity measure: higher = deeper market. sec_type ∈ {etf, index, stock}. Built by analysis.mov_ave_spread (trading_amt_ratios.py).';
 COMMENT ON COLUMN analysis.mov_ave_trading_amt_ratios.sec_type   IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry).';
 COMMENT ON COLUMN analysis.mov_ave_trading_amt_ratios.code         IS 'Ticker. ETFs bare 6-digit (e.g. "510050"); indices bare code (e.g. "000300"); stocks keep their exchange suffix (e.g. "600008.SS").';

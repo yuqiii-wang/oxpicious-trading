@@ -22,22 +22,28 @@ front (400 on any bad image) and the read conditions on the images. A
 genuinely text-only backend (no image processor in the weights) keeps
 the 400. Our host serves several jev models, so the optional ``model``
 extension field routes (omitted → the single registered jev model;
-ambiguous → 400 with the ids). The probability read runs via
-``asyncio.to_thread`` (one forward under the model's lock).
+ambiguous → 400 with the ids). Each question is submitted to the
+request scheduler (``batching/``) as one item on the model's
+``systemone`` lane and read under the model's lock — this request is
+answered the moment ITS questions are done.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Request
 
 from ..backends.jev import JevBackend
+from ..batching import ModelOutOfMemoryError, QueueFullError
+from ..data_definitions.batching_api import (SystemOneQuestionJob,
+                                             SystemOneRead)
 from ..data_definitions.jev_api import SystemOneRequest
 from ..manager import ModelManager
-from .deps import check_bearer
-from .errors import model_load_failed, openai_error
+from .deps import await_items, cancel_items, check_bearer
+from .errors import (host_busy, model_load_failed, openai_error,
+                     out_of_memory)
 
 logger = logging.getLogger(__name__)
 
@@ -108,13 +114,40 @@ async def systemone(request: Request, body: SystemOneRequest) -> Any:
             return openai_error(
                 400, f"invalid `media` image payload: {exc}")
     manager.note_request(backend.model_id)
+    # One item PER QUESTION — each is its own forward (the per-question
+    # conditioning), queued on the model's lane: the request scheduler
+    # runs what is waiting in length-similar batches, and this request
+    # is answered the moment ITS items are done.
+    executor = request.app.state.batching.systemone(backend)
+    jobs = [SystemOneQuestionJob(key=key, question=question,
+                                 state=body.state, media=media or None)
+            for key, question in body.questions.items()]
+    futures: List[asyncio.Future[SystemOneRead]] = []
     try:
-        answers, usage = await asyncio.to_thread(
-            backend.systemone, body.state, media, body.questions)
+        futures = executor.submit_many(jobs)  # the request enters as ONE unit
+        reads = await await_items(futures)
+    except QueueFullError as exc:
+        cancel_items(futures)
+        manager.note_request(backend.model_id, error=True)
+        return host_busy(str(exc))
+    except ModelOutOfMemoryError as exc:
+        cancel_items(futures)
+        manager.note_request(backend.model_id, error=True)
+        logger.exception("systemone failed for %s", backend.model_id)
+        return out_of_memory(backend.model_id, exc)
     except Exception as exc:  # noqa: BLE001 — surfaced as 503
+        cancel_items(futures)
         manager.note_request(backend.model_id, error=True)
         logger.exception("systemone failed for %s", backend.model_id)
         return model_load_failed(backend.model_id, exc)
+    answers = {job.key: read.answer.model_dump()
+               for job, read in zip(jobs, reads)}
+    prompt_tokens = sum(read.prompt_tokens for read in reads)
+    usage = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": len(reads),
+        "total_tokens": prompt_tokens + len(reads),
+    }
     # The response contract holds on OUR side too: the envelope and each
     # answer must satisfy the invariants + the request's criteria before
     # it leaves the host (a backend breach is an internal error, never a

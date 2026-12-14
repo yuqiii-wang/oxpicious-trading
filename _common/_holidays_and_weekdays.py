@@ -18,10 +18,12 @@ database/sql/static/holiday_calendar/ — one file per country
 (cn.json), dates grouped by year, loaded here at import time (static
 reference data, sibling of the label_dim tree; same JSON-as-source-of-
 truth pattern as _common.request_config over external_request_config/).
-The CN table covers 2020-01-01 through 2026-12-31; update the JSON each
+The CN table covers 2020-01-01 through 2027-12-31; update the JSON each
 January when the State Council publishes the next year's schedule (see
 the file's notes for the market-vs-State-Council differences and the
-2026-09-10 verification against real sessions).
+2026-09-10 verification against real sessions; the 2027 State Council
+schedule was added 2026-12-13, and hk/us carry their gazette / NYSE
+calendars through 2027 as well).
 
 Previously these lived in ``_download_commons.py``; they were migrated here
 so that both build scripts (which import ``_db_commons`` only) and download

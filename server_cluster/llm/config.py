@@ -32,6 +32,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from .batching import BatchingConfig
+
 logger = logging.getLogger(__name__)
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -58,12 +60,15 @@ class ModelBackendSpec(BaseModel):
     model_id: str = Field(
         description="The OpenAI `model` value routing to this backend "
         "(also the admin-API path segment).")
-    kind: Literal["dummy", "tokenization", "jev", "ocr"] = Field(
+    kind: Literal["dummy", "tokenization", "jev", "ocr",
+                  "pdf_parse"] = Field(
         description="The backend class that serves this model: "
         "``tokenization`` = the StructBERT word segmenter, ``jev`` = a "
         "Jev / System One decision model (OneJev fine-tunes), ``ocr`` "
         "= an OCR / vision-language transcription model (PaddleOCR-VL), "
-        "``dummy`` = the offline provider simulation.")
+        "``pdf_parse`` = a PDF parsing kit (PDF-Extract-Kit: layout "
+        "detection + table recognition), ``dummy`` = the offline "
+        "provider simulation.")
     path: Optional[str] = Field(
         default=None,
         description="Model directory, relative to this package (the "
@@ -92,6 +97,14 @@ class ModelBackendSpec(BaseModel):
     # --- jev ---------------------------------------------------------------
     max_new_tokens: int = Field(default=2048, ge=1, description="Default "
         "completion budget when the request omits max_tokens.")
+    # --- pdf_parse -----------------------------------------------------------
+    layout_threshold: float = Field(
+        default=0.4, ge=0.0, le=1.0, description="PDF-Extract-Kit layout "
+        "score threshold (a request's `threshold` overrides it).")
+    table_max_tiles: int = Field(
+        default=12, ge=1, le=24, description="PDF-Extract-Kit table "
+        "recognition: the dynamic-tiling tile cap (448x448 tiles the "
+        "crop is cut into, plus a thumbnail).")
 
     def resolved_path(self) -> Optional[Path]:
         """Absolute model dir (None for path-less backends). Relative
@@ -123,6 +136,11 @@ DEFAULT_MODELS: list[ModelBackendSpec] = [
         path=f"{MODELS_DIR_NAME}/PaddlePaddle/PaddleOCR-VL-1.6",
         enabled=True, warmup=True, dtype="bfloat16",
         max_new_tokens=8192),
+    ModelBackendSpec(
+        model_id="pdf-extract-kit-1.0", kind="pdf_parse",
+        path=f"{MODELS_DIR_NAME}/OpenDataLab/PDF-Extract-Kit-1.0",
+        enabled=True, warmup=True, dtype="bfloat16",
+        max_new_tokens=4096),
 ]
 
 
@@ -147,6 +165,12 @@ class HostConfig(BaseModel):
         description="When set, chat requests must present exactly this "
         "Bearer value; when None any non-empty Bearer is accepted (the "
         "former dummy-llm server contract).")
+    batching: BatchingConfig = Field(
+        default_factory=BatchingConfig,
+        description="The request scheduler's policy — the queue every "
+        "segment / systemone / OCR request enters, length-similar "
+        "batching, the too-long-wait override, VRAM admission "
+        "(see batching.config).")
     models: list[ModelBackendSpec] = Field(
         default_factory=lambda: [m.model_copy(deep=True)
                                  for m in DEFAULT_MODELS])

@@ -1,0 +1,19 @@
+{
+  "service": "builds.text.macro_news",
+  "max_parallel": 1,
+  "max_parallel_runs": null,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "21:00",
+  "dependent_prev_task": [
+    "builds.text"
+  ],
+  "priority": 70,
+  "schedule": "every A-share trading date, in the 21:00 nightly chain — the news_daily tier (step 7, after the builds.text loader; the chain runs the tier after builds_daily, so the day's macro bars are already stored)",
+  "notes": "Macro big-move news + Q&A build — a MISSING-DATE build (2026-12-04, user-directed 'check big rises and drops in macro, then manually make macro llm qa to explain them … add macro daily tasks for news and llm qa'; 'the archive is only for downloads; for builds only implement missing date data builds'). The planner reads the macro panel's daily moves (stats.macro_basic_stats 8 global instruments + stats.us_index 4 US indexes + stats.us_treasury 2y/5y/10y/30y bp deltas), bounds the plan to the panel era (2020-01-03 — the last watched series' first row; WTI alone reaches 1996; 367 event days) — the full event universe, never a recent-date window — and builds only the event dates whose question is not stored yet; each explanation is REQUESTED through the existing llm qa flow — llm_agents.online_search_summary (zhipu web-search summarize, the ai_daily movers' provider) storing via OnlineSearchSummaryStore into llm.llm_qa (category 'macro', qa_date = the event date, hits as text.news rows + news-group provenance + llm_qa_refs — one ask carries both the news and the Q&A). A nightly run builds only the new event dates and converges provider-timeout gaps. --force purges the category and rebuilds everything.",
+  "source_ref": "scripts/orchestration/news_daily.json",
+  "updated_at": "2026-12-13T03:40:21.163Z",
+  "resource_class": "io"
+}

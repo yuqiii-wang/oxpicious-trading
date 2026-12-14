@@ -1,15 +1,19 @@
 /**
  * US Macro service — the US Treasury daily par yield curve
- * (stats.v_us_treasury_daily, date-grain) and the US equity index daily
- * bars (stats.us_index, (code, date)-grain), with date-range filtering
+ * (stats.v_us_treasury_daily, date-grain), the US equity index daily
+ * bars (stats.us_index, (code, date)-grain), and the US overnight rates
+ * (stats.v_us_short_rate_daily, date-grain), with date-range filtering
  * pushed down to the database (index-driven WHERE clause).
  *
  * The view joins us_macro_identity + us_treasury so the curve query
  * returns a single row per US banking day with all tenors and the
  * market-standard term spreads. The index bars are the closed
- * three-code set SPX / IXIC / DJI (RUT deferred — no reachable source).
- * Term spreads and change/change_pct are COMPUTED IN builds.us_macro —
- * never derived here.
+ * four-code set SPX / IXIC / DJI / DXY (DXY = the ICE-formula
+ * reconstruction from the basket pairs; RUT deferred — no reachable source).
+ * The short-rate view joins us_macro_identity + us_short_rate (SOFR +
+ * percentiles + volume, IORB, the SOFR−IORB spread).
+ * Term spreads, change/change_pct and sofr_iorb_spread are COMPUTED IN
+ * builds.us_macro — never derived here.
  */
 import { query, queryRows, toDateParam, formatDate, toNum } from "../../lib/db.js";
 import { renderSqlView, sqlFrag } from "../../lib/sql-views.js";
@@ -19,6 +23,8 @@ import type {
   UsTreasuryDailyResponse,
   UsIndexDailyRow,
   UsIndexDailyResponse,
+  UsShortRateDailyRow,
+  UsShortRateDailyResponse,
 } from "../../../shared/types.js";
 
 export interface UsTreasuryDailyQuery {
@@ -125,12 +131,12 @@ export async function getUsTreasuryDaily(
 }
 
 // ----------------------------------------------------------------------------
-// US equity index daily bars (stats.us_index — (code, date) LONG grain)
-//   The US Macro page indices panel's payload (~1.7k dates x 3 codes).
-//   code is the closed uppercase symbol set SPX / IXIC / DJI.
+// US index daily bars (stats.us_index — (code, date) LONG grain)
+//   The Macro page's US indices/dollar panels' payload (~1.7k dates x 4 codes).
+//   code is the closed uppercase symbol set SPX / IXIC / DJI / DXY.
 // ----------------------------------------------------------------------------
 export interface UsIndexDailyQuery {
-  /** One index code (SPX | IXIC | DJI); omitted → every code. */
+  /** One index code (SPX | IXIC | DJI | DXY); omitted → every code. */
   code?: string;
   start_date?: string;
   end_date?: string;
@@ -200,4 +206,98 @@ export async function getUsIndexDaily(
   });
   const rows = await queryRows<DbUsIndexRow>(sql, params);
   return { rows: rows.map(transformIndexRow) };
+}
+
+// ----------------------------------------------------------------------------
+// US overnight rates (stats.v_us_short_rate_daily — date grain)
+//   The Macro page's US short-rate panel's payload: SOFR (rate + percentiles
+//   + USD-bn volume) beside IORB + the derived SOFR−IORB spread, one row
+//   per US banking day.
+// ----------------------------------------------------------------------------
+export interface UsShortRateDailyQuery {
+  start_date?: string;
+  end_date?: string;
+}
+
+interface DbUsShortRateRow extends QueryResultRow {
+  date: Date | string;
+  sofr: number | null;
+  sofr_p1: number | null;
+  sofr_p25: number | null;
+  sofr_p75: number | null;
+  sofr_p99: number | null;
+  sofr_volume_bn: number | null;
+  iorb: number | null;
+  sofr_iorb_spread: number | null;
+}
+
+function transformShortRateRow(r: DbUsShortRateRow): UsShortRateDailyRow {
+  return {
+    date: formatDate(r.date),
+    sofr: toNum(r.sofr),
+    sofr_p1: toNum(r.sofr_p1),
+    sofr_p25: toNum(r.sofr_p25),
+    sofr_p75: toNum(r.sofr_p75),
+    sofr_p99: toNum(r.sofr_p99),
+    sofr_volume_bn: toNum(r.sofr_volume_bn),
+    iorb: toNum(r.iorb),
+    sofr_iorb_spread: toNum(r.sofr_iorb_spread),
+  };
+}
+
+// Columns selected from v_us_short_rate_daily — kept in sync with
+// transformShortRateRow.
+const SHORT_RATE_SELECT_COLUMNS = `
+  date,
+  sofr, sofr_p1, sofr_p25, sofr_p75, sofr_p99, sofr_volume_bn,
+  iorb, sofr_iorb_spread
+`;
+
+export async function getUsShortRateDaily(
+  query_in: UsShortRateDailyQuery,
+): Promise<UsShortRateDailyResponse> {
+  const params: unknown[] = [];
+  const where: string[] = [];
+  let i = 1;
+
+  const startDate = toDateParam(query_in.start_date);
+  const endDate = toDateParam(query_in.end_date);
+
+  if (startDate) {
+    where.push(`date >= $${i++}::date`);
+    params.push(startDate);
+  }
+  if (endDate) {
+    where.push(`date <= $${i++}::date`);
+    params.push(endDate);
+  }
+
+  const whereClause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+
+  // Fetch sorted rows — the SELECT lives in the sql view
+  // data_viz/api/services/usmacro/rates_daily (select_columns +
+  // where_clause are fragment args; the date params stay positional
+  // $1/$2 inside the where_clause fragment).
+  const { sql } = renderSqlView("data_viz/api/services/usmacro/rates_daily", {
+    select_columns: sqlFrag(SHORT_RATE_SELECT_COLUMNS),
+    where_clause: sqlFrag(whereClause),
+  });
+  const rows = await queryRows<DbUsShortRateRow>(sql, params);
+
+  if (rows.length === 0) {
+    return { dates: [], rows: [], minDate: "", maxDate: "" };
+  }
+
+  // Also fetch global min/max dates for the full table (not just filtered)
+  // so the frontend can show the complete date range.
+  const minMax = await query<{ min_date: Date; max_date: Date }>(
+    renderSqlView("data_viz/api/services/usmacro/rates_date_range").sql,
+  );
+  const minDate = formatDate(minMax.rows[0]?.min_date);
+  const maxDate = formatDate(minMax.rows[0]?.max_date);
+
+  const transformed = rows.map(transformShortRateRow);
+  const dates = transformed.map((r) => r.date);
+
+  return { dates, rows: transformed, minDate, maxDate };
 }

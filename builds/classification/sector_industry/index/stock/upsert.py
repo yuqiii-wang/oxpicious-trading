@@ -55,7 +55,7 @@ async def upsert_stocks(
             "parent_index_code": v["parent_index_code"],
             "parent_index_weight": v["parent_index_weight"],
             "parent_index_is_primary": v.get("parent_index_is_primary", False),
-            "owner_id": v.get("owner_id"),
+            "issuer_id": v.get("issuer_id"),
             "is_dummy": False,
         })
     if stock_rows:

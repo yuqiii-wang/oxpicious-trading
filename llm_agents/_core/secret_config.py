@@ -7,8 +7,8 @@ deleted 2026-11-06. Every ``BaseLlmProvider`` resolves its key through
 ``get_secret`` (``base.py::_resolve_api_key`` — after the env chain,
 which stays first for externally-set environments), keyed by the
 provider's ``name`` + its ``SECRET_TYPE`` class var (the audit's
-selected-domain contract: llm / jev / tokenization rows decode
-provider via 'ext_llm_provider', web_search rows via
+selected-domain contract: llm / jev / tokenization / ocr / pdf_parse
+rows decode provider via 'ext_llm_provider', web_search rows via
 'ext_http_source').
 
 Caching: a small TTL (default 30s) per (secret_type, provider) — the
@@ -22,7 +22,10 @@ Two reads per (secret_type, provider): the KEY (``get_secret`` —
 every BaseLlmProvider's key fallback) and the MODEL
 (``get_default_model`` — the chat providers' no-model default since
 2026-11-27: the registry, not a class constant, names the model; an
-explicitly passed model still wins).
+explicitly passed model still wins). A third, ``get_serving_endpoint``
+(2026-12-02), hands the local-model host lanes that address a specific
+surface (ocr, pdf_parse) one row's api_url + model_name + api_key
+TOGETHER.
 
 Ciphertext format (shared with data_viz/api/services/secret-box.service,
 which encrypts on UI save): ``v1:<b64 iv>.<b64 ciphertext||tag>``,
@@ -41,6 +44,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from pydantic import BaseModel
+
 logger = logging.getLogger(__name__)
 
 _AUTH_TAG_BYTES = 16
@@ -51,6 +56,19 @@ DEFAULT_TTL_SEC = 30.0
 class SecretDecryptError(ValueError):
     """A stored API-key blob could not be decrypted (unrecognized
     format, or the LLM_SECRET_KEY master key is absent/wrong)."""
+
+
+class ServingEndpoint(BaseModel):
+    """One serving row's resolved endpoint triple (see
+    :meth:`SecretRegistry.get_serving_endpoint`): the surface URL, the
+    host's registered model id (``None`` where the row names none) and
+    the DECRYPTED Bearer key (``None`` where the row carries none — the
+    loopback host accepts any non-empty Bearer while its auth_token is
+    null, so callers fall back to their documented dummy)."""
+
+    api_url: Optional[str]
+    model_name: Optional[str]
+    api_key: Optional[str]
 
 
 def _master_key() -> Optional[bytes]:
@@ -116,7 +134,8 @@ SELECT c.api_key_enc
   FROM static.secret_config c
   JOIN static.label_dim st ON st.domain = 'secret_type' AND st.code = c.secret_type
   JOIN static.label_dim ld ON ld.domain = (
-          CASE WHEN st.label IN ('llm', 'jev', 'tokenization')
+          CASE WHEN st.label IN ('llm', 'jev', 'tokenization', 'ocr',
+                                 'pdf_parse')
                THEN 'ext_llm_provider'
                ELSE 'ext_http_source' END)
        AND ld.code = c.provider
@@ -148,6 +167,24 @@ SELECT c.model_name
  LIMIT 1
 """
 
+# One serving row's ENDPOINT + MODEL + KEY together — the local-model
+# host lanes that address a specific surface (ocr: /v1/ocr; pdf_parse:
+# /v1/pdf/parse) resolve their URL, the host's registered model id and
+# the Bearer from ONE row. The family's is_default row outranks a newer
+# plain row of the same provider (the default-model ordering).
+_ENDPOINT_SELECT_SQL = """
+SELECT c.api_url, c.model_name, c.api_key_enc
+  FROM static.secret_config c
+  JOIN static.label_dim st ON st.domain = 'secret_type' AND st.code = c.secret_type
+  JOIN static.label_dim ld ON ld.domain = 'ext_llm_provider'
+       AND ld.code = c.provider
+ WHERE c.is_active
+   AND st.label = %s
+   AND ld.label = %s
+ ORDER BY c.is_default DESC, c.updated_at DESC
+ LIMIT 1
+"""
+
 class SecretRegistry:
     """The credential registry reader (2026-11-07 — the former module
     ``_CACHE`` global): one TTL cache per process, keyed
@@ -159,8 +196,8 @@ class SecretRegistry:
 
     def __init__(self) -> None:
         # (secret_type_label, provider_label, kind) -> (monotonic
-        # expiry, key/model or None)
-        self._cache: dict[tuple[str, str, str], tuple[float, Optional[str]]] = {}
+        # expiry, the key / model str or the ServingEndpoint, or None)
+        self._cache: dict[tuple[str, str, str], tuple[float, object]] = {}
 
     def get(self, provider_label: str, secret_type_label: str,
             *, ttl_sec: float = DEFAULT_TTL_SEC) -> Optional[str]:
@@ -213,6 +250,39 @@ class SecretRegistry:
         return self._fetch_row(_DEFAULT_MODEL_SELECT_SQL, provider_label,
                                secret_type_label, "model_name")[0]
 
+    def get_serving_endpoint(
+            self, provider_label: str, secret_type_label: str, *,
+            ttl_sec: float = DEFAULT_TTL_SEC) -> Optional["ServingEndpoint"]:
+        """The active serving row of one (secret_type, provider) — its
+        ``api_url`` + ``model_name`` + decrypted ``api_key`` together
+        (the family's is_default row first, the newest row on a tie), or
+        None — the SAME TTL cache as the key / model reads (kind
+        ``endpoint``). The local-model host lanes that address a
+        specific surface (``ocr`` → /v1/ocr, ``pdf_parse`` →
+        /v1/pdf/parse) resolve their endpoint, the host's registered
+        model id and the Bearer from ONE row here."""
+        return self._cached_read("endpoint", provider_label,
+                                 secret_type_label,
+                                 self._load_endpoint, ttl_sec)
+
+    def _load_endpoint(self, provider_label: str,
+                       secret_type_label: str) -> Optional["ServingEndpoint"]:
+        api_url, model_name, key_enc = self._fetch_row(
+            _ENDPOINT_SELECT_SQL, provider_label, secret_type_label,
+            "endpoint")
+        if api_url is None and model_name is None and key_enc is None:
+            return None
+        api_key: Optional[str] = None
+        if key_enc:
+            try:
+                api_key = decrypt_secret_blob(key_enc)
+            except SecretDecryptError as exc:
+                logger.warning("secret_config api_key undecryptable for "
+                               "%s/%s: %s", secret_type_label,
+                               provider_label, exc)
+        return ServingEndpoint(api_url=api_url, model_name=model_name,
+                               api_key=api_key)
+
     def _fetch_row(self, sql: str, provider_label: str,
                    secret_type_label: str, what: str) -> tuple:
         try:
@@ -230,6 +300,21 @@ class SecretRegistry:
                            what, secret_type_label, provider_label, exc)
             return (None,)
         return row if row is not None else (None,)
+
+
+# The process-wide registry.
+SECRET_REGISTRY = SecretRegistry()
+
+
+def get_serving_endpoint(
+        provider_label: str, secret_type_label: str, *,
+        ttl_sec: float = DEFAULT_TTL_SEC) -> Optional[ServingEndpoint]:
+    """Module-level delegate over
+    :meth:`SECRET_REGISTRY.get_serving_endpoint` — the export the
+    local-model host lanes resolve their surface endpoint + model +
+    Bearer through."""
+    return SECRET_REGISTRY.get_serving_endpoint(
+        provider_label, secret_type_label, ttl_sec=ttl_sec)
 
 
 # The process-wide registry.

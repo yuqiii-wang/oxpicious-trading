@@ -38,6 +38,18 @@ momentum confirm" — trigger then too.
 - ETF / stock amount: `stats.etf_liquidity_margin` /
   `stats.stock_liquidity_margin` (both `trading_amount`). Futures:
   `stats.futures_basic_stats` (`trading_shares` = contracts, not shares).
+- **Money-flow indicators (VWAP / MFI / CMF / A-D, 2026-12-07)**:
+  `analysis.mov_ave_money_flow` — one row per source-price day of the
+  ma-spread pipeline (`analysis.mov_ave_spread`, its `money_flow` step):
+  `vwap_20 / vwap_60 / vwap_month / vwap_20_sd / vwap_20_dev`,
+  `mfi_{6,10,14,20}`, `ad_mfv`, `cmf_{10,20,50}`, `ad_osc` + `input_mode`
+  (label domain `ohlcv_input`: 0 ohlcv / 1 close_volume / 2 ohlc_only /
+  3 close_only — WHICH inputs the day's source carried). Volume is the
+  house turnover; TP = (H+L+C)/3 only where the range is PUBLISHED
+  (`is_ohl_estimated` false), else the close. VWAP + MFI need turnover +
+  close; CMF + A-D the published high/low too. The Short-Term Movs signal
+  pick disables a family the security cannot compute (the ma-spread
+  `money_flow` extras group serves the series + the verdict).
 - Code formats (CHECK on `index_identity`): `^(\d{6}|H\d{5}|[A-Z][A-Z0-9]{3,11})$`
   — SSE Composite is plain `000001`, no exchange suffix.
 
@@ -50,6 +62,16 @@ momentum confirm" — trigger then too.
 - `is_ohl_estimated = TRUE` → open/high/low were synthesized
   (open = prev close, high = low = close) because CSIndex published
   close-only rows before 2024-10-24; treat O/H/L as ≈ close there.
+- **WHAT A SOURCE PUBLISHES VARIES BY SECURITY (the 2026-12-07
+  input-mode measurement)**: index rows ohlcv 698,813 / close_volume
+  123,705 / ohlc_only 350 / close_only 26,827; ETF ohlcv 1,022,033 /
+  ohlc_only 40,204 (no liquidity-margin turnover that day — e.g.
+  169201: 425 of 1,676 rows) / close_only 4,364; stock ohlcv 7,273,242 /
+  ohlc_only 11,198 (140008.SZ all 1,642 rows); the ma-spread industry +
+  macro sources carry no turnover at all. A volume-based indicator is
+  NULL on a day without turnover — never read the NULL run as "no
+  signal"; a rolling window over such a series counts VALID rows (a
+  strict last-N-rows rule would blank 10.3% of ETF rows at 20 rows).
 - Calendar gaps (CNY / National Day, max ~11 days) are market closures,
   not missing data — never "fill" them.
 - Fetch warmup history BEFORE the analysis window: one extra year for

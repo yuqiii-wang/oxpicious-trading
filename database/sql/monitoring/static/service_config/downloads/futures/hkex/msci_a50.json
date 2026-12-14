@@ -5,9 +5,11 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "daily",
+  "start_time": "17:00",
+  "dependent_prev_task": [],
   "priority": 170,
-  "schedule": "every A-share trading date, in the 16:00 nightly chain (downloads_daily step 27, src_host hkex, no publish gate — a run before the ~21:18 report skips the not-yet-final date and a later run picks it up)",
+  "schedule": "every A-share trading date, in the 21:00 nightly chain (downloads_daily step 27, src_host hkex, no publish gate — a run before the ~21:18 report skips the not-yet-final date and a later run picks it up)",
   "notes": "HKEX MSCI China A 50 Connect daily bars per contract month (Daily Market Report zips mcaf/mcafa) — writes the shared futures tables directly (family MCA%); the same-day report publishes ~21:18 HKT and the AH file ~03:15, so the run refreshes the latest stored date to complete its volume.",
   "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-11-28T03:20:00.000000+00:00"
+  "updated_at": "2026-12-13T03:30:07.848199+00:00"
 }

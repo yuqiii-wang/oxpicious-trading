@@ -145,22 +145,22 @@ class FleetOps:
         the database-facing liveness view the CLI check prints)."""
         import psycopg
 
-        from _common.db_commons import get_db_connection
+        from _common.db_commons import get_routed_connection
 
         names = always_on_roster()
         beats: dict[str, tuple[int, int]] = {}
+        # Fleet liveness read — lag-gated routed connection (replica
+        # while its WAL backlog is small, else primary).
+        beats_sql = (
+            "SELECT service, pid, EXTRACT(EPOCH FROM "
+            "(now() - beat_at))::bigint "
+            "FROM monitor.service_heartbeat "
+            "WHERE service = ANY(%s)")
         try:
-            conn = get_db_connection()
-            try:
+            with get_routed_connection(beats_sql) as conn:
                 with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT service, pid, EXTRACT(EPOCH FROM "
-                        "(now() - beat_at))::bigint "
-                        "FROM monitor.service_heartbeat "
-                        "WHERE service = ANY(%s)", (names,))
+                    cur.execute(beats_sql, (names,))
                     beats = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
-            finally:
-                conn.close()
         except psycopg.Error as exc:
             logger.warning("always-on heartbeat read failed: %s", exc)
             return [AlwaysOnService(service=s, stale=True) for s in names]

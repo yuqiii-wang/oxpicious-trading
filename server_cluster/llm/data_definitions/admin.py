@@ -133,3 +133,9 @@ class StatsResponse(BaseModel):
     per_model: dict[str, dict[str, Any]] = Field(
         description="model_id -> {requests, errors, ...}.")
     dummy_controls: ControlResponse
+    batching: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = Field(
+        default=None,
+        description="The request scheduler's counters — model_id -> "
+        "lane -> {submitted, batches, items, largest_batch, queued, "
+        "starved, oom_splits, ...} (None when no scheduler is "
+        "installed).")

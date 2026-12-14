@@ -41,6 +41,42 @@ stay primary-only; the replica inherits none of them.
   to the primary for the catch-up window and returns once drained.
   That is the designed behavior, not an incident.
 
+## Python read routing (lag-gated, 2026-12-03)
+
+`_common/db_commons/_router.py` is the Python twin of the API's
+`routeRead` gate: every routed READ consults a 10s-cached probe of the
+replica's WAL byte backlog (received-but-not-replayed — the only
+idle-safe measure). At or under 64MB (`REPLICA_MAX_LAG_BYTES`) the
+replica serves; above it, on probe error / 3s timeout, or with no
+replica configured, reads ride the primary for the probe window. A
+replica failure whose SQLSTATE means "can't serve right now"
+(40001 / 57014 / 57P0x / 08xxx) retries ONCE on the primary.
+
+- `read_target() / read_target_async()` — the gate decision
+  (`ReadRoute`: target + backlog bytes); pipelines log it when they
+  open their read connection.
+- `get_routed_connection(_async)` / `execute(_async)` /
+  `read_pool_async()` — the gate applies to read-classified SQL;
+  `primary=False` is an explicit replica override without the gate.
+- `get_read_db_connection(_async)` — the raw replica session
+  (read-only), NO gate: for instance-targeted work (backups,
+  catalog/health probes).
+
+Convention: pipeline SOURCE reads (stats.*, other pipelines' output
+tables) go through the routed read path — `DataAnalysis` opens
+`self.read_conn` per run (logged), and ad-hoc studies use the routed
+connection too. Physical replication is never ahead of the primary,
+so the worst case inside a lag window is extra idempotent recompute.
+
+Stays OFF the routed path by design (primary / instance-targeted):
+writes; write-adjacent bookkeeping (frontier/PK lookups before
+upserts, claim races); MIXED reads that anti-join a run's own target
+table (the incremental planners); read-after-write summaries and
+session temp-table steps; monitor samplers and the
+`monitor.sql_audit` delta reads (a stale read would double-count
+deltas); and `pg_stat_replication` throttle probes (primary-only
+catalog).
+
 ## Monitoring
 
 `database/monitoring.py` (run from the repo root; exit 0 = healthy,
@@ -65,8 +101,11 @@ always-on sampler (registered as `database.db_health` in
 restarts it like the pollers) that appends one row per instance per ~60s
 to `monitor.db_health` — reachability, connect latency, uptime,
 connections, size, cache hit, xact_commit, WAL shipping state, replay
-backlog, the instance's pg_wal dir size, and container CPU/memory from
-`docker stats`. Unreachable instances are sampled too
+backlog, the primary's `pg_stat_replication.replay_lag` estimate of the
+standby (the time-dimension lag companion of the byte backlog; the
+replica-side `pg_last_xact_replay_timestamp` age is idle-unsafe and
+banned — see below), the instance's pg_wal dir size, and container
+CPU/memory from `docker stats`. Unreachable instances are sampled too
 (`healthy = false` + a short `error`), so outages leave a trail; the
 table keeps 90 days. Started by the monitor's resident supervisor (the
 fleet bring-up adopts it),

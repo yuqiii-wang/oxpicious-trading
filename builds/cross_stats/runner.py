@@ -57,6 +57,7 @@ from _common.db_commons import (
     DEFAULT_MAX_REPLICA_LAG_MB,
     _wait_for_replica_lag_async,
     chunked_purge_async,
+    get_routed_connection_async,
 )
 from _common.sql_views import render_sql_view
 
@@ -154,7 +155,9 @@ class CrossStatsRunner:
 
     def __init__(self, conn) -> None:
         self.conn = conn
-        self.fetcher = CrossStatsFetcher(conn)
+        # The fetcher carries no write conn — its reads are all SOURCE
+        # reads and self-route through the lag-gated read path.
+        self.fetcher = CrossStatsFetcher()
         self.summary = CrossStatsSummary(conn)
 
     # ---------------------------------------------------------------------------
@@ -165,11 +168,16 @@ class CrossStatsRunner:
 
         Returns the number of index holdings rows. Exits(1) when zero —
         every shared weight here derives from stats.sec_composition.
+
+        SOURCE read (another pipeline's table) — rides the lag-gated routed
+        read path, not the build's write connection.
         """
-        n = await self.conn.fetchval("""
+        gate_sql = """
         SELECT count(*) FROM stats.sec_composition
         WHERE source_type = 'index' AND stock_code IS NOT NULL
-    """)
+    """
+        async with get_routed_connection_async(gate_sql) as rc:
+            n = await rc.fetchval(gate_sql)
         n = int(n or 0)
         if n == 0:
             logger.info(
@@ -415,16 +423,19 @@ class CrossStatsRunner:
                 # No-op run: the summary rollups still need a refresh when the
                 # last data-writing run predates them (or a rollup table is
                 # new/empty). The staleness probes touch only the tiny dates
-                # map + rollup PKs, so steady-state no-op runs stay cheap.
+                # map + rollup PKs, so steady-state no-op runs stay cheap,
+                # and the repair routes through the incremental DELTA (the
+                # map dates past the rollup's own max) — the 434s full
+                # rebuild stays --force-only (2026-12-09, monitor.sql_audit).
                 if await self.summary.summary_is_stale():
-                    logger.info("    -> code summary stale; refreshing it now "
-                          "(one-time after the last data write)...")
-                    await self.summary.refresh_code_summary()
+                    logger.info("    -> code summary stale; repairing it "
+                          "incrementally (full rebuild stays --force-only)...")
+                    await self.summary.repair_code_summary()
                 if await self.summary.benchmark_weight_summary_is_stale():
                     logger.info("    -> benchmark weight summary stale; "
-                          "refreshing it now (one-time after the last data "
-                          "write)...")
-                    await self.summary.refresh_benchmark_weight_summary()
+                          "repairing it incrementally (full rebuild stays "
+                          "--force-only)...")
+                    await self.summary.repair_benchmark_weight_summary()
                 if held:
                     logger.info(f"    -> no writable date this run "
                                 f"({len(held)} held back); nothing to write.")
@@ -599,10 +610,12 @@ class CrossStatsRunner:
                 scope = (f"SKIP (all {len(candidates)} candidate dates already "
                          f"have industry rows)")
         logger.info(f"    -> {scope}")
+        industry_dates_written: Set[datetime.date] = set()
         if sql is not None:
             with timed("industry-grain"):
                 n_total = 0
                 dates = params[0] if params else []
+                industry_dates_written = set(dates)
                 for i in range(0, len(dates), _INDUSTRY_DATE_BATCH):
                     await _wait_for_replica_lag_async(
                         self.conn, DEFAULT_MAX_REPLICA_LAG_MB)
@@ -664,15 +677,47 @@ class CrossStatsRunner:
         # refresh only runs when the cheap staleness probe says the rollup
         # lags; re-aggregating an unchanged 100M-row table costs minutes for
         # nothing.
+        #
+        # Incremental runs merge the run's WRITTEN dates per grain — both
+        # sets are strictly-unsummarized by construction (pair: target
+        # dates are map-unregistered; industry: target dates are unmapped
+        # and catch-up dates carried no industry rows), so the merge's
+        # n_dates += is exact without extra bookkeeping. The 100M-row full
+        # recompute (438s avg, monitor.sql_audit) serves force rebuilds
+        # only — a no-write staleness repair routes through the same
+        # incremental delta (2026-12-09; the full path fired twice at 434s
+        # on the 12-09 morning no-op after the 12-08 nightly crash).
         logger.info(f"\n[5/5b] Refreshing {SUMMARY_TABLE} + "
                     f"{WEIGHT_SUMMARY_TABLE}...")
-        if written or await self.summary.summary_is_stale():
-            await self.summary.refresh_code_summary()
+        if target_dates is not None and (written or industry_dates_written):
+            pair_new = sorted(written)
+            industry_new = sorted(industry_dates_written)
+            logger.info(f"    -> incremental rollup merge (pair {len(pair_new)} "
+                        f"date(s) {pair_new}; industry {len(industry_new)} "
+                        f"date(s) {industry_new})")
+            await self.summary.refresh_code_summary(
+                new_pair_dates=pair_new, new_industry_dates=industry_new)
+            await self.summary.refresh_benchmark_weight_summary(
+                new_pair_dates=pair_new, new_industry_dates=industry_new)
+        elif written or await self.summary.summary_is_stale():
+            # written non-empty here means force (target_dates None) — an
+            # incremental run's written dates took the branch above: the
+            # full DELETE + recompute is the only path that drops removed
+            # subjects/pairs. An incremental run's no-write staleness
+            # repairs through the delta instead.
+            if target_dates is None:
+                await self.summary.refresh_code_summary()
+            else:
+                await self.summary.repair_code_summary()
         else:
             logger.info("    -> no rows written and code summary fresh; skipped")
-        if written or await self.summary.benchmark_weight_summary_is_stale():
-            await self.summary.refresh_benchmark_weight_summary()
-        else:
+        if (written and target_dates is None) or (
+                not written and await self.summary.benchmark_weight_summary_is_stale()):
+            if target_dates is None:
+                await self.summary.refresh_benchmark_weight_summary()
+            else:
+                await self.summary.repair_benchmark_weight_summary()
+        elif not written and target_dates is None:
             logger.info("    -> no rows written and benchmark weight summary "
                         "fresh; skipped")
 

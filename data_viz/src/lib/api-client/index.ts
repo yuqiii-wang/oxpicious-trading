@@ -185,6 +185,11 @@ export {
 } from "./analysis-signals-valuation";
 
 export {
+  fetchCustomRules,
+  fetchCustomHistory,
+} from "./analysis-signals-custom";
+
+export {
   fetchRiskThemes,
   fetchRiskStrategyThemes,
   fetchRiskRules,
@@ -206,6 +211,15 @@ export {
   fetchVolatilitySeries,
 } from "./analysis-volatility";
 export type { VolatilitySecType } from "./analysis-volatility";
+
+export {
+  fetchHolidayScopes,
+  fetchHolidayOverview,
+  fetchHolidayProfile,
+  fetchHolidayEvents,
+  fetchHolidaySessions,
+} from "./analysis-holiday";
+export type { HolidaySecType } from "./analysis-holiday";
 
 export {
   fetchOptionsVolIndexStats,
@@ -275,7 +289,11 @@ export {
   fetchMarketBetaThemes,
   fetchMarketBetaStrategyThemes,
   fetchMarketBetaChart,
+  fetchMarketBetaCharts,
+  fetchMarketBetaBenchmarks,
   fetchMarketBetaChartByCode,
+  fetchMarketBetaIndexSeries,
+  fetchMarketBetaBeta,
   fetchIndustryCurve,
   fetchIndustryCorrelations,
   runIndustryCorrelationsRefresh,
@@ -296,9 +314,14 @@ export {
   fetchSignalAuditMeta,
   fetchSignalTypeSummary,
   fetchSignalOverlap,
+  fetchSignalSideBalance,
+  fetchSignalSideSplits,
   runSignalRulesAuditRefresh,
+  startSignalSideBalanceRun,
   SIGNAL_RULES_AUDIT_RUN_TAG,
+  SIGNAL_SIDE_BALANCE_RUN_TAG,
   type SignalAuditPeriod,
+  type SignalSideBalanceRunReceipt,
 } from "./analysis-signals-audit";
 
 export {
@@ -312,9 +335,7 @@ export {
   fetchIndustryAttributionBenchmarks,
   fetchBenchmarkPriceChart,
   fetchIndustryAttributionPriceSeries,
-  fetchAllIndustriesAttribution,
   fetchIndustryHypesAndDrains,
-  fetchMemberIndexAttribution,
   fetchIndustryStockAttribution,
 } from "./analysis-industry-attribution";
 
@@ -412,14 +433,14 @@ export type {
   TrainRunRow,
   TrainTrialRow,
   TrainInfoResponse,
-  WeightMatrix,
-  OmegaBundle,
+  KernelPayload,
   CalmarBundle,
-  GradeSummary,
   GateBlock,
-  PboBlock,
-  KellyOutcome,
+  GateUncertainty,
+  DeltaCiRow,
+  TrainDiagnostics,
   TrainReport,
+  TrainStageBlock,
   RunHistoryItem,
   RunHistoryResponse,
   ForecastNextDayResponse,
@@ -429,7 +450,7 @@ export type {
 export {
   DEFAULT_STRATEGY_SELECTION,
   DEFAULT_FAULT_TOLERANCE,
-  MATRIX_WEIGHT_LEVELS,
+  KERNEL_WEIGHT_LEVELS,
   ftSuffix,
   selectionToStrategyName,
   serializeSelection,

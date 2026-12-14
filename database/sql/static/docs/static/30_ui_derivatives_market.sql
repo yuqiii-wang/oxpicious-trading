@@ -70,7 +70,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.options.vol-index',
   NULL,
-  'CBOE-VIX analog for the selected underlying: 100·√(30d constant-maturity model-free variance) from the OTM-strip replication on settlement prices (CBOE method, r = 2%) — the smile LEVEL. A swell = fear bid (hedges chased, they are rich here); a trough = complacency (hedges cheap — the VRP window opens); both extremes revert. The chart below correlates it with spot: rolling Pearson ρ of the daily spot log-return vs the daily vol-index log-change over 20/60/252 sessions (the CBOE VIX-vs-spot ''fear gauge'' convention — returns vs changes, never the trending levels; the 5-session stride samples are linearly interpolated to daily for display and signal reads). ρ toward -1 = spot down days bid vol (classic leverage effect); the deep-fear bar is -0.75 on the 20-session window — crisis-tail rare, high attention; ρ rising toward 0 = vol decoupling from direction.{{#inSignal}} IN-SIGNAL mode: the options_vix family''s buy/sell events mark the vol curve; the corr chart carries the -0.75 deep-fear and -0.5 unwind reference bars.{{/inSignal}}',
+  'CBOE-VIX analog for the selected underlying: 100·√(30d constant-maturity model-free variance) from the OTM-strip replication on settlement prices (CBOE method, r = 2%) — the smile LEVEL. A swell = fear bid (hedges chased, they are rich here); a trough = complacency (hedges cheap — the VRP window opens); both extremes revert. The chart below correlates it with spot: rolling Pearson ρ of the daily spot log-return vs the daily vol-index log-change over 20/60/252 sessions (the CBOE VIX-vs-spot ''fear gauge'' convention — returns vs changes, never the trending levels; the 5-session stride samples are linearly interpolated to daily for display reads). ρ toward -1 = spot down days bid vol (classic leverage effect); ρ rising toward 0 = vol decoupling from direction.',
   '[
     {"key": "vix", "name": "{{label}} VIX", "unit": "vol pts", "description": "daily 30-day model-free implied-volatility index (the smile LEVEL)"},
     {"key": "spot", "name": "{{spotName}}", "unit": "price", "description": "underlying close on the right-hand axis (context overlay, v_etf_margin / v_index_daily)"},
@@ -187,7 +187,8 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
   'Margin trend composite: the industry''s aggregate RONGZI margin line (RZ balance outstanding = the stock of leveraged longs, or RZ daily buy = the flow of fresh leveraged demand), over daily return bars intensity-coded by margin share (RZ-buy / turnover tercile) with a trailing-20d return-vol line. Leverage chasing into rising returns = a crowded trend (fragile under forced unwinds); balance falling while returns rise = a deleveraging rally (weaker foundation); balance rising into flat/falling prices = pent-up leverage.',
   NULL,
   '[
-    {"key": "attribution", "text": "Industry attribution aggregates member stock+ETF margin; exchange attribution is the official market-wide total."}
+    {"key": "attribution", "text": "Industry attribution aggregates member stock+ETF margin; exchange attribution is the official market-wide total."},
+    {"key": "category", "text": "Industry Category toggle picks the member side: All = combined SUM(stock+etf) (analysis.margin_industry_stats), ETF = the ETF-member side alone, Stock = the composition-union stock side (analysis.margin_industry_stock_composition — member indices'' stock compositions). The Roof/Floor + EMA6 overlays are computed on the combined All curve only."}
   ]'::jsonb,
   0
 ),
@@ -200,6 +201,24 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
     {"key": "regimeRows", "text": "Regime split needs stats.market_regimes rows for the code; codes without them degrade to the empty state."}
   ]'::jsonb,
   0
+),
+(
+  'ui.margin.trends.group.roofFloorTrend',
+  'Roof/Floor Trendlines',
+  'The displayed curve''s trailing-window Roof/Floor LINES: per date the window''s rolling MAX (the roof, above the curve) and MIN (the floor, below) of the curve itself, drawn on the curve''s own axis (same 100M-yuan scale). On industry the member-delta change dates are excluded — the population jump behind the averages is not margin behavior — so both lines break at the member-change dots; the exchange totals carry no membership, so only null-curve days break there. The windows are the ma-spread Gaps row''s six lookbacks (60/120/252/504/756/1260 trading rows); picking a window here owns the shared Roof/Floor slot (exclusive with the Gaps row and the EMA6 button), re-picking the active window turns the overlay off.',
+  NULL, NULL, 0
+),
+(
+  'ui.margin.trends.group.roofFloorGaps',
+  'Roof/Floor Gaps',
+  'The displayed curve''s signed distance from its trailing-window rolling extremes — Gap Low(Wd) = curve − rolling MIN (≥ 0, distance off the floor), Gap High(Wd) = curve − rolling MAX (≤ 0, distance off the roof) — drawn as two band-offset lines on the fixed right axis (zero pinned mid-band). On industry the member-delta change dates are excluded BOTH from every window (a structural jump can never become the range extreme) and on the day itself (the gap values are NULL — the lines break at the member-change dots); the exchange totals carry no membership, so only null-curve days break. Same six windows and the same shared slot as the Trendlines row: picking a window here switches the overlay to the gaps plot.',
+  NULL, NULL, 0
+),
+(
+  'ui.margin.trends.group.ema6',
+  'EMA6',
+  'The BALANCE curve''s 6-day exponential moving average (span 6, alpha = 2/7, the adjust=False recursion y_t = a·x_t + (1−a)·y_{t-1} seeded with the first value) — a smooth trend read drawn TOGETHER WITH the main curve on the main curve''s own y-axis (user-directed 2026-12-12 ''same y-axis as the main curve''; balance only — the Buy flow''s EMA is noise, so the button disables on the Buy view). On industry the member-delta change dates are SKIPPED: they contribute no input to the recursion and carry no EMA value (the line breaks at the member-change dots — the population jump never blends into the average); the exchange totals carry no membership, so only null-curve days break. The overlay group rides Normalized industry mode AND the Exchange scope directly (no normalized mode there); the button toggles the overlay and owns the shared Roof/Floor slot exclusively (turning it on clears a picked Roof/Floor window).',
+  NULL, NULL, 0
 ),
 (
   'ui.debt.oml',
@@ -229,7 +248,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.debt.omo-1d',
   NULL,
-  'PBoC debt panel in OVERNIGHT mode: the overnight reverse-repo policy rate (隔夜逆回购) against the 7-day reverse-repo lifecycle — injections, withdrawals, cumulative net balance. The overnight variety (tool since 2026-06-29) is a fixed-rate, quantity-tender operation priced 25bp above the 7-day OMO rate — a ceiling-style corridor tool deployed around funding pinch points (quarter ends, holidays); its use alone signals the funding floor is being defended.',
+  'The Macro page''s CN-region OMO panel in OVERNIGHT mode: the overnight reverse-repo policy rate (隔夜逆回购) against the 7-day reverse-repo lifecycle — injections, withdrawals, cumulative net balance. The overnight variety (tool since 2026-06-29) is a fixed-rate, quantity-tender operation priced 25bp above the 7-day OMO rate — a ceiling-style corridor tool deployed around funding pinch points (quarter ends, holidays); its use alone signals the funding floor is being defended.',
   '[
     {"key": "rate", "name": "Overnight OMO rev-repo rate (%)", "unit": "%", "description": "overnight reverse-repo fixed rate = 7d OMO rate + 25bp (holds flat between operations)"},
     {"key": "repoIn", "name": "Repo start (injection)", "unit": "亿元", "description": "daily 7-day reverse-repo lending volume"},
@@ -244,7 +263,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.debt.shibor',
   NULL,
-  'SHIBOR (Shanghai Interbank Offered Rate) fixings across tenors: overnight, 1-week, 1-month, 3-month, 6-month and 1-year. Short tenors (O/N, 1W) spike when interbank funding tightens; the 3M–1Y curve reflects the market''s expected path of policy rates. Compare with the OMO panel — persistent O/N spikes above the OMO rate signal liquidity stress.',
+  'SHIBOR (Shanghai Interbank Offered Rate) fixings across tenors: overnight, 1-week, 1-month, 3-month, 6-month and 1-year. Short tenors (O/N, 1W) spike when interbank funding tightens; the 3M–1Y curve reflects the market''s expected path of policy rates. Compare with the OMO rate (the OMO panel on the Macro page''s CN region, the PBoC policy side) — persistent O/N spikes above the OMO rate signal liquidity stress.',
   '[
     {"key": "on", "name": "O/N", "unit": "%", "description": "overnight SHIBOR fixing"},
     {"key": "w1", "name": "1W", "unit": "%", "description": "1-week SHIBOR fixing"},
@@ -258,7 +277,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.debt.frr',
   NULL,
-  'ChinaMoney repo fixing rates (回购定盘利率) — the CFETS 11:30 fixings each trading day. FR = 银行间回购定盘利率 (whole interbank market incl. non-bank institutions; FR007 is the IRS floating-leg benchmark); FDR = 银银间回购定盘利率 (depositary institutions only — the DR-side fixing). FDR007 is THE PBoC operational-target gauge: since the 2024-07 framework reform it should hover around the 7-day OMO policy rate (the OMO panel''s rate line), so read FDR007−OMO as the funding-loose/tight dial; the FR007−FDR007 gap prices non-bank funding friction and widens in stress.',
+  'ChinaMoney repo fixing rates (回购定盘利率) — the CFETS 11:30 fixings each trading day. FR = 银行间回购定盘利率 (whole interbank market incl. non-bank institutions; FR007 is the IRS floating-leg benchmark); FDR = 银银间回购定盘利率 (depositary institutions only — the DR-side fixing). FDR007 is THE PBoC operational-target gauge: since the 2024-07 framework reform it should hover around the 7-day OMO policy rate (the OMO rate line on the Macro page''s CN region, the PBoC policy side), so read FDR007−OMO as the funding-loose/tight dial; the FR007−FDR007 gap prices non-bank funding friction and widens in stress.',
   '[
     {"key": "fr001", "name": "FR001", "unit": "%", "description": "overnight repo fixing, whole interbank market (R-side)"},
     {"key": "fr007", "name": "FR007", "unit": "%", "description": "7-day repo fixing, whole interbank market — the IRS floating-leg benchmark"},
@@ -393,17 +412,13 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.debt.curve-pca',
   NULL,
-  'Principal-component (PCA) factorization of the China treasury (CGB) yield curve — the nine tenors 1Y to 30Y, on DAILY yield changes (the Litterman-Scheinkman level / slope / curvature decomposition). Point-in-time: each day''s loadings use only the changes up to that day (an expanding window), so the history is free of look-ahead. Three views share the factor colors: (1) the cumulative factor SCORES in bp since 2020-01-02, each restated on a named market metric — Level = the average yield''s change (a parallel shift), Slope = the 30Y−1Y spread''s change (steepening positive), Curvature = the 2Y−½(1Y+30Y) butterfly''s change (belly up positive; on this curve the factor is a short-end butterfly, not a mid-curve hump); (2) each factor''s share of the daily yield-change variance — level ~75-77%, slope ~11-14%, curvature ~4-5%, the three together rebuilding ~93% of a day''s move; (3) the loadings per tenor as of the latest date — the yield change a tenor takes per unit of factor (level all positive; slope negative at the short end, positive at the long end). Read level down + slope up as bull steepening (牛陡), level up + slope down as bear flattening (熊平); a rising slope share marks a long-short divergence regime.',
+  'Principal-component (PCA) factorization of the China treasury (CGB) yield curve — the nine tenors 1Y to 30Y, on DAILY yield changes (the Litterman-Scheinkman level / slope / curvature decomposition). Point-in-time: each day''s fit uses only the changes up to that day (an expanding window), so the history is free of look-ahead. Two views share the factor colors: (1) the cumulative factor SCORES in bp since 2020-01-02, each restated on a named market metric — Level = the average yield''s change (a parallel shift), Slope = the 30Y−1Y spread''s change (steepening positive), Curvature = the 2Y−½(1Y+30Y) butterfly''s change (belly up positive; on this curve the factor is a short-end butterfly, not a mid-curve hump); (2) the SLOPE factor''s share of the daily yield-change variance — the one per-factor share kept (its beyond-calm regime ordering is the measured lead; the near-constant level ~75-77% and curvature ~4-5% shares and the loadings panel were removed 2026-12-06) — and the TOP-3 share, the part of a day''s move the three factors rebuild (~93%). Read level down + slope up as bull steepening (牛陡), level up + slope down as bear flattening (熊平); a rising slope share marks a long-short divergence regime.',
   '[
     {"key": "level", "name": "Level", "unit": "bp", "description": "cumulative level-factor score since 2020-01-02: the parallel-shift component, restated as the change in the average 1Y-30Y yield"},
     {"key": "slope", "name": "Slope", "unit": "bp", "description": "cumulative slope-factor score: the twist component, restated as the change in the 30Y−1Y spread (positive = steepening)"},
     {"key": "curvature", "name": "Curvature", "unit": "bp", "description": "cumulative curvature-factor score: the butterfly component, restated as the change in the 2Y−½(1Y+30Y) butterfly (positive = belly up)"},
-    {"key": "share_level", "name": "Level share", "unit": "%", "description": "level factor''s share of the daily yield-change variance (expanding window)"},
-    {"key": "share_slope", "name": "Slope share", "unit": "%", "description": "slope factor''s share of the daily yield-change variance"},
-    {"key": "share_curvature", "name": "Curvature share", "unit": "%", "description": "curvature factor''s share of the daily yield-change variance"},
-    {"key": "load_level", "name": "Level loading", "unit": "unit-norm", "description": "bar chart: level-factor loading per tenor (all positive)"},
-    {"key": "load_slope", "name": "Slope loading", "unit": "unit-norm", "description": "bar chart: slope-factor loading per tenor (short end negative, long end positive)"},
-    {"key": "load_curvature", "name": "Curvature loading", "unit": "unit-norm", "description": "bar chart: curvature-factor loading per tenor (positive at the 2Y belly, negative at the wings)"}
+    {"key": "share_slope", "name": "Slope share", "unit": "%", "description": "slope factor''s share of the daily yield-change variance (expanding window) — the one per-factor share kept"},
+    {"key": "share_top3", "name": "Top-3 share", "unit": "%", "description": "the three factors'' combined share of the daily yield-change variance — the decomposition-quality metric (~93%)"}
   ]'::jsonb,
   NULL, 0
 ),
@@ -491,7 +506,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.debt.group.rsi',
   'RSI',
-  'The SHORT-TERM SIGNAL RULE''s recent-high gauge — Wilder RSI of the YIELD LEVEL at the picked window, ranked against its own shifted trailing-row top-2% bar ({{rsw}} = the window; 30 primary / 25 secondary — the debt-specific grid, not the equity 10/14). The chart shades the sessions where the RSI reads its bar (recent_high: the yield stretched HIGH = the bond at its year-LOW price = BUY the bond) and draws the RSI line + its bar on the right axis; the tooltip reads RSI vs bar. The rule columns ride analysis.debt_roof_floor_lines.',
+  'The SHORT-TERM SIGNAL RULE''s recent-high gauge — Wilder RSI of the YIELD LEVEL at the picked window, ranked against its own shifted trailing-row top-2% bar ({{rsw}} = the window; 30 primary / 25 secondary / 6 fastest — the debt-specific grid, not the equity 10/14; 6 added 2026-12-02). The chart shades the sessions where the RSI reads its bar (recent_high: the yield stretched HIGH = the bond at its year-LOW price = BUY the bond) and draws the RSI line + its bar on the right axis; the tooltip reads RSI vs bar. The rule columns ride analysis.debt_roof_floor_lines.',
   '[
     {"key": "rsi", "name": "RSI({{rsw}})", "unit": "", "description": "Wilder RSI({{rsw}}) of the yield level (right axis 0-100)"},
     {"key": "rsiBar", "name": "RSI({{rsw}}) bar", "unit": "", "description": "the RSI''s shifted trailing-252-row 98th-percentile bar — the state''s threshold"},
@@ -508,6 +523,12 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
   'Roof/Floor Trendlines',
   'The MA-Spread roof/floor stack''s button rows: the WINDOW pick (published sessions, 60…1260; the 20d is not a roof/floor window — its top + 2nd anchors nearly coincide, degenerating the lines) enables that window''s High/Low envelope on the chart and arms the click-to-anchor interaction, and the EST-LEVELS toggle + method picker (median = the five methods'' consensus and the default — on trending yields the two-point trendline extrapolates far past its anchors, while the median consensus brackets the yield on ~95% of sessions) draw the quantitative roof/floor levels at the anchor date (analysis.debt_roof_floor_estimates).',
   NULL, NULL, 3
+),
+(
+  'ui.debt.group.yieldStreaks',
+  'Yield Streaks',
+  'The PE card''s Valuation Streaks pattern on the YIELD LEVEL as button rows (mutually exclusive with RSI and Roof/Floor Trendlines): the WINDOW pick (published observations, 252/504/756/1260) sets the trailing band''s lookback and the TIGHTNESS pick (1/5/10%) its percentile edge — the band anchors at the picked date''s own month and trails back over the window. A HIGH streak = the yield closed above the band edge on consecutive published sessions (rates historically stretched — the bond selloff side); a LOW streak = below (compressed — the rally side); in-band gaps of up to 5 observations bridge inside one streak. The chart shades the anchor window''s static zones (light) plus the break streaks detected client-side against that same edge (darker) — click a chart date or an archive row to re-anchor the window; the archive table lists the DB registry''s episodes for the combo, tested against each month''s OWN moving band (analysis.debt_yield_streaks), so a stored span can differ slightly from the static-edge shading.',
+  NULL, NULL, 4
 ),
 (
   'ui.debt.roof-floor',
@@ -528,6 +549,26 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
     {"key": "polarity", "text": "Every level is a YIELD level — the mirror image of a price chart: the yield''s roof is the bond price''s floor. High yield = the bond at its year-LOW price = the BUY side (the debt axiom)."},
     {"key": "extrapolation", "text": "The roof/floor lines are two-point swing lines extrapolated to the anchor date — on a trending yield they run far past their anchors and can cross (the trendline roof below its own floor); the median est consensus brackets the yield on ~95% of sessions where a single method may not."},
     {"key": "sessions", "text": "Windows count published interbank sessions; a window shorter than its label at the anchor date is a partial window (the series'' history start) — the caption states its true length."}
+  ]'::jsonb,
+  0
+),
+(
+  'ui.debt.cds',
+  NULL,
+  'ChinaMoney CDS indexes (CFETS-SHCH CDS指数) — the interbank credit default swap index family chinamoney.com.cn publishes: one line per standard tenor (3M..5Y) of the picked index, quoted in basis points (价格(BP)). A CDS index tracks the up-front cost of insuring its issuer basket against default, so a RISING quote = the market pricing MORE credit risk in that basket (spread widening), a falling quote = perceived risk compressing. high_grade (CFETS-SHCH-GTHT高等级) prices the strongest issuers and moves with the funding/rates complex; 民企 (private enterprise) is the weakest basket and the stress gauge — its gap vs high_grade is the internal credit stratification; the three CBR thematic indexes (长三角区域 Yangtze River Delta / 科创 sci-tech / 碳中和 carbon-neutral) price policy-themed baskets. The family launched 2025-12-03 — the chart''s history is the index family''s own.',
+  '[
+    {"key": "3m", "name": "3M", "unit": "bp", "description": "3-month tenor quote (bp) — the funding-horizon credit perception"},
+    {"key": "6m", "name": "6M", "unit": "bp", "description": "6-month tenor quote (bp)"},
+    {"key": "9m", "name": "9M", "unit": "bp", "description": "9-month tenor quote (bp)"},
+    {"key": "1y", "name": "1Y", "unit": "bp", "description": "1-year tenor quote (bp) — the CDS market''s liquid benchmark tenor"},
+    {"key": "2y", "name": "2Y", "unit": "bp", "description": "2-year tenor quote (bp)"},
+    {"key": "3y", "name": "3Y", "unit": "bp", "description": "3-year tenor quote (bp)"},
+    {"key": "4y", "name": "4Y", "unit": "bp", "description": "4-year tenor quote (bp)"},
+    {"key": "5y", "name": "5Y", "unit": "bp", "description": "5-year tenor quote (bp) — the long-horizon credit perception"}
+  ]'::jsonb,
+  '[
+    {"key": "subset", "text": "Each index publishes a subset of the tenors (高等级 has no 9M; 民企/长三角 have no 4Y) — only the published tenors render; a missing (index, tenor) is not published, never a gap."},
+    {"key": "risk", "text": "Read the lines as a credit-risk thermometer: rising = widening perceived default risk in the basket; the 民企−高等级 gap = the market''s charge for private-enterprise credit vs the strongest issuers."}
   ]'::jsonb,
   0
 );

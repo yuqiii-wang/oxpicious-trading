@@ -4,12 +4,15 @@
  * (strategy.portfolio_classification / strategy.portfolio_performance,
  * written by strategy.portfolio on every singleton run).
  *
- * The Portfolio scope has NO sec_type axis (user-directed 2026-12-10:
- * Portfolio IS the scope; the cascade beneath it is category →
- * sector/strategy → industry): sec_type 'all' spans the whole classified
- * universe, and the debt curves join the tree through the
- * category-driven branch (国债 / 信用债) the service appends for the
- * debt-bearing categories.
+ * The Portfolio scope has NO sec_type axis of its own (user-directed
+ * 2026-12-10: Portfolio IS the scope; the cascade beneath it is category
+ * → category-scope → sector/strategy → industry): sec_type 'all' spans
+ * the whole classified universe, and the page's Category-Scope row passes
+ * 'index' | 'etf' | 'stock' as the sec_type filter UNDER the picked
+ * category (debt categories never pass one — their curves carry no
+ * sec_type). The debt curves join the tree through the category-driven
+ * branch (国债 / 信用债) the service appends for the debt-bearing
+ * categories.
  *
  *   fetchPortfolioNav          → GET /api/strategy/portfolio/nav
  *   fetchPortfolioPerformance  → GET /api/strategy/portfolio/performance

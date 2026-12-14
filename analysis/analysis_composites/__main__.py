@@ -144,10 +144,11 @@ class CompositesAnalysis(DataAnalysis):
                     "classification_codes",
                     codes=self.code_args,
                 )
+                # SRC read — replica via the lag gate
                 unmapped = sorted(
                     set(self.code_args)
                     - {
-                        r["code"] for r in await conn.fetch(
+                        r["code"] for r in await self.read_conn.fetch(
                             classification_view.sql,
                             *classification_view.params,
                         )
@@ -165,11 +166,13 @@ class CompositesAnalysis(DataAnalysis):
                       "compute; nothing to do.")
                 return
             await run_opposite_correlations(
-                conn, industry_ids=industry_ids, benchmarks=self.benchmarks,
+                conn, self.read_conn,
+                industry_ids=industry_ids, benchmarks=self.benchmarks,
             )
         elif self.args.force:
             await run_opposite_correlations(
-                conn, force=True, benchmarks=self.benchmarks,
+                conn, self.read_conn,
+                force=True, benchmarks=self.benchmarks,
             )
         else:
             for bench in self.benchmarks:
@@ -195,7 +198,7 @@ class CompositesAnalysis(DataAnalysis):
                           f"nothing to do.")
                     continue
                 await run_opposite_correlations(
-                    conn,
+                    conn, self.read_conn,
                     target_dates=target_dates or None,
                     load_from=load_from,
                     benchmarks=(bench,),

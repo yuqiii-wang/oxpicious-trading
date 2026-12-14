@@ -47,6 +47,8 @@ from downloads._common import (
     setup_logger,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 SERVICE = "downloads.futures.cffex.archive"
 
 # Endpoint URLs — the service's external_request_config JSON row (urls
@@ -355,145 +357,176 @@ class CffexArchiveDownloader:
         # toggles on, timeouts (15, 60).
         proxy = AntiBotProxy(service=SERVICE)
 
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # month dir (key "YYYY-MM" — the months_present check's month
+        # identity) — a killed / preempted run resumes past its done
+        # months (the completeness checks re-skip them instantly either way)
+        progress = ChunkProgressSync(SERVICE, "month")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="month",
+            chunks=[m.strftime("%Y-%m") for m in months],
+        ))
+        _todo_months = set(resume.todo)
+        todo_months = [m for m in months if m.strftime("%Y-%m") in _todo_months]
+
         downloaded = 0
         skipped = 0
         failed = 0
 
-        for i, month in enumerate(months):
-            mk = _month_key(month)
-            zip_path = archive_dir / f"{mk}.zip"
-            month_dir = archive_dir / mk
-            url = _build_month_url(mk)
-            tag = f"[{mk}]"
+        try:
+            for i, month in enumerate(todo_months):
+                mk = _month_key(month)
+                month_key = month.strftime("%Y-%m")
+                zip_path = archive_dir / f"{mk}.zip"
+                month_dir = archive_dir / mk
+                url = _build_month_url(mk)
+                tag = f"[{mk}]"
 
-            if proxy.is_blocked(CFFEX_BASE_URL):
-                logger.warning(
-                    "  [host-blocked] cffex.com.cn blocked, stopping at month %s", mk,
-                )
-                failed += len(months) - i
-                break
+                progress.chunk_started(month_key)
 
-            # --- Skip check 1: month_dir already has valid futures+options pairs ---
-            if not force and _is_month_complete_heuristic(month_dir):
-                logger.info(
-                    "%s already extracted and valid (%d days), skipping",
-                    tag, _count_valid_futures_options_pairs(month_dir),
-                )
-                skipped += 1
-                continue
-
-            # --- Repair: combined CSVs exist but haven't been split yet ---
-            if not force and month_dir.exists():
-                combined_csvs = sorted(month_dir.glob("*_1.csv"))
-                if combined_csvs and not list(month_dir.glob("*_futures.csv")):
-                    logger.info(
-                        "%s found combined CSVs without split files, splitting...",
-                        tag,
-                    )
-                    for combined in combined_csvs:
-                        _split_csv_futures_options(
-                            combined, month_dir, logger_tag=tag,
-                        )
-                    if _is_month_complete_heuristic(month_dir):
-                        downloaded += 1
-                        continue
-                    else:
-                        logger.warning(
-                            "%s split incomplete, will re-download", tag,
-                        )
-
-            # --- Skip check 2: ZIP still exists (backward compat) ---
-            if not force and is_valid_file(zip_path, min_bytes=MIN_VALID_BYTES):
-                try:
-                    with open(zip_path, "rb") as f:
-                        zip_content = f.read()
-                    expected = _get_expected_csv_names(zip_content)
-                    if _is_month_complete(month_dir, expected):
-                        logger.info(
-                            "%s already downloaded and extracted (%d CSVs), skipping",
-                            tag, len(expected),
-                        )
-                        skipped += 1
-                        zip_path.unlink(missing_ok=True)
-                        continue
-                    else:
-                        logger.info(
-                            "%s ZIP exists, extracting missing CSVs...", tag,
-                        )
-                        _extract_csvs_from_zip(zip_content, month_dir, logger_tag=tag)
-                        zip_path.unlink(missing_ok=True)
-                        downloaded += 1
-                        continue
-                except Exception:
+                if proxy.is_blocked(CFFEX_BASE_URL):
                     logger.warning(
-                        "%s existing ZIP is corrupt, will re-download", tag,
+                        "  [host-blocked] cffex.com.cn blocked, stopping at month %s", mk,
                     )
+                    failed += len(months) - i
+                    progress.chunk_failed(month_key, "host blocked")
+                    break
+
+                # --- Skip check 1: month_dir already has valid futures+options pairs ---
+                if not force and _is_month_complete_heuristic(month_dir):
+                    logger.info(
+                        "%s already extracted and valid (%d days), skipping",
+                        tag, _count_valid_futures_options_pairs(month_dir),
+                    )
+                    skipped += 1
+                    progress.chunk_done(month_key)
+                    continue
+
+                # --- Repair: combined CSVs exist but haven't been split yet ---
+                if not force and month_dir.exists():
+                    combined_csvs = sorted(month_dir.glob("*_1.csv"))
+                    if combined_csvs and not list(month_dir.glob("*_futures.csv")):
+                        logger.info(
+                            "%s found combined CSVs without split files, splitting...",
+                            tag,
+                        )
+                        for combined in combined_csvs:
+                            _split_csv_futures_options(
+                                combined, month_dir, logger_tag=tag,
+                            )
+                        if _is_month_complete_heuristic(month_dir):
+                            downloaded += 1
+                            progress.chunk_done(month_key)
+                            continue
+                        else:
+                            logger.warning(
+                                "%s split incomplete, will re-download", tag,
+                            )
+
+                # --- Skip check 2: ZIP still exists (backward compat) ---
+                if not force and is_valid_file(zip_path, min_bytes=MIN_VALID_BYTES):
+                    try:
+                        with open(zip_path, "rb") as f:
+                            zip_content = f.read()
+                        expected = _get_expected_csv_names(zip_content)
+                        if _is_month_complete(month_dir, expected):
+                            logger.info(
+                                "%s already downloaded and extracted (%d CSVs), skipping",
+                                tag, len(expected),
+                            )
+                            skipped += 1
+                            zip_path.unlink(missing_ok=True)
+                            progress.chunk_done(month_key)
+                            continue
+                        else:
+                            logger.info(
+                                "%s ZIP exists, extracting missing CSVs...", tag,
+                            )
+                            _extract_csvs_from_zip(zip_content, month_dir, logger_tag=tag)
+                            zip_path.unlink(missing_ok=True)
+                            downloaded += 1
+                            progress.chunk_done(month_key)
+                            continue
+                    except Exception:
+                        logger.warning(
+                            "%s existing ZIP is corrupt, will re-download", tag,
+                        )
+                        zip_path.unlink(missing_ok=True)
+
+                # --- Re-download if month_dir exists but is incomplete ---
+                if not force and month_dir.exists() and not _is_month_complete_heuristic(month_dir):
+                    logger.info(
+                        "%s incomplete extraction found, re-downloading...", tag,
+                    )
+                    shutil.rmtree(month_dir, ignore_errors=True)
+
+                # --- Force re-download: clean the month directory ---
+                if force and month_dir.exists():
+                    shutil.rmtree(month_dir, ignore_errors=True)
+                if force and zip_path.exists():
                     zip_path.unlink(missing_ok=True)
 
-            # --- Re-download if month_dir exists but is incomplete ---
-            if not force and month_dir.exists() and not _is_month_complete_heuristic(month_dir):
+                # --- Download the ZIP ---
                 logger.info(
-                    "%s incomplete extraction found, re-downloading...", tag,
+                    "%s downloading %s (%d/%d)...", tag, url, i + 1, len(months),
                 )
-                shutil.rmtree(month_dir, ignore_errors=True)
+                resp = proxy.get(
+                    sess,
+                    url,
+                    headers=headers,
+                    logger=logger,
+                    log_tag=tag,
+                )
 
-            # --- Force re-download: clean the month directory ---
-            if force and month_dir.exists():
-                shutil.rmtree(month_dir, ignore_errors=True)
-            if force and zip_path.exists():
+                if resp is None:
+                    logger.error("%s download failed", tag)
+                    failed += 1
+                    progress.chunk_failed(month_key, "download failed")
+                    continue
+
+                # Validate Content-Type: expect application/zip
+                content_type = resp.headers.get("Content-Type", "")
+                if "zip" not in content_type.lower() and is_error_html(
+                    content_type, resp.content, max_html_bytes=EMPTY_HTML_MAX_BYTES,
+                ):
+                    logger.warning(
+                        "%s got HTML response (no data for this month?), skipping",
+                        tag,
+                    )
+                    failed += 1
+                    progress.chunk_failed(month_key, "html response")
+                    continue
+
+                if "zip" not in content_type.lower():
+                    logger.warning(
+                        "%s unexpected Content-Type: %s, skipping",
+                        tag, content_type,
+                    )
+                    failed += 1
+                    progress.chunk_failed(month_key, "unexpected content type")
+                    continue
+
+                # Extract CSVs directly from response content (no need to save to disk)
+                try:
+                    _extract_csvs_from_zip(resp.content, month_dir, logger_tag=tag)
+                except Exception as e:
+                    logger.error(
+                        "%s extraction failed: %s", tag, e,
+                    )
+                    failed += 1
+                    progress.chunk_failed(month_key, "extraction failed")
+                    continue
+
+                # Delete the ZIP — keep only the extracted directory and CSVs
                 zip_path.unlink(missing_ok=True)
 
-            # --- Download the ZIP ---
-            logger.info(
-                "%s downloading %s (%d/%d)...", tag, url, i + 1, len(months),
-            )
-            resp = proxy.get(
-                sess,
-                url,
-                headers=headers,
-                logger=logger,
-                log_tag=tag,
-            )
+                downloaded += 1
+                progress.chunk_done(month_key)
 
-            if resp is None:
-                logger.error("%s download failed", tag)
-                failed += 1
-                continue
-
-            # Validate Content-Type: expect application/zip
-            content_type = resp.headers.get("Content-Type", "")
-            if "zip" not in content_type.lower() and is_error_html(
-                content_type, resp.content, max_html_bytes=EMPTY_HTML_MAX_BYTES,
-            ):
-                logger.warning(
-                    "%s got HTML response (no data for this month?), skipping",
-                    tag,
-                )
-                failed += 1
-                continue
-
-            if "zip" not in content_type.lower():
-                logger.warning(
-                    "%s unexpected Content-Type: %s, skipping",
-                    tag, content_type,
-                )
-                failed += 1
-                continue
-
-            # Extract CSVs directly from response content (no need to save to disk)
-            try:
-                _extract_csvs_from_zip(resp.content, month_dir, logger_tag=tag)
-            except Exception as e:
-                logger.error(
-                    "%s extraction failed: %s", tag, e,
-                )
-                failed += 1
-                continue
-
-            # Delete the ZIP — keep only the extracted directory and CSVs
-            zip_path.unlink(missing_ok=True)
-
-            downloaded += 1
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=failed == 0)
 
         logger.info(
             "Done CFFEX archive. downloaded=%d skipped=%d failed=%d archive_dir=%s",

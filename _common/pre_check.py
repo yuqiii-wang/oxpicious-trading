@@ -9,7 +9,9 @@ OOMing mid-pipeline:
   (``MemAvailable`` — free plus reclaimable) is the contention half: a
   host whose memory is held by other processes refuses the run up front
   instead of letting it swap or be OOM-killed mid-pipeline.
-- NVIDIA GPU free VRAM (best device) must be >= 16 GiB.
+- NVIDIA GPU free VRAM (best device) must be >= 8 GiB. A pipeline whose
+  working set would exceed that does not get a bigger card — it chunks
+  the source data to fit (see the ``vram-chunking`` skill).
 
 Usage::
 
@@ -42,7 +44,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 MIN_SYS_GB: float = 12.0   # GiB of system memory required: TOTAL and AVAILABLE
-MIN_GPU_FREE_GB: float = 16.0  # GiB of free VRAM on best GPU required
+MIN_GPU_FREE_GB: float = 8.0  # GiB of free VRAM on best GPU required
 
 # Exit code for a VRAM-starved run: the orchestration tier runner
 # retries the step at once after asking the model host to offload — the

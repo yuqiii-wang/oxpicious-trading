@@ -23,10 +23,19 @@
  * panel's build button (the same --code run also refreshes the index's
  * equity-bond premium). The nav scope narrows what can be PICKED here,
  * never what the table holds.
+ *
+ * The CGB YIELD TENOR is the NAV's Tenor next-level row (2026-12-01,
+ * user-directed "move Tenor to classification nav debt scope as the next
+ * level filter" — the same move across every analysis debt chart): the
+ * page owns the pick and passes it to the panel — the card's in-card
+ * toggle is gone.
  */
 import { useState } from "react";
-import { Alert } from "@mui/material";
+import { Alert, Chip } from "@mui/material";
 import { SecNavShell, useSecNav } from "@/shared/components/sec-nav";
+import { ChipRow } from "@/shared/components/sec-classification/ChipRow";
+import { SEESAW_TENOR_SERIES } from "@/theme/chart-palette";
+import type { DebtSeesawTenor } from "@shared/types";
 import {
   fetchIndexStrategyThemes,
   fetchIndexThemes,
@@ -37,7 +46,7 @@ import { DEBT_ANALYTICS_API_PREFIX } from "./constants";
 import { BROAD_MARKET_SCOPE_MESSAGE, useDebtEquityScope } from "./navScope";
 
 // The index tree's two endpoints (the cache a Refresh drops) — the same
-// sources the Short-Term Tech page's Index mode reads.
+// sources the Short-Term Movs page's Index mode reads.
 const INDEX_THEMES_SOURCE = {
   themes: (exchange: string | null) => fetchIndexThemes(exchange),
   strategyThemes: (exchange: string | null) => fetchIndexStrategyThemes(exchange),
@@ -64,18 +73,41 @@ export default function DebtStockBondSeesawPage() {
     },
   });
   const code = nav.searchCode;
+
+  // ---- The nav's TENOR next-level row: the CGB yield tenor the panel
+  //      reads (the see-saw's debt axis). Always exactly one pick — the
+  //      table's columns are keyed per tenor (a click on the picked chip
+  //      keeps it). ----
+  const [tenor, setTenor] = useState<DebtSeesawTenor>("10y");
+  const tenorRow = (
+    <ChipRow label="Tenor" chipSize="small">
+      {SEESAW_TENOR_SERIES.map((s) => (
+        <Chip
+          key={s.tenor}
+          label={s.label}
+          size="small"
+          clickable
+          color={tenor === s.tenor ? "primary" : "default"}
+          variant={tenor === s.tenor ? "filled" : "outlined"}
+          onClick={() => setTenor(s.tenor)}
+          sx={{ fontSize: "0.7rem", height: 22 }}
+        />
+      ))}
+    </ChipRow>
+  );
   return (
     <SecNavShell
       nav={nav}
       title="Stock-Bond See-Saw (股债跷跷板)"
       backPath="/analysis/debt"
       backLabel="Back to Debt analyses"
-      subtitle="the index's daily return against the ChinaBond treasury yield's change (1Y / 5Y / 10Y / 30Y): rolling correlation / beta, the calendar-year and the since-2020 correlation (analysis.debt_stock_bond_seesaw). Positive = the see-saw (stocks up → yields up); negative = stocks and bonds up together. Nav scope: the broad-market benchmark indices only (宽基基准) — other indices are disabled; a pick not built yet or lagging its close source builds on demand."
+      subtitle="the index's daily return against the ChinaBond treasury yield's change (1Y / 5Y / 10Y / 30Y): rolling correlation / beta, the calendar-year and the since-2020 correlation (analysis.debt_stock_bond_seesaw). Positive = the see-saw (stocks up → yields up); negative = stocks and bonds up together. Nav scope: the broad-market benchmark indices only (宽基基准) — other indices are disabled; a pick not built yet or lagging its close source builds on demand. The CGB tenor rides the nav's Tenor row"
       refreshTooltip="Refresh the index tree + the see-saw series (bypass cache)"
       errorPrefix="Debt analytics"
       // The chart fetches its own series per code — keep it mounted (no
       // spinner swap) while the nav trees reload.
       hideContentWhileLoading={false}
+      navRows={tenorRow}
     >
       {scope.error && (
         <Alert severity="error" variant="filled">
@@ -95,6 +127,7 @@ export default function DebtStockBondSeesawPage() {
           key={code}
           code={code}
           name={nav.findItemName(code)}
+          tenor={tenor}
           refreshKey={nav.refreshKey}
         />
       )}

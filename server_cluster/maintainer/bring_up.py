@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 
 from _common.internal_request import post_json
+from _common.service_heartbeat import start_time_in_config
 from server_cluster._common.config import ClusterConfig
 from server_cluster.maintainer.jobs import (MaintenanceJob, MissedFireGuard,
                                             PassAudit)
@@ -72,6 +73,9 @@ class FleetBringUpJob(MaintenanceJob):
     scheduler's 07:00 pass."""
 
     name = "fleet_bring_up"
+    audits_self = True
+    audit_service = AUDIT_SERVICE
+    catch_up_priority = 90
     description = ("Daily 07:00 fleet bring-up: start every "
                    "desired-running-but-down resident; spawn a stale "
                    "stream watchdog (via the monitor area's "
@@ -80,7 +84,13 @@ class FleetBringUpJob(MaintenanceJob):
     def __init__(self, base_url: str | None = None) -> None:
         super().__init__()
         self._base_url = base_url
-        self.fire_at = os.environ.get(FIRE_AT_ENV, DEFAULT_FIRE_AT)
+        # Fire time: env override → the job's service_config start_time
+        # (server_cluster/maintainer/bring_up.json — the 2026-12-08
+        # migration of the hardcoded DEFAULT_FIRE_AT) → the constant as
+        # the fail-soft fallback.
+        self.fire_at = (os.environ.get(FIRE_AT_ENV)
+                        or start_time_in_config(AUDIT_SERVICE)
+                        or DEFAULT_FIRE_AT)
 
     def _run(self) -> tuple[list[str], str]:
         started = datetime.now(timezone.utc)

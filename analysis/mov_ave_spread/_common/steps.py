@@ -414,10 +414,15 @@ async def resolve_step_targets(
     held = target_dates_union & (core_dates | repair_dates)
     refresh: set = set()
     if held:
+        # bounded to the HELD dates — refresh = held & present, so dates
+        # outside `held` are dead weight; passing them as args lets the
+        # (sec_type, date) index seek instead of scanning the slice
+        # (monitor.sql_audit: the unbounded DISTINCT here re-read the
+        # whole table per run).
         present = {r["date"] for r in await conn.fetch(
             f"SELECT DISTINCT date FROM {table} "
-            f"WHERE sec_type = ANY($1::smallint[])",
-            [sec_type_code(st) for st in sec_types])}
+            f"WHERE sec_type = ANY($1::smallint[]) AND date = ANY($2::date[])",
+            [sec_type_code(st) for st in sec_types], sorted(held))}
         refresh = held & present
         if refresh:
             logger.info(f"    -> {len(refresh)} target date(s) already in "

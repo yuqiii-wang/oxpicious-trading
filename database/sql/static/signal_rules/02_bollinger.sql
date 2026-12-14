@@ -14,6 +14,10 @@ SELECT ld.code,
     "boll20_3std": {
       "meaning": "The deep 3-sigma breach — the deepest single claim",
       "trigger": "z < -3 (buy) / z > +3 (sell)"
+    },
+    "boll_quiet_sell": {
+      "meaning": "NO SELL (negative confidence): a +k band pierce fired in a VOLATILITY CONTRACTION — a drift, not a blow-off (marked -0.22% / 42% vs kept +0.96% / 65%)",
+      "trigger": "a fired band SELL day whose rv20 sits 60%+ below its own yearly mean (rv20/mean252 - 1 < -0.60, shifted)"
     }
   }
 }$json$::jsonb,

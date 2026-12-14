@@ -76,22 +76,19 @@ class AlgoBase(ABC):
     # Replay-fidelity flags — algos that do NOT consume the generic dust
     # threshold / exec-date delays / holding-period gate set them False:
     # ``run_backtest`` skips the corresponding step (whatever a params
-    # dict carries), the FT stress pass skips the same tuning, and the
-    # trainer's space builders (``space.py`` suggest_set_a_params /
-    # set_b_grid) drop the axes so no ignored param is ever tuned or
-    # stored.
+    # dict carries) and the FT stress pass skips the same tuning. (The
+    # trainer read these flags to drop tuning axes until the Set A/B
+    # param sets were removed 2026-12-10 — execution is fixed now.)
     DUST_FILTER: bool = True        # zero |conf| < conf_threshold before the engine
     TUNES_EXEC_DELAYS: bool = True  # shift BUY/SELL execution N bars later
     TUNES_MIN_HOLDING: bool = True  # engine SELL gate: N bars since last BUY
 
-    # JSON-serializable declaration of the algo's TUNABLE model params —
-    # the search space the optimization engine (``_optm_engine``) samples.
-    # Empty dict = no tunable model params (only the COMMON trading space
-    # is optimized). Schema per entry (Optuna-compatible):
-    #   {"type": "int"|"float", "low": x, "high": y, "log": bool?, "step": n?}
-    #   {"type": "categorical", "choices": [...]}
-    # The engine reads this via the base-class contract, so ANY inherited
-    # algo that declares a space is optimizable without engine changes.
+    # JSON-serializable declaration of the algo's TUNABLE model params.
+    # Empty dict = no tunable model params — the standing truth since
+    # signals became PICKED-UP (every analysis-source family's space is
+    # empty; the trainer's former Set A sampled this space until the
+    # param sets were removed 2026-12-10). Kept as the AlgoBase contract
+    # marker + documentation.
     TUNABLE_SPACE: Dict[str, dict] = {}
 
     # ------------------------------------------------------------------

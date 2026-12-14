@@ -5,9 +5,11 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "daily",
+  "start_time": "17:00",
+  "dependent_prev_task": [],
   "priority": 170,
-  "schedule": "every A-share trading date, in the 16:00 nightly chain (downloads_daily step 12); src_host zhihu — its embedded topic-search phase queries Zhihu, so under the per-source schedule it runs beside the other hosts' steps (it held the serial slot until 2026-11-28)",
-  "notes": "ARTIFACT-ONLY (temps/ai_daily/*.json) — never touches the DB; builds.text (the news_daily tier) loads the artifacts into the text.* tables. Runs before the news crawls by chain order (downloads_daily precedes news_daily).",
-  "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-11-28T03:20:00.000000+00:00"
+  "schedule": "every A-share trading date, in the news_daily tier step 2 (since 2026-12-03: moved out of downloads_daily step 12, user-directed 'let it run after builds.cross_stats' — the chain runs news_daily after builds_daily, whose step 6 is builds.cross_stats, so the asks search after the day's session closed and the market grain is loaded; the artifact is always today-dated); src_host zhipu since 2026-12-11 (user-directed 'fix it to run in parallel') — the run queries the zhipu online-search API (open.bigmodel.cn), so it holds its OWN slot and runs beside the step-1 zhihu crawl + step-3 gov crawl (its tail-end ≤6 topic searches ride the developer.zhihu.com Bearer API, the `search` row with its rate-limit backoff — no longer serialized on the zhihu host)",
+  "notes": "ARTIFACT-ONLY (temps/ai_daily/*.json) — never touches the DB; builds.text (this tier's step 4) loads the artifacts into the text.* tables. The industry-movers phase left the run 2026-12-03 (user-directed 'remove the mover, should be today for ai daily'): it planned off the latest stats.cross_stats date, which in the old downloads_daily slot was always YESTERDAY's grain (builds.cross_stats runs later in builds_daily) — every movers ask was structurally day-lagged. movers.py stays for builds.text.ai_daily_qa's loader shim + the historical artifacts; the embedded AI Research auto-run it embedded (research_autorun.py) is no longer driven from here either.",
+  "source_ref": "scripts/orchestration/news_daily.json",
+  "updated_at": "2026-12-13T03:30:07.974262+00:00"
 }

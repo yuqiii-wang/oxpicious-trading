@@ -12,6 +12,9 @@ can hold one cheaply). Callers:
   validated ``/v1/systemone`` contract),
 * OCR consumers — image files to the PaddleOCR-VL transcription model
   via :meth:`ocr` (images → text, the validated ``/v1/ocr`` contract),
+* the PDF→Markdown pipeline — page / table-crop images to the
+  PDF-Extract-Kit parsing model via :meth:`pdf_parse` (layout blocks /
+  table text, the validated ``/v1/pdf/parse`` contract),
 * harness HTTP-sim runs — ZhipuChatProvider talks the OpenAI wire
   format itself (the URL is all it needs); this client's
   :meth:`chat_completion` is the direct-call convenience,
@@ -53,7 +56,7 @@ def resolve_base_url(base_url: Optional[str] = None) -> str:
 # The serving paths whose traffic belongs in llm.llm_requests (admin /
 # health / stats / control traffic stays unlogged noise).
 _LOGGED_PATH_PREFIXES = (
-    "/v1/systemone", "/v1/tokenization/", "/v1/ocr",
+    "/v1/systemone", "/v1/tokenization/", "/v1/ocr", "/v1/pdf/parse",
     "/v1/chat/completions", "/api/paas/v4/chat/completions")
 
 # The provider name these rows carry (transport rows use e.g.
@@ -334,6 +337,53 @@ class LocalModelHostClient:
         except ValueError as exc:  # includes pydantic ValidationError
             raise LocalModelHostError(
                 f"local model host broke the ocr contract: {exc}") from exc
+        return response
+
+    def pdf_parse(
+        self, *, images: List[Any],
+        task: str = "layout", output_format: str = "markdown",
+        threshold: Optional[float] = None, model: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        read_timeout_s: float = 600.0,
+    ) -> Any:
+        """``POST /v1/pdf/parse`` — PAGE / TABLE-CROP IMAGES in,
+        structured parse output out (one result per image, submission
+        order preserved). ``images`` accepts the same entries as
+        :meth:`ocr` (a local file path, raw ``bytes``, or an
+        already-encoded data URL / base64 string). ``task``:
+        ``layout`` → each page carries ``blocks`` (``bbox`` in
+        original pixels, ``label``, ``score``, reading-order ``order``);
+        ``table`` → each page carries ``text`` in ``output_format``
+        (markdown / html / latex). Returns the typed
+        :class:`~.data_definitions.pdf_parse_api.PdfParseResponse`
+        after the wire-shape check (one result per image, summed
+        usage); a host that breaks the contract raises
+        :class:`LocalModelHostError` like any other failure."""
+        from .data_definitions.pdf_parse_api import (PdfParseRequest,
+                                                     PdfParseResponse)
+
+        request = PdfParseRequest(
+            images=self._encoded_image_inputs(images), task=task,
+            output_format=output_format, threshold=threshold,
+            model=model, max_tokens=max_tokens)
+        data = self._request(
+            "POST", "/v1/pdf/parse",
+            json_body=request.model_dump(exclude_none=True),
+            read_timeout_s=read_timeout_s)
+        if not isinstance(data, dict) or \
+                "model" not in data or "pages" not in data:
+            raise LocalModelHostError(
+                f"local model host broke the pdf parse contract — "
+                f"expected {{model, task, pages, usage}}, got: {data!r}")
+        try:
+            response = PdfParseResponse.model_validate(data)
+            request.validate_response(
+                response.model, response.task, list(response.pages),
+                response.usage)
+        except ValueError as exc:  # includes pydantic ValidationError
+            raise LocalModelHostError(
+                f"local model host broke the pdf parse contract: "
+                f"{exc}") from exc
         return response
 
     @staticmethod

@@ -30,10 +30,14 @@ function ThemedApp() {
 // Wire up ECharts cross-chart tooltip sync once.
 connectChartsByGroup("debt");
 connectChartsByGroup("macro");
+connectChartsByGroup("usmacro");
+connectChartsByGroup("cnmacro");
+connectChartsByGroup("cnmacro-monthly");
 connectChartsByGroup("annual-sentiment");
 connectChartsByGroup("market-beta");
 connectChartsByGroup("options-trend");
 connectChartsByGroup("vol-index");
+connectChartsByGroup("wall-gex");
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

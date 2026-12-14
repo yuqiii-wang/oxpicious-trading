@@ -1,9 +1,9 @@
 
--- NOTE: stats.sec_owners has been MOVED to 11_sec_info.sql and is now populated
+-- NOTE: stats.sec_issuers has been MOVED to 11_sec_info.sql and is now populated
 -- by `python -m builds.sec_info` (not build_classification.py).  The logical
--- owner_id reference on sec_classification is still matched in-memory by
--- builds.classification via builds.classification.sector_industry.owners
--- (load_owners + build_owner_matchers + match_etf_owner) — no DB sec_owners
+-- issuer_id reference on sec_classification is still matched in-memory by
+-- builds.classification via builds.classification.sector_industry.issuers
+-- (load_issuers + build_issuer_matchers + match_etf_issuer) — no DB sec_issuers
 -- table is needed at classification time.
 
 

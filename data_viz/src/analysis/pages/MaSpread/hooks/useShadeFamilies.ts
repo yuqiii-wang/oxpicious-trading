@@ -27,13 +27,18 @@ import type {
   MovAveSpreadMetric,
 } from "@shared/types";
 import type { TrendType, PxVolSpeed, PxVolVolState } from "../chartOption";
-import type { ShadeGroupKey } from "../types";
+import type { RsiUnitMode, ShadeGroupKey } from "../types";
+import { rsiPeriodFillWindows } from "../constants";
 
 export interface UseShadeFamiliesArgs {
   code: string;
   secType: MaSpreadSecType;
   /** Fetch one on-demand metric group (from useMaSpreadData). */
   ensureMetric: (metric: MovAveSpreadMetric) => Promise<void>;
+  /** Fetch the incremental period count for one (pct, fill order)
+   *  (from useMaSpreadData) — the "periods" unit mode's fetch-through
+   *  (both are part of the count). */
+  ensureRsiPeriods: (pct: number, windows: readonly number[]) => Promise<void>;
   /** Fetch the regime spans once per code (from useRegimeSpans). */
   ensureSpans: () => void;
   /** The RSI Trends days row's picks (owned by the panel — they drive the
@@ -41,15 +46,19 @@ export interface UseShadeFamiliesArgs {
   rsiDays: number[];
   /** Whether the "rsiranks" extras group has landed. */
   rsiRanksLoaded: boolean;
+  /** Whether the rsiPeriods payload has landed (any pct). */
+  rsiPeriodsLoaded: boolean;
 }
 
 export function useShadeFamilies({
   code,
   secType,
   ensureMetric,
+  ensureRsiPeriods,
   ensureSpans,
   rsiDays,
   rsiRanksLoaded,
+  rsiPeriodsLoaded,
 }: UseShadeFamiliesArgs) {
   // Trend section state: multi-pick of the signals tier's trend phases
   // (top / bottom / rise / fall — analysis.trend_days via the trend-spans
@@ -83,6 +92,15 @@ export function useShadeFamilies({
 
   // RSI Top-% shade pick (analysis.mov_ave_rsi_ranks), null = off.
   const [rsiTopPct, setRsiTopPct] = useState<number | null>(null);
+
+  // RSI Trends section's unit mode (what ONE shade unit is): "dates" =
+  // the by-date rank shading; "periods" = the incremental period count
+  // (the pct is a target in PERIOD units against the code's biz-day
+  // count — the day threshold widens 5% at a time until both sides
+  // reach it). Switching to periods fetches its payload for the active
+  // pct + the days row's fill order (fetch-through); "dates" needs no
+  // data.
+  const [rsiUnitMode, setRsiUnitMode] = useState<RsiUnitMode>("dates");
 
   // The shade families share ONE slot: activating any shade row's button
   // clears every OTHER shade row's picks, so only one family's shades
@@ -227,7 +245,11 @@ export function useShadeFamilies({
   );
 
   // Pure day toggle lives in the panel (rsiDays is the panel's); the pct
-  // arm/clear lifecycle lives here.
+  // arm/clear lifecycle lives here. The pct's fetch-through follows the
+  // unit mode: "dates" loads the rsiranks group, "periods" the period
+  // count at the picked pct + the days row's FILL order (the picked
+  // windows in pick order — the first window's periods take their
+  // dates, the later ones fill the others).
   const handleRsiTopPctSelect = useCallback(
     (pct: number) => {
       if (pct === 0) {
@@ -235,13 +257,40 @@ export function useShadeFamilies({
         return;
       }
       clearShadeGroupsExcept("rsiPct");
-      void ensureMetric("rsiranks").then(() => setRsiTopPct(pct));
+      if (rsiUnitMode === "periods") {
+        void ensureRsiPeriods(pct, rsiPeriodFillWindows(rsiDays)).then(() =>
+          setRsiTopPct(pct),
+        );
+      } else {
+        void ensureMetric("rsiranks").then(() => setRsiTopPct(pct));
+      }
     },
-    [ensureMetric, clearShadeGroupsExcept],
+    [ensureMetric, ensureRsiPeriods, rsiUnitMode, rsiDays, clearShadeGroupsExcept],
   );
 
+  // The unit mode's select: switching to "periods" fetches the period
+  // count for the active pct right away ("dates" needs no data).
+  const handleRsiUnitModeSelect = useCallback(
+    (mode: RsiUnitMode) => {
+      setRsiUnitMode(mode);
+      if (mode === "periods" && rsiTopPct != null) {
+        void ensureRsiPeriods(rsiTopPct, rsiPeriodFillWindows(rsiDays));
+      }
+    },
+    [rsiTopPct, rsiDays, ensureRsiPeriods],
+  );
+
+  // In "periods" mode the count must always answer the CURRENT pct +
+  // fill order: a day picked / un-picked changes the fill (the first
+  // window's periods take their dates), so refetch when the settled
+  // key differs (ensureRsiPeriods no-ops on a match).
+  useEffect(() => {
+    if (rsiUnitMode !== "periods" || rsiTopPct == null) return;
+    void ensureRsiPeriods(rsiTopPct, rsiPeriodFillWindows(rsiDays));
+  }, [rsiUnitMode, rsiTopPct, rsiDays, ensureRsiPeriods]);
+
   // The section's lifecycle: the FIRST day pick (empty → non-empty)
-  // auto-arms the 1% shade — fetching the rsiranks group first when
+  // auto-arms the 1% shade — fetching the mode's group first when
   // needed — while a manual pct pick/clear afterwards sticks; the resting
   // state (no day picked) always takes the shade off.
   const prevDaysLenRef = useRef(0);
@@ -256,11 +305,20 @@ export function useShadeFamilies({
       // The auto-arm IS a pct activation — it takes the shade slot (the
       // other shade rows' picks clear).
       clearShadeGroupsExcept("rsiPct");
-      void ensureMetric("rsiranks").then(() =>
-        setRsiTopPct((p) => p ?? 0.01),
-      );
+      if (rsiUnitMode === "periods") {
+        void ensureRsiPeriods(0.01, rsiPeriodFillWindows(rsiDays)).then(() =>
+          setRsiTopPct((p) => p ?? 0.01),
+        );
+      } else {
+        void ensureMetric("rsiranks").then(() =>
+          setRsiTopPct((p) => p ?? 0.01),
+        );
+      }
     }
-  }, [rsiDays, rsiTopPct, ensureMetric, rsiRanksLoaded, clearShadeGroupsExcept]);
+  }, [
+    rsiDays, rsiTopPct, rsiUnitMode, ensureMetric, ensureRsiPeriods,
+    rsiRanksLoaded, rsiPeriodsLoaded, clearShadeGroupsExcept,
+  ]);
 
   return {
     trendPicks,
@@ -279,6 +337,8 @@ export function useShadeFamilies({
     handlePxVolVolClick,
     rsiTopPct,
     handleRsiTopPctSelect,
+    rsiUnitMode,
+    handleRsiUnitModeSelect,
     clearAllShades,
   };
 }

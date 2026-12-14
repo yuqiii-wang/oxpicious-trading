@@ -58,11 +58,13 @@ logger = logging.getLogger(__name__)
 
 RANK_TABLE = "stats.sec_importance_ranks"
 DEFAULT_RANK = 9
+IMPORTANT_MAX_RANK = 1
 
 _RANK_SQL = f"SELECT code, importance_rank FROM {RANK_TABLE}"
 _EXCHANGE_SQL = (
     f"SELECT code, exchange FROM {RANK_TABLE} WHERE exchange IS NOT NULL"
 )
+_IMPORTANT_CODES_VIEW = "_common/importance/important_codes"
 
 # Download-service ownership marker. sec_classification never emits this
 # value — only the hand-curated importance_rules JSONs can (currently the
@@ -291,13 +293,32 @@ async def order_codes_or_sorted_async(
         return sorted(codes)
 
 
+async def fetch_important_codes_async(
+    conn, sec_type: str, max_rank: int = IMPORTANT_MAX_RANK,
+) -> set[str]:
+    """Async (asyncpg) set of important codes (importance_rank <= max_rank)
+    for ``sec_type`` from ``stats.sec_importance_ranks``."""
+    from _common.labels import SEC_TYPE_CODE
+    from _common.sql_views import render_sql_view
+
+    view = render_sql_view(
+        _IMPORTANT_CODES_VIEW,
+        sec_type_code=SEC_TYPE_CODE[sec_type],
+        max_rank=max_rank,
+    )
+    rows = await conn.fetch(view.sql, *view.params)
+    return {str(r["code"]) for r in rows}
+
+
 __all__ = [
     "DEFAULT_RANK",
+    "IMPORTANT_MAX_RANK",
     "RANK_TABLE",
     "SZSE_DOWNLOADER_EXCHANGE",
     "exchange_map_or_empty",
     "fetch_exchange_map",
     "fetch_exchange_map_async",
+    "fetch_important_codes_async",
     "fetch_importance_ranks",
     "fetch_importance_ranks_async",
     "fetch_importance_ranks_or_empty",

@@ -63,10 +63,10 @@ export interface DebtCurveSeriesQuery {
 
 /** The stats.debt_treasury tenors that publish a term_spread_<tenor>
  *  column (the curve's slope over the 1Y base) — mirrors the table's DDL
- *  (database/sql/stats/debt_treasury.sql); every other tenor carries no
- *  spread. */
+ *  (database/sql/stats/debt_treasury.sql); every other tenor (including
+ *  short / all) carries no spread. */
 const TERM_SPREAD_TENORS: ReadonlySet<string> = new Set([
-  "2y", "3y", "5y", "7y", "10y", "15y", "20y", "30y", "40y", "50y",
+  "2y", "3y", "5y", "7y", "10y", "15y", "20y", "30y", "40y", "50y", "long",
 ]);
 
 /** Unknown curve / tenor → 404 / 400 through the route's error path. */

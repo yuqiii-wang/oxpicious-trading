@@ -1,0 +1,18 @@
+{
+  "service": "builds.text.industry_news",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "21:00",
+  "dependent_prev_task": [
+    "builds.text"
+  ],
+  "priority": 70,
+  "schedule": "every A-share trading date, in the 21:00 nightly chain — the news_daily tier (step 6, after the builds.text loader)",
+  "notes": "Industry big-fluctuation news+qa build — a MISSING-DATE build (user-directed 2026-12-03 'write more llm qa to fill up industry some big fluctuations news and qa'; a ONCE archive task until 2026-12-04, when builds lost their archive form — 'the archive is only for downloads; for builds only implement missing date data builds'). The planner imports the canonical is_big_fluctuation derivation (builds.text.big_market_mv.compute_big_mv_days over the pool-'all' mean_close composites) — every planned event day is one the AI page's flag highlights — drops (industry, date) pairs any llm_qa category covers, and each still-missing event's explanation is REQUESTED through the existing llm qa flow (llm_agents.online_search_summary zhipu web-search summarize -> OnlineSearchSummaryStore -> llm.llm_qa, category 'industry_fluctuation', industry_id/sector_id pinned per event, qa_date = the event date; the hits become taxonomy-tagged text.news rows + news-group provenance + llm_qa_refs). Own category on purpose: never matches the ai_daily movers' market_daily cooldown / weekly-gate queries. ~674 uncovered events across 106 industries (2026-12-03 probe); each run builds only what is still missing — zhipu ReadTimeout gaps converge on later runs. --force purges the category and rebuilds everything.",
+  "source_ref": "scripts/orchestration/news_daily.json",
+  "updated_at": "2026-12-13T03:30:07.596635+00:00",
+  "resource_class": "io"
+}

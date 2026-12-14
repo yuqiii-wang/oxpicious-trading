@@ -13,15 +13,17 @@ import {
   getDebtEquityPremium,
   getDebtStockBondSeesaw,
   getDebtCurvePca,
-  getDebtCurvePcaLoadings,
   getDebtCarry,
   getDebtNcdPolicySpread,
+  getDebtPolicyBound,
+  getDebtSeesawSignal,
   getDebtCnUsSpread,
   getDebtYieldStreaks,
   getDebtRoofFloorRegistry,
   getDebtRoofFloor,
+  getDebtRsiPeriods,
 } from "../../services/analysis/index.js";
-import { strParam, dateParam, wrapAsync, HttpError } from "../../lib/http.js";
+import { strParam, wrapAsync, HttpError } from "../../lib/http.js";
 
 const router = Router();
 
@@ -92,10 +94,8 @@ function curveCodeParam(req: Request): string {
 //     Same on-demand build contract as the equity premium.
 //   GET /api/analysis/debt/curve-pca
 //     Returns DebtCurvePcaResponse: the treasury curve's level / slope /
-//     curvature factor scores + variance shares per trading day.
-//   GET /api/analysis/debt/curve-pca/loadings[?date=YYYY-MM-DD]
-//     Returns DebtCurvePcaLoadingsResponse: the loadings per tenor on the
-//     latest row on or before date (today when omitted).
+//     curvature factor scores + the slope factor's variance share and
+//     the three-factor share, per trading day.
 //   GET /api/analysis/debt/carry
 //     Returns DebtCarryResponse: the CGB tenor carry / roll-down panel.
 //   GET /api/analysis/debt/ncd-policy-spread
@@ -130,6 +130,27 @@ function curveCodeParam(req: Request): string {
 //     /debt/short-term-movements/series endpoints and the movements
 //     table behind them were removed 2026-12-01 — the rule rides the
 //     roof/floor lines.)
+//   GET /api/analysis/debt/rsi-periods?code=&tenor=&pct=[&windows=]
+//     Returns DebtRsiPeriodsResponse: the picked series' RSI history-
+//     rank periods under the INCREMENTAL PERIOD COUNTER — the Movements
+//     card's RSI "periods" unit mode. The pct is a target in PERIOD
+//     units against the series' business-day count N: 10% asks for
+//     ceil(5% x N) rise + ceil(5% x N) drop periods; the counter starts
+//     at the chip's own DAY threshold and widens it 5% at a time until
+//     BOTH sides reach the target, so a trend that pins the yield RSI
+//     in a tail is shaded far more widely than the date mode. A period
+//     is a maximal run of consecutive same-side qualifying days, at most
+//     5 days. `windows` = the RSI windows in FILL order (default 30,25,6
+//     — the active window leads). pct and fill order refetch.
+//   GET /api/analysis/debt/seesaw-signal?code=&tenor=
+//     Returns DebtSeesawSignalResponse: the picked series' Stock-Bond
+//     See-Saw signal rows (analysis.debt_seesaw_signal — the Short-Term
+//     Tech debt panel's Stock-Bond See-Saw type): the yield, the equity
+//     driver's state (RSI / its top-tail bar / the blow-off flag), the
+//     see-saw corr gauges, the trailing-year level gauges and the
+//     two-rule event machine (BUY the yield-high turn, SELL the driver
+//     blow-off in the bottom-third zone); stance / event decode through
+//     the 'action' index.
 router.get("/debt/themes", wrapAsync(async (_req: Request, res: Response) => {
   res.json(await listDebtThemes());
 }));
@@ -168,17 +189,34 @@ router.get("/debt/curve-pca", wrapAsync(async (_req: Request, res: Response) => 
   res.json(await getDebtCurvePca());
 }));
 
-router.get("/debt/curve-pca/loadings", wrapAsync(async (req: Request, res: Response) => {
-  const asOf = dateParam(req, "date");
-  res.json(await getDebtCurvePcaLoadings(asOf));
-}));
-
 router.get("/debt/carry", wrapAsync(async (_req: Request, res: Response) => {
   res.json(await getDebtCarry());
 }));
 
 router.get("/debt/ncd-policy-spread", wrapAsync(async (_req: Request, res: Response) => {
   res.json(await getDebtNcdPolicySpread());
+}));
+
+router.get("/debt/policy-bound", wrapAsync(async (req: Request, res: Response) => {
+  const code = strParam(req, "code", { required: true });
+  if (!code) throw HttpError.missingParam("code");
+  const tenor = strParam(req, "tenor", { required: true });
+  if (!tenor) throw HttpError.missingParam("tenor");
+  res.json(await getDebtPolicyBound(code, tenor));
+}));
+
+// GET /api/analysis/debt/seesaw-signal?code=&tenor=
+//   Returns DebtSeesawSignalResponse: the picked series' Stock-Bond
+//   See-Saw signal rows (the Short-Term Movs debt panel's 5th type —
+//   the pipeline-served rule rows: BUY the yield-high turn, SELL the
+//   equity driver's blow-off in the bottom-third zone, the corr gauges
+//   + driver state as context).
+router.get("/debt/seesaw-signal", wrapAsync(async (req: Request, res: Response) => {
+  const code = strParam(req, "code", { required: true });
+  if (!code) throw HttpError.missingParam("code");
+  const tenor = strParam(req, "tenor", { required: true });
+  if (!tenor) throw HttpError.missingParam("tenor");
+  res.json(await getDebtSeesawSignal(code, tenor));
 }));
 
 router.get("/debt/cn-us-spread", wrapAsync(async (_req: Request, res: Response) => {
@@ -200,6 +238,16 @@ router.get("/debt/roof-floor", wrapAsync(async (req: Request, res: Response) => 
   if (!tenor) throw HttpError.missingParam("tenor");
   res.json(await getDebtRoofFloor(
     code, tenor, strParam(req, "metrics") ?? "lines,estimates"));
+}));
+
+// The incremental period counter (see the header docblock).
+router.get("/debt/rsi-periods", wrapAsync(async (req: Request, res: Response) => {
+  const code = strParam(req, "code", { required: true });
+  if (!code) throw HttpError.missingParam("code");
+  const tenor = strParam(req, "tenor", { required: true });
+  if (!tenor) throw HttpError.missingParam("tenor");
+  res.json(await getDebtRsiPeriods(
+    code, tenor, strParam(req, "pct"), strParam(req, "windows")));
 }));
 
 export default router;

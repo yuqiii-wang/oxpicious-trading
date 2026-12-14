@@ -257,7 +257,8 @@ class RoofFloorEntry(RuleEntry):
     OHLCV_BOOST = True
 
     async def fetch_frame(self) -> pd.DataFrame:
-        return await fetch_rf_inputs(self.conn, self.sec_type, self.codes)
+        return await fetch_rf_inputs(self.read_conn, self.sec_type,
+                                     self.codes)
 
     def run(self, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:
         rules: list[dict] = []

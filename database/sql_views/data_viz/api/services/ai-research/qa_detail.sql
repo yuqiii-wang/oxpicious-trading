@@ -36,5 +36,15 @@ WITH td AS MATERIALIZED (
               JOIN text.news_digestions d ON d.news_id = gi.news_id
              WHERE gi.news_group_id = m.news_group_id
                AND d.sentiment_level IS NOT NULL)
-             AS avg_ref_sentiment
+             AS avg_ref_sentiment,
+           (SELECT COUNT(*)::int
+              FROM text.news_group_items gi
+              JOIN text.news_digestions d ON d.news_id = gi.news_id
+             WHERE gi.news_group_id = m.news_group_id AND d.is_funding)
+             AS n_funding_refs,
+           (SELECT MAX(d.importance_rank)
+              FROM text.news_group_items gi
+              JOIN text.news_digestions d ON d.news_id = gi.news_id
+             WHERE gi.news_group_id = m.news_group_id)
+             AS max_ref_importance
       FROM m

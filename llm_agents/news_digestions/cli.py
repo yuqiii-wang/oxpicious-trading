@@ -11,6 +11,9 @@ Usage::
     python -m llm_agents.news_digestions backfill-category [--limit 0] \
         [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] \
         [--industry BANKS] [--source gov] [--concurrency 4] [--dry-run]
+    python -m llm_agents.news_digestions backfill-verdicts [--limit 0] \
+        [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] \
+        [--concurrency 8] [--dry-run]
 
 ``python -m llm_agents digest|digestions …`` dispatches here too (see
 llm_agents.__main__). ``run`` digests every in-scope article that has no
@@ -21,6 +24,16 @@ loses completed work; ``--dry-run`` just lists the work queue.
 still at the un-classified default category=99 — the resumable queue for
 covering rows digested before the detector shipped — writing only
 category / is_fake_news (never the engine's summary / sentiment).
+``backfill-verdicts`` runs the jev verdict reads (market stimulus, market
+relevance, industry relevance, funding inflow + the gated policy-
+importance score read) over digested rows still missing one (a NULL p_* —
+rows digested before the column shipped, and the chat engine's rows,
+which never carry them; the funding / importance reads queue only the
+rows their keyword gates admit — a static.keyword_maps match), writing
+only each verdict's p_* / is_* columns (+ the importance pair). The
+package ``__main__`` self-registers every run with the monitor; a
+populate run is triggered through the owning area server's jobs API
+(service-run-trigger).
 """
 from __future__ import annotations
 
@@ -143,7 +156,15 @@ async def _run(args) -> None:
         async def run_one(article):
             async with sem:
                 if engine is not None:
-                    row = await engine.digest_article(article)
+                    # The keyword gates ride the queue's match flags (the
+                    # jev engine's module docstring): a below-gate article
+                    # skips the funding / importance reads (its columns
+                    # stay NULL — the backfill never queues it).
+                    row = await engine.digest_article(
+                        article,
+                        read_funding=bool(article.get("match_funding", True)),
+                        read_importance=bool(article.get("match_official",
+                                                         True)))
                 else:
                     row = await digest_article(
                         provider, article, model=model, lang=args.lang,
@@ -192,6 +213,11 @@ async def _run(args) -> None:
         pending = await count_pending(conn)
         logger.info("    [DB] %d digested, %d failed; %d article(s) still "
                     "pending", ok, failed, pending)
+        if engine is None and ok:
+            # The chat engine writes no jev verdict — its rows sit at a
+            # NULL p_* until the verdict backfill reads them.
+            logger.info("    [chat] %d row(s) carry no jev verdict read — "
+                        "catch up with `backfill-verdicts`", ok)
     finally:
         from _common.db_commons import close_pools_async
         await close_pools_async()
@@ -333,6 +359,60 @@ async def _backfill_category(args) -> None:
         await close_pools_async()
 
 
+async def _backfill_verdicts(args) -> None:
+    """Run the jev verdict reads over digested rows missing one.
+
+    Writes ONLY each verdict's two columns (p_* / is_*) — the summary /
+    sentiment / category the digesting engine produced stay untouched.
+    Resumable: the queue is exactly the rows at a NULL p_*, so an
+    interrupted run continues where it stopped and a re-run over a
+    finished queue is a no-op.
+    """
+    from llm_agents.news_digestions.verdict_backfill import VerdictBackfill
+
+    conn = await get_db_or_exit()
+    backfill = VerdictBackfill(concurrency=args.concurrency)
+    try:
+        await _run_tables_check(conn)
+        stats = await backfill.run(
+            conn,
+            start=_parse_date_arg(args.start_date, "--start-date"),
+            end=_parse_date_arg(args.end_date, "--end-date"),
+            limit=args.limit or None, dry_run=args.dry_run)
+        left = ", ".join(f"{key} {n}" for key, n in stats.unread_left.items())
+        if args.dry_run:
+            logger.info("%d row(s) would be read; still unread — %s",
+                        stats.queued, left)
+        else:
+            logger.info(
+                "    [DB] %d row(s) queued, %d failed; read — %s; still "
+                "unread — %s",
+                stats.queued, stats.failed_rows,
+                ", ".join(f"{key} {stats.read[key]} ({stats.true[key]} true)"
+                          for key in stats.read),
+                left)
+        if stats.cut_short:
+            # The host-outage wait gave up (verdict_backfill module
+            # docstring): exit 1 — the run registry logs the non-zero
+            # exit; every untouched row is still queued for the re-run.
+            logger.error(
+                "    [FATAL] the local model host went away mid-run — %d "
+                "row(s) of the queue were never read and stay queued; "
+                "re-run backfill-verdicts once the host is up",
+                stats.skipped_rows)
+            sys.exit(1)
+    finally:
+        # The backfill reconnects in place on a lost connection — close
+        # whichever connection the run ended on.
+        if backfill.conn is not None:
+            try:
+                await backfill.conn.close()
+            except Exception:
+                pass
+        from _common.db_commons import close_pools_async
+        await close_pools_async()
+
+
 async def _list(args) -> None:
     from _common.labels import NEWS_CATEGORY_LABEL
 
@@ -437,6 +517,21 @@ async def main() -> None:
     p_bf.add_argument("--dry-run", action="store_true",
                       help="List the work queue without reading jev.")
 
+    p_st = sub.add_parser(
+        "backfill-verdicts",
+        help="run the jev verdict reads over digested rows still missing "
+             "one (a NULL p_*), writing only each verdict's p_* / is_*")
+    p_st.add_argument("--limit", type=int, default=0,
+                      help="Max rows this run; 0 = no limit (default 0).")
+    p_st.add_argument("--start-date", type=str, default=None,
+                      help="Only rows dated on/after YYYY-MM-DD.")
+    p_st.add_argument("--end-date", type=str, default=None,
+                      help="Only rows dated on/before YYYY-MM-DD.")
+    p_st.add_argument("--concurrency", type=int, default=8,
+                      help="Parallel verdict reads (default 8).")
+    p_st.add_argument("--dry-run", action="store_true",
+                      help="List the work queue without reading jev.")
+
     args = ap.parse_args()
     if args.cmd in ("run", "digest", "digestions"):
         await _run(args)
@@ -444,3 +539,5 @@ async def main() -> None:
         await _list(args)
     elif args.cmd in ("backfill-category", "backfill"):
         await _backfill_category(args)
+    elif args.cmd == "backfill-verdicts":
+        await _backfill_verdicts(args)

@@ -201,25 +201,24 @@ async def collect_missing_file_pairs(
             continue
         ex = suffix.lstrip(".")
 
-        max_suffix_identity_date = await get_max_table_date_async(
-            conn, "stats.stock_identity",
-            where_clause=f"exchange = '{ex}'"
-        )
-        basic_row = await conn.fetchrow(
-            "SELECT MAX(sbs.date) AS max_date "
-            "FROM stats.stock_basic_stats sbs "
-            "JOIN stats.stock_identity si "
-            "  ON si.code = sbs.code AND si.date = sbs.date "
-            "WHERE si.exchange = $1",
+        # The exchange frontier in ONE statement — LEAST of the
+        # identity-per-exchange max and the basic_stats global max, each
+        # stopping at its (date) index edge. The former shape hash-joined
+        # all 16 stock_basic_stats partitions to identity per exchange to
+        # compute this one date (monitor.sql_audit f1bfce04: 17.9s avg;
+        # the LEAST-of-two-MAXes rewrite measured 0.03s, same answer —
+        # both tables are populated whole-day, so the (code, date) join's
+        # frontier is exactly the MIN of the two maxes). LEAST over the
+        # two scalar maxes keeps the old None-if-both-empty semantics.
+        frontier_row = await conn.fetchrow(
+            "SELECT LEAST("
+            "  (SELECT MAX(date) FROM stats.stock_identity "
+            "   WHERE exchange = $1),"
+            "  (SELECT MAX(date) FROM stats.stock_basic_stats)"
+            ") AS db_max",
             ex,
         )
-        db_candidates: list[date] = [
-            d for d in (
-                max_suffix_identity_date,
-                basic_row["max_date"] if basic_row else None,
-            ) if d is not None
-        ]
-        db_max: date | None = min(db_candidates) if db_candidates else None
+        db_max: date | None = frontier_row["db_max"] if frontier_row else None
 
         src_max = max_file_date_by_suffix.get(suffix)
         if db_max is None or (src_max is not None and src_max > db_max):

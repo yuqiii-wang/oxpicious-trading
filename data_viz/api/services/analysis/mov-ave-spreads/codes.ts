@@ -80,7 +80,9 @@ export async function listMovAveSpreadCodes(
   // filter is active — both need the sec_classification row to decide.
   // Industry codes have NO sec_classification rows (the industry IS the
   // classification top), so both filter families are neutralized for it.
-  const needMeta = secType !== "industry"
+  // Macro codes classify through stats.macro_classification (their
+  // exchange axis is empty too) — neutralized the same way.
+  const needMeta = secType !== "industry" && secType !== "macro"
     && (hasClassFilter || !!exFilter);
 
   const rows = await querySqlView<DbCodeRow>(CODES_LIST_VIEW,

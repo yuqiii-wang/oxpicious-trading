@@ -2,6 +2,7 @@ import { fetchJson } from "./_cache";
 import type {
   SectorNode,
   StrategyNode,
+  MarginCategory,
   MarginIndustrySeriesResponse,
   MarginUnderlyingEntry,
   MarginAttributionType,
@@ -30,8 +31,12 @@ export function fetchMarginTrendThemes(
   );
 }
 
-export function fetchMarginTrendStrategyThemes(): Promise<StrategyNode[]> {
-  return fetchJson<StrategyNode[]>("/api/analysis/margin-trends/strategy-themes");
+export function fetchMarginTrendStrategyThemes(
+  attribution: MarginAttributionType = "index",
+): Promise<StrategyNode[]> {
+  return fetchJson<StrategyNode[]>(
+    `/api/analysis/margin-trends/strategy-themes?attribution=${attribution}`,
+  );
 }
 
 export function fetchMarginIndustrySeries(
@@ -39,6 +44,7 @@ export function fetchMarginIndustrySeries(
   attribution: MarginAttributionType,
   underlyingCode?: string | null,
   normalize?: boolean,
+  category?: MarginCategory,
 ): Promise<MarginIndustrySeriesResponse> {
   const params = new URLSearchParams();
   if (industryId) params.set("industry_id", industryId);
@@ -50,6 +56,14 @@ export function fetchMarginIndustrySeries(
   // per-side member averages from the *_norm columns).
   if (normalize && attribution === "industry") {
     params.set("normalize", "true");
+  }
+  // 'industry' only — the margin category (2026-12-12): which member
+  // side the curve plots. all = the combined SUM(stock+etf) curve
+  // (default; the param is omitted), etf = the ETF side alone,
+  // stock = the composition-union stock side
+  // (analysis.margin_industry_stock_composition).
+  if (category && category !== "all" && attribution === "industry") {
+    params.set("category", category);
   }
   const qs = params.toString();
   return fetchJson<MarginIndustrySeriesResponse>(

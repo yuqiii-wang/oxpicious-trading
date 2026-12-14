@@ -58,6 +58,17 @@ CREATE TABLE analysis.mov_ave_rsi_ranks (
 -- per-code API reads walk the same partitioning.
 SELECT public.create_hash_partitions('analysis', 'mov_ave_rsi_ranks', 16);
 
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_rsi_ranks_sec_type_date
+    ON analysis.mov_ave_rsi_ranks (sec_type, date);
+
 -- (sec_type, code, date) index — the sec_type-leading read shape the API
 -- uses (one code's rank history per request); same rationale as the
 -- mov_ave_rsi index above.

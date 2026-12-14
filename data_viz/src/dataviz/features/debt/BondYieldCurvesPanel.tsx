@@ -52,6 +52,7 @@ import {
   commonGrid,
   creditRatingColor,
 } from "@/theme/chart-palette";
+import { showsZoomWindow } from "@/shared/charts/useZoomBroadcast";
 import { buildBaseOption, DEBT_CHART_GROUP } from "./base-option";
 
 type BondFamily = "cgb" | "mtn" | "lgbv" | "t2" | "ncd";
@@ -88,8 +89,8 @@ const BOND_FAMILY_META: Record<BondFamily, BondFamilyMeta> = {
     zh: "中短期票据",
     curves: ["mtn_aaa", "mtn_aa_plus", "mtn_aa"],
     ratings: ["AAA", "AA+", "AA"],
-    tenors: ["1y", "2y", "3y", "5y", "7y", "10y"],
-    defaultTenor: "3y",
+    tenors: ["1y", "2y", "3y", "5y", "7y", "10y", "all", "short", "long"],
+    defaultTenor: "long",
   },
   lgbv: {
     toggle: "LGFV",
@@ -97,8 +98,8 @@ const BOND_FAMILY_META: Record<BondFamily, BondFamilyMeta> = {
     zh: "城投债 · local-government financing vehicles",
     curves: ["lgbv_aaa", "lgbv_aa_plus", "lgbv_aa_2"],
     ratings: ["AAA", "AA+", "AA(2)"],
-    tenors: ["1y", "2y", "3y", "5y", "7y", "10y"],
-    defaultTenor: "3y",
+    tenors: ["1y", "2y", "3y", "5y", "7y", "10y", "all", "short", "long"],
+    defaultTenor: "long",
   },
   t2: {
     toggle: "T2",
@@ -106,8 +107,8 @@ const BOND_FAMILY_META: Record<BondFamily, BondFamilyMeta> = {
     zh: "二级资本债",
     curves: ["t2_aaa_minus", "t2_aa_plus", "t2_aa"],
     ratings: ["AAA-", "AA+", "AA"],
-    tenors: ["1y", "2y", "3y", "5y", "7y", "10y"],
-    defaultTenor: "5y",
+    tenors: ["1y", "2y", "3y", "5y", "7y", "10y", "all", "short", "long"],
+    defaultTenor: "long",
   },
   ncd: {
     toggle: "NCD",
@@ -115,8 +116,8 @@ const BOND_FAMILY_META: Record<BondFamily, BondFamilyMeta> = {
     zh: "同业存单",
     curves: ["ncd_aaa", "ncd_aa_plus", "ncd_aa"],
     ratings: ["AAA", "AA+", "AA"],
-    tenors: ["3m", "6m", "9m", "1y"],
-    defaultTenor: "1y",
+    tenors: ["3m", "6m", "9m", "1y", "all", "short"],
+    defaultTenor: "all",
   },
 };
 
@@ -329,7 +330,9 @@ export default function BondYieldCurvesPanel({
   // ---- Shared window: the yield plot's slider drives the slider-less spread plot.
   // A dataZoom event on either plot re-dispatches {start, end} to the other
   // (escapeConnect: the window already reached the page group from its
-  // source); the zoomSyncing flag stops the echo loop. windowRef re-applies
+  // source); the zoomSyncing flag stops the echo loop, and a sibling already
+  // showing the window gets no re-send (a connect-forwarded window echoed
+  // back to its source recurses — showsZoomWindow). windowRef re-applies
   // the live window when the spread plot mounts (it has no slider state of
   // its own to restore).
   const chartRefs = useRef<Array<echarts.ECharts | null>>([null, null]);
@@ -349,7 +352,12 @@ export default function BondYieldCurvesPanel({
       zoomSyncing.current = true;
       try {
         chartRefs.current.forEach((inst, j) => {
-          if (j !== idx && inst != null && !inst.isDisposed()) {
+          if (
+            j !== idx &&
+            inst != null &&
+            !inst.isDisposed() &&
+            !showsZoomWindow(inst, dz.start, dz.end)
+          ) {
             inst.dispatchAction({
               type: "dataZoom",
               start: dz.start,

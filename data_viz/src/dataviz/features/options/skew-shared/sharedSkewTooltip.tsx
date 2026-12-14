@@ -12,7 +12,6 @@ import {
 } from "../options-trend/bandData";
 import { renderTooltip } from "../vol-smile/renderTooltip";
 import type {
-  SharedBandEvent,
   SharedSkewPoint,
   SharedWallZone,
   SharedWallZones,
@@ -28,10 +27,6 @@ interface SharedSkewTooltipData {
   }>;
   points: SharedSkewPoint[];
   expiryColorMap: Map<string, string>;
-  /** Options-implied band events keyed by date (markers on the spot
-   *  curve); rendered as a compact events line when the hovered date
-   *  carries one. */
-  bandEventsByDate?: Map<string, SharedBandEvent[]>;
   /** Chain-dominant wall zones per (date, side) — analysis.options_walls
    *  light-shade layer; rendered as per-side wall rows when the hovered
    *  date carries one. */
@@ -99,7 +94,6 @@ function SharedSkewTooltipContent({
   seriesItems,
   points,
   expiryColorMap,
-  bandEventsByDate,
   wallZonesByDate,
 }: SharedSkewTooltipData) {
   const d = points.find((s) => s.date === date);
@@ -140,47 +134,6 @@ function SharedSkewTooltipContent({
         Chain OI: <b>{fmtCompact(chainOi)}</b> contracts
       </div>,
     );
-  }
-
-  // Corridor events (options_bands v2): fresh crosses of the OI-mass
-  // corridor vs the prior session's corridor, with spot's OI-mass
-  // position share and the validated lean for context. Amplified events
-  // (sig) add the fresh strike-grid expansion that makes the cross more
-  // significant — the breach is into freshly-listed price territory.
-  const bandEvents = bandEventsByDate?.get(date);
-  if (bandEvents && bandEvents.length > 0) {
-    for (const ev of bandEvents) {
-      const parts: React.ReactNode[] = [
-        `Corridor ${ev.kind} (vs prior corridor)`,
-      ];
-      if (ev.spotPct != null && Number.isFinite(ev.spotPct)) {
-        parts.push(
-          <> · OI below spot <b>{fmtNum(ev.spotPct * 100, 0)}%</b></>,
-        );
-      }
-      if (ev.lean && ev.lean !== "NEUTRAL") {
-        parts.push(<> · lean <b>{ev.lean}</b></>);
-      }
-      if (ev.sig) {
-        const side = ev.kind === "EXIT_HIGH" ? "higher" : "lower";
-        parts.push(
-          <>
-            {" · "}
-            <b>
-              AMPLIFIED: +
-              {ev.sigNewStrikes != null ? fmtNum(ev.sigNewStrikes, 0) : "?"}{" "}
-              new {side} strikes/40d
-            </b>{" "}
-            (breach into fresh strike territory)
-          </>,
-        );
-      }
-      children.push(
-        <div key={`band-${ev.kind}`}>
-          ◈ {parts}
-        </div>,
-      );
-    }
   }
 
   // Chain-dominant wall zones (analysis.options_walls, wall_type='zone')
@@ -244,7 +197,6 @@ function SharedSkewTooltipContent({
 export function makeSharedSkewTooltipFormatter(
   points: SharedSkewPoint[],
   expiryColorMap: Map<string, string>,
-  bandEventsByDate?: Map<string, SharedBandEvent[]>,
   wallZonesByDate?: SharedWallZones,
 ): (params: unknown) => string {
   return (p: unknown): string => {
@@ -262,7 +214,6 @@ export function makeSharedSkewTooltipFormatter(
         seriesItems={items}
         points={points}
         expiryColorMap={expiryColorMap}
-        bandEventsByDate={bandEventsByDate}
         wallZonesByDate={wallZonesByDate}
       />,
     );

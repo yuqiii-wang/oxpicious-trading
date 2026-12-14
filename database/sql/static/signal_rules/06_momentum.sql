@@ -62,6 +62,18 @@ SELECT ld.code,
     "momlong_3pct": {
       "meaning": "The shallow 3% adaptive-long tail episode — the widest net",
       "trigger": "ln(1+momentum_long) in its own 3% tail band (nested under the 2% carve)"
+    },
+    "mom_squeeze_buy": {
+      "meaning": "NO BUY (negative confidence): a bottom-tail log-return breach fired out of a COMPRESSED 20-row close range — the compression -> breakdown premise inverts the reversion trigger (marked +0.85% vs kept +2.68%)",
+      "trigger": "a fired bottom-tail BUY day whose 20-row close range (max-min over close) / price < 4%"
+    },
+    "mom_lone_buy": {
+      "meaning": "NO BUY (negative confidence): a bottom-tail breach that is the market's ONLY one that day — no participation, an idiosyncratic dip (marked +0.51% / 62% vs +2.67% / 79%)",
+      "trigger": "a fired bottom-tail BUY day on which <= 1 index of the run's universe fired the same action (silent below a 100-code universe)"
+    },
+    "mom_lone_sell": {
+      "meaning": "NO SELL (negative confidence): a top-tail breach that is the market's ONLY one that day — an idiosyncratic pop (marked +0.46% / 64% vs +1.91% / 78%)",
+      "trigger": "a fired top-tail SELL day on which <= 1 index of the run's universe fired the same action (silent below a 100-code universe)"
     }
   }
 }$json$::jsonb,

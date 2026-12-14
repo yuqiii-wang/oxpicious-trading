@@ -40,8 +40,8 @@
 --     reason vocabulary decode
 --   action_wait: fragment — LABEL_CODE.action.wait (the wait-action code
 --     literal: the is_rejection derivation)
---   name_code: fragment — "$2" (the code param the predicates bind; the
---     name CTE reuses it)
+--   name_code: fragment — "$2" (the code-forms text[] param the predicates
+--     bind; the name CTE reuses it — matched with = ANY(...))
 WITH win AS (
     -- 20th-most-recent DISTINCT close date before the anchor:
     -- (win_start, anchor] spans exactly the last 20 trading days.
@@ -188,7 +188,7 @@ WITH win AS (
  ),
  name AS (
     SELECT i.name FROM {{identity_table}} i
-    WHERE i.code = {{name_code}}
+    WHERE i.code = ANY({{name_code}})
     ORDER BY i.date DESC LIMIT 1
  )
  SELECT r.code,

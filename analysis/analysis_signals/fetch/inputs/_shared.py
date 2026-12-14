@@ -4,8 +4,7 @@ first-date lookups every family's input fetch rides on, and the
 shared frame-finalize step (epoch float8 date → datetime64[us] +
 the day-0 ohlcv-boost axis columns as int8 label codes) the
 long-format family fetches end with. Family-specific fetchers live
-in their own modules (_mov_rsi / _boll_std / _ma_cross /
-_options_wall / _options_vix).
+in their own modules (_mov_rsi / _boll_std / _ma_cross / _momentum …).
 """
 from __future__ import annotations
 
@@ -60,6 +59,14 @@ AMOUNT_SOURCE = {
 # dropped the mirror off analysis.mov_ave_spreads_detail)
 AMT_MA_TABLE = "analysis.mov_ave_trading_amt"
 
+# the sec_types whose AMOUNT_SOURCE IS their base OHLCV table (the
+# base-stats alias — ``b`` everywhere per PRICE_SOURCE): only these
+# honor amt_ratio_fragments' ``amount_alias`` short-circuit. etf/stock
+# amounts live in the SEPARATE liquidity-margin stores (the base basic
+# stats tables carry no trading_amount), so those variants keep the b2
+# join regardless.
+AMOUNT_ON_BASE = frozenset({"index", "industry"})
+
 # True first-data-date source per sec_type (the base OHLCV table — the
 # same rows the input fetch admits via b.close IS NOT NULL).
 _FIRST_DATE_SOURCE = {
@@ -67,55 +74,6 @@ _FIRST_DATE_SOURCE = {
     "etf": "stats.etf_basic_stats",
     "stock": "stats.stock_basic_stats",
 }
-
-# stats.options_terms.underlying_target_type per signals sec_type (the
-# options families' universe gate — None = no options for the sec_type)
-_OW_TARGET_TYPE = {"index": "INDEX", "etf": "ETF"}
-
-# the SSE ETF underlyings' code prefixes (51/56/58xxxx) — their chain OI
-# is an accumulated-volume estimator (builds/options/sse: no daily-stats
-# endpoint, OI chained from volume), not true OI
-_SSE_ETF_PREFIX = "5"
-
-
-async def fetch_options_universe(
-    conn, sec_type: str,
-) -> Set[str]:
-    """The sec_type's option underlyings (DISTINCT underlying_code over
-    stats.options_terms by underlying_target_type) — the options
-    families' universe before the family exclusions
-    (resolve_options_universe below) and the active-code intersection.
-    Empty for sec_types without options (stock)."""
-    target = _OW_TARGET_TYPE.get(sec_type)
-    if target is None:
-        return set()
-    # analysis/analysis_signals/fetch/inputs/_shared/options_universe
-    view = render_sql_view(
-        "analysis/analysis_signals/fetch/inputs/_shared/options_universe",
-        target_type=target,
-    )
-    rows = await conn.fetch(view.sql, *view.params)
-    return {r["underlying_code"] for r in rows}
-
-
-async def resolve_options_universe(conn, label: str,
-                                   sec_type: str) -> list[str]:
-    """The options families' universe per (family, sec_type): the
-    sec_type's option underlyings (stats.options_terms by target type)
-    with the family's population exclusions applied. options_wall drops
-    the SSE ETF underlyings — the walls build writes them, but their
-    strength ranks ride the accumulated-volume OI estimator, so the
-    family does not trade them (the documented universe: the 3 indices
-    + the SZSE ETFs). options_vix keeps every underlying (the vol index
-    is settlement-price based — no OI input). Empty for sec_types
-    without options."""
-    if _OW_TARGET_TYPE.get(sec_type) is None:
-        return []
-    universe = sorted(await fetch_options_universe(conn, sec_type))
-    if label == "options_wall" and sec_type == "etf":
-        universe = [c for c in universe
-                    if not c.startswith(_SSE_ETF_PREFIX)]
-    return universe
 
 
 async def resolve_sec_type_universe(conn, sec_type: str) -> list[str]:
@@ -142,29 +100,88 @@ async def resolve_sec_type_universe(conn, sec_type: str) -> list[str]:
 
 
 def amt_ratio_fragments(sec_type: str, base_alias: str = "b",
-                        ma_alias: str | None = None) -> tuple[str, str]:
+                        ma_alias: str | None = None,
+                        code_alias: str | None = None,
+                        amount_alias: str | None = None) -> tuple[str, str]:
     """(select fragment, join fragment) for the turnover-climax axis:
     the day's raw trading_amount over its own 252d turnover MA. NULL-
     safe both legs (a missing amount or MA row → NULL → AXIS_MISSING
     once finalize_input_frame buckets it). ``ma_alias`` names an
     already-joined alias of AMT_MA_TABLE carrying trading_amt_ma252;
-    the default joins the trading-amount table as ``t`` itself."""
+    the default joins the trading-amount table as ``t`` itself.
+    ``code_alias`` overrides the alias providing ``.code`` (default
+    ``base_alias`` — used by per-code LATERAL views whose outer ``req``
+    carries the constant code so Postgres uses runtime partition pruning
+    + Merge Left Join instead of per-row nested-loop probes).
+    ``amount_alias`` names an alias ALREADY in the query that carries
+    AMOUNT_SOURCE[sec_type]'s ``trading_amount`` — pass the base stats
+    alias (``b`` everywhere per PRICE_SOURCE) for the index frames,
+    whose amount source IS the base table: the b2 self-join re-probed
+    the identical PK row per fetched row (monitor.sql_audit P3.1 —
+    12-15% of every index-variant frame call, and ma_cross joined the
+    table twice). Omit it where no such alias exists (rf_break's
+    estimates-driven lateral) or where the amount lives in a DIFFERENT
+    store (etf/stock — the liquidity-margin tables), and the b2 join
+    is emitted as before."""
     st_code = SEC_TYPE_CODE[sec_type]
+    c_alias = code_alias or base_alias
     if ma_alias is None:
         ma_join = (f"LEFT JOIN {AMT_MA_TABLE} t "
                    f"ON t.sec_type = {st_code} "
-                   f"AND t.code = {base_alias}.code "
+                   f"AND t.code = {c_alias}.code "
                    f"AND t.date = {base_alias}.date")
         denom = "NULLIF(t.trading_amt_ma252, 0)"
     else:
         ma_join = ""
         denom = f"NULLIF({ma_alias}.trading_amt_ma252, 0)"
-    joins = (
-        f"LEFT JOIN {AMOUNT_SOURCE[sec_type]} b2 "
-        f"ON b2.code = {base_alias}.code AND b2.date = {base_alias}.date"
-    ) + (f"\n        {ma_join}" if ma_join else "")
-    select = f"(b2.trading_amount::float8 / {denom})::float8 AS amt_ratio"
+    if amount_alias and sec_type in AMOUNT_ON_BASE:
+        amount_col = f"{amount_alias}.trading_amount"
+        joins = ma_join
+    else:
+        amount_col = "b2.trading_amount"
+        joins = (
+            f"LEFT JOIN {AMOUNT_SOURCE[sec_type]} b2 "
+            f"ON b2.code = {c_alias}.code AND b2.date = {base_alias}.date"
+        ) + (f"\n        {ma_join}" if ma_join else "")
+    select = f"({amount_col}::float8 / {denom})::float8 AS amt_ratio"
     return select, joins
+
+
+# Chunk size per SQL round trip (2026-12-09): the family input fetches'
+# shared per-code LATERAL fetch (the rf_break precedent, _rf_break.py —
+# measured 15.5s → 0.96s on the 10 test codes) rides <=32-code chunks:
+# each chunk touches only its own codes' hash partitions (every partner
+# scan is ONE runtime-pruned index range per code — no full-slice hash
+# joins, no per-row 32-partition appends) and releases all
+# AccessShareLocks on the replica between chunks, preventing long
+# single-query lock holds from tripping max_standby_streaming_delay
+# (SQLSTATE 40001). Chunks are code-disjoint over ``sorted(codes)`` and
+# each chunk's result is code-major ORDER BY code, date, so
+# concatenation preserves the exact global row order the former flat
+# ANY($1) fetch returned (row-level md5-verified per family, 2026-12-09).
+_FETCH_CODE_CHUNK = 32
+
+
+async def fetch_lateral_input_rows(
+    conn,
+    sql: str,
+    codes: list[str],
+    params_pre: tuple = (),
+) -> list:
+    """Run a per-code-LATERAL family input fetch in _FETCH_CODE_CHUNK
+    code chunks (the shared engine behind the family input views —
+    see _FETCH_CODE_CHUNK for the plan + lock rationale). ``sql`` binds
+    the chunk's codes as its FIRST positional argument ($1 — the
+    req(code) CTE's unnest, first slot in the template text);
+    ``params_pre`` binds the template's other value args in their text
+    order AFTER it. Returns the concatenated row list in the flat
+    fetch's exact (code, date) order."""
+    codes = sorted(codes)
+    rows: list = []
+    for i in range(0, len(codes), _FETCH_CODE_CHUNK):
+        chunk = codes[i:i + _FETCH_CODE_CHUNK]
+        rows.extend(await conn.fetch(sql, chunk, *params_pre))
+    return rows
 
 
 def finalize_input_frame(df: pd.DataFrame) -> pd.DataFrame:
@@ -339,3 +356,70 @@ async def fetch_market_breadth(conn, sec_type: str) -> pd.DataFrame:
         index=df.index,
     )
     return out[_BREADTH_COLUMNS]
+
+
+class ReplicaFallbackReadConn:
+    """Thin asyncpg read-connection wrapper that mirrors
+    ``_common.db_commons._router``'s one-time primary failover for
+    long-lived pipeline ``read_conn`` sessions.
+
+    The router's built-in retry wraps only its pooled ``execute_async``
+    helper; pipelines holding a standalone replica ``asyncpg.Connection``
+    would otherwise abort on a transient replica recovery conflict
+    (SQLSTATE ``40001`` — the 2026-12-08 ``signals_monthly`` stock-child
+    crashes). On any replica-unavailable SQLSTATE (``40001``, ``57014``,
+    ``57P0x``, ``08xxx``) while on the replica, this wrapper busts the
+    lag-probe cache, swaps its underlying connection to the primary for
+    the remainder of the run, and retries the failed read once."""
+
+    def __init__(self, conn, *, on_replica: bool) -> None:
+        self._conn = conn
+        self._on_replica = on_replica
+
+    async def _run_with_failover(self, method: str, *args, **kwargs):
+        from _common.db_commons import get_db_connection_async
+        from _common.db_commons._router import (
+            _bust_lag_cache,
+            _is_replica_unavailable_error,
+        )
+
+        try:
+            return await getattr(self._conn, method)(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 — narrowed by SQLSTATE check
+            if not (self._on_replica and _is_replica_unavailable_error(exc)):
+                raise
+            _bust_lag_cache()
+            logger.warning(
+                "    [DB] replica read failed (%s); failing over read_conn "
+                "to primary and retrying once", exc,
+            )
+            old_conn = self._conn
+            self._conn = await get_db_connection_async()
+            self._on_replica = False
+            try:
+                await old_conn.close()
+            except Exception:  # noqa: BLE001 — close is best-effort
+                pass
+            return await getattr(self._conn, method)(*args, **kwargs)
+
+    async def fetch(self, query: str, *args, **kwargs):
+        return await self._run_with_failover("fetch", query, *args, **kwargs)
+
+    async def fetchrow(self, query: str, *args, **kwargs):
+        return await self._run_with_failover("fetchrow", query, *args, **kwargs)
+
+    async def fetchval(self, query: str, *args, **kwargs):
+        return await self._run_with_failover("fetchval", query, *args, **kwargs)
+
+    async def execute(self, query: str, *args, **kwargs):
+        return await self._run_with_failover("execute", query, *args, **kwargs)
+
+    async def close(self) -> None:
+        await self._conn.close()
+
+    def terminate(self) -> None:
+        self._conn.terminate()
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+

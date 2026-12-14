@@ -108,10 +108,10 @@ NAV_PAGE_SPEC = "1-5000"
 # silently falls back to an all-funds crawl). The daily trend downloader
 # stays all-funds (products index page — one request for the whole family)
 # regardless of this list.
-ACTIVE_FUNDS_OWNER_ID = "pinebridge"
+ACTIVE_FUNDS_ISSUER_ID = "pinebridge"
 
 ACTIVE_ETF_CODES: Tuple[str, ...] = tuple(
-    sorted(f.code for f in require_active_etf_funds(ACTIVE_FUNDS_OWNER_ID)))
+    sorted(f.code for f in require_active_etf_funds(ACTIVE_FUNDS_ISSUER_ID)))
 
 # Listed-ETF code prefixes (same families as the SSE/SZSE composition
 # downloaders). Used to filter FundArr to exchange-listed ETFs and to

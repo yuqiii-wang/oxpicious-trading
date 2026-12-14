@@ -55,11 +55,20 @@ logger = logging.getLogger(__name__)
 
 
 class ZhipuSearchProvider(BaseOnlineSearchProvider):
-    """Zhipu BigModel implementation (open.bigmodel.cn, zhipu web search)."""
+    """ZhiPu BigModel implementation (open.bigmodel.cn, zhipu web search)."""
 
     name = "zhipu"
     API_KEY_ENV_VARS = ("GLM_ONLINE_SEARCH_KEY", "ZHIPU_API_KEY",
                         "BIGMODEL_API_KEY")
+    # Per-op balance-exhaustion fallbacks (2026-12-06, user-directed
+    # "if zhipu is used up, try TENCENT" + "search vs llm should be
+    # separated as two diff ops, ok from diff src diff providers"): the
+    # SEARCH op falls back to a DIFFERENT SOURCE (zhihu content search,
+    # its own key — tencent serves no search API) and the LLM op to a
+    # DIFFERENT PROVIDER (tencent TokenHub chat). The compose flow
+    # composes the two chains independently.
+    SEARCH_FALLBACK_PROVIDER_NAME = "zhihu"
+    FALLBACK_CHAT_PROVIDER_NAME = "tencent"
     # The DB secret registry's credential family for THIS provider
     # (static.secret_config.secret_type — provider decodes via
     # ext_http_source for web_search rows).
@@ -148,8 +157,9 @@ class ZhipuSearchProvider(BaseOnlineSearchProvider):
     # ------------------------------------------------------------------
     # Contract implementation
     # ------------------------------------------------------------------
-    async def search(self, query: str,
-                     opts: Optional[SearchOptions] = None) -> SearchResponse:
+    async def search_direct(
+        self, query: str,
+        opts: Optional[SearchOptions] = None) -> SearchResponse:
         opts = opts or SearchOptions()
         opts.validate()
         if len(query) > 70:
@@ -171,7 +181,7 @@ class ZhipuSearchProvider(BaseOnlineSearchProvider):
             request_id=data.get("request_id"),
             created=self._created(data))
 
-    async def _chat_complete(
+    async def _chat_complete_direct(
         self, messages, *, model: str,
         request_id: Optional[str] = None,
     ) -> Tuple[str, Dict[str, Any]]:
@@ -187,7 +197,7 @@ class ZhipuSearchProvider(BaseOnlineSearchProvider):
         message = self._message(data)
         return (message.get("content") or ""), (data.get("usage") or {})
 
-    async def summarize(
+    async def _summarize(
         self, query: str, *, model: Optional[str] = None,
         opts: Optional[SearchOptions] = None,
         mode: str = "compose",

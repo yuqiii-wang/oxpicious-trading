@@ -35,7 +35,7 @@
  * collapse splits, prestige tooltips); the cascade vocabulary they share
  * with the page's logic lives in ./newsOrigin.
  */
-import { Box, Chip, Stack, TextField, Tooltip, Typography } from "@mui/material";
+import { Box, Chip, CircularProgress, Stack, TextField, Tooltip, Typography } from "@mui/material";
 import { ChipRow } from "./ChipRow";
 import {
   CELL_KEY,
@@ -108,6 +108,10 @@ interface NewsClassificationPanelProps {
   onAuthorsExpandedChange: (open: boolean) => void;
   /** The author-search box; null when the trimmed input is empty. */
   onAuthorSearchChange: (value: string | null) => void;
+  /** TRUE while the page's provider/author chip fetches are in flight —
+   *  a small spinner trails the News cell row (stale chips stay visible;
+   *  a refetch is never a silent reload). Default false. */
+  loading?: boolean;
 }
 
 /** One provider/author chip: label carries the article count; the tooltip
@@ -167,6 +171,7 @@ export default function NewsClassificationPanel({
   onProvidersExpandedChange,
   onAuthorsExpandedChange,
   onAuthorSearchChange,
+  loading = false,
 }: NewsClassificationPanelProps) {
   // L1 grouping: per-(provider_type × news_type) CELL article totals over
   // the provider list. Known cells render in their curated order; unexpected
@@ -210,6 +215,23 @@ export default function NewsClassificationPanel({
   // origin filter is picked (it clears all of it).
   const allOriginActive = source === null && author === null && activeCell === null;
 
+  // Bottom-up disable propagation: while online search restricts providers,
+  // an L1 News cell whose providers are ALL disabled renders disabled too.
+  const cellHasSearchable = new Set<string>();
+  if (disableUnsearchable) {
+    for (const c of providerChips) {
+      if (isSearchEnabled(c.name)) {
+        cellHasSearchable.add(
+          CELL_KEY({ ptype: c.ptype ?? "web", ntype: c.ntype ?? "news_article" }),
+        );
+      }
+    }
+  }
+  const hiddenProvidersAllDisabled =
+    !providersExpanded &&
+    disableUnsearchable &&
+    providerSplit.hidden.every((c) => !isSearchEnabled(c.name));
+
   return (
     <Stack spacing={0.75}>
       {/* L1 — the (provider_type × news_type) cell chips. */}
@@ -222,18 +244,29 @@ export default function NewsClassificationPanel({
           onClick={onAllOrigin}
           sx={{ fontSize: "0.7rem" }}
         />
-        {cellChips.map((t) => (
-          <Tooltip key={CELL_KEY(t.cell)} title={`${PROVIDER_TYPE_ZH[t.cell.ptype] ?? t.cell.ptype} × ${t.cell.ntype}`}>
-            <Chip
-              label={`${t.label} (${t.count})`}
-              size="small"
-              color={activeCell !== null && CELL_KEY(activeCell) === CELL_KEY(t.cell) ? "primary" : "default"}
-              variant={activeCell !== null && CELL_KEY(activeCell) === CELL_KEY(t.cell) ? "filled" : "outlined"}
-              onClick={() => onCellPick(t.cell)}
-              sx={{ fontSize: "0.7rem" }}
-            />
-          </Tooltip>
-        ))}
+        {cellChips.map((t) => {
+          const cellDisabled = disableUnsearchable && !cellHasSearchable.has(CELL_KEY(t.cell));
+          return (
+            <Tooltip key={CELL_KEY(t.cell)} title={`${PROVIDER_TYPE_ZH[t.cell.ptype] ?? t.cell.ptype} × ${t.cell.ntype}`}>
+              <span style={{ display: "inline-flex" }}>
+                <Chip
+                  label={`${t.label} (${t.count})`}
+                  size="small"
+                  color={activeCell !== null && CELL_KEY(activeCell) === CELL_KEY(t.cell) ? "primary" : "default"}
+                  variant={activeCell !== null && CELL_KEY(activeCell) === CELL_KEY(t.cell) ? "filled" : "outlined"}
+                  disabled={cellDisabled}
+                  onClick={() => {
+                    if (!cellDisabled) onCellPick(t.cell);
+                  }}
+                  sx={{ fontSize: "0.7rem" }}
+                />
+              </span>
+            </Tooltip>
+          );
+        })}
+        {loading && (
+          <CircularProgress size={14} sx={{ alignSelf: "center", color: "text.secondary" }} />
+        )}
       </ChipRow>
       {/* L2 — the active cell's providers; a click loads only that provider
           (and re-anchors the cell to its registry codes). */}
@@ -256,7 +289,10 @@ export default function NewsClassificationPanel({
                 size="small"
                 color="default"
                 variant="outlined"
-                onClick={() => onProvidersExpandedChange(!providersExpanded)}
+                disabled={hiddenProvidersAllDisabled}
+                onClick={() => {
+                  if (!hiddenProvidersAllDisabled) onProvidersExpandedChange(!providersExpanded);
+                }}
                 sx={{ fontSize: "0.7rem" }}
               />
             )}

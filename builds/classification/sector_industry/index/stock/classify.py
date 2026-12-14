@@ -146,10 +146,10 @@ async def classify_stocks(
                     "n_days": meta["n_days"],
                     "first_date": meta["first_date"],
                     "last_date": meta["last_date"],
-                    # Stock owners (listed company names) are not curated in
-                    # sec_owners.json yet — leave NULL until a company-name
+                    # Stock issuers (listed company names) are not curated in
+                    # sec_issuers.json yet — leave NULL until a company-name
                     # source is wired in.
-                    "owner_id": None,
+                    "issuer_id": None,
                 })
         else:
             # No qualifying industry index.  Try THREE fallbacks in order:
@@ -205,7 +205,7 @@ async def classify_stocks(
                 "n_days": meta["n_days"],
                 "first_date": meta["first_date"],
                 "last_date": meta["last_date"],
-                "owner_id": None,
+                "issuer_id": None,
             })
 
     if verbose:

@@ -113,6 +113,12 @@ export interface TooltipContext {
   /** Enabled rolling-OHLC window (trading days) — null when the OHLC-window
    *  overlay is off. */
   roofFloorWindow: number | null;
+  /** Which roof/floor row owns the enabled window ("trend" = the
+   *  Trendlines row's (top, 2nd) trendlines + the Δ-since-anchor plot;
+   *  "gaps" = the Gaps row's slope lines + the gap-since-range plot).
+   *  The literal union mirrors roofFloor/gaps.ts's RoofFloorMode —
+   *  importing it here would cycle (the group imports this module). */
+  roofFloorMode: "trend" | "gaps";
   /** Per-date OHLC extrema arrays for the enabled window (from the top-level
    *  chartData.ohlc rows) — null when the overlay is off. */
   roofFloorWinArrays: {
@@ -138,6 +144,23 @@ export interface TooltipContext {
     changeSinceLastLow: Array<number | null>;
     /** Trading days between `date` and that last low anchor date. */
     daysSinceLastLow: Array<number | null>;
+    /** The rise/fall legs off the WHOLE-window extreme: the 'extreme_leg'
+     *  state codes (1 extending / 0 at_extreme) and the trendline slopes
+     *  from the window's minimum (rise) / maximum (fall) close to `date`
+     *  — price units per trading day. NULL until the 2026-12 rise/fall
+     *  backfill reaches the row. */
+    rise: Array<number | null>;
+    riseSlope: Array<number | null>;
+    fall: Array<number | null>;
+    fallSlope: Array<number | null>;
+    /** The GAP legs (read-time derived in the extras view): close minus
+     *  the window's rolling MIN valid close (gapLow, ≥ 0 — above the
+     *  range's floor) / MAX valid close (gapHigh, ≤ 0 — below the
+     *  range's roof), the same whole-window extremes the rise/fall legs
+     *  measure off. Near the code's stored-history start the window
+     *  truncates to the available rows. */
+    gapLow: Array<number | null>;
+    gapHigh: Array<number | null>;
   } | null;
   /** Top-10% OHLC Days: the gaps store's per-date anatomy, index-aligned
    *  with dates — null when the group is off or not loaded. */

@@ -5,9 +5,10 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "monthly",
+  "dependent_prev_task": [],
   "priority": 50,
   "schedule": "first run of each month in the nightly chain (builds_monthly tier, after builds_daily has populated turnover data; in-script monthly guard — no-op when as_of is already in the current month)",
-  "notes": "Rebuild stats.sec_importance_ranks (per-type 0-9 processing-importance bands). Ranks 0-1 of every sec_type are hand-curated from database/sec_statics/importance_rules/<type>_<rank>_rank.json; the computed ladder fills 2-9 from turnover/composition data. Downloads/builds/analysis enumerate codes rank 0->9 from this table (_common.importance).",
+  "notes": "Rebuild stats.sec_importance_ranks (per-type 0-9 processing-importance bands). Ranks 0-1 of every sec_type are curated from database/sec_statics/importance_rules/<type>_<rank>_rank.json (explicit codes plus stock include_index_constituents — 000300 沪深300 and 000688 科创50 expanded from stats.sec_composition latest snapshots); the computed ladder fills 2-9 from turnover/composition data. Downloads/builds/analysis enumerate codes rank 0->9 from this table (_common.importance).",
   "source_ref": "scripts/orchestration/builds_monthly.json",
-  "updated_at": "2026-11-24T00:00:00.000000+00:00"
+  "updated_at": "2026-12-13T03:29:18.237153+00:00"
 }

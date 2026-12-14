@@ -41,7 +41,7 @@ export default function MarketCrowdednessPage() {
       backPath="/analysis/commons"
       backLabel="back to commons"
       subtitle={(headerLabel) =>
-        `${headerLabel} — daily close + trading amount from stats, with the market crowdedness curve (the percentile-normalized blend of hot-stock concentration, flow change, co-movement and valuation vs the pool's own 1-year history; hot set ranked by 60-day mean amount; tooltip carries the pillar percentiles, top 1/5/10% amount shares and effective traded-name count). Pick an index or an industry from the classification nav.`}
+        `${headerLabel} — the market-crowdedness curve: how concentrated the pool's trading is in its hottest stocks, a percentile-normalized blend of concentration, flow change, co-movement and valuation vs the pool's own 1-year history.`}
       themesSources={MARKET_CROWDEDNESS_THEMES_SOURCES}
       secTypes={["index", "industry"]}
       defaultSecType="index"

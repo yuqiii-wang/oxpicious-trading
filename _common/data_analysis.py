@@ -10,6 +10,16 @@ and steps shared by every analysis script:
     pool sized to ``--max-concurrent``. Both moved here into the
     ``amain()`` template: header → connect → run() → timed close →
     wall time.
+  - READ connection: ``amain()`` also opens ``self.read_conn`` — the
+    LAG-GATED replica read route (``read_target_async()`` in
+    ``_common.db_commons._router``: the replica serves SOURCE reads
+    while its WAL byte backlog is at or under 64MB, else the primary).
+    Subclasses pass ``self.read_conn`` to SOURCE-table fetches
+    (stats.*, other pipelines' outputs) and keep ``self.conn`` for
+    OWN-target reads (frontier/existing-keys of this run's output
+    tables), MIXED bookkeeping reads, read-after-write summaries, and
+    ALL writes. Physical replication is never ahead of the primary, so
+    the worst case inside a lag window is extra idempotent recompute.
   - sec_type scaffolding: ``--sec-type`` choice + ``resolve_sec_types()``
     (one sec_type when given, all configured ones otherwise).
   - shared steps as methods:
@@ -64,6 +74,7 @@ class DataAnalysis(DataPipeline):
     def __init__(self, args: argparse.Namespace | None = None) -> None:
         super().__init__(args)
         self.conn = None
+        self.read_conn = None
         self.pool = None
 
     # ------------------------------------------------------------------
@@ -114,18 +125,43 @@ class DataAnalysis(DataPipeline):
     # amain override: shared DB connection lifecycle
     # ------------------------------------------------------------------
     async def amain(self) -> None:
-        """header → connect (conn + optional pool) → run() → timed close
-        → wall time.
+        """header → connect (conn + read_conn + optional pool) → run()
+        → timed close → wall time.
 
         The finally-close runs on exceptions too — an analysis that dies
-        mid-run must not leak its backend connection.
+        mid-run must not leak its backend connections.
         """
         from _common.build_commons import print_build_header, print_wall_time
-        from _common.db_commons import get_db_connection_async
+        from _common.db_commons import (
+            REPLICA_MAX_LAG_BYTES,
+            get_db_connection_async,
+            get_read_db_connection_async,
+            read_target_async,
+        )
 
         self.t0 = time.time()
         print_build_header(self.title, **self.header_fields())
         self.conn = await get_db_connection_async()
+        # Lag-gated read route: the replica serves SOURCE reads while its
+        # WAL replay backlog is at or under the 64MB cap, else the primary
+        # for this run (the probe decision is logged with its reason).
+        route = await read_target_async()
+        if route.target == "replica":
+            self.read_conn = await get_read_db_connection_async()
+            reason = f"backlog {(route.backlog_bytes or 0) / 1048576:.1f}MB"
+        else:
+            self.read_conn = await get_db_connection_async()
+            if route.backlog_bytes is not None:
+                reason = (
+                    f"backlog {route.backlog_bytes / 1048576:.1f}MB > "
+                    f"{REPLICA_MAX_LAG_BYTES / 1048576:.0f}MB cap"
+                )
+            else:
+                reason = "lag probe failed"
+        if self.logger:
+            self.logger.info(
+                f"    [DB] read conn -> {route.target} ({reason})"
+            )
         if self.pool_size:
             from _common.db_commons import get_db_pool_async
 
@@ -135,6 +171,8 @@ class DataAnalysis(DataPipeline):
         try:
             await self.run()
         finally:
+            if self.read_conn is not None:
+                await self.close_conn(self.read_conn)
             await self.close_conn(self.conn)
             if self.pool is not None:
                 await self.close_pool(self.pool)
@@ -205,9 +243,10 @@ class DataAnalysis(DataPipeline):
         """Map member index codes -> their industry_ids (sec_classification).
 
         Shared by analysis_composites and market_beta.corr
-        filtered mode (--code CODE[,CODE...]).
+        filtered mode (--code CODE[,CODE...]). SOURCE read — rides the
+        lag-gated read connection.
         """
-        rows = await self.conn.fetch(
+        rows = await self.read_conn.fetch(
             """
             SELECT DISTINCT industry_id
             FROM stats.sec_classification

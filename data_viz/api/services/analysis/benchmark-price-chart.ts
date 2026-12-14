@@ -57,33 +57,26 @@ export async function getBenchmarkPriceChart(
 }
 
 // ----------------------------------------------------------------------------
-//  getIndustryAttributionPriceSeries — returns the benchmark close + the
-//  non-this-industry price columns for ONE (industry_id, benchmark_code) pair.
-//  Drives the green/red shade overlay on the BenchmarkPriceChart.
+//  getIndustryAttributionPriceSeries — returns the non-this-industry price
+//  column (the fixed 60d rolling window) + shared weight for ONE
+//  (industry_id, benchmark_code) pair. Drives the green/red shade overlay +
+//  the trading-amount bar highlight on the BenchmarkPriceChart; the
+//  benchmark line itself comes from getBenchmarkPriceChart (fetched once per
+//  benchmark, not per industry — the duplicated benchmark_close /
+//  benchmark_rolling columns, the never-read daily-snapshot column and the
+//  5 never-read rolling windows were trimmed 2026-12-12).
 //
-//  Source: analysis.industry_attributions (LEFT JOIN stats.index_basic_stats
-//  for benchmark close). benchmark_rolling is computed via a window function
-//  (100 × close / first_value(close)).
+//  Source: analysis.industry_attributions, attribution_type='trading_amt'
+//  pinned (the 'equal' rows duplicate the same daily values — without the
+//  filter every date came back twice).
 //
 //  Only broad-market benchmarks have non-NULL non_this_industry_* values
-//  (computed by the attributions step). For non-broad benchmarks the rows
-//  still contain benchmark_close + benchmark_rolling so the chart can render
-//  the benchmark line alone.
-//
-//  The 5 rolling_Xdays_price columns (5/20/60/252/504) are returned as-is;
-//  the frontend dropdown picks which one drives the shade overlay.
+//  (computed by the attributions step); for non-broad benchmarks the shade
+//  columns are NULL and the chart skips the overlay.
 // ----------------------------------------------------------------------------
 interface DbAttributionPriceRow extends QueryResultRow {
   date: Date | string;
-  benchmark_close: number | null;
-  benchmark_rolling: number | null;
-  non_this_industry_price: number | null;
-  non_this_industry_rolling_5days_price: number | null;
-  non_this_industry_rolling_20days_price: number | null;
   non_this_industry_rolling_60days_price: number | null;
-  non_this_industry_rolling_120days_price: number | null;
-  non_this_industry_rolling_252days_price: number | null;
-  non_this_industry_rolling_504days_price: number | null;
   benchmark_shared_weight: number | null;
   industry_label: string | null;
   benchmark_name: string | null;
@@ -99,11 +92,9 @@ export async function getIndustryAttributionPriceSeries(
   if (!industryId) throw new Error("Missing 'industry_id' parameter");
   if (!benchmarkCode) throw new Error("Missing 'benchmark_code' parameter");
 
-  // NOTE: aliases strip the `benchmark_` prefix from the column names so the
-  // row keys match the DbAttributionPriceRow interface and the response
-  // payload field names. Also uses LATERAL ... LIMIT 1 for industry_label to
-  // avoid row multiplication when an industry has multiple member indices
-  // in stats.sec_classification. The SELECT lives in the sql view
+  // Uses LATERAL ... LIMIT 1 for industry_label to avoid row multiplication
+  // when an industry has multiple member indices in stats.sec_classification.
+  // The SELECT lives in the sql view
   // data_viz/api/services/analysis/benchmark-price-chart/attribution_price_series.
   const rows = await querySqlView<DbAttributionPriceRow>(
     "data_viz/api/services/analysis/benchmark-price-chart/attribution_price_series",
@@ -118,15 +109,7 @@ export async function getIndustryAttributionPriceSeries(
     is_broad_market: rows[0]?.is_broad_market ?? null,
     rows: rows.map((r) => ({
       date: formatDate(r.date),
-      benchmark_close: toNum(r.benchmark_close),
-      benchmark_rolling: toNum(r.benchmark_rolling),
-      non_this_industry_price: toNum(r.non_this_industry_price),
-      non_this_industry_rolling_5days_price: toNum(r.non_this_industry_rolling_5days_price),
-      non_this_industry_rolling_20days_price: toNum(r.non_this_industry_rolling_20days_price),
       non_this_industry_rolling_60days_price: toNum(r.non_this_industry_rolling_60days_price),
-      non_this_industry_rolling_120days_price: toNum(r.non_this_industry_rolling_120days_price),
-      non_this_industry_rolling_252days_price: toNum(r.non_this_industry_rolling_252days_price),
-      non_this_industry_rolling_504days_price: toNum(r.non_this_industry_rolling_504days_price),
       benchmark_shared_weight: toNum(r.benchmark_shared_weight),
     })),
   };

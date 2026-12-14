@@ -75,7 +75,7 @@ def plan_system_prompt() -> str:
     "from the ask's own vocabulary (moving_average_state, "
     "rsi_momentum, bollinger_position, ma_spread_trend, "
     "valuation_level, volume_price_behavior, signal_consensus, "
-    "options_wall_positioning, margin_flows, risk_factors, "
+    "margin_flows, risk_factors, "
     "...). NEVER an operation verb — fetch_/load_/query_/"
     "get_/read_/check_/verify_/compute_/write_ and the like are "
     "REJECTED: the tag says what the step is ABOUT, not what it does\n"

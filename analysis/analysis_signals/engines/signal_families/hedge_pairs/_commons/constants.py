@@ -55,6 +55,10 @@ DEBT_WASH_CODE = PORTFOLIO_SUB_TYPE_CODE["debt_wash"]
 # back below its trailing-year band high)
 DEBT_WASH_KIND = "debt_level_seesaw_wash"
 DEBT_HIGH_TURN_KIND = "debt_yield_high_turn"
+# the BLOW-OFF MIRROR (2026-12-02, the both-directions rule): the
+# index's RSI TOP-tail blow-off under the yield-SPIKE anchor — SELL the
+# index, BUY the bond (the wash's mirror image)
+DEBT_BLOWOFF_KIND = "debt_yield_spike_blowoff"
 # the REGISTERED cells' TARGET PORTFOLIO RULES (the mapping the writer
 # resolves through the _sourced_member markers): the shared market
 # cells map to the trio_wash rules ONLY — the DEBT-mode debt_wash rules

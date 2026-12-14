@@ -69,6 +69,17 @@ CREATE TABLE analysis.mov_ave_rsi (
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p15
 SELECT public.create_hash_partitions('analysis', 'mov_ave_rsi', 16);
 
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_rsi_sec_type_date
+    ON analysis.mov_ave_rsi (sec_type, date);
+
 -- NOTE: the PK (code, sec_type, date) serves per-code lookups, but it
 -- CANNOT serve sec_type-scoped reads — sec_type is its SECOND column, so
 -- a build/read filtered on sec_type alone (analysis_forecasts' input

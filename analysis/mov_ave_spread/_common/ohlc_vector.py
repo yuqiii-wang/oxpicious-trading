@@ -306,7 +306,8 @@ def compute_group_anchors_all_windows(
         high_line_slope_Wd, low_Wd, low_date_Wd, low_2nd_Wd,
         low_2nd_date_Wd, low_line_slope_Wd,
         change_since_last_high_Wd, days_since_last_high_Wd,
-        change_since_last_low_Wd, days_since_last_low_Wd.
+        change_since_last_low_Wd, days_since_last_low_Wd,
+        rise_Wd, rise_slope_Wd, fall_Wd, fall_slope_Wd.
     """
     n: int = len(g)
     # Unwrap ONCE at the pandas→numpy boundary (B-A1 convention): arrays
@@ -378,6 +379,50 @@ def compute_group_anchors_all_windows(
             )
             out[f"change_since_last_{tag}_{w}d"] = change
             out[f"days_since_last_{tag}_{w}d"] = days
+
+            # The rise/fall leg off the WHOLE-window extreme (the full
+            # region's min/max valid CLOSE, ties -> earliest — the same
+            # close basis as the anchors). One extra range query per
+            # (sign, window) on the SHARED sparse table. The high side
+            # carries the FALL leg (its extreme is the peak), the low
+            # side the RISE leg (the trough).
+            leg: str = "fall" if tag == "high" else "rise"
+            jlo_w: np.ndarray = pref[a]
+            jhi_w: np.ndarray = pref[b + 1] - 1
+            q_w: np.ndarray = _range_argmax(
+                vtbl, svals[V],
+                np.where(has_ext, jlo_w, -1), np.where(has_ext, jhi_w, -1),
+                has_ext,
+            )
+            ext: np.ndarray = _gather_pos(V, q_w)
+            ext_val: np.ndarray = _gather_float(close, ext)
+            ok_leg: np.ndarray = ext >= 0
+            days_leg: np.ndarray = np.where(
+                ok_leg, (idx - ext).astype(np.float64), np.nan,
+            )
+            # Slope of the trendline from the extreme to `date`, in
+            # price units per trading day: rise >= 0 / fall <= 0 by
+            # construction (the window INCLUDES today). NaN when the
+            # extreme is absent or IS today (0-day distance). The
+            # guarded denominator keeps the always-evaluated division
+            # away from 0.
+            safe_days: np.ndarray = np.where(days_leg >= 1, days_leg, 1.0)
+            out[f"{leg}_slope_{w}d"] = np.where(
+                ok_leg & (days_leg >= 1),
+                (close - ext_val) / safe_days,
+                np.nan,
+            )
+            # static.label_dim 'extreme_leg' state (as float64 riding
+            # the frame; int-string at the CSV emit boundary): 1
+            # extending = the close has moved off the extreme (strictly
+            # above the trough / below the peak); 0 at_extreme = the
+            # close sits exactly on it. NaN when the window holds no
+            # valid close.
+            if leg == "rise":
+                leg_state: np.ndarray = np.where(close > ext_val, 1.0, 0.0)
+            else:
+                leg_state = np.where(close < ext_val, 1.0, 0.0)
+            out[f"{leg}_{w}d"] = np.where(ok_leg, leg_state, np.nan)
 
     # Build the output with the REAL pandas class (B-A1 convention):
     # the proxied constructor walks columns of host ndarrays element-by-

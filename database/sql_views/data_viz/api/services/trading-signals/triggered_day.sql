@@ -24,8 +24,6 @@
 --   hist_signal_sub_type_decode: fragment — labelDecodeSql("signal_sub_type", "s.signal_sub_type")
 --   wait_code: fragment — LABEL_CODE.action.wait
 --   hist_sec_type_code: fragment — LABEL_CODE.sec_type[secType]
---   hist_options_wall_code: fragment — LABEL_CODE.signal_type.options_wall
---   hist_options_vix_code: fragment — LABEL_CODE.signal_type.options_vix
 --   action_decode: fragment — labelDecodeSql("action", "r.action")
 --   regime_decode: fragment — labelDecodeSql("regime", "r.regime_state")
 --   identity_table: fragment — IDENTITY_TABLE[secType]
@@ -62,11 +60,6 @@ WITH win AS (
                FALSE         AS is_rejection
         FROM live.live_signals s
         WHERE s.sec_type = {{sec_type}} AND s.date = {{date}}::date
-          -- the options families live on their own page (see
-          -- fetchTradingSignalConfigs) — the shared day view excludes
-          -- them
-          AND s.signal_type <> 'options_wall'
-          AND s.signal_type <> 'options_vix'
      ),
      history AS (
         -- THE ANALYSIS ANCHORS — the day's close-trigger records (one
@@ -99,8 +92,6 @@ WITH win AS (
         FROM analysis_signals.history_signals s
         WHERE s.sec_type = {{hist_sec_type_code}}
           AND s.date = {{date}}::date
-          AND s.signal_type <> {{hist_options_wall_code}}
-          AND s.signal_type <> {{hist_options_vix_code}}
      ),
      combined AS (
         SELECT h.* FROM history h

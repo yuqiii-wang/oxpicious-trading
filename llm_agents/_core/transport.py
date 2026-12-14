@@ -168,7 +168,7 @@ class RetryingJsonClient:
             except (requests.Timeout, requests.ConnectionError) as e:
                 last_exc = LlmProviderError(
                     f"{self.name}: transport error on {url}: "
-                    f"{type(e).__name__}: {e}")
+                    f"{type(e).__name__}: {e}", provider=self.name)
                 logger.warning("    [%s] %s (attempt %d/%d)", self.name,
                                last_exc, attempt + 1, self.max_attempts)
                 self._sleep_backoff(attempt)
@@ -182,7 +182,7 @@ class RetryingJsonClient:
                 if resp.status_code in self.retry_statuses:
                     last_exc = LlmProviderError(
                         f"{self.name}: HTTP {resp.status_code} on {url}",
-                        status=resp.status_code)
+                        status=resp.status_code, provider=self.name)
                     logger.warning("    [%s] %s (attempt %d/%d)", self.name,
                                    last_exc, attempt + 1, self.max_attempts)
                     self._sleep_backoff(attempt)
@@ -190,7 +190,7 @@ class RetryingJsonClient:
                 raise LlmProviderError(
                     f"{self.name}: non-JSON response (HTTP "
                     f"{resp.status_code}): {resp.text[:200]!r}",
-                    status=resp.status_code) from None
+                    status=resp.status_code, provider=self.name) from None
             err = data.get("error") if isinstance(data, dict) else None
             if err is not None:
                 code = str(err.get("code") or "")
@@ -202,11 +202,11 @@ class RetryingJsonClient:
                     self._sleep_backoff(attempt)
                     continue
                 raise LlmProviderError(message, status=resp.status_code,
-                                       code=code or None)
+                                       code=code or None, provider=self.name)
             if resp.status_code in self.retry_statuses:
                 last_exc = LlmProviderError(
                     f"{self.name}: HTTP {resp.status_code} on {url}",
-                    status=resp.status_code)
+                    status=resp.status_code, provider=self.name)
                 logger.warning("    [%s] %s (attempt %d/%d)", self.name,
                                last_exc, attempt + 1, self.max_attempts)
                 self._sleep_backoff(attempt)
@@ -214,9 +214,11 @@ class RetryingJsonClient:
             if not resp.ok:
                 raise LlmProviderError(
                     f"{self.name}: HTTP {resp.status_code} on {url}: "
-                    f"{resp.text[:200]!r}", status=resp.status_code)
+                    f"{resp.text[:200]!r}", status=resp.status_code,
+                    provider=self.name)
             return data, resp.status_code
-        raise last_exc or LlmProviderError(f"{self.name}: request failed")
+        raise last_exc or LlmProviderError(
+            f"{self.name}: request failed", provider=self.name)
 
     def _sleep_backoff(self, attempt: int) -> None:
         backoff = self.backoff[min(attempt, len(self.backoff) - 1)]

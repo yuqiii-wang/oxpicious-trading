@@ -1,0 +1,14 @@
+{
+  "1": {
+    "script": "downloads.macro.gold_silver",
+    "src_host": "sge",
+    "can_be_parallel": false,
+    "note": "the NON-TRADING-DAY half of the crypto daily cadence (user-directed 2026-12-05 'crypto is 24/7, should download every day not just weekday'): the nightly chain fires TRADING days only, so its downloads_daily step 31 cannot reach a Saturday/Sunday/CN-holiday — this tier, driven by the maintainer's crypto_daily job at 12:00 China time on non-trading days, re-fetches the same temps/gold_silver full-history set (the Binance-mirror BTC/ETH daily klines are UTC-day bars on a 24/7 market: the in-progress UTC day is dropped, so each run lands the previous UTC day; the SGE/COMEX legs simply re-write their newest rows — a no-op upsert). Every run overwrites the FULL history per instrument, so any fire — this tier's or the chain's — carries every prior gap; the trading-day nights stay the chain's step 31"
+  },
+  "2": {
+    "script": "builds.macro",
+    "after": ["downloads.macro.gold_silver"],
+    "can_be_parallel": false,
+    "note": "lands the fresh CSVs into stats.macro_identity/basic_stats — the same build the chain runs as builds_daily step 12 (incremental missing-date upsert + the newest-row refresh); without it a weekend download would sit in temps until the next trading night's build and the Macro tab would show no weekend crypto bars"
+  }
+}

@@ -3,8 +3,10 @@
   "kind": "derive",
   "tables": [
     {
-      "table": "analysis.mov_ave_momentum"
+      "table": "analysis.mov_ave_momentum",
+      "code_scope": "^\\d{6}$",
+      "min_codes": 50
     }
   ],
-  "notes": "Presence = the session in analysis.mov_ave_momentum (per-session dense over the study indices). mov_ave_price_vs_amt reads the same sessions but costs seconds cold (16 hash partitions, no date-prunable index), so it is not a second slice."
+  "notes": "Presence = the session in analysis.mov_ave_momentum at a COMPLETENESS floor: >=50 distinct bare-6-digit codes (2026-12-05, the scoping fix). The former plain any-row probe is date-grain over the whole table, so ANY sec_type's rows mask the others' missing dates — the macro scope (sec_type 5: its US-calendar series carry rows on A-share holidays; the CN-policy series only on observation dates) or a single-code rebuild made every expected session look present and the nightly chain skipped the step for two nights (2026-12-03/12-04) while the equity universes lagged at 12-02 (the daily data check's 'stale'). The bare-6-digit slice covers the ETF + index universes (hundreds of codes a night); industry (BANKS-style), stock (.SZ/.SS-suffixed) and macro (symbolic: ust / SPX / GC / omo_rate …) codes fall outside the regex, so neither can satisfy the floor alone. mov_ave_price_vs_amt reads the same sessions but costs seconds cold (16 hash partitions, no date-prunable index), so it is not a second slice."
 }

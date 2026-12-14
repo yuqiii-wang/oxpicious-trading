@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from _common.labels import BOND_TENOR_CODE
+from _common.labels import BOND_TENOR_CODE, BOND_TENOR_MEAN_CODES
 
 # ---------------------------------------------------------------------------
 #  Per-sec_type source mapping — each security sec_type's daily-bar table
@@ -84,10 +84,12 @@ ENABLED_SEC_TYPES: tuple[str, ...] = ("index", "debt")
 DEBT_TREASURY_CURVE = "cgb"
 DEBT_TREASURY_TENOR_COLS: tuple[str, ...] = (
     "cb_1y", "cb_5y", "cb_10y", "cb_30y",
+    "cb_all", "cb_short", "cb_long",
 )
 DEBT_CREDIT_TENOR_CODES: tuple[int, ...] = (
     BOND_TENOR_CODE["1y"], BOND_TENOR_CODE["3y"],
     BOND_TENOR_CODE["5y"], BOND_TENOR_CODE["10y"],
+    *BOND_TENOR_MEAN_CODES,
 )
 
 # THE DEBT GRAMMAR'S WINDOW (2026-11-30, user-directed "for debt the

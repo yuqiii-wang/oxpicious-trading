@@ -14,7 +14,14 @@ metric semantics and industry anchors):
   iv_skew.py    — IV skew stats (ATM/25d wings/risk reversal) + iv_smile
                  (OI-wtd 3rd moment of IV, pricing)
   vix.py        — 30d model-free implied-vol index per underlying
-                 (CBOE VIX methodology off raw settlement prices)
+                 (CBOE VIX methodology off raw settlement prices;
+                 _constant_maturity is the shared 30d / 90d interpolation)
+  vol_index_stats.py — the VIX statistical guide (2026-12-09): rolling
+                 z-scores, trailing-year percentile rank, the constant-90d
+                 VIX3M twin + 30/90 term ratio, realized vol + VRP
+  strike_walls.py — the options-walls statistical guide (2026-12-09): the
+                 per-strike near-term OI wall + whole-chain GEX profile
+                 and its daily call / put wall + gamma-pin headline
   vol_spot_corr.py — rolling corr of the vol index vs spot log-returns
                  (the VIX-vs-spot "fear gauge" relation)
   greek_delta.py — delta-weighted put/call OI ratio dpcr (PCR refinement,
@@ -54,7 +61,17 @@ from analysis.options.compute.moneyness import (
 )
 from analysis.options.compute.oi_stats import compute_options_oi_stats
 from analysis.options.compute.skewness import compute_options_skewness_stats
+from analysis.options.compute.strike_walls import (
+    StrikeWallsGexComputer,
+    StrikeWallsGexParams,
+    StrikeWallsGexResult,
+)
 from analysis.options.compute.vix import compute_options_vol_index
+from analysis.options.compute.vol_index_stats import (
+    VolIndexStatsComputer,
+    VolIndexStatsParams,
+    compute_vol_index_90d,
+)
 from analysis.options.compute.vol_spot_corr import (
     compute_options_vol_spot_corr,
 )
@@ -82,4 +99,10 @@ __all__ = [
     "compute_options_greek_gamma_skew_stats",
     "compute_options_greek_vega_skew_stats",
     "GREEK_SKEW_COMPUTERS",
+    "VolIndexStatsComputer",
+    "VolIndexStatsParams",
+    "compute_vol_index_90d",
+    "StrikeWallsGexComputer",
+    "StrikeWallsGexParams",
+    "StrikeWallsGexResult",
 ]

@@ -38,6 +38,9 @@ from analysis.options.config import (
     WALLS_TABLE_NAME,
     IV_SKEW_TABLE_NAME,
     OI_TABLE_NAME,
+    VOL_INDEX_STATS_TABLE_NAME,
+    STRIKE_OI_GEX_TABLE_NAME,
+    WALL_GEX_STATS_TABLE_NAME,
 )
 
 # PK columns shared by the expiry-group tables.
@@ -69,6 +72,26 @@ def _records_frame(rows, columns: list[str]) -> pd.DataFrame:
     (keys follow the SELECT order).
     """
     return pd.DataFrame(rec_cols(rows), columns=columns)
+
+
+# ---- Settled sessions (the write gate) -------------------------------------
+
+async def fetch_settled_sessions(conn) -> set:
+    """Every (underlying_code, date) session holding a settled contract.
+
+    Returns a set of (underlying_code, datetime.date) tuples — the key
+    shape ``_pk_mask_host`` probes against a frame's (underlying_code,
+    date) columns. The module's write gate drops result rows of sessions
+    absent here (a pre-close "skeleton" session: terms / strike / OI
+    before the EOD data lands). Rides the WRITE connection — stats may
+    have been refreshed earlier in the same run.
+
+    Args:
+        conn: async DB connection.
+    """
+    view = render_sql_view("analysis/options/fetch/settled_sessions")
+    rows = await conn.fetch(view.sql, *view.params)
+    return {tuple(r) for r in rows}
 
 
 # ---- Skewness stats fetchers -----------------------------------------------
@@ -182,6 +205,7 @@ async def fetch_missing_skewness_groups(
     sec_type: str | None = None,
     table_name: str = SKEWNESS_TABLE_NAME,
     skew_type: str | None = None,
+    read_conn=None,
 ) -> list:
     """Fetch (date, option_type, underlying_code, expiry_date) tuples
     missing from the target stats table (skewness or OI).
@@ -193,7 +217,8 @@ async def fetch_missing_skewness_groups(
     that need computation.
 
     Args:
-        conn: async DB connection.
+        conn: async DB connection (the write conn — carries the own-target
+            existing-PK probe below).
         sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
         table_name: Target table checked for missing PKs (defaults to the
             skewness table; the OI pipeline passes its own table).
@@ -201,6 +226,8 @@ async def fetch_missing_skewness_groups(
             rows (options_skewness_stats separates data sources by
             skew_type: 'oi_moneyness' / 'iv_smile'). Only used when the
             target table has that column.
+        read_conn: the caller's lag-gated read conn — the SOURCE probe
+            (stats.options_*) rides it when passed; None = conn.
     """
     sec_filter = _sec_type_where(sec_type)
     sql = f"""
@@ -218,7 +245,9 @@ async def fetch_missing_skewness_groups(
           {sec_filter}
         ORDER BY date, option_type, underlying_code, expiry_date
     """
-    rows = await conn.fetch(sql)
+    # SOURCE probe — lag-gated read conn when passed (the module
+    # convention: read_conn carries the SRC reads).
+    rows = await (read_conn or conn).fetch(sql)
     if not rows:
         return []
 
@@ -333,6 +362,7 @@ async def fetch_oi_rows(conn, sec_type: str | None = None) -> pd.DataFrame:
 async def fetch_missing_oi_groups(
     conn,
     sec_type: str | None = None,
+    read_conn=None,
 ) -> list:
     """Fetch (date, option_type, underlying_code, expiry_date) tuples
     missing from analysis.options_oi_stats.
@@ -343,8 +373,11 @@ async def fetch_missing_oi_groups(
     raw distinct source tuples and existing rows are matched as-is.
 
     Args:
-        conn: async DB connection.
+        conn: async DB connection (the write conn — carries the own-target
+            existing-PK probe below).
         sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn — the SOURCE probe
+            (stats.options_*) rides it when passed; None = conn.
     """
     sec_filter = _sec_type_where(sec_type)
     sql = f"""
@@ -362,7 +395,9 @@ async def fetch_missing_oi_groups(
           {sec_filter}
         ORDER BY date, option_type, underlying_code, expiry_date
     """
-    rows = await conn.fetch(sql)
+    # SOURCE probe — lag-gated read conn when passed (the module
+    # convention: read_conn carries the SRC reads).
+    rows = await (read_conn or conn).fetch(sql)
     if not rows:
         return []
 
@@ -443,6 +478,7 @@ async def fetch_missing_iv_skew_groups(
     sec_type: str | None = None,
     table_name: str = IV_SKEW_TABLE_NAME,
     skew_type: str | None = None,
+    read_conn=None,
 ) -> list:
     """Fetch (date, option_type, underlying_code, expiry_date) tuples
     missing from the IV skew stats table.
@@ -462,6 +498,8 @@ async def fetch_missing_iv_skew_groups(
         skew_type: Optional skew_type filter on the target table's existing
             rows (used when table_name is options_skewness_stats, which
             separates data sources by skew_type).
+        read_conn: the caller's lag-gated read conn — the SOURCE probe
+            (stats.options_*) rides it when passed; None = conn.
     """
     sec_filter = _sec_type_where(sec_type)
     sql = f"""
@@ -481,7 +519,9 @@ async def fetch_missing_iv_skew_groups(
           {sec_filter}
         ORDER BY date, option_type, underlying_code, expiry_date
     """
-    rows = await conn.fetch(sql)
+    # SOURCE probe — lag-gated read conn when passed (the module
+    # convention: read_conn carries the SRC reads).
+    rows = await (read_conn or conn).fetch(sql)
     if not rows:
         return []
 
@@ -570,6 +610,7 @@ async def fetch_vol_index_rows(conn, sec_type: str | None = None) -> pd.DataFram
 async def fetch_missing_vol_index_dates(
     conn,
     sec_type: str | None = None,
+    read_conn=None,
 ) -> list:
     """Fetch (underlying_code, date) pairs missing from options_vol_index.
 
@@ -577,8 +618,11 @@ async def fetch_missing_vol_index_dates(
     computable whenever any valid contract row exists for the underlying.
 
     Args:
-        conn: async DB connection.
+        conn: async DB connection (the write conn — carries the own-target
+            existing-PK probe below).
         sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn — the SOURCE probe
+            (stats.options_*) rides it when passed; None = conn.
     """
     from analysis.options.config import (
         VOL_INDEX_PK_COLUMNS,
@@ -598,7 +642,9 @@ async def fetch_missing_vol_index_dates(
           {sec_filter}
         ORDER BY t.underlying_code, date
     """
-    rows = await conn.fetch(sql)
+    # SOURCE probe — lag-gated read conn when passed (the module
+    # convention: read_conn carries the SRC reads).
+    rows = await (read_conn or conn).fetch(sql)
     if not rows:
         return []
 
@@ -624,6 +670,7 @@ async def fetch_missing_vol_index_dates(
 async def fetch_missing_bands_dates(
     conn,
     sec_type: str | None = None,
+    read_conn=None,
 ) -> list:
     """Fetch (underlying_code, date) pairs missing from options_bands.
 
@@ -633,8 +680,11 @@ async def fetch_missing_bands_dates(
     walls pipeline.
 
     Args:
-        conn: async DB connection.
+        conn: async DB connection (the write conn — carries the own-target
+            existing-PK probe below).
         sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn — the SOURCE probe
+            (stats.options_*) rides it when passed; None = conn.
     """
     from analysis.options.config import (
         BANDS_PK_COLUMNS,
@@ -654,7 +704,9 @@ async def fetch_missing_bands_dates(
           {sec_filter}
         ORDER BY t.underlying_code, date
     """
-    rows = await conn.fetch(sql)
+    # SOURCE probe — lag-gated read conn when passed (the module
+    # convention: read_conn carries the SRC reads).
+    rows = await (read_conn or conn).fetch(sql)
     if not rows:
         return []
 
@@ -763,12 +815,20 @@ async def fetch_computed_zone_rows(
 async def fetch_missing_walls_groups(
     conn,
     sec_type: str | None = None,
+    read_conn=None,
 ) -> list:
     """Fetch (date, option_type, underlying_code, expiry_date, wall_type)
     tuples missing from analysis.options_walls.
 
     Returns list of tuples that need computation. Each expiry group needs
     the zone wall for both option types (CALL/PUT).
+
+    Args:
+        conn: async DB connection (the write conn — carries the own-target
+            existing-PK probe below).
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn — the SOURCE probe
+            (stats.options_*) rides it when passed; None = conn.
     """
     sec_filter = _sec_type_where(sec_type)
     sql = f"""
@@ -784,7 +844,9 @@ async def fetch_missing_walls_groups(
           {sec_filter}
         ORDER BY date, option_type, underlying_code, expiry_date
     """
-    rows = await conn.fetch(sql)
+    # SOURCE probe — lag-gated read conn when passed (the module
+    # convention: read_conn carries the SRC reads).
+    rows = await (read_conn or conn).fetch(sql)
     if not rows:
         return []
 
@@ -866,6 +928,7 @@ async def fetch_moneyness_rows(conn, sec_type: str | None = None) -> pd.DataFram
 async def fetch_missing_moneyness_groups(
     conn,
     sec_type: str | None = None,
+    read_conn=None,
 ) -> list:
     """Fetch (underlying_code, date, expiry_month) triples missing from
     analysis.options_moneyness_series.
@@ -874,6 +937,13 @@ async def fetch_missing_moneyness_groups(
     frontend consumes. Candidates: distinct (underlying, date,
     month-truncated expiry) over VALID rows (expiry_date >= date AND
     0 < implied_vol < 5 — exactly the live SQL's per_group basis).
+
+    Args:
+        conn: async DB connection (the write conn — carries the own-target
+            existing-PK probe below).
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn — the SOURCE probe
+            (stats.options_*) rides it when passed; None = conn.
     """
     from analysis.options.config import MONEYNESS_TABLE_NAME
 
@@ -891,7 +961,9 @@ async def fetch_missing_moneyness_groups(
           {sec_filter}
         ORDER BY t.underlying_code, date, expiry_month
     """
-    rows = await conn.fetch(sql)
+    # SOURCE probe — lag-gated read conn when passed (the module
+    # convention: read_conn carries the SRC reads).
+    rows = await (read_conn or conn).fetch(sql)
     if not rows:
         return []
 
@@ -917,6 +989,7 @@ async def fetch_missing_moneyness_groups(
 async def fetch_missing_spot_dates(
     conn,
     sec_type: str | None = None,
+    read_conn=None,
 ) -> list:
     """Fetch (underlying_code, date) pairs missing from
     analysis.options_spot_daily.
@@ -924,6 +997,13 @@ async def fetch_missing_spot_dates(
     INNER settlement basis — a date qualifies when any settlement row
     exists for the underlying (the former live spot query's JOIN; dates
     with only settlement-less terms rows are absent from the axis).
+
+    Args:
+        conn: async DB connection (the write conn — carries the own-target
+            existing-PK probe below).
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn — the SOURCE probe
+            (stats.options_*) rides it when passed; None = conn.
     """
     from analysis.options.config import SPOT_TABLE_NAME
 
@@ -939,7 +1019,9 @@ async def fetch_missing_spot_dates(
           {sec_filter}
         ORDER BY t.underlying_code, date
     """
-    rows = await conn.fetch(sql)
+    # SOURCE probe — lag-gated read conn when passed (the module
+    # convention: read_conn carries the SRC reads).
+    rows = await (read_conn or conn).fetch(sql)
     if not rows:
         return []
 
@@ -1159,3 +1241,211 @@ async def fetch_missing_vol_spot_corr_dates(
         VOL_SPOT_CORR_PK_COLUMNS,
     ))
     return sorted(candidate_set - stored)
+
+
+# ---- Vol-index stats fetchers (2026-12-09, the VIX guide) -------------------
+
+# (underlying_code, date) — the grain of the three date-granular targets.
+_CODE_DATE_PK = ["underlying_code", "date"]
+
+VOL_INDEX_STATS_INPUT_COLUMNS = [
+    "date", "underlying_code", "vol_index_30d", "close",
+]
+
+
+async def fetch_vol_index_stats_inputs(
+    conn,
+    sec_type: str | None = None,
+) -> pd.DataFrame:
+    """Fetch every stored options_vol_index row with the spot close.
+
+    Returns a DataFrame with columns:
+        date, underlying_code, vol_index_30d, close
+
+    The rolling legs (z-score / percentile / VRP) need each underlying's
+    WHOLE stored series, so this is the full table — the caller filters the
+    computed rows to its missing pairs. Rides the WRITE connection: pipeline
+    6 may have written the newest vol-index rows in this very run.
+
+    Args:
+        conn: async DB connection.
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+    """
+    view = render_sql_view(
+        "analysis/options/fetch/vol_index_stats_inputs",
+        sec_filter=frag(_sec_type_where(sec_type)),
+    )
+    rows = await conn.fetch(view.sql, *view.params)
+    columns = VOL_INDEX_STATS_INPUT_COLUMNS
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    df = _records_frame(rows, columns)
+    df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
+    return df
+
+
+async def _missing_code_date_pairs(
+    conn,
+    candidates_view: str,
+    existing_sql: str,
+    sec_type: str | None = None,
+    read_conn=None,
+) -> set[tuple]:
+    """(underlying_code, date) candidate pairs absent from an own table.
+
+    The candidates render from a ``sql_views`` template (a SOURCE read —
+    stats.* or a sibling analysis table); ``existing_sql`` is the own-target
+    bookkeeping read (underlying_code + epoch date) and stays on the write
+    connection — never the lag-gated replica. A target table that does not
+    exist yet (first run before its DDL landed) reads as empty: every
+    candidate is missing.
+
+    Args:
+        conn: async DB connection.
+        candidates_view: sql_views name carrying a ``sec_filter`` slot.
+        existing_sql: SELECT of the target's existing (underlying_code, date).
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn — the candidates SOURCE
+            leg rides it when passed; None = conn. Pass it only when the
+            view reads pure stats.* source (never when it reads a sibling
+            output table this run may have written earlier — e.g.
+            vol_index_stats_candidates reads options_vol_index from
+            pipeline 6 of the same run).
+
+    Returns:
+        Set of (underlying_code, python date) tuples to build.
+    """
+    view = render_sql_view(
+        candidates_view, sec_filter=frag(_sec_type_where(sec_type)),
+    )
+    rows = await (read_conn or conn).fetch(view.sql, *view.params)
+    if not rows:
+        return set()
+    df = _records_frame(rows, _CODE_DATE_PK)
+    df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
+    candidates = df[_CODE_DATE_PK].drop_duplicates()
+
+    existing_pks: list = []
+    try:
+        existing_pks = await conn.fetch(existing_sql)
+    except Exception:
+        pass
+    return set(_missing_pk_tuples(candidates, existing_pks, _CODE_DATE_PK))
+
+
+async def fetch_missing_vol_index_stats_dates(
+    conn,
+    sec_type: str | None = None,
+) -> set[tuple]:
+    """(underlying_code, date) pairs missing from options_vol_index_stats.
+
+    Candidates = every options_vol_index row (the stats table is one row per
+    vol-index row); existing = the stats table's own PKs.
+
+    Args:
+        conn: async DB connection.
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+    """
+    return await _missing_code_date_pairs(
+        conn,
+        "analysis/options/fetch/vol_index_stats_candidates",
+        "SELECT underlying_code, extract(epoch from date)::float8 AS date "
+        f"FROM {VOL_INDEX_STATS_TABLE_NAME}",
+        sec_type,
+    )
+
+
+async def fetch_missing_wall_gex_stats_dates(
+    conn,
+    sec_type: str | None = None,
+    read_conn=None,
+) -> set[tuple]:
+    """(underlying_code, date) pairs missing from options_wall_gex_stats.
+
+    Candidates = every session with a contract of standing open interest;
+    existing = the headline table's own PKs.
+
+    Args:
+        conn: async DB connection.
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn for the candidates
+            SOURCE leg; None = conn.
+    """
+    return await _missing_code_date_pairs(
+        conn,
+        "analysis/options/fetch/strike_walls_candidates",
+        "SELECT underlying_code, extract(epoch from date)::float8 AS date "
+        f"FROM {WALL_GEX_STATS_TABLE_NAME}",
+        sec_type,
+        read_conn=read_conn,
+    )
+
+
+async def fetch_missing_strike_oi_gex_dates(
+    conn,
+    sec_type: str | None = None,
+    read_conn=None,
+) -> set[tuple]:
+    """(underlying_code, date) pairs missing from options_strike_oi_gex.
+
+    Same candidates as the headline table; existing = the DISTINCT
+    (underlying, date) grain of the per-strike table. Detected separately
+    from the headline so a run that died between the two writes still
+    repairs the per-strike rows on its next pass.
+
+    Args:
+        conn: async DB connection.
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+        read_conn: the caller's lag-gated read conn for the candidates
+            SOURCE leg; None = conn.
+    """
+    return await _missing_code_date_pairs(
+        conn,
+        "analysis/options/fetch/strike_walls_candidates",
+        "SELECT DISTINCT underlying_code, "
+        "extract(epoch from date)::float8 AS date "
+        f"FROM {STRIKE_OI_GEX_TABLE_NAME}",
+        sec_type,
+        read_conn=read_conn,
+    )
+
+
+# ---- Options strike walls / GEX fetchers (2026-12-09) ----------------------
+
+STRIKE_WALLS_FETCH_COLUMNS = [
+    "date", "option_type", "underlying_code", "underlying_target_type",
+    "days_to_expiry", "strike_price", "open_interest", "underlying_close",
+    "gamma",
+]
+
+
+async def fetch_strike_walls_rows(
+    conn,
+    sec_type: str | None = None,
+) -> pd.DataFrame:
+    """Fetch the contract chain for the OI-wall / GEX computes.
+
+    Returns a DataFrame with columns:
+        date, option_type, underlying_code, underlying_target_type,
+        days_to_expiry, strike_price, open_interest, underlying_close,
+        gamma
+    (open_interest > 0 rows; gamma NaN where the IV never solved).
+
+    Args:
+        conn: async DB connection.
+        sec_type: Optional filter ('index' or 'etf') on underlying_target_type.
+    """
+    view = render_sql_view(
+        "analysis/options/fetch/strike_walls_rows",
+        sec_filter=frag(_sec_type_where(sec_type)),
+    )
+    rows = await conn.fetch(view.sql, *view.params)
+    columns = STRIKE_WALLS_FETCH_COLUMNS
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    df = _records_frame(rows, columns)
+    df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
+    # gamma: an object array of python floats + None (NULL where unsolved)
+    # — one native to_numeric, the nullable-numeric-column convention.
+    df["gamma"] = pd.to_numeric(df["gamma"], errors="coerce")
+    return df

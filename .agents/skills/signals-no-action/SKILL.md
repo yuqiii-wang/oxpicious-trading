@@ -23,7 +23,11 @@ description: >
   sells / the macd tiny-amplitude cross; the "frequent up-and-down
   fluctuation" hypothesis measured NOT noise). Architecture of the
   positive tier is the sibling skill signals-live-vs-history; the
-  families' trigger semantics live in signals-biz-logic.
+  families' trigger semantics live in signals-biz-logic. The CUSTOM
+  rules tier's no-action rules (analysis_signals.custom — no_jump and
+  the five ONE-SIDED rules that resolve a jump day by its prior
+  knowledge, 2026-12-13) are this skill's last section: use it for
+  "no jump" / "no action" work on the Custom signals page too.
 ---
 
 # The no-action tier — invalidation conditions, fatigue, and the negative-confidence contract
@@ -89,8 +93,8 @@ no-action rule (reason_code).
 | mov_rsi | bottom-tail BUY at capitulation corners (bottom/fall trend, hot/panic regime; rsi10_1pct +1.91% @72.2%) | SELL at top-tail mid-RISE with agreeing guard — the band walk, tops continue; BUY out of a COMPRESSED 60-row close range; SELL in a volatility contraction; SELL while the 20-row path is RANGE-BOUND (a low Kaufman efficiency ratio, ER20 < 0.09); a BUY that is the market's only RSI breach that day (+0.64% / 62% vs +2.08% / 73%) | sell gate 0, trend-aware absorb, rsi3-sell gone | `rsi_squeeze_buy` NO BUY (60-row close range < 6%) + `rsi_quiet_sell` NO SELL (rv20 ≤ 40% of its yearly mean) — SHIPPED 2026-11-27 (the noise study); `rsi_chop_sell` NO SELL (Kaufman ER20 < 0.09; marked −0.22% / 44% vs kept +1.44% / 74%, zero overlap with the quiet sell) — SHIPPED 2026-11-27 (2nd batch, bar tightened 2026-11-28); `rsi_lone_buy` NO BUY (<= 1 index firing that day) — SHIPPED 2026-11-27 (4th batch); `rsi_bandwalk_sell` RETIRED (vacuous). No PLUNGE rule ever |
 | bollinger | −k pierce from normal/wide band at capitulation corners; +k as stationed-top exit; the market-wide washout pierces (fresh 60-row low: +6.78% / 96% — INVERTED as noise) | BUY out of a SQUEEZED band (compression→breakdown continues, −0.15% measured); SELL riding an expanding band with positive SMA slope (NOT noise — inverted, +4.71% / 95%); SELL in a volatility contraction | boll5 untriggerable, W=20 only, squeeze-reversal candidate measured out | `boll_squeeze_breakdown` NO BUY (a −k breach out of a squeezed band) — RETIRED 2026-11-28: the row-level separation (6–7/7 yrs) never passed the within-cell leg (CI [−8,+123]) and is FLAT once each trigger date counts once (−17bp [−68,+43], both sub types) — the compression → breakdown premise does not hold on these indices' fired pierces; `boll_quiet_sell` NO SELL (rv20 ≤ 40% of its yearly mean) — SHIPPED 2026-11-27, independently re-measured by the family agent at its own cut (−0.20% / 42% vs +0.96% / 65%, within +96 [+36,+179], date-equal +111 — holds per date); `boll_bandwalk_sell` NO SELL (top-tercile rising width + slope) — RETIRED 2026-11-19 (hurts: marked sells BETTER 7/7 yrs). A band breach that is the market's only one that day separates on both sides (buys −0.30% / 48% vs +1.74% / 69%, 7/7 yrs) but the family is at its 3% budget — an open decision |
 | ma_cross | first close back above MA with real cross excess, uninterrupted run; gdepth deep gaps (buy only); retest sell as exit timing; the 9:1 DECLINE-day exit in a bear market (below the MA252: +0.68% / 78%) | BUY when recent history is below↔above flips — the whipsaw range wearing a new run (NOT noise — the marked buys measured BETTER); a RETEST sell in a volatility contraction (the per-index sub type only); a ma252_gap deep-gap BUY on THIN TURNOVER (day amount < 70% of its 252d turnover MA — no participants behind the gap; ma120_gap does NOT separate); the 9:1 decline-day exit AFTER a washout — the market's prior-20-session return ≤ −3%, a market day ≤ −2%, or market vol expansion (the selling climax: the exit at that close is the worst short-term price, the next day rises 79–81%; each state costs 6–18% of the family's sells — a market-context mark, decision 16/19); a hairline trigger close ≤ 0.4% above the MA60 (the inconclusive cross: +51bp/date, 7/7 yrs — NOT shipped, decision 17) | `is_typical` split (NULL on every fired row), EMA out, no gdepth top side | `ma_quiet_sell` NO SELL (rv20 ≤ 42.5% of its yearly mean; RE-SCOPED 2026-11-28 to `ma20_retest` — 88 marks, −0.37% / 52% vs kept +0.53% / 58%, within-cell +111 [+26,+245], date-level +88bp [+12,+183]; its former 181 marks on the market-level `ma_9to1_dn` exit were FLAT once each date counted once: −4bp, 1/7 yrs, the row-level −1.19% was 118 rows of 2025) — SHIPPED 2026-11-27; `ma_thin_turnover_buy` NO BUY (ma252_gap, amt_ratio < 0.70: marked +0.06% / 51% vs kept +1.84% / 67%, 4/6 yrs) — SHIPPED 2026-11-28 (the turnover seam); `ma_whipsaw` NO BUY (≥3 MA flips in trailing 20 traded rows) — RETIRED 2026-11-19 (inverted); `ma_orderly_bounce_buy` NO BUY (a reclaim cross that is the first bounce of an orderly decline — ER20 ≥ 0.175 with a net DOWN 20-row move) — IMPLEMENTED, NOT ACTIVE: row-weighted +0.82% / 61% vs +2.49% / 70% but only +16bp at the DATE level (the marked days cluster — the row-weighted gap is kept rows piling into a few market-wide rally days) |
-| options_wall | deep zone-edge breach with VRP passing (pooled t=3.07) | VRP-declined falling knife; wall staleness after expiry roll (UNMEASURED) | the `_rej` wait twin IS the no-action record; strike/center/nearest-expiry gone | none v1 — staleness is a recorded calibration candidate |
-| options_vix | the corr×spike INTERACTION; panic peak at a re-armed vol ATH; ATR break from a low base | single-axis traps; euphoria tops that continue; price-stop exits | interaction by construction; measured-out cells emit nothing; exits on corr normalization | none v1 — gap-day atr_break is a recorded candidate |
+| options_wall (REMOVED 2026-12-09) | deep zone-edge breach with VRP passing (pooled t=3.07) | VRP-declined falling knife; wall staleness after expiry roll (UNMEASURED) | the `_rej` wait twin IS the no-action record; strike/center/nearest-expiry gone | none v1 — staleness is a recorded calibration candidate |
+| options_vix (REMOVED 2026-12-09) | the corr×spike INTERACTION; panic peak at a re-armed vol ATH; ATR break from a low base | single-axis traps; euphoria tops that continue; price-stop exits | interaction by construction; measured-out cells emit nothing; exits on corr normalization | none v1 — gap-day atr_break is a recorded candidate |
 | momentum | log-return bottom tails (bottom-trend +2.01%); top-tail sells as strongest exit timing (+2.94%) — the MARKET-WIDE washoffs (41+ indices breaching a day: +3.56% / 86%) | cross-axis redundancy (momshort≈mom5); dip-in-uptrend conditioning adds nothing; BUY out of a COMPRESSED 20-row close range; a breach that is the market's ONLY one that day (buys +0.51% / 62% vs +2.67% / 79%; sells +0.46% / 64% vs +1.91% / 78%) | log transform, plain K=5 absorb | `mom_squeeze_buy` NO BUY (20-row close range < 4%) — SHIPPED 2026-11-27; `mom_lone_buy` NO BUY + `mom_lone_sell` NO SELL (<= 1 index firing that day) — SHIPPED 2026-11-27 (4th batch); a breach-size rule does NOT separate (excess over the bar: flat) |
 | rf_break | 3-day-confirmed, trend-matched breaks; floor legs own the reversion (floor-bias 1.24–1.35×) | one-day gap spends the roof move; ANY roof sell (refuted t −0.8..−6.0); unconfirmed crosses; a break out of a COMPRESSED 20-row close range (false breakout — FLOOR side only; on the roof side compression is healthy); a FLOOR-side break in a volatility contraction. NEVER a rule on the roof side: the same contraction is the family's BEST cohort (+5.6% / 93%) | gap guard (roof-only 7%), persistence+trend gate, ALL-BUY, ×0.78 roof scale | `rf_squeeze_break` NO BUY (20-row close range < 5.5%, FLOOR sub types only — floor +0.04% / 56% vs kept +3.12% / 76%, 7/7 yrs; the roof-side marks were healthy, +1.33% / 73%) — SHIPPED 2026-11-27, re-scoped the same day; `rf_floor_quiet_buy` NO BUY (floor-side break with rv20 ≤ 62% of its yearly mean: +0.34% / 49% vs +3.10% / 76%, 7/7 yrs; the within-cell CI touches 0 — the bar is budget-bound) — SHIPPED 2026-11-27 (3rd batch). A floor/roof break that is the market's only one that day also separates (+0.69% / 56% vs +2.74% / 73%, 7/7 — the ROOF side too) but the family is at its 3% budget; the REFERENCE for encoded invalidation — never re-suppress what the mask excludes |
 | rebound | capit trough-break (fwd20 +3.42%); fail-sell at the R cliff; reclaim BUY (+4.32%/+7.91%) | capit at MIDDLE PE (±1% around the code's own median — the barbell dead zone: NOT noise on the fired population); a capit / reclaim out of a COMPRESSED 20-row close range | R boundary exact by construction; the pe variant axis was UNLINKED 2026-11-01 (measurement stands, rows gone) | `rebound_squeeze_buy` NO BUY (20-row close range < 3%; the marked cohort measures NEGATIVE) — SHIPPED 2026-11-27; `rebound_volcontr_buy` NO BUY (CAPITULATION sub types only: rv20 more than 40% below its own 60-row level — a capitulation in a volatility lull; −1.06% / 29% vs +1.17% / 61%, 5/7 yrs; the same lull on RECLAIM buys is fine, +0.53% / 70%) — SHIPPED 2026-11-27 (2nd batch); `rebound_pe_deadzone` NO BUY (own PE percentile in [0.4, 0.6)) — RETIRED 2026-11-19 |
@@ -745,8 +749,12 @@ A rule ships (or stays shipped) only if ALL of:
 No-action rows UNION into the trading-signals history view with
 their reason decoded via `static.label_dim`; negative confidence
 renders through the EXISTING conventions — the NO BUY / NO SELL
-chip (magnitude-ramped on |confidence|) and the ✕-crossed triangle
-marker — plus the reason word in the history panel's row/expansion.
+chip (magnitude-ramped on |confidence|) and the VETO CROSS marker
+(user-directed 2026-12-13: a SMALLER ✕ in the action's own color —
+green for no-buy, red for no-sell; replaced the former
+action-triangle + white-✕ composite; `crossedMarkerSpec` in
+`data_viz/src/shared/charts/signalMarker.ts`) — plus the reason word
+in the history panel's row/expansion.
 Reject rules rows render "gate REJECTED" in the rules panel
 expansion (`rule_params.gate.reject_bar_pct`).
 
@@ -767,10 +775,189 @@ Part 17):
   claim, directly). Same-side only, family-local only (cross-family
   structurally absent — the Part-16 transfer finding), nothing
   invented.
-- The TRAINER explores it on evidence: `set_c_comb_grid(
-  has_no_action_rows=...)` adds na-ON twin cells when the fetched
-  frames carry marks; an ON winner must beat its OFF twin through the
-  same OOS/Calmar/official-risk funnel. A trained row persists
-  `params.comb.no_action`.
+- The TRAINER does not explore it (since the 2026-12-10 matrix
+  refactor — the former `set_c_comb_grid` na-ON twin cells are gone
+  with the whole param set): Train Model optimizes only the weight
+  matrix's diagonal, and every trained row is written with `no_action`
+  at its default (OFF). Production ran WITH the overlay by default
+  until 2026-12-10 (the default comb stack carried it ON); the default
+  is plain matrix netting now — every optional stage OFF (skill
+  `singleton-strategy-tuning` Part 23).
 - Enable per run: `--comb-json '{"no_action": {"enabled": true}}'`;
   per config: the `no_action` group in the algo_configs row.
+
+## The CUSTOM tier's no-action rules (2026-12-13 — `no_jump` + the five ONE-SIDED rules)
+
+A SECOND home of the negative-confidence contract: the custom rules tier
+(`analysis.analysis_signals.custom`, the Signals Custom page
+`/analysis/signals/custom` — its OWN table pair `analysis_signals.
+custom_rules` + `custom_signals`, signal_type 20, fired AS DEFINED).
+Its no-action rows carry the FIXED confidence −150bp
+(`config.NO_JUMP_CONF_BP`) = NO BUY / NO SELL, the same reading as this
+tier's marks (advice against the action, never the inverse action; the
+shared chip + the chart's veto cross on `confidence < 0`), and they stay
+OUT of every replayable pickup (`strategy/kernel/custom_fires.sql`
+filters `confidence >= 0`). No measured gate here: a mark is justified
+by the STUDY record riding every rule row (`rule_params.study`), and
+`is_valid` is only the informational per-code reading.
+
+User-directed, verbatim (2026-12-13): "about no jump in custom
+analysis signals, study and add history 5d or more day ema5 and ohlc and
+close to close gap as prior knowledge to make no action decision, such
+as already observed large rise/falls in earlier days, also study to
+improve the no action rules to increase more actions; also study only
+what usually no action rules should be, then implement as sub signal
+rules in custom signals" — then "let do ema6 or ma5": the prior-path leg
+reads the PRECOMPUTED EMA6 (`stats.*_tech_stats.ema6`; the MA5 twin
+reproduced every reading) — no new EMA5 series exists.
+
+THE JUMP DAY (unchanged, the fourth rule `no_jump` 6604): the day's
+close-to-close gap beyond **4.5σ** of the CLOSE gauge's own trailing
+510-row std (shifted 1, behind the EX-RIGHTS GUARD — a move the board's
+daily limit cannot produce in the unadjusted stock series is no
+reading). `no_jump` used to fire BOTH sides on every jump day; since
+2026-12-13 it is the DIRECTION-NEUTRAL REMAINDER.
+
+THE PRIOR KNOWLEDGE (the day-state the study reads on a jump day;
+`engine.JumpDayState._attach_prior_knowledge`):
+- `m` = the earlier days' own move: `(close[T-1] − EMA6[T-1-5]) /
+  close[T-1] × 100` over the PRIOR 5 traded rows (the day excluded) — a
+  large fall ≤ −4%, a large rise ≥ +4% (`config.NA_PRIOR_*`);
+- `turnover_x` = the day's amount over its own PRIOR 252-row mean (the
+  day excluded, min 60 readings; no reading = no selection);
+- `breadth` (etf) = the share of the universe's codes PRESENT that date
+  jumping the same way — LONE < 5%, JOINED ≥ 5%, a reading only over
+  ≥ 50 codes present (`NA_LONE_*`); a UNIVERSE reading, so a narrowed
+  etf run fetches the universe frame (`__main__._breadth_frame`) and a
+  code recomputed on demand is exact;
+- `px_vs_ema` = the close vs its EMA6 in %.
+
+THE DECISION TABLE — first match wins, every jump day lands in exactly
+ONE rule (the pre-flight asserts the partition):
+
+| scope | day-state | rule (the side it declines) |
+|---|---|---|
+| index | UP jump, turnover ≥ 3.0× | `no_climax_buy` 6607 (NO BUY) — the volume-climax blow-off |
+| index | UP jump, turnover < 3.0× | `no_breakout_sell` 6606 (NO SELL) — the move continues |
+| index | DOWN jump, turnover < 1.6× or m ≤ −4% | `no_capitulation_sell` 6605 (NO SELL) — the drop reverts |
+| etf | LONE jump: UP, or DOWN with m ≥ +4% | `no_lone_jump_buy` 6608 (NO BUY) — a lone ETF jump fades |
+| etf | LONE DOWN jump with m < +4%, or any JOINED DOWN jump | `no_capitulation_sell` 6605 |
+| etf | JOINED UP jump with m < +4% | `no_breakout_sell` 6606 |
+| stock | any UP jump | `no_breakout_sell` 6606 |
+| stock | DOWN jump with m ≤ −4% | `no_capitulation_sell` 6605 |
+| all | every other jump day (incl. a missing reading) | `no_jump` 6604 — NO BUY + NO SELL |
+| etf | a NON-jump day (with a close reading) whose close sits ≥ 3% below its EMA6 | `no_panic_sell` 6609 (NO SELL) — the panic-sell state, outside the jump day |
+
+THE STUDY (window 2020-01-02..2026-12-11 over the three nightly scopes;
+the measured record rides `config.NO_ACTION_STUDY` and every one-sided
+rule row). Six pre-registered lenses, each TRUE when the DECLINED action
+LOST: row mean < 0, row hit < 50%, DATE-EQUAL mean < 0 (each (scope,
+date) counts once — a market-wide state stamps hundreds of codes the
+same day), the ≤ 2022 half < 0, the ≥ 2023 half < 0, ≥ 2/3 of the
+measurable years < 0. RESOLUTION RULE (`temp_scripts/
+no_action_prior_lib3.Reader.verdict`): a side is blocked only where its
+action loses ≥ 5 of 6 lenses, both halves agree, |date-equal| ≥ 30bp,
+≥ 20 distinct dates; the other side is then FREE; anything less stays
+under the neutral `no_jump`; a line ships only if it also holds at its
+neighbouring bars. The record (declined action's sign-aligned forward
+blend, row bp / date-equal bp, hit, halves, lenses lost): index
+no_climax_buy n=1,552 −235 / −52 .29 −114/−34 6of6 · no_breakout_sell
+2,939 −272 / −29 .33 −8/−44 6of6 · no_capitulation_sell 1,875 −244 / −41
+.28 −18/−65 6of6; etf no_lone_jump_buy 5,790 −155 / −228 .38 −288/−182
+6of6 · no_capitulation_sell 5,395 −120 / −85 .38 −105/−67 6of6 ·
+no_breakout_sell 1,791 −280 / −131 .32 −56/−148 5of6 · no_panic_sell
+26,960 −80 / −77 .43 −92/−64 6of6 (in every size tercile); stock
+no_breakout_sell 6,934 −95 / −112 .52 −118/−108 5of6 · no_capitulation_sell
+461 −180 / −50 .39 −44/−54 6of6.
+
+WHAT PARTICIPATION DOES (the mechanism the cross-tab found — study 3c):
+the ETF "any up jump fades" reading was a COMPOSITION — a LONE ETF jump
+(small and mid-sized funds' idiosyncratic spike, not a thin print: the
+fade GROWS with turnover) loses on all six lenses (−228bp date-equal
+over 1,248 dates) while a JOINED market-wide ETF jump CONTINUES; on the
+index the split is turnover (the climax up jump is the one buying that
+loses).
+
+HONEST NEGATIVES — measured, NOT shipped, never re-propose as marks:
+- "don't chase a run-up" is FALSE on ordinary days: after an observed
+  large rise (m ≥ +4%) buying PAYS on all six lenses on index and etf;
+- "don't panic-sell" ships on etf only — on index the ≥ 2023 half
+  collapses to the drift, on stock the state IS the stock drift
+  (increment ≤ +13bp);
+- days right after a jump, and a compressed prior path, are no both-sided
+  no-action state;
+- ETF JOINED·UP after a large rise (m ≥ +4%) is fragile (the halves flip
+  with the breadth bar) → left neutral; index up-jump after m ≥ +6 is
+  marginal (t −0.5) → not shipped;
+- the OHLC-RANGE leg (study 2 block D — the close's position inside the
+  PRIOR 20 rows' high-low range, non-jump days): the one cell whose six
+  lens signs all agree — an index break ABOVE the range after a quiet
+  prior path (m < 1.5%), selling −39bp row / −18bp date-equal over 302
+  dates — sits UNDER the 30bp date-equal materiality bar and no other
+  scope's cell clears the lenses → not shipped (a candidate if the bar
+  is ever revisited, never a negative); the jump day's own OHLC enters
+  as its close-to-close gap and its turnover.
+
+THE EFFECT (more actions — the user's second ask): jump-day marks
+71,308 → 43,069 rows (−39.6%: index 17,426 → 10,872, etf 32,522 →
+18,287, stock 21,360 → 13,910): each jump day now blocks only the side
+its day-state measurably loses, the other side is free; plus 31,220 ETF
+`no_panic_sell` NO SELL rows on non-jump days.
+
+ENGINE (class-first): `JumpDayState` (ONE prepared frame per scope
+shared by every no-action rule — the gauge + the prior knowledge + one
+host pass; `register(rule)`, `prepare(frame)` memoized on `id(frame)`,
+`events(rule)`, `evidence()`), `NoActionRule(CustomRule)` (the
+registration contract: `select(work)`, `mask_name`, `on_jump_day`,
+`own_prev`, `value_col`, `one_sided`), `OneSidedNoActionRule` (the
+measured-harm `NoActionGate` + `NoActionParams` payload: `declined`,
+`value_unit`, `factors` = the line's own bars, `condition`, `study`,
+`gate`, `performance`), the five rule classes, the factory
+`no_action_rules(sec_type_code, breadth_frame=None)` (the one-sided
+rules in precedence order, `no_jump` LAST = the remainder, then the
+panic rule). A one-sided rule ships ONE rule row (its `sides` = the
+declined action). The rules step, the API and the kernel reader are
+unchanged (the label index decodes the new sub types).
+LAYOUT LESSON (the pre-flight caught it): `np.where` over FRAME columns
+returned a host ndarray under cudf.pandas 26.08 (`.where` then
+AttributeError) — frame-column conditionals are a Series-native
+where-chain (`a.where(cond, b)`); `np.isfinite(Series)` IS intercepted.
+The validity reading is PER CODE over the code's own marked days (bar
+< 0% over ≥ 10 measured days, `NO_ACTION_MIN_FIRES`): a market-wide
+state stamps few days per code, so most such rows read "—" (etf
+no_breakout_sell 0 / 2,416) — the pooled record is the study rows on the
+row's expansion, and the UI says so.
+
+VERIFIED 2026-12-13: the read-only full-scope pre-flight
+(`temp_scripts/check_no_action_scopes_2026-12-13.py` — shape, the
+partition, counts vs the study, every rule row's JSON, 0
+`[cudf fallback]` lines; its first run caught the etf breadth crash AND
+the `NoJumpParams` payload fields the refactor had dropped — pydantic
+silently ignores unknown constructor kwargs, so a payload model that
+loses a field still "works"), then ONE service-API `--force` per nightly
+scope from the page's own context (`POST /api/monitor/stream/run`,
+`{service: analysis.analysis_signals.custom, force: true, args:
+["--sec-type", st, …, "--force"]}`, stock with `--codes important`;
+`monitor.service_audit` 22:56:25 → 22:57:29 index 61.8s, 22:58:29 →
+23:01:15 etf 164.1s, 23:07:08 → 23:08:56 stock 105.5s, all normal exits,
+0 `[cudf fallback]` lines in each run's log): the three gap / EMA6
+rules' rows are BIT-IDENTICAL before → after (per-scope md5 incl.
+confidence: signals 29,497 / 29,319 / 75,431 index, 40,269 / 46,123 /
+107,356 etf, 18,553 / 29,288 / 51,327 stock; their rule rows too —
+`temp_scripts/custom_baseline_2026-12-13.py`), the no-action rows read
+exactly the pre-flight's counts, the custom tier's daily check view 0
+findings (`run_custom_daily_check_2026-12-13.py`), and a NARROWED etf
+run (the page's per-security rebuild) reproduces the full-scope marks
+EXACTLY (`check_no_action_narrowed_etf_2026-12-13.py`: 6 codes, events
++ per-code evidence identical on all five rules — its two
+`[cudf fallback] Rolling.quantile` lines come from the SHARED input
+fetch on a small frame, the same signature in today's mov_ave_spread /
+debt_analytics / pe_and_dividends logs, not from this tier). Labels
+6605..6609 in
+the three mirrors + the regenerated KG seed
+(`apply_no_action_2026-12-13.py` → `check_label_dim` OK →
+`generate_kg_data_labels.py` → `apply_kg.py`). Study scripts:
+`temp_scripts/no_action_prior_study_{3_decision,3b_final,3c_
+participation,3d_cross,3e_table,3f_record}.py` (+ `.out.txt`) over the
+shared `no_action_prior_lib3.py`. UI record: `analysis-signal-ui` (the
+custom row).

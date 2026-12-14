@@ -13,6 +13,8 @@ export interface DebtAnalysisCard {
   slug: string;
   title: string;
   description: string;
+  /** A few keyword tags. */
+  tags: string[];
 }
 
 export const DEBT_ANALYSES: DebtAnalysisCard[] = [
@@ -20,97 +22,67 @@ export const DEBT_ANALYSES: DebtAnalysisCard[] = [
     slug: "yield-curves",
     title: "ChinaBond Yield Curves (中债收益率曲线)",
     description:
-      "One ChinaBond yield curve by debt type — 利率债 (the treasury " +
-      "curve) / 信用债 (中短期票据 · 城投债 · 二级资本债 · 同业存单, by " +
-      "rating) — picked in the classification nav: its yield to maturity " +
-      "and its spread (credit vs CGB, or term vs 1Y) at a standard tenor.",
+      "One ChinaBond yield curve per debt type picked in the nav — its " +
+      "yield to maturity and the credit / term spread at a standard tenor.",
+    tags: ["中债", "yield curve", "spread"],
   },
   {
     slug: "equity-premium",
     title: "Equity-Bond Premium (股债性价比)",
     description:
-      "An index's earnings yield (100/PE) minus the 10Y CGB yield — the " +
-      "sell-side 股债收益差 — inside its rolling 3-year ±1σ/2σ channel, " +
-      "with the two legs (earnings yield, 10Y CGB) on a right axis. High " +
-      "= equities cheap vs bonds. Built nightly for every index; the " +
-      "classification nav is scoped to the flagship benchmark indices " +
-      "(宽基基准) — other indices are disabled.",
+      "An index's earnings yield minus the 10Y CGB yield inside its " +
+      "rolling 3-year ±1σ/2σ channel — high means equities cheap vs " +
+      "bonds.",
+    tags: ["股债性价比", "earnings yield", "channel"],
   },
   {
     slug: "stock-bond-seesaw",
     title: "Stock-Bond See-Saw (股债跷跷板)",
     description:
-      "Does an index see-saw against China treasury yields? The same-day " +
-      "relation between the index's return and the CGB yield change — " +
-      "rolling correlation / beta at 1Y / 5Y / 10Y / 30Y over 20 / 60 / 120 " +
-      "sessions, the calendar-year and the since-2020 correlation. " +
-      "Positive = the classic see-saw (stocks up → yields up → bonds " +
-      "down); negative = stocks and bonds rallying together. Built nightly " +
-      "for every index. The classification nav is scoped to the flagship " +
-      "benchmark indices (宽基基准) — other indices are disabled.",
+      "The rolling same-day relation between an index's return and CGB " +
+      "yield changes — correlation and beta across tenors and windows.",
+    tags: ["股债跷跷板", "rolling corr", "beta"],
   },
   {
     slug: "curve-pca",
     title: "Treasury-Curve PCA (主成分)",
     description:
       "Level / slope / curvature principal components of the CGB curve's " +
-      "daily changes (1Y–30Y), point-in-time loadings: cumulative scores " +
-      "in bp, each factor's variance share, and the loadings per tenor. " +
-      "The classification nav (debt mode) is scoped to the treasury curve.",
+      "daily changes (1Y–30Y), point-in-time.",
+    tags: ["PCA", "level/slope/curvature", "CGB"],
   },
   {
     slug: "carry",
     title: "Carry & Roll-down (骑乘)",
     description:
-      "Each CGB tenor's carry over the DR007 fixing (FDR007), its " +
-      "one-year roll-down on the day's curve, and the ride-the-curve sum " +
-      "— the expected annual return over funding under an unchanged curve. " +
-      "The classification nav (debt mode) is scoped to the treasury curve.",
+      "Each CGB tenor's carry over the DR007 fixing, its one-year " +
+      "roll-down, and the ride-the-curve sum.",
+    tags: ["carry", "骑乘", "DR007"],
   },
   {
     slug: "ncd-policy-spread",
     title: "NCD vs Policy Rates (同业存单 vs 政策利率)",
     description:
       "The 1Y NCD yield curves (AAA / AA+ / AA) against the MLF and 7D " +
-      "OMO policy-rate steps, and the six spreads — the bank term-funding " +
-      "liquidity gauge. The MLF leg ends 2025-04-28 (multiple-price MLF). " +
-      "The classification nav (debt mode) picks the rating curve in focus.",
+      "OMO policy-rate steps, with the six spreads.",
+    tags: ["NCD", "MLF", "OMO", "spreads"],
   },
   {
     slug: "cn-us-spread",
     title: "CN–US Spread (中美利差)",
     description:
-      "The matched CGB and US Treasury yields at 2Y / 5Y / 10Y / 30Y and " +
-      "the CGB−UST spreads — the foreign-flow / CNY-pressure gauge. " +
-      "Negative = the CGB yields less than the UST (standing since 2022). " +
-      "The classification nav (debt mode) is scoped to the treasury curve " +
-      "— the spread's China leg.",
-  },
-  {
-    slug: "yield-streaks",
-    title: "Yield Streaks (band-break)",
-    description:
-      "The PE card's Valuation Streaks pattern on the yield level: each " +
-      "ChinaBond series (treasury 1Y–30Y + the 12 credit curves) is tested " +
-      "against its own month-anchored trailing percentile band — a HIGH " +
-      "streak = the yield stretched vs its own history, a LOW streak = " +
-      "compressed (yields historically high or low). Picked in the " +
-      "classification nav (debt mode) by curve family → rating curve; the " +
-      "tenor rides the card.",
+      "Matched CGB and US Treasury yields at 2Y–30Y and their spreads — " +
+      "the foreign-flow / CNY-pressure gauge.",
+    tags: ["中美利差", "CGB", "UST"],
   },
   {
     slug: "short-term-movements",
     title: "Short-Term Movements (短期高低位)",
     description:
-      "Each ChinaBond series' short-term movement against its own " +
-      "trailing-year range: the Roof/Floor Trendlines card draws the " +
-      "structural roof/floor anchor lines per window with the " +
-      "quantitative est levels per method, and the RSI State overlay " +
-      "shades the short-term signal rule's recent-high sessions per " +
-      "RSI window (rsi30 / rsi25 — the yield stretched high = the " +
-      "bond at its year-low price = buy). Picked in the classification " +
-      "nav (debt mode) by curve family → rating curve; the tenor rides " +
-      "the card.",
+      "Each ChinaBond series' short-term movement against its " +
+      "trailing-year range — Roof/Floor trendlines, RSI state shading " +
+      "and yield streaks.",
+    tags: ["trendlines", "RSI", "streaks"],
   },
 ];
 

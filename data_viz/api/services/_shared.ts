@@ -25,8 +25,19 @@ export interface StrategyThemeInputRow {
  *  tree-building logic. */
 export function buildStrategyThemesFromRows(
   rows: StrategyThemeInputRow[],
+  opts?: ThemeTreeOptions,
 ): StrategyNode[] {
-  return buildTreeFromRows(rows, false);
+  return buildTreeFromRows(rows, false, opts);
+}
+
+/** Options for the tree builders. */
+export interface ThemeTreeOptions {
+  /** TRUE = keep the ROW ORDER as the display order (sectors and their
+   *  industries stay in first-appearance order — the caller's ORDER BY,
+   *  e.g. the macro tree's sort_order from the static JSON). Default
+   *  FALSE = the count-DESC sort with OTHER pinned last (the equity
+   *  trees' liquidity ordering). OTHER still pins last in both modes. */
+  preserveOrder?: boolean;
 }
 
 /** Build the L1 sector → L2 industry → items tree from a flat list of meta
@@ -34,17 +45,21 @@ export function buildStrategyThemesFromRows(
  *  The industry-side twin of buildStrategyThemesFromRows. */
 export function buildSectorThemesFromRows(
   rows: StrategyThemeInputRow[],
+  opts?: ThemeTreeOptions,
 ): SectorNode[] {
-  return buildTreeFromRows(rows, true);
+  return buildTreeFromRows(rows, true, opts);
 }
 
 /** The shared tree body behind both column builders: group `rows` into L1
  *  sectors of L2 nodes holding their member items, keeping the rows whose
  *  is_industry_not_strategy matches `industrySide`. Sectors/nodes sort by
- *  member count DESC with OTHER pinned last. */
+ *  member count DESC with OTHER pinned last — unless `opts.preserveOrder`
+ *  keeps the rows' own (first-appearance) order as the display order
+ *  (the enumerated macro tree's sort_order). */
 function buildTreeFromRows(
   rows: StrategyThemeInputRow[],
   industrySide: boolean,
+  opts?: ThemeTreeOptions,
 ): SectorNode[] {
   const sectorMap = new Map<string, {
     sector_label: string;
@@ -73,11 +88,18 @@ function buildTreeFromRows(
   }
 
   const strategies: StrategyNode[] = [];
+  const pinOther = (a: { industry_id: string }, b: { industry_id: string }) => {
+    if (a.industry_id === "OTHER") return 1;
+    if (b.industry_id === "OTHER") return -1;
+    return 0;
+  };
   for (const [sector_id, sector] of sectorMap) {
     const industries = Array.from(sector.industries.values()).sort((a, b) => {
-      if (a.industry_id === "OTHER") return 1;
-      if (b.industry_id === "OTHER") return -1;
-      return b.count - a.count;
+      const pinned = pinOther(a, b);
+      if (pinned !== 0) return pinned;
+      // preserveOrder: first-appearance order (Map preserves insertion);
+      // default: member count DESC — the equity trees' liquidity ordering.
+      return opts?.preserveOrder ? 0 : b.count - a.count;
     });
     strategies.push({
       sector_id,
@@ -89,7 +111,8 @@ function buildTreeFromRows(
   strategies.sort((a, b) => {
     if (a.sector_id === "OTHER") return 1;
     if (b.sector_id === "OTHER") return -1;
-    return b.count - a.count;
+    // preserveOrder: first-appearance order; default: member count DESC.
+    return opts?.preserveOrder ? 0 : b.count - a.count;
   });
   return strategies;
 }

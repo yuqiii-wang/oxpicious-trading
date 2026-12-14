@@ -1,0 +1,7 @@
+{
+  "service": "server_cluster.maintainer.daily_check",
+  "start_time": "07:00",
+  "notes": "The daily 07:00 morning data-audit fire (China time) — held in queue until the nightly chain lands, then runs the daily_data_checks tree. Migrated 2026-12-08 from daily_check.py's hardcoded DEFAULT_FIRE_AT (env override MAINTAINER_DAILY_CHECK_AT still wins; the py constant remains the fail-soft fallback). Shares the 07:00 group with bring_up; backfill_latest follows at 07:15. This file carries ONLY start_time — is_resident/freq/priority keep resolving from server_cluster/maintainer.json as before the file existed.",
+  "source_ref": "server_cluster/maintainer/daily_check.py DEFAULT_FIRE_AT",
+  "updated_at": "2026-12-08T13:23:54.266644+00:00"
+}

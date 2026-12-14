@@ -13,13 +13,20 @@
 //  running-state of the tags so the button can restore its spinning state
 //  after a page refresh while the remote process is still running.
 // ---------------------------------------------------------------------------
-import { fetchJson } from "./_cache";
 
-/** Analysis mains that support single-security recomputation (--code). */
+/** Analysis mains that support single-security recomputation (--code).
+ *  analysis_signals.valuation: the Signals Valuation page's ad-hoc run (the
+ *  nightly computes only the important codes — module
+ *  `analysis_signals.valuation` builds one security's valuation curve rows
+ *  on demand). */
 export type RunnableAnalysisModule =
   | "mov_ave_spread"
   | "pe_and_dividends"
-  | "debt_analytics";
+  | "debt_analytics"
+  | "macro_analytics"
+  | "analysis_signals.valuation"
+  | "analysis_signals.risks"
+  | "analysis_signals.custom";
 
 /** Response of POST /api/analysis/run-analysis. */
 export interface AnalysisRunResponse {

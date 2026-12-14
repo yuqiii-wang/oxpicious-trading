@@ -243,22 +243,33 @@ class CffexFuturesTrendDownload(DownloadJob):
             end_date = today
 
         # Determine the earliest date to consider
+        month_start = today.replace(day=1)
         if start_date is None:
             # Default: scan the **entire current month** (day 1 → today) so
-            # that gap dates earlier in the month are not silently skipped.
-            start_from = today.replace(day=1)
+            # that gap dates earlier in the month are not silently skipped,
+            # AND extend back into the previous month when latest_db_date
+            # lags a month boundary (e.g. Dec 1 backfilling a missing Nov 30;
+            # capped at 31 days so an empty/ancient DB stays bounded).
+            if latest_db_date is not None and latest_db_date < month_start:
+                tail_start = max(
+                    latest_db_date + timedelta(days=1),
+                    today - timedelta(days=31),
+                )
+                start_from = min(month_start, tail_start)
+            else:
+                start_from = month_start
         else:
             start_from = start_date
 
         # ------------------------------------------------------------------
         # Build the set of dates already present in the DB for the target
         # window.  For the current month we query the DB directly (catches
-        # mid-month gaps); for historical ranges we keep the lightweight
-        # MAX(date) comparison.
+        # mid-month gaps); for historical / prior-month tail dates we keep
+        # the lightweight MAX(date) comparison.
         # ------------------------------------------------------------------
         current_month_missing_from_db: Set[date] = set()
         use_current_month_scan: bool = False
-        if start_date is None and start_from.month == today.month:
+        if start_date is None:
             # Query the current month's dates missing CFFEX-family rows from
             # stats.futures_identity. Scoped to the CFFEX contract codes:
             # the table is SHARED with the offshore CN (SGX) / MCA (HKEX)
@@ -267,7 +278,7 @@ class CffexFuturesTrendDownload(DownloadJob):
             try:
                 current_month_missing_from_db = check_identity(
                     "stats.futures_identity",
-                    start_from,
+                    month_start,
                     end_date,
                     code_scope=CFFEX_CODE_SCOPE,
                 )

@@ -1,0 +1,5 @@
+{
+  "view": "server_cluster/maintainer/stage_completeness/analysis/volatility_index",
+  "tier": "analysis_daily",
+  "notes": "analysis.volatility (sec_type index) per-code lag vs the code's bars frontier (1-day stagger slack), the daily check's own admission: a lagging code means the nightly analysis pass stopped for it — the strategy stage consumes the panel's output. The StageGate data phase reads it before the strategy tiers; a gap re-runs analysis_daily in-queue."
+}

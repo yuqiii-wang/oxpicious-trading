@@ -16,11 +16,16 @@
     "host_block_cooldown_sec": 600,
     "settle_sleep_sec": null,
     "urls": {
-      "treasury_rates_csv": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{year}/all",
-      "treasury_rates_page": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/typing-interest-rates"
+      "treasury_archive_csv": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rate-archives/par-yield-curve-rates-{stem}.csv",
+      "treasury_current_month_csv": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/current-month/par-yield-curve/csv/current-month.csv",
+      "treasury_rates_page": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve",
+      "eastmoney_ust_api": "https://datacenter-web.eastmoney.com/api/data/v1/get",
+      "eastmoney_ust_page": "https://data.eastmoney.com/cjsj/zmgzsyl.html",
+      "fred_csv": "https://fred.stlouisfed.org/graph/fredgraph.csv",
+      "fred_page": "https://fred.stlouisfed.org/"
     },
-    "notes": "US Treasury daily par yield curve (stats.us_treasury): one CSV GET per year over home.treasury.gov (13 published tenors 1 Mo..30 Yr as par yields in %, one row per US banking day; 4 Mo only from 2022-10). Base sleep 10 s — a .gov host, ~7 year-requests per run (2026-11-28).",
-    "source_ref": "downloads/macro/ustreasury/__main__.py; downloads/macro/ustreasury/_endpoints.py",
-    "updated_at": "2026-11-28T00:00:00.000000+00:00"
+    "notes": "US Treasury daily par yield curve (stats.us_treasury). Split into one-time archive (downloads.macro.ustreasury.archive: home.treasury.gov 2020-2023 + per-year 2024+ -> eastmoney_datacenter -> fred) and daily incremental (downloads.macro.ustreasury: home.treasury.gov current-month.csv ~500B -> eastmoney_datacenter pageSize=15 -> fred recent tail). Base sleep 10 s (2026-12-03).",
+    "source_ref": "downloads/macro/ustreasury/__main__.py; downloads/macro/ustreasury/archive.py; downloads/macro/ustreasury/_endpoints.py",
+    "updated_at": "2026-12-03T00:00:00.000000+00:00"
   }
 ]

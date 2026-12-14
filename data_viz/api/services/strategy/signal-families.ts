@@ -9,7 +9,7 @@
  */
 import { querySqlView, sqlFrag } from "../../lib/sql-views.js";
 import { labelDecodeSql, LABEL_CODE } from "../infra/label-codes.js";
-import type { MaSpreadSecType } from "../../../shared/types.js";
+import type { StrategySecType } from "../../../shared/types.js";
 
 /** One signal family tag: name + evidence footprint for the menu. */
 export interface SignalFamilyRow {
@@ -34,8 +34,14 @@ export interface SignalFamilyRow {
  * hedge_pairs portfolio family excluded in SQL).
  */
 export async function fetchSignalFamilies(
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
 ): Promise<SignalFamilyRow[]> {
+  if (secType === "debt") {
+    return querySqlView<SignalFamilyRow>(
+      "strategy/signal-families/debt_families",
+      {},
+    );
+  }
   // the stored columns are SMALLINT label codes (the label-code
   // contract) — the filter carries the codes, the response decodes the
   // family name back to the label the UI / Python algo names speak.

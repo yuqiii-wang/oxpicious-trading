@@ -5,9 +5,10 @@
  * (/analysis/debt/<slug>). Same shape as the Commons / Derivatives /
  * Composites landing pages.
  */
-import { Box, Card, CardActionArea, CardContent, Typography } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 import { useNavigate } from "react-router-dom";
 import { ShowChart } from "@mui/icons-material";
+import AnalysisCard from "@/shared/components/analysis-card/AnalysisCard";
 import { DEBT_ANALYSES } from "./constants";
 
 export default function DebtPage() {
@@ -29,24 +30,14 @@ export default function DebtPage() {
         }}
       >
         {DEBT_ANALYSES.map((a) => (
-          <Card key={a.slug} variant="outlined" sx={{ height: "100%" }}>
-            <CardActionArea
-              onClick={() => navigate(`/analysis/debt/${a.slug}`)}
-              sx={{ height: "100%" }}
-            >
-              <CardContent sx={{ height: "100%", display: "flex", flexDirection: "column", gap: 1 }}>
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                  <ShowChart fontSize="small" color="primary" />
-                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                    {a.title}
-                  </Typography>
-                </Box>
-                <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>
-                  {a.description}
-                </Typography>
-              </CardContent>
-            </CardActionArea>
-          </Card>
+          <AnalysisCard
+            key={a.slug}
+            icon={<ShowChart fontSize="small" color="primary" />}
+            title={a.title}
+            description={a.description}
+            tags={a.tags}
+            onOpen={() => navigate(`/analysis/debt/${a.slug}`)}
+          />
         ))}
       </Box>
     </Box>

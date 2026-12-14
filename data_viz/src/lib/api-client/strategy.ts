@@ -421,13 +421,13 @@ export async function runSingletonStrategy(
 }
 
 /**
- * Train Model — submit the weight-matrix trainer
- * (`python -m strategy.factors_and_algos._optm_engine`) for one
+ * Train Model — submit the kernel trainer
+ * (`python -m strategy.factors_and_algos._kernel.train`) for one
  * (code, secType) via the backend; on a train-gate PASS it upserts the
- * winning weight matrix into strategy.algo_configs (the NEXT Run Strategy
- * uses it automatically; on a gate fail the naive matrix — the equal
- * blend — stays). Returns at the cluster ACCEPT — training runs minutes
- * server-side; poll fetchStrategyProcessStatus under the same
+ * winning convolution kernels into strategy.algo_configs (the NEXT Run
+ * Strategy uses them automatically; on a gate fail the neutral kernel —
+ * the equal blend — stays). Returns at the cluster ACCEPT — training runs
+ * minutes server-side; poll fetchStrategyProcessStatus under the same
  * process-id-tag. Training writes no backtest rows itself, so there is
  * no PK conflict path.
  */
@@ -467,44 +467,67 @@ export interface TrainConfigRow {
   updated_at: string | null;
 }
 
-/** The pairwise WEIGHT MATRIX — the strategy's one trained param
- *  (Python: strategy.factors_and_algos._comb.data_definitions.weight_matrix).
- *  Square over the portfolio's signal families; only the diagonal is
- *  non-zero — family f's weight sits at values[f][f] and is one of
- *  MATRIX_WEIGHT_LEVELS. The blend is Σ wᵢ·sigᵢ / Σ wᵢ, so weight 0
- *  switches a family off and only the ratios matter. An EMPTY matrix
- *  ({families: [], values: {}}) is the naive matrix over whatever
- *  families a run selects; every diagonal entry 1.0 is the NAIVE matrix
- *  (the equal-weight blend, the production default). */
-export interface WeightMatrix {
-  families: string[];
-  values: Record<string, Record<string, number>>;
+/** The CONVOLUTION KERNELS — the strategy's one trained param
+ *  (Python: strategy.factors_and_algos._kernel.config.KernelParams).
+ *  One GATE kernel (a weight per family at t) + FIVE HISTORY 1-D kernels
+ *  (one per lag t-1..t-5, a weight per family) + the AMPLIFICATION factor.
+ *  The gate score Σ g_f·sig_f[t] is the ONLY action source; an agreeing
+ *  history amplifies the gate (conf = clip(gate + amplify·hist)), a
+ *  disagreeing gate nullifies the history. An EMPTY gate map is the naive
+ *  gate (every family 1.0 — the equal-weight blend); history kernels with
+ *  no weights are OFF — the NEUTRAL kernel, the production default.
+ *
+ *  PLUS the THREE TODAY KERNELS (2026-12-13): confidence SCALERS that read
+ *  today only — a cheap valuation, a low risk and a light position
+ *  encourage the BUY and discourage the SELL, the opposite states the
+ *  other way (conf × (1 ± tilt); a tilt never flips a side). Each carries
+ *  a kernel weight (0 = INERT, the default). A kernel whose today kernels
+ *  are all inert serializes WITHOUT the blocks (the unchanged v7 payload),
+ *  so the three keys are optional on a stored payload. */
+export interface KernelPayload {
+  gate: Record<string, number>;
+  history: ReadonlyArray<{ lag: number; weights: Record<string, number> }>;
+  amplify: number;
+  /** Valuation: scales by cheapness — the valuation curve's own-history
+   *  percentile rank (analysis_signals.valuation.pct_rank); absent = inert. */
+  valuation?: ValuationKernelBlock;
+  /** Risk: scales by the risk curve's percentile rank; absent = inert. */
+  risk?: RiskKernelBlock;
+  /** Position: scales by the strategy's own rolling book (empty → full
+   *  over the trailing `window` bars); absent = inert. */
+  position?: PositionKernelBlock;
 }
 
-/** The closed vocabulary of a diagonal entry
- *  (weight_matrix.MATRIX_WEIGHT_LEVELS) — the trainer's choices. */
-export const MATRIX_WEIGHT_LEVELS = [0, 0.5, 1, 2] as const;
-
-/** In-sample grade of one matrix (loss/omega.py OmegaLoss.evaluate + the
- *  cross-code totals objective.grade_search adds). */
-export interface OmegaBundle {
-  loss: number;
-  omega: number;
-  n_trades: number;
-  constraint_ok: boolean;
-  no_trades: boolean;
-  constraint_deficit: number;
-  n_months: number;
-  positive_month_fraction: number;
-  pnl: number;
-  capital: number;
-  n_decisions: number;
-  per_code: Record<string, { pnl: number; capital: number; n_decisions: number }>;
+/** Base of a today kernel's block: its kernel weight (0 = inert). */
+interface TodayKernelBlockBase {
+  weight: number;
 }
 
-/** Out-of-sample grade of one matrix (loss/calmar.py CalmarLoss.evaluate +
- *  the official risk score and the cross-code totals of
- *  objective._calmar_bundle). */
+export interface ValuationKernelBlock extends TodayKernelBlockBase {
+  /** The curve read (label_dim valuation_type); null = the scope's default
+   *  (index / etf / stock: PE; debt: the policy-bank spread). */
+  valuation_type?: number | null;
+}
+
+export interface RiskKernelBlock extends TodayKernelBlockBase {
+  /** The curve read (label_dim risk_type / risk_sub_type); null = the
+   *  scope's default (roof_floor_gap · range_position_252d). */
+  risk_type?: number | null;
+  risk_sub_type?: number | null;
+}
+
+export interface PositionKernelBlock extends TodayKernelBlockBase {
+  /** The rolling reference window in bars (the production default 252). */
+  window?: number | null;
+}
+
+/** The closed vocabulary of a kernel weight
+ *  (_kernel.data_definitions.KERNEL_WEIGHT_LEVELS) — the trainer's
+ *  choices. */
+export const KERNEL_WEIGHT_LEVELS = [0, 0.5, 1, 2] as const;
+
+/** In-sample grade of one kernel candidate (train/loss.py
+ *  CalmarLoss.evaluate + the cross-code totals evaluate.grade adds). */
 export interface CalmarBundle {
   loss: number;
   calmar: number;
@@ -524,93 +547,152 @@ export interface CalmarBundle {
   per_code: Record<string, { pnl: number; capital: number; n_decisions: number }>;
 }
 
-/** A finalist's compact out-of-sample grade (trainer.grade_summary). */
-export interface GradeSummary {
-  loss: number;
-  calmar: number;
-  total_return: number;
-  max_dd_pct: number;
-  risk_score: number | null;
-  n_decisions: number;
-  no_trades: boolean;
-  violation: boolean;
-  constraint_ok: boolean;
-}
-
-/** The train gate (MatrixTrainer.run_gate): the winner vs the NAIVE
- *  matrix, both graded once on the untouched tail. */
+/** The train gate (train/__main__.py): the winner vs the gate-only
+ *  baseline (the production default), both graded once on the untouched
+ *  OOS span. */
 export interface GateBlock {
   passed: boolean;
-  winner: { metrics: GradeSummary & { pref_rank?: number } };
-  naive: { metrics: GradeSummary & { pref_rank?: number } };
+  winner: CalmarBundle | null;
+  baseline: CalmarBundle | null;
+  /** The gate's uncertainty bundle (train/bootstrap.py GateBootstrap,
+   *  2026-12-12): paired block-bootstrap CIs on the candidate-vs-
+   *  baseline differential — the gate ships only when the stationary Δ
+   *  annualized return's 95% CI lower bound sits above 0. */
+  uncertainty?: GateUncertainty | null;
 }
 
-/** CSCV-lite overfitting diagnostic (trainer.compute_pbo). */
-export interface PboBlock {
-  pbo: number;
-  n_pairs: number;
-  spearman_rho: number;
+/** One Δ metric's bootstrap summary (train/bootstrap.py): the actual
+ *  sample's point estimate, the percentile CI and P(candidate better).
+ *  Δ drawdown is inverted (negative Δ = the candidate drew down less). */
+export interface DeltaCiRow {
+  point: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
+  p_better: number | null;
+  valid_frac: number | null;
 }
 
-/** Analytical Kelly outcome of the winner (kelly_result.KellyResult). */
-export interface KellyOutcome {
-  n_trades: number;
-  mean: number;
-  variance: number;
-  full_kelly: number;
-  capped_kelly: number;
-  fractional_kelly: number;
-  notional: number;
+/** The gate's block-bootstrap uncertainty bundle: per bootstrap flavor,
+ *  one summary per Δ metric; `sensitivity` re-runs the stationary
+ *  bootstrap at L=10/42 around the default L=21. */
+export interface GateUncertainty {
+  reps: number;
+  block: number;
+  level: number;
+  seed: number;
+  days: number;
+  stationary: Record<string, DeltaCiRow>;
+  moving_block: Record<string, DeltaCiRow>;
+  sensitivity?: Record<string, Record<string, DeltaCiRow>> | null;
+  seconds?: number | null;
+  skipped_reason?: string;
 }
 
-/** training_runs.report: the full-series sanity check, the train gate and
- *  the PBO diagnostic whenever the run carries them. */
+/** Report-only diagnostics over the sweep's trial family
+ *  (report.diagnostics, train/bootstrap.py TrialDiagnostics): CSCV
+ *  Probability of Backtest Overfitting + the winner's Deflated Sharpe
+ *  Ratio (DSR doubles as the multiple-testing-adjusted Sharpe) + the
+ *  Bonferroni line on the gate's Δ p. Neither value changes a ship
+ *  decision. */
+export interface TrainDiagnostics {
+  pbo?: { value?: number; n_trials?: number; n_combos?: number; s_blocks?: number; skipped?: string } | null;
+  dsr?: {
+    dsr?: number;
+    sr_winner_daily?: number;
+    sr_winner_annualized?: number;
+    sr_benchmark_daily?: number;
+    n_trials?: number;
+    skew?: number;
+    kurtosis?: number;
+    days?: number;
+    skipped?: string;
+  } | null;
+  bonferroni?: { p_raw?: number; p_adj?: number; n_trials?: number } | null;
+  n_trials_axis?: number;
+  note?: string;
+}
+
+/** One hierarchical stage's block (training_runs.report.stages, written
+ *  by train/search.py): the stage's seed, spend, committed moves and its
+ *  winning kernel at the in-sample span. */
+export interface TrainStageBlock {
+  stage: number;
+  title: string;
+  seed: string;
+  n_coordinates?: number;
+  n_evals?: number;
+  n_committed?: number;
+  winner_trial_no?: number | null;
+  search_loss?: number;
+  kernel?: KernelPayload;
+  skipped?: string;
+}
+
+/** training_runs.report: the full-series report, the train gate and the
+ *  hierarchical stages' blocks + the report-only diagnostics. */
 export interface TrainReport {
-  full_series?: CalmarBundle | null;
+  full_series?: {
+    winner?: CalmarBundle | null;
+    baseline?: CalmarBundle | null;
+  } | null;
   gate?: GateBlock | null;
-  pbo?: PboBlock | null;
+  /** The hierarchical stages' blocks (Stage A gate → B history → C amplify
+   *  → D today). `today` is absent on runs recorded before Stage D
+   *  (2026-12-13); a run under the new trainer always writes it — the ran
+   *  block, or one carrying its `skipped` reason. */
+  stages?: {
+    gate?: TrainStageBlock;
+    history?: TrainStageBlock;
+    amplify?: TrainStageBlock;
+    today?: TrainStageBlock;
+  } | null;
+  diagnostics?: TrainDiagnostics | null;
 }
 
 /** One training_runs header (a Train Model invocation). */
 export interface TrainRunRow {
   run_id: number;
   status: string;
-  /** The search budget asked for; n_trials is what actually ran. */
+  /** The evaluation budget (max_evals); n_trials is what actually ran. */
   trials: number;
-  top_k: number;
   seed: number | null;
   oos_frac: number;
   started_at: string | null;
   finished_at: string | null;
   winner_trial_no: number | null;
-  n_candidates: number | null;
-  /** 4^N matrices over N families — null on runs recorded before the
-   *  matrix trainer (2026-12-10). */
+  /** The categorical kernel space the arrangement spans — null on runs
+   *  recorded before the kernel trainer (2026-12-12). */
   space_size: number | null;
   best_params: Record<string, unknown> | null;
-  /** The winning weight matrix; null on pre-matrix runs. */
-  winner_matrix: WeightMatrix | null;
-  search_metrics: OmegaBundle | null;
+  /** The winning convolution kernels; null on pre-kernel runs (a legacy
+   *  run carries its old matrix JSON here — renders as legacy). */
+  winner_kernel: KernelPayload | null;
+  search_metrics: CalmarBundle | null;
   oos_metrics: CalmarBundle | null;
-  kelly: KellyOutcome | null;
   error_text: string | null;
   report: TrainReport | null;
-  /** REAL count of the run's trial rows (one per tried matrix). */
+  /** The study inputs snapshot (arrangement, sweeps, max_evals, method)
+   *  — "method: hierarchical" picks the Training Logs' staged strip;
+   *  null on pre-staged runs. */
+  statics: Record<string, unknown> | null;
+  /** REAL count of the run's trial rows (one per evaluated kernel). */
   n_trials: number;
 }
 
-/** One tried weight matrix (training_trials). */
+/** One evaluated kernel candidate (training_trials). */
 export interface TrainTrialRow {
   run_id: number;
   trial_no: number;
-  matrix: WeightMatrix;
-  search_metrics: OmegaBundle;
+  kernel: KernelPayload;
+  search_metrics: CalmarBundle;
   search_loss: number;
   constraint_ok: boolean;
   no_trades: boolean;
-  /** The finalist's out-of-sample grade — null for a matrix that did not
-   *  reach the grading. */
-  oos_metrics: GradeSummary | null;
+  /** The hierarchical stage that evaluated the trial (label_dim
+   *  training_stage: 0 baseline / 1 gate / 2 history / 3 amplify /
+   *  4 today); null on pre-staged rows (the former flat sweep). */
+  stage: number | null;
+  stageLabel: string | null;
 }
 
 export interface TrainInfoResponse {
@@ -623,8 +705,8 @@ export interface TrainInfoResponse {
 
 /**
  * Fetch the Train Model info bundle from the DB: the config key's default
- * row, the trained config rows, the training run headers, and the tried
- * weight matrices of the latest run — or of `runId` when given (the UI
+ * row, the trained config rows, the training run headers, and the
+ * evaluated kernels of the latest run — or of `runId` when given (the UI
  * run selector re-fetches on change).
  *
  * `strategyName` is the FT-LESS config key (the family name, or

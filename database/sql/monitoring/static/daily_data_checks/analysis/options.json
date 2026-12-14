@@ -1,4 +1,4 @@
 {
   "view": "server_cluster/maintainer/daily_check/analysis/options",
-  "notes": "analysis_daily step 6 (analysis.options): analysis.options_spot_daily table-wide max(date) vs the stats.options_terms x stats.options_settlement frontier (the module's fetch_missing_spot_dates source, table-wide). 1-day slack for the settlement files' late-afternoon publish; beyond it the nightly options pass stopped."
+  "notes": "analysis_daily step 6 (analysis.options): analysis.options_spot_daily table-wide max(date) vs the stats.options_terms x stats.options_settlement frontier (the module's fetch_missing_spot_dates source, table-wide), plus — since 2026-12-09, each under its own row key — the same test for the guide tables options_vol_index_stats / options_strike_oi_gex / options_wall_gex_stats (date-keyed, written by the same sequential pass). 1-day slack for the settlement files' late-afternoon publish; beyond it the nightly options pass stopped."
 }

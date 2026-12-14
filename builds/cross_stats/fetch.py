@@ -26,22 +26,29 @@ import numpy as np
 import pandas as pd
 
 from _common.build_commons import rec_col
+from _common.db_commons import get_routed_connection_async
 from _common.df_utils import epoch_ns_array
 from builds.cross_stats.config import TOP_N_NON_BROAD
 
 
 class CrossStatsFetcher:
-    """Conn-scoped DB fetch primitives for the cross_stats pair grain
-    (one asyncpg connection).
+    """DB fetch primitives for the cross_stats pair grain.
 
     Code motion of the former module-level conn-first functions: each keeps
-    its name, SQL, and sequencing — the ``conn`` parameter became
-    ``self.conn``. The pure ``_floats`` column helper (no conn) stays
-    module-level below.
+    its name, SQL, and sequencing. Every query here reads ANOTHER pipeline's
+    stats.* table (composition snapshots, index bars/classification) — never
+    this run's own target — so the fetches ride the LAG-GATED ROUTED READ
+    path (``get_routed_connection_async``: replica while its WAL backlog is
+    at/under the cap, else the primary) instead of the build's write
+    connection (2026-12-13 DB workload audit: these source reads landed on
+    the primary because DataBuild has no read split). The pure ``_floats``
+    column helper (no conn) stays module-level below.
     """
 
-    def __init__(self, conn) -> None:
-        self.conn = conn
+    async def _routed_fetch(self, sql: str, *params) -> list:
+        """One SOURCE read on the lag-gated routed read path."""
+        async with get_routed_connection_async(sql) as conn:
+            return await conn.fetch(sql, *params)
 
     async def fetch_codes_with_composition(self) -> set:
         """Codes with at least one non-cash holding in the LATEST
@@ -52,7 +59,7 @@ class CrossStatsFetcher:
         SSE/SZSE-published indices without published compositions would
         otherwise emit NULL-weight rows and render zero-height chart bars).
         """
-        rows = await self.conn.fetch("""
+        rows = await self._routed_fetch("""
         SELECT DISTINCT code
         FROM stats.sec_composition
         WHERE stock_code IS NOT NULL
@@ -76,7 +83,7 @@ class CrossStatsFetcher:
 
         Returns dict: {(subject_code, benchmark_code): (code_wt, bench_wt)}
         """
-        rows = await self.conn.fetch("""
+        rows = await self._routed_fetch("""
         WITH latest AS (
             SELECT code, source_type, MAX(snapshot_date) AS max_date
             FROM stats.sec_composition
@@ -116,7 +123,7 @@ class CrossStatsFetcher:
         # [PERF-BLOCKER — declared] O(N^2) zero-fill loop: explicit (0,0) for
         # every compositioned pair without overlap (~1M dict writes once per
         # run, ~1s). Vectorizing needs a cross-join frame that costs more.
-        all_codes = await self.conn.fetch("""
+        all_codes = await self._routed_fetch("""
         SELECT DISTINCT code
         FROM stats.sec_composition
         WHERE stock_code IS NOT NULL
@@ -190,7 +197,7 @@ class CrossStatsFetcher:
         ORDER BY b.code, b.date
     """
 
-        rows = await self.conn.fetch(sql, *params)
+        rows = await self._routed_fetch(sql, *params)
         if not rows:
             return pd.DataFrame(
                 columns=["benchmark_code", "date", "benchmark_close",
@@ -256,7 +263,7 @@ class CrossStatsFetcher:
         ORDER BY b.code, b.date
     """
 
-        rows = await self.conn.fetch(sql, *params)
+        rows = await self._routed_fetch(sql, *params)
         if not rows:
             return pd.DataFrame(columns=["code", "date", "subject_close",
                                          "code_price_change"])

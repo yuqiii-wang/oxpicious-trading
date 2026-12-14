@@ -86,6 +86,8 @@ from downloads._common import (
 )
 from downloads._common.monthly import in_same_quarter, is_quarter_start
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -725,6 +727,17 @@ class SseEtfCompositionDownload(DownloadJob):
             len(etfs), skip_cached, auto_sleep, need_download,
         )
 
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # ETF code — a killed / preempted run resumes past its done
+        # chunks (the cached codes re-skip instantly either way)
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code",
+            chunks=[str(e["code"]).strip() for e in etfs if str(e["code"]).strip()],
+        ))
+        _todo_by_code = {str(e["code"]).strip(): e for e in etfs}
+        todo_etfs = [_todo_by_code[k] for k in resume.todo]
+
         # --- Download each ETF's PCF ---
         downloaded = 0
         cached = 0
@@ -735,13 +748,16 @@ class SseEtfCompositionDownload(DownloadJob):
         try:
             try:
                 from tqdm import tqdm
-                etfs_iter = tqdm(etfs, desc="SSE ETFs", unit="etf", leave=True)
+                etfs_iter = tqdm(todo_etfs, desc="SSE ETFs", unit="etf", leave=True)
             except ImportError:
-                etfs_iter = etfs
+                etfs_iter = todo_etfs
 
             for etf in etfs_iter:
+                code = str(etf["code"]).strip()
+                progress.chunk_started(code)
                 if proxy.is_blocked(PCF_DOWNLOAD_URL):
                     logger.warning("[host-blocked] query.sse.com.cn blocked, stopping")
+                    progress.chunk_failed(code, "host blocked")
                     break
 
                 _, status = self.download_composition(
@@ -752,18 +768,24 @@ class SseEtfCompositionDownload(DownloadJob):
                 if status == "downloaded":
                     downloaded += 1
                     stats.downloaded += 1
+                    progress.chunk_done(code)
                 elif status == "cached":
                     cached += 1
                     stats.skipped_cached += 1
+                    progress.chunk_done(code)
                 elif status == "empty":
                     empty += 1
                     stats.empty += 1
+                    progress.chunk_failed(code, "empty")
                 else:
                     failed += 1
                     stats.failed += 1
+                    progress.chunk_failed(code, status)
                 processed += 1
         except KeyboardInterrupt:
             logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
         summary = stats.to_dict(
             out_dir=str(out_dir),

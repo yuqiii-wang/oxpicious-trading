@@ -1,16 +1,21 @@
-"""server_cluster.maintainer.weekend_tier — the Saturday-night tier jobs'
+"""server_cluster.maintainer.weekend_tier — the job-driven tier jobs'
 shared body.
 
 The nightly chain (``pipeline.py``) fires TRADING days only — a weekly
 task anchored to the WEEKEND cannot ride it (Saturday is never a
 trading day, so the chain's pass skips the whole day). A
-:class:`SaturdayTierJob` is the weekend cadence owner for ONE
-orchestration tier file: it joins the shared
+:class:`SaturdayTierJob` is the cadence owner for ONE orchestration
+tier file the chain cannot reach: it joins the shared
 :class:`~server_cluster.maintainer.scheduler.MaintenanceScheduler`'s
 20:00 Asia/Shanghai fire group (fires every day) and drives only on
 SATURDAYS — the same weekend gate the 05:00 non-daily backfill uses
 (``server_cluster/maintainer/non_daily.py``), so the re-runs never race
-the trading-day chain.
+the trading-day chain. The tier drive is cadence-agnostic and so is the
+gate's SHAPE (``_skip_reason`` — the fire date in, a skip reason or
+None out): the every-day crypto tier job
+(:mod:`server_cluster.maintainer.crypto_daily`) subclasses it with the
+inverse gate — skip TRADING days, whose nights are the chain's own
+downloads_daily / builds_daily steps.
 
 FIRE-GROUP ORDER IS THE SEQUENCE. The scheduler is ONE thread that runs
 a fire group's jobs serially in registration order
@@ -20,8 +25,8 @@ take its own later fire time: it would be missed whenever the earlier
 job was still polling (the missed fire lands on the Sunday, where the
 Saturday gate skips it). It shares the 20:00 group and is registered
 after the job it follows. ``weekend_downloads`` (the SSE PE crawl) is
-first; ``strategy_weekend`` (the weekly Train Model + the full strategy
-run) hands over from it. A pass that starts past midnight still belongs
+first; ``strategy_weekend`` (the weekend strategy catch-up run)
+hands over from it. A pass that starts past midnight still belongs
 to the fire that woke it (:meth:`SaturdayTierJob._fire_date`).
 
 The job drives its tier file through the monitor area's orchestration
@@ -43,6 +48,21 @@ skip included, like every gated maintainer job). A tier that exceeds
 the wait cap, or whose run the monitor loses TWICE, fails the pass
 (ok=False + the caution trail) — it never aborts anything else:
 weekend nights hold no dependents.
+
+THROTTLE T+1 RE-DRIVE (2026-12-05; user-directed "if last time got 429
+or 400 or other err that repeatedly failed indicative of too many
+requests, wait t+1 day to start again"): a Saturday-only cadence would
+turn a source-throttled pass into a WEEK's wait (the next Saturday), so
+a non-Saturday fire no longer skips outright — it first asks the
+throttle ledger (:mod:`_common.throttle_backoff`) whether a step of the
+tier is due its outstanding T+1 start (the throttled run is still the
+service's latest, and today is past its exit day) and drives the tier
+that day. The step's own gates let that start through (the weekly gate
+stands aside for the outstanding retry — downloads.stock.sse.pe); a
+retry that is throttled again re-arms the ledger, so the re-drive
+repeats daily until a pass succeeds. A tier with no throttled step
+skips exactly as before, and a failed ledger read reads as no retry
+due (the skip must never fail the pass).
 """
 from __future__ import annotations
 
@@ -54,11 +74,13 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from _common.service_heartbeat import start_time_in_config
+from _common.throttle_backoff import ThrottleBackoff, china_today
 from server_cluster.maintainer.jobs import JobResult, MaintenanceJob, \
-    PassAudit
+    MissedFireGuard, PassAudit
 from server_cluster.maintainer.pipeline import (
     MonitorOrchestrationClient, MonitorOrchestrationError, RunConflictError,
-    RunLostError, TierOutcome)
+    RunLostError, TierOutcome, tier_scripts)
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +91,10 @@ CHINA_TZ = ZoneInfo("Asia/Shanghai")
 DEFAULT_FIRE_AT = "20:00"
 
 _TIER_POLL_S = 30.0
+
+# How long a whole-tier start waits out the tier file's TASK-level runs
+# (the task driver's — a whole-tier run overlaps their steps).
+_TASK_RUN_WAIT_S = 30 * 60.0
 
 # Saturday — the weekend fire day (weekday(): Monday == 0).
 _SATURDAY_WEEKDAY = 5
@@ -81,22 +107,23 @@ _MONITOR_UNREACHABLE_S = 600.0
 
 
 class WeekendTierRunRequest(BaseModel):
-    """A Saturday tier job's on-demand run body (the scheduled fire uses
-    the default: no force — Saturday gate on)."""
+    """A job-driven tier's on-demand run body (the scheduled fire uses
+    the default: no force — the cadence gate on)."""
 
     force: bool = Field(default=False, description="Drive even when "
-                        "today is not Saturday (the testing/manual "
+                        "the cadence gate would skip (a non-Saturday "
+                        "fire, a trading day — the testing/manual "
                         "escape hatch; the tier steps' own gates still "
-                        "apply — a non-Saturday drive stays a no-op "
-                        "unless the step's gate also passes).")
+                        "apply where they have one).")
 
 
 class SaturdayTierJob(MaintenanceJob):
-    """The Saturday-night driver of ONE orchestration tier file — the
-    Saturday gate + the tier drive (adopt-or-start, poll to the exit
-    under the wait cap). Subclasses set the class attributes below and
-    ``name`` / ``description``; the base carries no tier-specific
-    logic."""
+    """The driver of ONE orchestration tier file for a cadence the
+    trading-day chain cannot fire — the cadence gate (:meth:
+    `_skip_reason`, the Saturday check in the base) + the tier drive
+    (adopt-or-start, poll to the exit under the wait cap). Subclasses
+    set the class attributes below and ``name`` / ``description``;
+    the base carries no tier-specific logic."""
 
     # The tier file this job drives (scripts/orchestration/<stem>.json).
     tier_file: str
@@ -110,12 +137,39 @@ class SaturdayTierJob(MaintenanceJob):
     # The monitor.service_audit row's service + exit reason.
     audit_service: str
     audit_reason: str
+    # The pass writes its own audit row (custom exit reason) — the
+    # guarded run() must not add a second one.
+    audits_self = True
+    # The startup catch-up's rank (catch_up.py): the Saturday trio and
+    # the crypto tier share one rank — the stable sort keeps the trio's
+    # registration (handover) order, crypto registered last stays last.
+    catch_up_priority = 40
+    lane = "orchestration"
+    # The Saturday gate IS the weekly cadence (the UI's frequency
+    # filter) — the job fires daily at its fire_at but drives once a
+    # week; an every-day subclass (crypto_daily) overrides back.
+    freq = "weekly"
+    # Whether the pass opens with the missed-fire tripwire (jobs.py —
+    # best-effort, never fatal). The Saturday cadences leave it off: a
+    # missed Saturday fire is covered by the next Saturday (plus the
+    # 05:00 non-daily backfill). An EVERY-DAY tier job turns it on —
+    # there a missed fire is a real data gap the next fire only heals a
+    # day later, and the trail must say so.
+    missed_fire_guard: bool = False
 
     def __init__(self, base_url: str | None = None) -> None:
         super().__init__()
         self._client = MonitorOrchestrationClient(base_url)
         self._request = WeekendTierRunRequest()
-        self.fire_at = os.environ.get(self.fire_at_env, self.default_fire_at)
+        # Fire time: env override → the job's own service_config
+        # start_time (server_cluster/maintainer/<job>.json — the
+        # 2026-12-08 migration of the shared DEFAULT_FIRE_AT; the
+        # handover trio's files MUST stay equal — the sequence is the
+        # registration order) → the class default as the fail-soft
+        # fallback.
+        self.fire_at = (os.environ.get(self.fire_at_env)
+                        or start_time_in_config(self.audit_service)
+                        or self.default_fire_at)
 
     def run(self, request: WeekendTierRunRequest | None = None
             ) -> JobResult:
@@ -127,14 +181,18 @@ class SaturdayTierJob(MaintenanceJob):
 
     def _run(self) -> tuple[list[str], str]:
         started = datetime.now(timezone.utc)
+        if self.missed_fire_guard:
+            MissedFireGuard(self.audit_service, self.fire_at,
+                            self.name).check()
         today = self._fire_date()
-        if today.weekday() != _SATURDAY_WEEKDAY and not self._request.force:
-            detail = (f"not Saturday ({today.isoformat()}) — {self.label} "
-                      "skipped (force bypasses)")
-            logger.info("%s: %s", self.label, detail)
-            PassAudit().record(self.audit_service, started, True,
-                               self.audit_reason)
-            return [], detail
+        if not self._request.force:
+            skip = self._skip_reason(today)
+            if skip is not None:
+                detail = f"{skip} — {self.label} skipped (force bypasses)"
+                logger.info("%s: %s", self.label, detail)
+                PassAudit().record(self.audit_service, started, True,
+                                   self.audit_reason)
+                return [], detail
         outcome = self._drive_tier()
         ok = outcome.state == "ok"
         detail = (f"{self.tier_file}: {outcome.state}"
@@ -147,11 +205,12 @@ class SaturdayTierJob(MaintenanceJob):
         return [], detail
 
     def _fire_date(self) -> date:
-        """The China-calendar date of the fire this pass belongs to. The
-        scheduler thread runs a fire group's jobs serially, so a job
-        registered after a long one starts hours after the group's fire
-        — a pass handed over past midnight still belongs to the fire
-        that woke it (the Saturday), not to the new day."""
+        """The China-calendar date of the fire this pass belongs to. Uses
+        the queued fire instant when delayed/caught up, else falls back
+        to the fire group's wall-clock slot (so a pass handed over past
+        midnight still belongs to the fire that woke it)."""
+        if self._for_fire_at is not None:
+            return self._for_fire_at.astimezone(CHINA_TZ).date()
         now = datetime.now(CHINA_TZ)
         try:
             hh, mm = (int(part) for part in self.fire_at.split(":"))
@@ -163,6 +222,42 @@ class SaturdayTierJob(MaintenanceJob):
                                   microsecond=0)
         return now.date() if now >= fired_today else \
             now.date() - timedelta(days=1)
+
+    def _skip_reason(self, today: date) -> str | None:
+        """The fire's skip reason for ``today`` — None drives the tier
+        (the force flag is the caller's, never re-checked here). The
+        base gate is the SATURDAY cadence: a non-Saturday fire skips
+        UNLESS one of the tier's steps is due its outstanding T+1 start
+        after a source-throttled run (the throttle ledger) — that start
+        the day's fire re-drives. A subclass with a different cadence
+        overrides this (crypto_daily: the inverse gate — skip TRADING
+        days, whose nights are the chain's own daily steps)."""
+        if today.weekday() == _SATURDAY_WEEKDAY:
+            return None
+        retry = self._throttle_retry_services()
+        if retry:
+            logger.info("%s: not Saturday (%s), but %s is due its T+1 start "
+                        "after a source-throttled run — driving %s today",
+                        self.label, today.isoformat(), ", ".join(retry),
+                        self.tier_file)
+            return None
+        return f"not Saturday ({today.isoformat()})"
+
+    def _throttle_retry_services(self) -> list[str]:
+        """The tier's step services due their outstanding T+1 start — a
+        source-throttled run is still the service's latest and today is
+        past its exit day (:mod:`_common.throttle_backoff`). Read on a
+        non-Saturday fire only; a failed read is logged and reads as no
+        retry due (the scheduled skip must never fail on it)."""
+        try:
+            today = china_today()
+            return [service
+                    for service in tier_scripts(self.tier_file)
+                    if ThrottleBackoff.read(service).retry_due(today)]
+        except Exception:  # noqa: BLE001 — the ledger is advisory here
+            logger.warning("%s: throttle ledger read failed — reading no "
+                           "T+1 retry due", self.label, exc_info=True)
+            return []
 
     # ------------------------------------------------------------------
     # the tier drive (the pipeline job's pattern, right-sized: a
@@ -234,12 +329,15 @@ class SaturdayTierJob(MaintenanceJob):
         """Adopt an already-in-flight run of the tier file, else start
         one — arrange+force (verdicts upsert, nothing skipped; the job
         IS the cadence). A 409 on start means somebody raced us to the
-        file: adopt theirs."""
+        file: adopt theirs (a whole-tier run), or — when a task-level
+        run took a step in the race — wait it out and start once more
+        behind it."""
         tag = self._client_in_flight()
         if tag is not None:
             logger.info("%s: %s adopting in-flight run %s", self.label,
                         self.tier_file, tag)
             return tag
+        self._wait_task_runs()
         try:
             tag = self._client.start(self.tier_file, arrange=True,
                                      force=True).tag
@@ -248,17 +346,46 @@ class SaturdayTierJob(MaintenanceJob):
             return tag
         except RunConflictError:
             tag = self._client_in_flight()
-            if tag is None:
-                raise
-            logger.info("%s: %s adopting in-flight run %s (409)",
-                        self.label, self.tier_file, tag)
+            if tag is not None:
+                logger.info("%s: %s adopting in-flight run %s (409)",
+                            self.label, self.tier_file, tag)
+                return tag
+            self._wait_task_runs()
+            tag = self._client.start(self.tier_file, arrange=True,
+                                     force=True).tag
+            logger.info("%s: %s started (%s) behind its task-level "
+                        "run(s)", self.label, self.tier_file, tag)
             return tag
 
     def _client_in_flight(self) -> str | None:
+        """The in-flight WHOLE-TIER run tag for the tier file. A
+        task-level run (scope ``tasks`` — the dependency-driven task
+        driver's, one task each, 2026-12-13) does not stand for the
+        tier and is never adopted: it is waited out by
+        :meth:`_wait_task_runs` before a whole-tier start."""
         for run in self._client.in_flight():
-            if run.file == self.tier_file:
+            if run.file == self.tier_file and run.scope == "tier":
                 return run.tag
         return None
+
+    def _wait_task_runs(self) -> None:
+        """Wait out the tier file's TASK-level runs (a whole-tier run
+        overlaps the steps they hold — the runner would refuse the
+        start with 409), at most :data:`_TASK_RUN_WAIT_S`; past it the
+        start is attempted anyway and the runner's 409 stands."""
+        deadline = time.monotonic() + _TASK_RUN_WAIT_S
+        warned = False
+        while True:
+            tags = [run.tag for run in self._client.in_flight()
+                    if run.file == self.tier_file and run.scope != "tier"]
+            if not tags or time.monotonic() >= deadline:
+                return
+            if not warned:
+                warned = True
+                logger.info("%s: %s waiting for its in-flight task-level "
+                            "run(s) %s", self.label, self.tier_file,
+                            " ".join(tags))
+            time.sleep(_TIER_POLL_S)
 
     def _tier_timeout_s(self) -> float:
         raw = os.environ.get(self.tier_timeout_env)

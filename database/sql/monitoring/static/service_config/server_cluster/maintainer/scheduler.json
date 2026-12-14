@@ -1,0 +1,7 @@
+{
+  "service": "server_cluster.maintainer.scheduler",
+  "start_time": "03:30",
+  "notes": "The maintainer's SHARED daily maintenance pass fire boundary (China time) — the fire time of every job whose own fire_at is None (log_cleanup, stats_db_backup, db_table_audit_archive, host_health_archive). Migrated 2026-12-08 from scheduler.py's hardcoded DEFAULT_FIRE_AT (env override MAINTAINER_FIRE_AT still wins; the py constant remains the fail-soft fallback). This file carries ONLY start_time — is_resident/freq/priority for this dotted name keep resolving from server_cluster/maintainer.json (the maintainer resident) exactly as before the file existed.",
+  "source_ref": "server_cluster/maintainer/scheduler.py _fire_at_hour_minute",
+  "updated_at": "2026-12-08T13:23:54.266644+00:00"
+}

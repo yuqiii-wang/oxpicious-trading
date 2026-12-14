@@ -227,10 +227,11 @@ const COLUMNS: ChainColumn[] = [
   },
   {
     key: "aum", label: "AUM (亿)",
-    filter: { key: "aum", label: "AUM (亿)", type: "range", value: (e) => e.aum_yi },
+    // stored yuan (元) — shown in 亿 (÷1e8; 2026-12-09 unit consolidation)
+    filter: { key: "aum", label: "AUM (亿)", type: "range", value: (e) => (e.aum != null ? e.aum / 1e8 : null) },
     align: "right",
-    cell: (e) => (e.aum_yi != null ? <span style={{ fontFamily: "monospace" }}>{fmtNum(e.aum_yi)}</span> : "—"),
-    feederCell: (f) => (f.aum_yi != null && f.aum_yi > 0 ? <span style={{ fontFamily: "monospace" }}>{fmtNum(f.aum_yi)}</span> : "—"),
+    cell: (e) => (e.aum != null ? <span style={{ fontFamily: "monospace" }}>{fmtNum(e.aum / 1e8)}</span> : "—"),
+    feederCell: (f) => (f.aum != null && f.aum > 0 ? <span style={{ fontFamily: "monospace" }}>{fmtNum(f.aum / 1e8)}</span> : "—"),
   },
   {
     key: "latest_date", label: "Latest Date",
@@ -745,7 +746,7 @@ function aggCells({
     let s1 = 0, a1 = false, s2 = 0, a2 = false;
     for (const e of rows) {
       if (e.latest_trading_amount != null) { s1 += e.latest_trading_amount / 1e8; a1 = true; }
-      if (e.aum_yi != null) { s2 += e.aum_yi; a2 = true; }
+      if (e.aum != null) { s2 += e.aum / 1e8; a2 = true; }  // stored yuan → 亿 shown
     }
     sumTradingAmtYi = a1 ? s1 : null;
     sumAumYi = a2 ? s2 : null;

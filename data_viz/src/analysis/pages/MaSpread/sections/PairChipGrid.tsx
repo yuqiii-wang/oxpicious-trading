@@ -32,6 +32,12 @@ interface Props {
   /** Whether the "amt" extras group has landed (real chips vs
    *  placeholders). */
   amtLoaded: boolean;
+  /** Whether the code carries trading-amount rows at all (2026-12-05,
+   *  user-directed "disable certain btn for missing data"): the macro
+   *  scope has none (its quote units are not CNY turnover) — the whole
+   *  Amt/MA row renders disabled (no placeholder fetch-through). Default
+   *  true. */
+  amtAvailable?: boolean;
   /** A pair chip click — receives the pair + its index + whether it is
    *  the active one (the panel owns the amt fetch-through / toggle-off
    *  logic). */
@@ -49,6 +55,7 @@ export function PairChipGrid({
   amtPairSelected,
   disabled,
   amtLoaded,
+  amtAvailable = true,
   onChipClick,
   onAmtPlaceholderClick,
 }: Props) {
@@ -126,14 +133,32 @@ export function PairChipGrid({
           id="tradingAmt"
           active={amtPairSelected}
           suffix={
-            disabled && !amtLoaded
-              ? " — loading…"
-              : !amtLoaded
-                ? " — click an Amt/MA chip to load"
-                : ""
+            !amtAvailable
+              ? " — no trading amount"
+              : disabled && !amtLoaded
+                ? " — loading…"
+                : !amtLoaded
+                  ? " — click an Amt/MA chip to load"
+                  : ""
           }
         />
         {LONG_MA_ORDER.map((maLong, col) => {
+          if (!amtAvailable) {
+            // The code carries no trading-amount rows (the macro scope) —
+            // the chips render disabled; clicking is a no-op.
+            return (
+              <Box key={`amt-${col}`} sx={{ gridColumn: col + 1 }}>
+                <Chip
+                  label={`Amt/MA${maLong}`}
+                  size="small"
+                  disabled
+                  color="default"
+                  variant="outlined"
+                  sx={PERIOD_CHIP_SX}
+                />
+              </Box>
+            );
+          }
           const idx = pairIndexMap.get(`amt--1-${maLong}`);
           if (idx == null && !amtLoaded) {
             // Placeholder chip — the "amt" extras group isn't loaded

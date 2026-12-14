@@ -13,13 +13,16 @@
 --   its exchange.
 --
 --   TOP 2 RANKS ARE HAND-CURATED, not computed: ranks 0 and 1 of every
---   sec_type come from hardcoded code lists in
+--   sec_type come from curated rule files in
 --   database/sec_statics/importance_rules/<sec_type>_<rank>_rank.json
---   (index_0_rank.json, etf_1_rank.json, ...) -- the builder reads them
---   from there and assigns those ranks verbatim (a curated code overrides
---   whatever the quantitative ladder would say). The computed ladder
---   NEVER assigns ranks 0-1 -- those bands are NULL from the DB side and
---   are only filled by the JSON overlay.
+--   (index_0_rank.json, etf_1_rank.json, ...) -- each file lists explicit
+--   codes and, for stocks, may also declare include_index_constituents
+--   (stock_1_rank.json includes 000300 沪深300 and 000688 科创50, expanded
+--   dynamically from stats.sec_composition latest snapshots on every build;
+--   rank 0 wins over rank 1). The builder reads them from there and assigns
+--   those ranks verbatim (a curated code overrides whatever the quantitative
+--   ladder would say). The computed ladder NEVER assigns ranks 0-1 -- those
+--   bands are NULL from the DB side and are only filled by the JSON overlay.
 --
 --   Computed bands 2-9 (trailing ~200 calendar days of trading amount;
 --   NTILE bands are equal-population sextiles of avg trading amount among
@@ -84,7 +87,7 @@ CREATE TABLE IF NOT EXISTS stats.sec_importance_ranks (
     max_parent_weight_pct   NUMERIC(8,4),
     etf_held                BOOLEAN,
     is_broad_market         BOOLEAN,
-    aum_yi                  NUMERIC(12,4),
+    aum                     NUMERIC(18,2),  -- 元 (yuan); copied from sec_classification.aum
     as_of                   DATE          NOT NULL,
 
     CONSTRAINT pk_sec_importance_ranks PRIMARY KEY (code)
@@ -98,13 +101,13 @@ COMMENT ON TABLE  stats.sec_importance_ranks                   IS 'Per-code proc
 COMMENT ON COLUMN stats.sec_importance_ranks.code              IS 'Security code, same format as sec_classification.code (ETF/index bare 6-digit; stock WITH exchange suffix, e.g. 000001.SZ). One row per code.';
 COMMENT ON COLUMN stats.sec_importance_ranks.sec_type          IS 'Security type code, label_dim domain ''sec_type'' (mirror of sec_classification.type): etf=0, index=1, stock=2. Decoded via static.label_dim / _common.labels SEC_TYPE_LABEL. The importance_rank scale is PER TYPE -- never compare ranks across types.';
 COMMENT ON COLUMN stats.sec_importance_ranks.exchange          IS 'Download-service routing key (downloads tier reads it via _common.importance, cache-first). Mirrors sec_classification.exchange per code (SZ / SS / GEM / STAR / BJ / HK / OVERSEAS; NULL for DUMMY synthetic indices), EXCEPT the curated importance_rules JSONs may override a code with ''SZSE'' = SZSE-exchange-PUBLISHED index that csindex.com.cn does not serve (399001 深证成指 family) — the SZSE downloader/streamer owns those codes, every csindex service skips them. Editing a curated code''s exchange in database/sec_statics/importance_rules re-assigns its download service at the next monthly build.';
-COMMENT ON COLUMN stats.sec_importance_ranks.importance_rank   IS 'Importance band 0-9 within the code''s sec_type, 0 = most important. Ranks 0-1 are HAND-CURATED from database/sec_statics/importance_rules/<sec_type>_<rank>_rank.json (curated codes override the ladder). Computed bands: INDEX 2-7 turnover sextiles, 8 no-amount, 9 inactive/dummy; ETF 2-7 turnover sextiles, 8 no-amount, 9 inactive; STOCK 2-5 max index weight bands (>=7/5/3/2%), 6 >=1% or ETF-held, 7 any composition member, 8 no membership, 9 inactive. NOT a label_dim vocabulary -- an ordinal banding documented here, decoded by range semantics only.';
+COMMENT ON COLUMN stats.sec_importance_ranks.importance_rank   IS 'Importance band 0-9 within the code''s sec_type, 0 = most important. Ranks 0-1 are HAND-CURATED from database/sec_statics/importance_rules/<sec_type>_<rank>_rank.json (explicit codes plus optional stock include_index_constituents — e.g. 000300 沪深300 and 000688 科创50 resolved from stats.sec_composition latest snapshots; curated codes override the ladder, rank 0 wins over rank 1). Computed bands: INDEX 2-7 turnover sextiles, 8 no-amount, 9 inactive/dummy; ETF 2-7 turnover sextiles, 8 no-amount, 9 inactive; STOCK 2-5 max index weight bands (>=7/5/3/2%), 6 >=1% or ETF-held, 7 any composition member, 8 no membership, 9 inactive. NOT a label_dim vocabulary -- an ordinal banding documented here, decoded by range semantics only.';
 COMMENT ON COLUMN stats.sec_importance_ranks.avg_trading_amount IS 'Mean daily trading amount in yuan over the trailing ~200 calendar days: index -> stats.index_basic_stats.trading_amount; etf -> stats.etf_liquidity_margin.trading_amount. NULL for stocks and securities with no amount data.';
 COMMENT ON COLUMN stats.sec_importance_ranks.liquidity_pct     IS 'Percentile (0-1) of avg_trading_amount within the ACTIVE same-sec_type population at build time. NULL when no amount data.';
 COMMENT ON COLUMN stats.sec_importance_ranks.max_parent_weight_pct IS 'Stock only: max weight_pct across every index''s LATEST composition snapshot (stats.sec_composition source_type=''index'', point-in-time per index; includes BROAD indices, unlike sec_classification parent rows). NULL for etf/index.';
 COMMENT ON COLUMN stats.sec_importance_ranks.etf_held          IS 'Stock only: TRUE when the stock appears in ANY ETF''s latest composition snapshot (stats.sec_composition source_type=''etf'', per-ETF latest). NULL for etf/index.';
 COMMENT ON COLUMN stats.sec_importance_ranks.is_broad_market   IS 'Index: sec_index_tags.is_broad_market. ETF: TRUE when the tracking index (ANY classification parent row) is broad-market. NULL for stocks.';
-COMMENT ON COLUMN stats.sec_importance_ranks.aum_yi            IS 'ETF only: net asset value in yi yuan (100M) copied from sec_classification.aum_yi at build time. NULL when the classification CSV carried no AUM (only ~200 of ~2100 ETFs have it).';
+COMMENT ON COLUMN stats.sec_importance_ranks.aum              IS 'ETF only: net asset value in yuan (元) copied from sec_classification.aum at build time. NULL when the classification CSV carried no AUM (only ~200 of ~2100 ETFs have it).';
 COMMENT ON COLUMN stats.sec_importance_ranks.as_of             IS 'Build date (monthly snapshot anchor). Whole table is rebuilt when a new month first runs the builder.';
 
 CREATE INDEX IF NOT EXISTS idx_sec_importance_ranks_rank

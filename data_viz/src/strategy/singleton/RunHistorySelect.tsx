@@ -4,9 +4,9 @@
  * A compact Select listing the recent strategy_identity runs (newest
  * first, from GET /singleton/run-history). The top entry is the
  * latest/active run; older entries show their period + stored config
- * signature (comb mode, params_version, trading keys) so runs with
- * different configs are distinguishable. An info button opens the full
- * params JSON of the DISPLAYED run.
+ * signature (the weight matrix, params_version, trading keys) so runs
+ * with different configs are distinguishable. An info button opens the
+ * full params JSON of the DISPLAYED run.
  */
 import { useState } from "react";
 import {
@@ -23,11 +23,18 @@ import {
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { fmtDate } from "@/shared/datetime";
 import type { RunHistoryItem } from "@shared/types";
+import {
+  fmtKernel,
+  isNeutralKernel,
+  isParamsRecord,
+  parseKernel,
+} from "./kernels";
 
 /** Compact config signature from a run's stored params (different
  *  configs → different labels). The config_source block (stamped by the
  *  Python run) links the run to the algo_configs row it loaded —
- *  "trained 2026-11-15" vs "default". */
+ *  "trained 2026-11-15" vs "default". The kernel block reads
+ *  "kernel neutral" for the equal blend, its face for a trained one. */
 function configLabel(params: Record<string, unknown>): string {
   const parts: string[] = [];
   const source = params.config_source as {
@@ -40,11 +47,22 @@ function configLabel(params: Record<string, unknown>): string {
       ? "src default"
       : `src trained ${fmtDate(source.start_date ?? "?")}`);
   }
-  const comb = params.comb as Record<string, unknown> | undefined;
-  if (comb && typeof comb === "object") {
-    const enabled = (comb as { enabled?: boolean }).enabled;
-    const weights = (comb as { weights?: { mode?: string } }).weights;
-    parts.push(enabled === false ? "comb off" : `comb:${weights?.mode ?? "on"}`);
+  const kernelRaw = params.kernel != null && isParamsRecord(params.kernel)
+    ? params.kernel : null;
+  if (kernelRaw) {
+    const kernel = parseKernel(kernelRaw);
+    if (kernel) {
+      const label = isNeutralKernel(kernel)
+        ? "kernel neutral"
+        : `kernel ${fmtKernel(kernel)}`;
+      parts.push(kernelRaw.enabled === false ? "kernel off" : label);
+    } else {
+      parts.push("kernel (invalid)");
+    }
+  } else if (isParamsRecord(params.comb)) {
+    // A run stored before the kernel trainer (2026-12-12) — the removed
+    // weight-matrix comb block.
+    parts.push("matrix (pre-kernel)");
   }
   if (params.params_version != null) parts.push(`v${String(params.params_version)}`);
   if (params.min_holding_period != null) {

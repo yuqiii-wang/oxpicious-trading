@@ -27,8 +27,8 @@ DESCRIPTION = (
     "text.news_content_audit (per 5d window per industry: the same "
     "metrics plus the keyword rollup) and text.news_coverage_audit (per "
     "trading day per industry: article / digested / fake counts at the "
-    "daily grain, '000001' = the whole-market rollup — the coverage "
-    "basis text.news_text_daily reads)."
+    "daily grain, '000001' = the whole-market rollup — the article-day "
+    "probe text.news_text_daily's incremental run reads)."
 )
 
 # --- Window grid ------------------------------------------------------------

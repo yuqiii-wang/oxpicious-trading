@@ -5,8 +5,9 @@
 --
 --  One row per INSTANCE per sample pass: was it reachable, how fast, what
 --  are its DB-internal vitals (uptime, connections, size, cache hit,
---  commit count, WAL shipping state + replay backlog) and its container's
---  CPU/memory (docker stats). database/db_health.py samples every ~60s
+--  commit count, WAL shipping state + replay backlog + replay lag) and
+--  its container's CPU/memory (docker stats). database/db_health.py
+--  samples every ~60s
 --  (always-on, heartbeat-registered, restarted by the stream watchdog like
 --  the downloads pollers); database/monitoring.py stays the alert-only
 --  point-in-time checker — this table is the HISTORY those checks can be
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS monitor.db_health (
     xact_commit          bigint,                 -- pg_stat_database.xact_commit, cumulative (rate = diff between samples)
     replication_state    SMALLINT,               -- label code (static.label_dim 'db_replication_state'), instance-relative
     replay_backlog_bytes bigint,                 -- primary: standby replay backlog (pg_wal_lsn_diff to replay_lsn); replica: pg_last_wal_receive_lsn vs pg_last_wal_replay_lsn gap
+    replay_lag_ms        bigint,                 -- primary: pg_stat_replication.replay_lag of the most-behind streaming standby (ms); replica: NULL (idle-unsafe measure banned, REPLICA_SYNC.md)
     wal_dir_bytes        bigint,                 -- total size of THIS instance's pg_wal directory (pg_ls_waldir sum); NULL when unreachable
     cpu_pct              numeric(6,2),           -- docker stats CPUPerc of the instance's container; NULL when Docker is unavailable
     mem_used_bytes       bigint,                 -- docker stats MemUsage, used part
@@ -124,6 +126,18 @@ COMMENT ON COLUMN monitor.db_health.replay_backlog_bytes IS
     'alert on); on the replica, pg_last_wal_receive_lsn vs '
     'pg_last_wal_replay_lsn. NULL when unavailable (no standby / nothing '
     'received yet / unreachable).';
+
+COMMENT ON COLUMN monitor.db_health.replay_lag_ms IS
+    'PostgreSQL''s own replay-lag ESTIMATE in milliseconds, AS SEEN FROM '
+    'THE SAMPLED INSTANCE: on the primary, pg_stat_replication.replay_lag '
+    'of the most-behind streaming standby — the time-dimension companion '
+    'of replay_backlog_bytes ("how far behind in TIME is the replica"). '
+    'The estimate is refreshed from the standby''s WAL feedback only while '
+    'WAL flows: NULL until the first feedback arrives, when no standby is '
+    'attached, or when the instance was unreachable. On the replica row '
+    'always NULL — the only replica-side time measure (the age of '
+    'pg_last_xact_replay_timestamp) grows without bound on an idle '
+    'primary and is banned as a lag measure (database/REPLICA_SYNC.md).';
 
 COMMENT ON COLUMN monitor.db_health.cpu_pct IS
     'The instance container''s CPU percentage from `docker stats '

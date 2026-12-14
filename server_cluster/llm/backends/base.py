@@ -11,8 +11,10 @@ and sat on up to ~10 GiB of resident weights per idle model):
 * after ``idle_offload_s`` idle seconds the weights leave memory
   entirely — neither VRAM nor RAM keeps them, only the disk copy —
   state ``unloaded``; the next ``ensure_loaded()`` cold-loads from
-  disk (:meth:`ModelBackend.offload_to_disk`: the idle watchdog's one
-  step AND the admin offload-to-disk),
+  disk (:meth:`ModelBackend.offload_if_idle`: the idle watchdog's one
+  step, its decision re-checked under the lock;
+  :meth:`ModelBackend.offload_to_disk` is the admin offload-to-disk's
+  unconditional step),
 * each big free is followed by a release pass
   (:mod:`~server_cluster.llm.memory_release`): freeing the references
   alone leaves the pages inside glibc's malloc arenas — the host sat at
@@ -182,22 +184,50 @@ class ModelBackend(ABC):
 
     def offload_to_disk(self) -> None:
         """The weights out of VRAM and RAM alike — only the disk copy
-        remains — so the next ensure_loaded() cold-loads. The idle
-        watchdog's one step and the admin offload-to-disk alike.
-        Idempotent."""
+        remains — so the next ensure_loaded() cold-loads. The admin
+        offload-to-disk's UNCONDITIONAL step (the operator asked for
+        it, usage notwithstanding). Idempotent. (The idle watchdog
+        uses :meth:`offload_if_idle` instead — its decision re-checks
+        the model's usage under the lock.)"""
         with self.lock:
             if self._state != "loaded":
                 return
-            t0 = time.perf_counter()
-            self._offload_to_disk()
-            self._state = "unloaded"
-            release = self._memory.release()
-            logger.info(
-                "local model host: %s offloaded to disk after %.0fs idle "
-                "(%.1fs, neither RAM nor VRAM keeps the weights; next use "
-                "cold-loads from disk; %s)", self.model_id,
-                self.idle_for_s or 0.0, time.perf_counter() - t0,
-                release.summary)
+            self._offload_locked()
+
+    def offload_if_idle(self) -> bool:
+        """The idle watchdog's per-model step: offload ONLY if the model
+        is STILL idle past its ``idle_offload_s``, re-checked under the
+        lock. The watchdog's outside-lock state/idle reads are a cheap
+        filter; a request, admin load or warm-up that acquired the lock
+        in between has served (``touch()`` re-stamped last use) or
+        reloaded the weights — the fresh reading below sees it and the
+        model stays loaded. Without this re-check the sweep offloaded a
+        model the instant after it had served a request (decided on the
+        stale reading, applied after it), wasting the cold load that
+        request had just paid. True = offloaded here."""
+        with self.lock:
+            if self._state != "loaded":
+                return False
+            idle = self.idle_for_s
+            if idle is None or idle < self.idle_offload_s:
+                return False
+            self._offload_locked()
+            return True
+
+    def _offload_locked(self) -> None:
+        """The offload work: weights out, state ``unloaded``, the
+        release pass, the log line. Lock held by caller; call only on
+        a ``loaded`` model."""
+        t0 = time.perf_counter()
+        self._offload_to_disk()
+        self._state = "unloaded"
+        release = self._memory.release()
+        logger.info(
+            "local model host: %s offloaded to disk after %.0fs idle "
+            "(%.1fs, neither RAM nor VRAM keeps the weights; next use "
+            "cold-loads from disk; %s)", self.model_id,
+            self.idle_for_s or 0.0, time.perf_counter() - t0,
+            release.summary)
 
     # ---------------------------------------------------------- memory
     def _release_freed_memory(self, step: str) -> None:
@@ -244,8 +274,9 @@ class ModelBackend(ABC):
         )
 
     def _status_detail(self) -> dict:
-        """Backend-specific status extras (path, VRAM, ...)."""
-        detail: dict = {}
+        """Backend-specific status extras (the effective idle policy,
+        path, VRAM, ...)."""
+        detail: dict = {"idle_offload_s": self.idle_offload_s}
         if self.spec.path is not None:
             detail["path"] = self.spec.path
         return detail

@@ -1,6 +1,6 @@
 /**
  * volSignalCurveOption — the volatility FAMILY's chart on the
- * Short-Term Tech signals surface: the Commons Volatility page's TOP
+ * Short-Term Movs signals surface: the Commons Volatility page's TOP
  * chart (the historical-vol levels plot — close overlay + HV 20d +
  * EWMA λ=0.94, percent annualized on the left axis, the raw close on
  * its own right-hand price axis) rebuilt for the signal context, with

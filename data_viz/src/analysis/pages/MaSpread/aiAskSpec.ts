@@ -31,6 +31,10 @@ export interface MaSpreadAiAskArgs {
   longName: string;
   bollingerK: number;
   roofFloorWindow: number | null;
+  /** Which roof/floor row owns the enabled window — "trend" = the Δ
+   *  lines + the roof/floor trendlines; "gaps" = the gap lines + the
+   *  slope lines only (no trendlines). Default "trend". */
+  roofFloorMode?: "trend" | "gaps";
   rfEstOn: boolean;
   rfEstMethod: string;
   streakLabel: string;
@@ -58,6 +62,7 @@ export function buildMaSpreadAiAskSpec(
     longName,
     bollingerK,
     roofFloorWindow,
+    roofFloorMode = "trend",
     rfEstOn,
     rfEstMethod,
     streakLabel,
@@ -106,10 +111,15 @@ export function buildMaSpreadAiAskSpec(
                   ),
                 ])
               : roofFloorWindow != null
-                ? [
-                    S("deltaLow", { w: roofFloorWindow }),
-                    S("deltaHigh", { w: roofFloorWindow }),
-                  ]
+                ? roofFloorMode === "gaps"
+                  ? [
+                      S("gapLow", { w: roofFloorWindow }),
+                      S("gapHigh", { w: roofFloorWindow }),
+                    ]
+                  : [
+                      S("deltaLow", { w: roofFloorWindow }),
+                      S("deltaHigh", { w: roofFloorWindow }),
+                    ]
                 : [S("amtUp"), S("amtDown")]),
           S("bollUpper", { k: bollingerK }),
           S("bollLower", { k: bollingerK }),
@@ -117,8 +127,11 @@ export function buildMaSpreadAiAskSpec(
             ? [
                 S("highW", { w: roofFloorWindow }),
                 S("lowW", { w: roofFloorWindow }),
-                S("roof", { w: roofFloorWindow }),
-                S("floor", { w: roofFloorWindow }),
+                // The (top, 2nd)-anchor trendlines draw in the Trendlines
+                // row's mode only — the Gaps row draws the slope lines.
+                ...(roofFloorMode === "trend"
+                  ? [S("roof", { w: roofFloorWindow }), S("floor", { w: roofFloorWindow })]
+                  : []),
               ]
             : []),
           ...(roofFloorWindow != null && rfEstOn

@@ -82,6 +82,19 @@ export function invalidateCacheForPrefix(prefix: string): void {
 }
 
 /**
+ * Prime one URL's cache with a value the caller already holds — the
+ * response of a WRITE whose body IS the GET's payload (a save endpoint
+ * answering with the resulting resource). The next read of the URL is
+ * served from it: the UI shows the write's own outcome instead of a
+ * re-read that could land ahead of the replica (plain reads ride the
+ * lag-gated replica — db.service routeRead). The version cache is left
+ * alone: the value is newer than anything it would be compared against.
+ */
+export function primeApiCache(url: string, value: unknown): void {
+  apiCache.set(url, value);
+}
+
+/**
  * Raw fetch — retry + per-endpoint timeout are handled by the shared
  * _retry layer (transient failures only; see _retry.ts for the policy).
  */

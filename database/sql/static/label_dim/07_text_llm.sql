@@ -225,19 +225,79 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
 
 INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- news_scope_kind: text.news_text_daily.scope_kind — which scope a
-    -- daily news-text metric row speaks for (2026-11-22). Code order =
-    -- market breadth: 0 market_all = every digested article that day,
-    -- read against the SSE Composite; 1 market_recap = the BROAD_SSE-
-    -- tagged broad-market recap subset (the source-class split the CFSD
-    -- paper keeps — official recaps vs the whole corpus); 2 industry =
-    -- EVENT-DAY rows per industry_id (a row only on days the industry
-    -- has digested articles — the daily-index grain is infeasible at
-    -- ~1-2 articles/industry-day); 3 sector = EVENT-DAY rows per
-    -- sector_id (the industry rows rolled UP the taxonomy to the L1
-    -- parent sector — text.news.sector_id; same event-day framing,
-    -- denser per day because a sector pools its member industries'
-    -- coverage). Eleventh vocabulary in this file
+    -- daily news-text row speaks for (2026-11-22; reshaped 2026-12-12).
+    -- 0 market_all = THE market scope, the only produced one: the
+    -- digested articles about the market (is_market true), read against
+    -- the SSE Composite and split per news_source_class. 1 market_recap
+    -- (the BROAD_SSE-tagged recap subset), 2 industry and 3 sector (the
+    -- 2026-11 event-day rows) are LEGACY rows — no longer produced,
+    -- the codes stay so the stored rows keep decoding. Eleventh
+    -- vocabulary in this file
     ('news_scope_kind', 0, 'market_all',   0),
     ('news_scope_kind', 1, 'market_recap', 1),
     ('news_scope_kind', 2, 'industry',     2),
     ('news_scope_kind', 3, 'sector',       3);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- news_source_class: text.news_text_daily.source_class — WHICH kind
+    -- of source the day's mood is read from (2026-12-12). The market
+    -- link differs by class (2023+ same-day r with the index return:
+    -- social 0.66 / web 0.14 / official 0.02), so each class carries
+    -- its own row and is never blended into the others: 0 all = every
+    -- class together; 1 social = provider_type social_media; 2 official
+    -- = provider_type prc_gov; 3 web = provider_type web / ai_digest /
+    -- other
+    ('news_source_class', 0, 'all',      0),
+    ('news_source_class', 1, 'social',   1),
+    ('news_source_class', 2, 'official', 2),
+    ('news_source_class', 3, 'web',      3);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- news_importance: text.news_digestions.importance_rank — the
+    -- article's policy-importance rank (2026-12-07), the rounded jev
+    -- score read over the 3-level policy-importance criteria
+    -- (llm_agents.news_digestions.jev_digest, behind the official
+    -- keyword gate). Code order = ascending importance: 0 general =
+    -- ordinary market information; 1 ministry = concrete policy moves
+    -- by the economic ministries (央行 / 发改委 / 财政部 / 证监会 /
+    -- 金融监管总局 …); 2 central = the top-tier official meetings and
+    -- top-leadership economic statements — 中央经济工作会议 (the
+    -- canonical example), 政治局会议, 中央财经委员会, 国务院常务会议 on
+    -- the economy, 重大刺激政策. NULL on a digestion row = the read has
+    -- not run (below the official keyword gate or not yet read) — NULL
+    -- is NOT "unimportant", it is "not ranked". Twelfth vocabulary in
+    -- this file
+    ('news_importance', 0, 'general',  0),
+    ('news_importance', 1, 'ministry', 1),
+    ('news_importance', 2, 'central',  2);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- news_topic_kind: text.news_topic_presence.topic_kind (and
+    -- text.news_topic_keywords.topic_kind) — WHICH family a news topic
+    -- of the keyword-presence panel belongs to (2026-12-13). A topic is
+    -- one category of the seeded keyword vocabulary (static.keyword_maps
+    -- — the explicit keyword -> category map): 0 industry = the keywords
+    -- mapped to one stats.sec_classification industry_id (the row carries
+    -- it in industry_id); 1 market_state = a market-state word family
+    -- (the row carries its kw_market code in category_code); 2 theme = a
+    -- macro-policy theme (its kw_theme code in category_code). The
+    -- selection rule: industry_id when 0, category_code decoding via
+    -- kw_market when 1 and kw_theme when 2
+    ('news_topic_kind', 0, 'industry',     0),
+    ('news_topic_kind', 1, 'market_state', 1),
+    ('news_topic_kind', 2, 'theme',        2);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- news_trend_level: text.news_topic_presence.trend_level — how far a
+    -- topic's keyword presence rose above its own trailing baseline that
+    -- trading day (2026-12-13). Code order = rising increment: 0 none;
+    -- 1 elevated = z >= 1.5 on >= 2 articles; 2 burst = z >= 2 on >= 3
+    -- articles (the trending cut — on such a day the underlying
+    -- industry's average absolute move is 2.25% vs 1.20% on other days,
+    -- a >= 2% move 34.2% of the time vs 13.8%); 3 strong = z >= 3 on >=
+    -- 5 articles (3.07% / 43.6%). A same-day reading of the topic's
+    -- underlying, never a forecast (verified on the built table)
+    ('news_trend_level', 0, 'none',     0),
+    ('news_trend_level', 1, 'elevated', 1),
+    ('news_trend_level', 2, 'burst',    2),
+    ('news_trend_level', 3, 'strong',   3);

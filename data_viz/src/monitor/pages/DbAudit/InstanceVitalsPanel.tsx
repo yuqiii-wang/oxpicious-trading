@@ -1,10 +1,10 @@
 /**
  * InstanceVitalsPanel — the DB tab's instance half: the LATEST
  * monitor.db_health row per instance (the 60s sampler — reachability,
- * latency, connections, cache hit, WAL shipping state + replay backlog,
- * pg_wal size, container CPU/mem) plus the trailing connections /
- * backlog trend. Surfaces data that existed in the DB but had no UI
- * before this tab.
+ * latency, connections, cache hit, WAL shipping state + replay backlog
+ * + replay lag, pg_wal size, container CPU/mem) plus the trailing
+ * connections / backlog / lag trend. Surfaces data that existed in the
+ * DB but had no UI before this tab.
  */
 import { useMemo } from "react";
 import { Alert, Box, Chip, Grid, Paper, Typography } from "@mui/material";
@@ -14,7 +14,7 @@ import {
   useChartThemeMode,
 } from "@/shared/charts/base-chart";
 import { fetchDbInstances, type DbInstanceVitals, type DbInstanceTrendPoint } from "@/lib/api-client/monitor";
-import { fmtBytes, fmtCount } from "./fmt";
+import { fmtBytes, fmtCount, fmtMs } from "./fmt";
 import { buildInstanceTrendOption } from "./instanceTrendOption";
 
 /** Identity-stable empty defaults — fresh [] per render would dirty the
@@ -35,6 +35,7 @@ function VitalsGrid({ v }: { v: DbInstanceVitals }) {
     ["conns", fmtCount(v.activeConnections)],
     ["cache hit", v.cacheHitRatio != null ? `${(v.cacheHitRatio * 100).toFixed(2)}%` : "—"],
     ["backlog", fmtBytes(v.replayBacklogBytes)],
+    ["replay lag", fmtMs(v.replayLagMs)],
     ["wal dir", fmtBytes(v.walDirBytes)],
     ["db size", fmtBytes(v.dbSizeBytes)],
     ["cpu", v.cpuPct != null ? `${v.cpuPct.toFixed(1)}%` : "—"],
@@ -109,7 +110,7 @@ export default function InstanceVitalsPanel({ hours }: { hours: number }) {
       </Typography>
       <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: "block" }}>
         monitor.db_health · sampled every 60s by database.db_health.py · conns (solid) +
-        replay backlog MB (dashed, right axis){" "}
+        replay backlog MB / lag s (dashed + dotted, right axis){" "}
         {hours === 0 ? "in the full retained history (archive)" : `over ${hours}h`}
       </Typography>
       {error != null && <Alert severity="error">Failed to load instance vitals: {error}</Alert>}

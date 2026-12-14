@@ -12,16 +12,21 @@ management writes) runs it at handler top; the read-only liveness /
 status GETs stay open."""
 from __future__ import annotations
 
-from typing import Optional
+import asyncio
+from typing import List, Optional, Sequence, TypeVar
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from ..backends.dummy import DummyChatBackend
 from ..backends.ocr import OcrBackend
+from ..backends.pdf_parse import PdfParseBackend
 from ..backends.tokenization import TokenizationBackend
+from ..batching import SchedulerStoppedError
 from ..config import HostConfig
 from ..manager import ModelManager
+
+T = TypeVar("T")
 
 
 def get_config(request: Request) -> HostConfig:
@@ -88,3 +93,52 @@ def find_ocr_backend(manager: ModelManager) -> Optional[OcrBackend]:
         if isinstance(backend, OcrBackend):
             return backend
     return None
+
+
+def find_pdf_parse_backend(manager: ModelManager
+                           ) -> Optional[PdfParseBackend]:
+    """The registry's PDF parsing kit (kind ``pdf_parse``) — None when
+    not configured."""
+    for model_id in manager.ids():
+        backend = manager.get(model_id)
+        if isinstance(backend, PdfParseBackend):
+            return backend
+    return None
+
+
+# ------------------------------------------------------- scheduled items
+# The three scheduled routes (segment / systemone / OCR) submit their
+# request as item futures to the request scheduler (app.state.batching)
+# and collect them here — the HTTP layer's side of "each item completes
+# the moment it is done": a request is answered when ITS items are.
+def cancel_items(futures: Sequence["asyncio.Future[T]"]) -> None:
+    """Drop the items of a request that already failed or was refused:
+    an item not yet running never runs (the scheduler skips a cancelled
+    item at its next dispatch)."""
+    for future in futures:
+        if not future.done():
+            future.cancel()
+
+
+async def await_items(futures: Sequence["asyncio.Future[T]"]) -> List[T]:
+    """The request's items, in submission order. The FIRST failure fails
+    the request and cancels the siblings still waiting (no GPU time on
+    a request that is already lost); a single item is simply awaited."""
+    if len(futures) == 1:
+        return [await futures[0]]
+    done, _pending = await asyncio.wait(
+        futures, return_when=asyncio.FIRST_EXCEPTION)
+    failed = next((future for future in futures
+                   if future.done() and not future.cancelled()
+                   and future.exception() is not None), None)
+    if failed is None and len(done) == len(futures):
+        return [future.result() for future in futures]
+    cancel_items(futures)
+    for future in done:
+        if not future.cancelled():
+            future.exception()  # retrieved: no "never retrieved" warning
+    if failed is not None:
+        raise failed.exception()
+    raise SchedulerStoppedError(
+        "local model host: an item of the request was cancelled before "
+        "it ran")

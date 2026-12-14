@@ -7,14 +7,14 @@
  */
 import { toNum } from "../infra/db.service.js";
 import { querySqlView } from "@api/lib/sql-views";
-import type { MaSpreadSecType } from "../../../shared/types.js";
+import type { StrategySecType } from "../../../shared/types.js";
 import { DEFAULT_STRATEGY_NAME } from "./_shared.js";
 
 export interface RunHistoryItem {
   seq_id: number;
   seq_no: number;
   strategy_name: string;
-  sec_type: MaSpreadSecType;
+  sec_type: StrategySecType;
   code: string;
   start_date: string | null;
   end_date: string | null;
@@ -30,7 +30,7 @@ export interface RunHistoryItem {
 
 export interface RunHistoryResponse {
   code: string;
-  sec_type: MaSpreadSecType;
+  sec_type: StrategySecType;
   strategy_name: string;
   runs: RunHistoryItem[];
 }
@@ -75,7 +75,7 @@ function mapRun(r: RunHistoryRow): RunHistoryItem {
     seq_id: r.seq_id,
     seq_no: r.seq_no,
     strategy_name: r.strategy_name,
-    sec_type: r.sec_type as MaSpreadSecType,
+    sec_type: r.sec_type as StrategySecType,
     code: r.code,
     start_date: fmtDate(r.start_date),
     end_date: fmtDate(r.end_date),
@@ -93,7 +93,7 @@ export async function fetchRunHistory(
   rawSecType: string | undefined | null,
   strategyName: string = DEFAULT_STRATEGY_NAME,
 ): Promise<RunHistoryResponse> {
-  const secType = (rawSecType as MaSpreadSecType) ?? "index";
+  const secType = (rawSecType as StrategySecType) ?? "index";
   const rows = await querySqlView<RunHistoryRow>(
     "strategy/run-history/runs",
     { sec_type: secType, code: rawCode, strategy_name: strategyName },

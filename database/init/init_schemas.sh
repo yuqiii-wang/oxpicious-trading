@@ -34,6 +34,8 @@ psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/pboc_oma
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/us_macro_identity.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/us_index.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/us_treasury.sql
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/macro_classification.sql
+psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/macro_series_identity.sql
 # etf family
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/etf_identity.sql
 psql -U postgres -d "oxpicious-stats" -f /docker-entrypoint-sql.d/stats/etf_basic_stats.sql

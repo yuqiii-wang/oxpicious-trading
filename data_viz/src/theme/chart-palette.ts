@@ -11,6 +11,7 @@
  */
 import type { CSSProperties } from "react";
 import type { ThemeMode } from "@/store/filters";
+import type { PbocMonthlyField } from "@shared/types";
 import { fmtDate } from "@/shared/datetime/display";
 
 /**
@@ -31,6 +32,22 @@ function cssVar(name: string, fallback: string): string {
 // ----------------------------------------------------------------------------
 export const UP_COLOR = cssVar("--chart-up", "#27ae60"); // price-up green (also RZ margin fill)
 export const DOWN_COLOR = cssVar("--chart-down", "#c0392b"); // price-down red (also RQ margin fill)
+
+/** Deltas (in percentage points) with |v| below this are treated as
+ *  unchanged (the composition changes tables — ETF Holdings, Entity). */
+export const DELTA_EPS = 0.005;
+
+/** Signed percentage-point delta: "+1.2" / "-0.45" / "±0". */
+export function fmtDelta(v: number): string {
+  if (Math.abs(v) < DELTA_EPS) return "±0";
+  return (v > 0 ? "+" : "") + v.toFixed(2).replace(/\.?0+$/, "");
+}
+
+/** Semantic color for a delta (undefined = unchanged / muted). */
+export function deltaColor(v: number): string | undefined {
+  if (Math.abs(v) < DELTA_EPS) return undefined;
+  return v > 0 ? UP_COLOR : DOWN_COLOR;
+}
 export const PALETTE_HI = cssVar("--chart-hi", "#2980b9"); // rebased-close line blue
 export const NEUTRAL_FILL = cssVar("--chart-neutral-fill", "#95a5a6"); // neutral gray for price-area fill
 export const MA5_COLOR = cssVar("--chart-ma5", "#e91e63"); // MA5 magenta
@@ -83,11 +100,6 @@ export const BOLL_BAND_FILL = cssVar("--chart-boll-fill", "#3498db");  // same h
 // Corporate-action event markers (dividends / splits)
 export const DIVIDEND_COLOR = cssVar("--chart-dividend", "#f1c40f"); // gold — dividend marker
 export const SPLIT_COLOR = cssVar("--chart-split", "#16a085"); // teal — split/conversion marker
-
-// The ✕ overlay of the no-buy/no-sell cross-triangle markers (the
-// negative-confidence REJECT rows) — white reads over both saturated
-// up/down fills in either theme
-export const REJECT_CROSS_COLOR = cssVar("--chart-reject-cross", "#ffffff");
 
 // Forecast trigger-day markers (analysis_forecasts.forecast_results.
 // trigger_dates — the merged signals' MID days a clicked forecast row
@@ -523,6 +535,21 @@ export const REPO_FIXING_SERIES = [
   { col: "fdr_014", label: "FDR014", color: MUTED_PALETTE[5] },
 ] as const;
 
+// ChinaMoney CDS index tenors (CFETS-SHCH CDS指数, stats.debt_cds pivot) —
+// one color per standard tenor, ascending maturity. `tenor` is the
+// bond_tenor label the /api/debt/cds rows carry (the panel pivots on it);
+// each index publishes a subset (high_grade skips 9M, 民企/长三角 skip 4Y).
+export const CDS_TENOR_SERIES = [
+  { tenor: "3m", label: "3M", color: MUTED_PALETTE[0] },
+  { tenor: "6m", label: "6M", color: MUTED_PALETTE[1] },
+  { tenor: "9m", label: "9M", color: MUTED_PALETTE[2] },
+  { tenor: "1y", label: "1Y", color: MUTED_PALETTE[3] },
+  { tenor: "2y", label: "2Y", color: MUTED_PALETTE[4] },
+  { tenor: "3y", label: "3Y", color: MUTED_PALETTE[5] },
+  { tenor: "4y", label: "4Y", color: MUTED_PALETTE[6] },
+  { tenor: "5y", label: "5Y", color: MUTED_PALETTE[7] },
+] as const;
+
 // ----------------------------------------------------------------------------
 // Debt analytics (the Analysis app's "Debt" tab — the analysis.debt_* tables)
 // ----------------------------------------------------------------------------
@@ -573,7 +600,8 @@ export const SEESAW_TENOR_SERIES = [
 ] as const;
 
 // ----------------------------------------------------------------------------
-// US Macro (US Treasury curve + US equity indices — the /dataviz/usmacro page)
+// US Macro (US Treasury curve + US equity indices — the Macro page's US
+// region, /dataviz/macro)
 // ----------------------------------------------------------------------------
 // US Treasury key tenors — colored like the ChinaBond curve's matching
 // tenor so the two curves read as siblings across the Debt/US pages.
@@ -587,8 +615,8 @@ export const US_TREASURY_SERIES = [
 // US term spreads — long − short (10Y−2Y, 10Y−3M); the spread line pairs
 // with its shorter leg's tenor color.
 export const US_TERM_SPREAD_SERIES = [
-  { col: "term_spread_2s10s", label: "2s10s", color: MUTED_PALETTE[0] },
-  { col: "term_spread_3m10s", label: "3m10s", color: MUTED_PALETTE[3] },
+  { col: "term_spread_2s10s", label: "10Y−2Y", color: MUTED_PALETTE[0] },
+  { col: "term_spread_3m10s", label: "10Y−3M", color: MUTED_PALETTE[3] },
 ] as const;
 
 // US equity indices (stats.us_index closed code set).
@@ -597,6 +625,141 @@ export const US_INDEX_SERIES = [
   { col: "IXIC", label: "NASDAQ Comp", color: MUTED_PALETTE[4] },
   { col: "DJI", label: "Dow Jones", color: MUTED_PALETTE[2] },
 ] as const;
+
+// US Dollar Index (stats.us_index code DXY — the ICE-index level,
+// reconstructed from the six basket pairs' closes by downloads.macro.usd_index).
+// Standalone level line, not part of the rebased comparison.
+export const US_DOLLAR_SERIES = [
+  { col: "DXY", label: "USD Index (DXY)", color: MUTED_PALETTE[1] },
+] as const;
+
+// US overnight rates (stats.us_short_rate): SOFR — the NY Fed market
+// overnight benchmark (solid line) — and IORB — the Fed's administered
+// policy rate, rendered as a step line (constant between FOMC moves).
+// Policy = colored axis name, market = muted, per the Debt-page split.
+export const US_SHORT_RATE_SERIES = [
+  { col: "sofr", label: "SOFR", color: MUTED_PALETTE[4] },
+  { col: "iorb", label: "IORB", color: MUTED_PALETTE[1] },
+] as const;
+
+// The SOFR−IORB spread footer plot (rates panel) — one derived line; the
+// zero line marks the corridor floor (positive = market rate over the
+// administered rate).
+export const US_SHORT_RATE_SPREAD_SERIES = [
+  { col: "sofr_iorb_spread", label: "SOFR − IORB", color: MUTED_PALETTE[3] },
+] as const;
+
+// ----------------------------------------------------------------------------
+// PBoC monthly statistics (the Macro page's CN region, /dataviz/macro —
+// stats.v_pboc_monthly, loaded by builds.pboc_stats). A series constant IS
+// its panel's plot declaration: `col` is the view column (a classified
+// series wherever the classification lists it), `axis` 0 = left (default) /
+// 1 = right. A total line takes the theme's text color at the plot site
+// (`totalLineColor`) so it reads over its muted stack on both themes.
+// ----------------------------------------------------------------------------
+/** One plotted column of a PBoC monthly panel. */
+export interface PbocMonthlySeries {
+  readonly col: PbocMonthlyField;
+  readonly label: string;
+  /** Absent on a TOTAL line — it takes the theme's text color at the plot
+   *  site (`totalLineColor`, cnmacro/monthly/shared) so it reads over its
+   *  muted stack on both themes. */
+  readonly color?: string;
+  readonly axis?: 0 | 1;
+}
+
+/** A series constant that carries its own color (everything but a total). */
+export type ColoredPbocSeries = PbocMonthlySeries & { readonly color: string };
+
+// 社会融资规模 — the AFRE items. ONE color per item, shared by the
+// increment (flow) and the stock panel so an item reads the same in both;
+// PBoC table order (the flow table's column order).
+export const AFRE_COMPONENTS = [
+  { flow: "afre_rmb_loans", stock: "afre_rmb_loans_stock", label: "RMB loans", color: MUTED_PALETTE[0] },
+  { flow: "afre_fx_loans", stock: "afre_fx_loans_stock", label: "Foreign-currency loans", color: MUTED_PALETTE[2] },
+  { flow: "afre_entrusted_loans", stock: "afre_entrusted_loans_stock", label: "Entrusted loans", color: MUTED_PALETTE[4] },
+  { flow: "afre_trust_loans", stock: "afre_trust_loans_stock", label: "Trust loans", color: MUTED_PALETTE[7] },
+  { flow: "afre_undiscounted_ba", stock: "afre_undiscounted_ba_stock", label: "Undiscounted acceptances", color: MUTED_PALETTE[3] },
+  { flow: "afre_corporate_bonds", stock: "afre_corporate_bonds_stock", label: "Corporate bonds", color: MUTED_PALETTE[5] },
+  { flow: "afre_government_bonds", stock: "afre_government_bonds_stock", label: "Government bonds", color: MUTED_PALETTE[1] },
+  { flow: "afre_equity_financing", stock: "afre_equity_financing_stock", label: "Equity financing", color: MUTED_PALETTE[6] },
+  { flow: "afre_abs", stock: "afre_abs_stock", label: "Asset-backed securities", color: NEUTRAL_FILL },
+  { flow: "afre_loans_written_off", stock: "afre_loans_written_off_stock", label: "Loans written off", color: MA120_COLOR },
+] as const;
+
+// 社会融资规模增量 (亿元) — the stacked components; the total line rides on top.
+export const AFRE_FLOW_SERIES: readonly ColoredPbocSeries[] = AFRE_COMPONENTS.map((c) => ({
+  col: c.flow, label: c.label, color: c.color,
+}));
+export const AFRE_FLOW_TOTAL: PbocMonthlySeries = { col: "afre_flow", label: "AFRE flow (total)" };
+
+// 社会融资规模存量 (万亿元) — the same components as a stacked stock; the
+// published YoY growth (%) of the total rides the right axis.
+export const AFRE_STOCK_SERIES: readonly ColoredPbocSeries[] = AFRE_COMPONENTS.map((c) => ({
+  col: c.stock, label: c.label, color: c.color,
+}));
+export const AFRE_STOCK_TOTAL: PbocMonthlySeries = { col: "afre_stock", label: "AFRE stock (total)" };
+export const AFRE_STOCK_GROWTH_SERIES: readonly ColoredPbocSeries[] = [
+  { col: "afre_stock_growth_pct", label: "AFRE stock YoY", color: MA5_COLOR, axis: 1 },
+];
+
+// 存款性公司概览 — money (亿元): M2 / M1 / 准货币 on the left, M0 (two
+// orders smaller) on the right.
+export const PBOC_MONEY_SERIES: readonly ColoredPbocSeries[] = [
+  { col: "m2", label: "M2", color: MUTED_PALETTE[0] },
+  { col: "m1", label: "M1", color: MUTED_PALETTE[4] },
+  { col: "quasi_money", label: "Quasi money", color: MUTED_PALETTE[5] },
+  { col: "m0", label: "M0", color: MUTED_PALETTE[1], axis: 1 },
+];
+
+// Money growth (%) — M0 / M2 year on year, and M1 in two calibers around the
+// PBoC's 2025-01 redefinition: the pre-revision line (m1_yoy_pct through
+// 2024-12, same teal, dashed where the revised line takes over) and the
+// revised-caliber line (the PBoC's comparable-caliber appendix for 2024,
+// then m1_yoy_pct — measured by the build against the comparable base).
+export const PBOC_MONEY_GROWTH_SERIES: readonly ColoredPbocSeries[] = [
+  { col: "m2_yoy_pct", label: "M2 YoY", color: MUTED_PALETTE[0] },
+  { col: "m0_yoy_pct", label: "M0 YoY", color: MUTED_PALETTE[1] },
+];
+export const PBOC_M1_PREREVISION_SERIES: ColoredPbocSeries = {
+  col: "m1_yoy_pct", label: "M1 YoY (pre-revision caliber)", color: MUTED_PALETTE[4],
+};
+export const PBOC_M1_REVISED_SERIES: ColoredPbocSeries = {
+  col: "m1_yoy_pct", label: "M1 YoY (revised caliber)", color: MUTED_PALETTE[4],
+};
+
+// Credit (亿元) — the claims the depository corporations hold, stacked (their
+// sum IS 国内信贷), the net foreign assets line on the right axis.
+export const PBOC_CREDIT_SERIES: readonly ColoredPbocSeries[] = [
+  { col: "claims_on_government", label: "Claims on government", color: MUTED_PALETTE[1] },
+  { col: "claims_on_nonfin_sectors", label: "Claims on non-financial sectors", color: MUTED_PALETTE[0] },
+  { col: "claims_on_other_fin_sectors", label: "Claims on other financial sectors", color: MUTED_PALETTE[4] },
+];
+export const PBOC_DOMESTIC_CREDIT_SERIES: PbocMonthlySeries = { col: "domestic_credit", label: "Domestic credit" };
+export const PBOC_NFA_SERIES: ColoredPbocSeries = { col: "net_foreign_assets", label: "Net foreign assets", color: MA5_COLOR, axis: 1 };
+
+// 官方储备资产 (亿美元; the gold weight in 万盎司 on the right axis).
+// The small components (IMF position, SDRs, other) sit near zero beside the
+// forex reserve — legend-toggle 外汇储备 / 合计 off and the axis rescales.
+export const PBOC_RESERVE_SERIES: readonly ColoredPbocSeries[] = [
+  { col: "reserve_fx", label: "Foreign-exchange reserves", color: MUTED_PALETTE[0] },
+  { col: "reserve_gold", label: "Gold (market value)", color: MUTED_PALETTE[1] },
+  { col: "reserve_gold_10k_oz", label: "Gold weight (10k oz)", color: MUTED_PALETTE[1], axis: 1 },
+  { col: "reserve_imf_position", label: "IMF reserve position", color: MUTED_PALETTE[4] },
+  { col: "reserve_sdr_holdings", label: "SDR holdings", color: MUTED_PALETTE[5] },
+  { col: "reserve_other", label: "Other reserve assets", color: MUTED_PALETTE[3] },
+];
+export const PBOC_RESERVE_TOTAL_SERIES: PbocMonthlySeries = { col: "reserve_total", label: "Total reserve assets" };
+
+// 境外机构和个人持有境内人民币金融资产 (亿元) — the stacked holdings; the
+// total line (their exact sum, computed in the build) rides on top.
+export const PBOC_OVERSEAS_SERIES: readonly ColoredPbocSeries[] = [
+  { col: "overseas_equities", label: "Equities", color: MUTED_PALETTE[0] },
+  { col: "overseas_bonds", label: "Bonds", color: MUTED_PALETTE[1] },
+  { col: "overseas_loans", label: "Loans", color: MUTED_PALETTE[4] },
+  { col: "overseas_deposits", label: "Deposits", color: MUTED_PALETTE[5] },
+];
+export const PBOC_OVERSEAS_TOTAL_SERIES: PbocMonthlySeries = { col: "overseas_total", label: "Overseas RMB assets (total)" };
 
 // ----------------------------------------------------------------------------
 // ChinaBond credit-curve families (Debt page credit panels) — one hue per
@@ -682,5 +845,4 @@ export const UNDERLYING_LABELS: Record<string, string> = {
 // Constants matching plot_szse_options.py
 export const CONTRACT_SIZE = 10000;
 export const PRICE_SCALE = 1000.0; // 厘 → yuan
-export const OPT_SCALE = 10000.0; // 元/张 → 元/份
 export const RISK_FREE_RATE = 0.02;

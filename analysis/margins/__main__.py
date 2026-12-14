@@ -13,14 +13,22 @@ Pipeline (default: incremental — skip dates already in the DB;
        a. fetch_active_rongzi_codes  — universe filter.
        b. fetch_margin_history       — full per-(code, date) rz_balance
           + rz_buy for the filtered codes.
+       b2. MarginHistoryInterpolator — member-level interpolation of the
+          two rz_* series (linear bridges across <= 10-row NULL/0 runs,
+          trailing hold <= 5 rows over the not-yet-published newest
+          dates; the SRC stats tables stay raw — this is the analysis
+          layer's smoothed series).
        c. fetch_industry_mapping     — code -> industry_id.
        d. compute_tech_stats         — regime-detection cols (slope_ma5 +
-          zscore_20d) per code, computed on FULL history.
+          zscore_20d) per code, computed on the interpolated FULL history.
        e. Write rows to margin_tech_stats.
 
   2b. build_margin_index_series — per-(index_code, date) weighted-average
       RONGZI margin series TABLE (Python vectorization — the former
-      in-SQL VIEW aggregation), then index-level tech_stats from it.
+      in-SQL VIEW aggregation; the member rows are interpolated first,
+      and an incremental run fetches a widened window around the target
+      dates so the bridges have anchors), then index-level tech_stats
+      from it.
 
   3. compute_industry_stats — per-(date, industry_id) SUM aggregation
      of rz_balance / rz_buy across stocks AND ETFs, then industry-level
@@ -46,7 +54,13 @@ Incremental mode rationale
   unconditionally) so windows are correct even for the first
   newly-added date. NOTE: the sectioning semantics (2026-10-19) changed
   slope/episode values, so the first run after that change must be
-  --force to refresh stored tech_stats rows.
+  --force to refresh stored tech_stats rows. NOTE (2026-12-12): the
+  margin CSVs land T+1 and repair late, so build-time holes whose rows
+  exist are never revisited by the missing-date probe — the TRAILING
+  rewrite window (the 6 most recent source dates, always re-derived +
+  upserted) keeps the newest dates honest, and the member-level
+  interpolation smooths what remains. The first run after this change
+  must be --force to heal the stored historical holes.
 
 Testing
   ``python -m analysis.margins --sec-type etf`` runs the pipeline with
@@ -166,7 +180,8 @@ class MarginsAnalysis(DataAnalysis):
 
         # ---- Step 0: determine ref_date + missing dates ---------------
         logger.info("\n[0/5] Determining ref_date (MAX date across source tables)...")
-        ref_date = await fetch_latest_source_date(conn, sec_types)
+        # SRC read — replica via the lag gate
+        ref_date = await fetch_latest_source_date(self.read_conn, sec_types)
         logger.info(f"    -> ref_date = {ref_date}")
 
         if not force:
@@ -213,7 +228,7 @@ class MarginsAnalysis(DataAnalysis):
             # inside run_sec_type a no-op while the fetch still feeds
             # the downstream steps.
             hist, imap, tech = await run_sec_type(
-                conn, st, ref_date, force=force,
+                conn, self.read_conn, st, ref_date, force=force,
                 target_dates=target_dates_tech.get(st),
             )
             histories[st] = hist
@@ -227,7 +242,8 @@ class MarginsAnalysis(DataAnalysis):
             logger.info(f"\n[1b/5] Building {TABLE_INDEX_SERIES} "
                   "(vectorized)...")
             await build_margin_index_series(
-                conn, force=force,
+                conn, self.read_conn,
+                force=force,
                 target_dates=target_dates_index_series,
             )
 
@@ -314,7 +330,7 @@ class MarginsAnalysis(DataAnalysis):
         # can change trend boundaries.
         logger.info("\n[4/5] Margin changes detection (internal step)...")
         await run_margin_changes(
-            conn,
+            conn, self.read_conn,
             histories=histories,
             tech_stats_by_sec_type=tech_stats_by_sec_type,
             force=True,

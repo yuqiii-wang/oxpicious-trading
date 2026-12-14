@@ -1,0 +1,5 @@
+{
+  "view": "server_cluster/maintainer/stage_completeness/builds/index_tech",
+  "tier": "builds_daily",
+  "notes": "Index tech-stats per-code lag vs the code's own bars frontier (1-day stagger slack): a lagging code means the nightly build's per-code incremental stopped for it — the analysis stage would run on panels missing its newest session. The StageGate data phase reads it before the analysis tiers; a gap re-runs builds_daily in-queue."
+}

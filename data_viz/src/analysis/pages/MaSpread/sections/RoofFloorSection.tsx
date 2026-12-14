@@ -27,11 +27,15 @@ import {
   RF_ESTIMATE_METHOD_LABELS,
   PERIOD_GRID_SX,
   PERIOD_CHIP_SX,
+  roofFloorWindowLabel,
 } from "../constants";
 import { aggregateReboundAudit } from "../chartOption";
 
 interface Props {
   roofFloorWindow: number | null;
+  /** Which row owns the enabled window — this row renders active only
+   *  in "trend" mode (the Gaps row claims the same slot otherwise). */
+  roofFloorMode: "trend" | "gaps";
   onWindowClick: (w: number) => void;
   rfEstOn: boolean;
   onEstToggle: () => void;
@@ -45,7 +49,8 @@ interface Props {
 }
 
 export function RoofFloorSection(props: Props) {
-  const { roofFloorWindow, onWindowClick, rfEstOn, onEstToggle, disabled } = props;
+  const { roofFloorWindow, roofFloorMode, onWindowClick, rfEstOn, onEstToggle, disabled } = props;
+  const active = roofFloorWindow != null && roofFloorMode === "trend";
   return (
     <>
       {/* Row label ("Roof/Floor Trendlines") spans the full grid width
@@ -56,12 +61,12 @@ export function RoofFloorSection(props: Props) {
           empty — the 20d is not a roof/floor window). */}
       <Box sx={{ ...PERIOD_GRID_SX, mt: 1 }}>
         {/* Row label */}
-        <SectionLabel id="roofFloorWindow" active={roofFloorWindow != null} />
+        <SectionLabel id="roofFloorWindow" active={active} />
         {/* Est-levels toggle (column 1, free while the window buttons
             sit at columns 3-8): enables the two horizontal estimated
             roof/floor lines at the chosen date under the picked method.
             Loads the "rfest" extras group on first pick. */}
-        {roofFloorWindow != null && (
+        {active && (
           <Chip
             label="Est levels"
             size="small"
@@ -76,18 +81,18 @@ export function RoofFloorSection(props: Props) {
         {ROOF_FLOOR_WINDOWS.map((w, col) => (
           <Chip
             key={w}
-            label={`${w}d`}
+            label={roofFloorWindowLabel(w)}
             size="small"
             clickable
             disabled={disabled}
-            color={roofFloorWindow === w ? "primary" : "default"}
-            variant={roofFloorWindow === w ? "filled" : "outlined"}
+            color={active && roofFloorWindow === w ? "primary" : "default"}
+            variant={active && roofFloorWindow === w ? "filled" : "outlined"}
             onClick={() => onWindowClick(w)}
             sx={{ gridColumn: col + 3, ...PERIOD_CHIP_SX }}
           />
         ))}
       </Box>
-      {roofFloorWindow != null && <RoofFloorActiveTail {...props} />}
+      {active && <RoofFloorActiveTail {...props} />}
     </>
   );
 }

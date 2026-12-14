@@ -30,19 +30,34 @@ from typing import Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
+from _common.labels import (
+    BOND_TENOR_CODE,
+    BOND_TENOR_MEAN_CODES,
+    SEC_TYPE_CODE,
+)
 from _common.sql_views import frag, render_sql_view
 
 __all__ = [
     "ALL_CODES",
     "TEST_CODES",
+    "IMPORTANT_CODES",
+    "IMPORTANT_MAX_RANK",
     "TEST_INDEX_CODES",
     "SEC_TYPE_BASE_STATS_TABLE",
+    "DEBT_TREASURY_CURVE",
+    "DEBT_TREASURY_TENOR_TOKENS",
+    "DEBT_CREDIT_TENOR_CODES",
     "CodeScope",
 ]
 
-# the two sentinel words --codes accepts in place of codes
+# the sentinel words --codes accepts in place of explicit codes
 ALL_CODES = "all"
 TEST_CODES = "test"
+IMPORTANT_CODES = "important"
+
+# Curated top importance ranks (0 = mega-heavyweights, 1 = heavyweights +
+# 000300/000688 index constituents in stats.sec_importance_ranks).
+IMPORTANT_MAX_RANK = 1
 
 # The named TEST scope — the 10 study indices. TEST RUNS ONLY: a quick
 # verification pass over a small, long-history set. Never a nightly /
@@ -61,19 +76,34 @@ SEC_TYPE_BASE_STATS_TABLE: dict[str, str] = {
     "stock": "stats.stock_basic_stats",
 }
 
-# the 'all' universe read (database/sql_views/_common/code_scope/)
+# Standard ChinaBond yield-curve universe for sec_type='debt' (matches
+# analysis.oracle_signals' DEBT_* vocabulary so signals and oracle align 1:1).
+DEBT_TREASURY_CURVE = "cgb"
+DEBT_TREASURY_TENOR_TOKENS: tuple[str, ...] = (
+    "1y", "5y", "10y", "30y", "all", "short", "long",
+)
+DEBT_CREDIT_TENOR_CODES: tuple[int, ...] = (
+    BOND_TENOR_CODE["1y"], BOND_TENOR_CODE["3y"],
+    BOND_TENOR_CODE["5y"], BOND_TENOR_CODE["10y"],
+    *BOND_TENOR_MEAN_CODES,
+)
+
+# universe reads (database/sql_views/_common/code_scope/)
 _UNIVERSE_VIEW = "_common/code_scope/sec_type_universe"
+_IMPORTANT_VIEW = "_common/code_scope/sec_type_important"
+_DEBT_UNIVERSE_VIEW = "_common/code_scope/debt_universe"
 
 
 class CodeScope(BaseModel):
     """One run's code scope — the parsed ``--codes`` value.
 
     ``kind`` is the closed vocabulary ``all`` (the sec_type's universe) /
-    ``test`` (the named test scope) / ``codes`` (the explicit ``codes``).
+    ``test`` (the named test scope) / ``important`` (curated rank 0-1 codes
+    in stats.sec_importance_ranks) / ``codes`` (the explicit ``codes``).
     """
     model_config = ConfigDict(frozen=True)
 
-    kind: Literal["all", "test", "codes"] = "all"
+    kind: Literal["all", "test", "important", "codes"] = "all"
     codes: tuple[str, ...] = ()
 
     # -- parsing ----------------------------------------------------------
@@ -81,10 +111,10 @@ class CodeScope(BaseModel):
     @classmethod
     def parse(cls, raw: str | Sequence[str] | None) -> "CodeScope":
         """Parse a ``--codes`` argv value: ``None`` / empty → all; the
-        single sentinel ``all`` / ``test``; else the explicit codes
-        (commas and whitespace separate — the comma-string and the
-        nargs='+' CLI shapes both land here). A sentinel mixed with
-        codes is an error."""
+        single sentinel ``all`` / ``test`` / ``important``; else the
+        explicit codes (commas and whitespace separate — the comma-string
+        and the nargs='+' CLI shapes both land here). A sentinel mixed
+        with codes is an error."""
         if raw is None:
             tokens: list[str] = []
         elif isinstance(raw, str):
@@ -94,7 +124,9 @@ class CodeScope(BaseModel):
         tokens = [t for t in tokens if t]
         if not tokens:
             return cls()
-        sentinels = [t for t in tokens if t in (ALL_CODES, TEST_CODES)]
+        sentinels = [
+            t for t in tokens if t in (ALL_CODES, TEST_CODES, IMPORTANT_CODES)
+        ]
         if sentinels:
             if len(tokens) != 1:
                 raise ValueError(
@@ -111,7 +143,9 @@ class CodeScope(BaseModel):
         parser.add_argument(
             "--codes", nargs="+", default=None, metavar="CODE",
             help="Run scope: 'all' (default) = every code of the "
-                 "--sec-type with a close row — the nightly / dev scope; "
+                 "--sec-type with data — the nightly / dev scope; "
+                 "'important' = curated importance_rank <= 1 codes from "
+                 "stats.sec_importance_ranks (e.g. important stocks); "
                  "'test' = the named test scope (the 10 study indices — "
                  "test runs only, index); or explicit codes.",
         )
@@ -127,6 +161,10 @@ class CodeScope(BaseModel):
         return self.kind == "test"
 
     @property
+    def is_important(self) -> bool:
+        return self.kind == "important"
+
+    @property
     def is_narrowed(self) -> bool:
         """True unless the scope is the sec_type's full universe."""
         return self.kind != "all"
@@ -137,13 +175,17 @@ class CodeScope(BaseModel):
             return "all codes of the sec_type"
         if self.kind == "test":
             return f"test scope ({len(TEST_INDEX_CODES)} indices)"
+        if self.kind == "important":
+            return f"important scope (importance_rank <= {IMPORTANT_MAX_RANK})"
         return f"{len(self.codes)} explicit code(s)"
 
     async def resolve(self, conn, sec_type: str) -> list[str]:
         """The scope's codes for ``sec_type`` (sorted): ``all`` resolves
         the universe at run time — every code with a close row in the
-        sec_type's base stats table; ``test`` is the named test scope
-        (index only); ``codes`` is the explicit list as given."""
+        sec_type's base stats table (or standard curve×tenor series for
+        ``debt``); ``important`` resolves curated rank <= 1 codes in
+        stats.sec_importance_ranks with close rows; ``test`` is the named
+        test scope (index only); ``codes`` is the explicit list as given."""
         if self.kind == "test":
             if sec_type != "index":
                 raise ValueError(
@@ -153,6 +195,30 @@ class CodeScope(BaseModel):
             return sorted(TEST_INDEX_CODES)
         if self.kind == "codes":
             return sorted(self.codes)
+        if self.kind == "important":
+            base_table = SEC_TYPE_BASE_STATS_TABLE.get(sec_type)
+            if base_table is None:
+                raise ValueError(
+                    f"--codes {IMPORTANT_CODES!r} is not defined for "
+                    f"sec_type {sec_type!r}"
+                )
+            view = render_sql_view(
+                _IMPORTANT_VIEW,
+                base_table=frag(base_table),
+                sec_type_code=SEC_TYPE_CODE[sec_type],
+                max_rank=IMPORTANT_MAX_RANK,
+            )
+            rows = await conn.fetch(view.sql, *view.params)
+            return sorted(r["code"] for r in rows)
+        if sec_type == "debt":
+            view = render_sql_view(
+                _DEBT_UNIVERSE_VIEW,
+                treasury_curve=DEBT_TREASURY_CURVE,
+                tenor_tokens=list(DEBT_TREASURY_TENOR_TOKENS),
+                tenor_codes=list(DEBT_CREDIT_TENOR_CODES),
+            )
+            rows = await conn.fetch(view.sql, *view.params)
+            return sorted(r["code"] for r in rows)
         base_table = SEC_TYPE_BASE_STATS_TABLE.get(sec_type)
         if base_table is None:
             raise ValueError(

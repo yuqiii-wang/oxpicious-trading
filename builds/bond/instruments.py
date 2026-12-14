@@ -3,6 +3,11 @@
 Loads temp_data/analysis_output/pboc_repo_news/instruments_combined.csv
 (one row per parsed instrument) with process-level caching, plus the
 duration-token helper shared by all instrument-based builders.
+
+Unit contract (2026-12-09): the CSV's `quantity` arrives in 亿元 (the
+downloader normalizes 万亿→亿); the loader converts it to **yuan** here —
+the single conversion point for every bond builder (omo / mlf / outright
+repo / repo lifecycle cumsums inherit yuan end-to-end).
 """
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from builds._commons.safe_parse import safe_to_datetime
+from builds._commons.units import YUAN_PER_YI
 from builds.bond.paths import PBOC_INSTRUMENTS_CSV
 
 import logging
@@ -66,7 +72,7 @@ def load_pboc_instruments_df(csv_path: str = PBOC_INSTRUMENTS_CSV,
         df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=False)
         df["pub_date"] = safe_to_datetime(df["pub_date"]).astype("datetime64[ns]")
         df = df.dropna(subset=["pub_date"])
-        df["quantity"] = pd.to_numeric(df["quantity"], errors="coerce")
+        df["quantity"] = pd.to_numeric(df["quantity"], errors="coerce") * YUAN_PER_YI
         df["rate"] = pd.to_numeric(df["rate"], errors="coerce")
         _INSTRUMENTS_DF_CACHE = df
 

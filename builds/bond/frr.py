@@ -34,10 +34,15 @@ FRR_RATE_MAP = [
 
 
 def assert_frr_converted() -> None:
-    """Every frr JSON chunk must have its canonical csv counterpart."""
+    """Every frr JSON chunk must have its canonical csv counterpart.
+
+    A 0-byte json is the downloads confirmed-empty MARKER (a window the
+    source answered with no data) — no rows to convert, no CSV owed.
+    """
     root = CHINAMONEY_DIR
     js = {os.path.basename(p).replace(".json", ".csv")
-          for p in glob.glob(os.path.join(root, "frr_his_*.json"))}
+          for p in glob.glob(os.path.join(root, "frr_his_*.json"))
+          if os.path.getsize(p) > 0}
     cs = set(os.path.basename(p)
              for p in glob.glob(os.path.join(root, "frr_his_*.csv")))
     missing = sorted(js - cs)

@@ -5,15 +5,17 @@
  * the DataViz News / AI pages).
  */
 export {
-  getNewsProviderAudit,
-  getNewsContentAudit,
-  getNewsCoverageAudit,
-} from "./news-audit.js";
-export {
+  getNewsTextMappingStats,
   getNewsTextStatesChart,
-  listNewsTextDisagreement,
-  listNewsTextStatesEvents,
-  listNewsTextStatesRecentLevels,
-  listNewsTextStatesScopes,
-  listNewsTextStrongNegEvents,
 } from "./news-text-states/chart.js";
+export {
+  getNewsTopics,
+  getNewsTrending,
+  getNewsTopicCalendar,
+  getNewsTopicKeywords,
+} from "./news-topics/panel.js";
+export {
+  getNewsTopicSeries,
+  getNewsTopicLadder,
+} from "./news-topics/evidence.js";
+export { getNewsTopicUnderlyings } from "./news-topics/underlyings.js";

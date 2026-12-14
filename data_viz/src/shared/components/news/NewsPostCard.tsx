@@ -48,6 +48,15 @@ const CATEGORY_CHIPS: Record<string, { label: string; color: "info" | "warning" 
   statement: { label: "断言", color: "warning" },
 };
 
+/** Policy-importance chip labels (text.news_digestions.importance_rank,
+ *  decoded server-side to the news_importance label): rank 0 (general,
+ *  ordinary market information) hides the chip — only the ranked-official
+ *  tiers surface. */
+const IMPORTANCE_CHIPS: Record<string, { label: string; color: "secondary" }> = {
+  ministry: { label: "部委级", color: "secondary" },
+  central: { label: "中央级", color: "secondary" },
+};
+
 export default function NewsPostCard({ item }: { item: NewsItem }) {
   // Comments state — a separate lazy fetch (below the expand toggle).
   const [showComments, setShowComments] = useState(false);
@@ -59,6 +68,7 @@ export default function NewsPostCard({ item }: { item: NewsItem }) {
   const name = item.author ?? item.source ?? "新闻";
   const sentiment = sentimentChip(item.sentiment_level ?? null);
   const category = item.category ? CATEGORY_CHIPS[item.category] : undefined;
+  const importance = item.importance_label ? IMPORTANCE_CHIPS[item.importance_label] : undefined;
 
   const loadComments = async () => {
     if (commentsLoading) return;
@@ -123,6 +133,8 @@ export default function NewsPostCard({ item }: { item: NewsItem }) {
           {item.is_big_fluctuation && <PostChip label="On Big Fluctuations" color="warning" />}
           {category && <PostChip label={category.label} color={category.color} />}
           {item.is_fake_news && <PostChip label="假新闻" color="error" />}
+          {item.is_funding && <PostChip label="资金流入" color="success" />}
+          {importance && <PostChip label={importance.label} color={importance.color} />}
           {sentiment && <PostChip label={sentiment.label} color={sentiment.color} />}
         </>
       }

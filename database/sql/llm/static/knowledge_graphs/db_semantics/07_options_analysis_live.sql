@@ -51,6 +51,21 @@ FROM (VALUES
     ('analysis.options_vol_index_vs_spot_price_corr', 'analysis.options_vol_index', 'computed_from', 'for_vol_index'),
     ('analysis.options_vol_index_vs_spot_price_corr', 'analysis.options_spot_daily', 'computed_from', 'for_underlying_close'),
     ('analysis.options_vol_index', 'analysis.options_iv_skew_stats', 'similar_to', 'about_implied_vol'),
+    -- VIX statistical guide (2026-12-09): the normalized layer of the vol
+    -- index — the stored 30d series + the spot close for the realized-vol
+    -- leg, the raw chain for the 90d (VIX3M) leg
+    ('analysis.options_vol_index_stats', 'analysis.options_vol_index', 'computed_from', 'for_vol_index_30d'),
+    ('analysis.options_vol_index_stats', 'analysis.options_spot_daily', 'computed_from', 'for_realized_vol'),
+    ('analysis.options_vol_index_stats', 'stats.options_settlement', 'computed_from', 'for_90d_settlement_price'),
+    ('analysis.options_vol_index_stats', 'stats.options_strike',     'computed_from', 'for_90d_strike'),
+    -- Options-walls statistical guide (2026-12-09): the per-strike OI /
+    -- gamma profile and its daily wall headline
+    ('analysis.options_strike_oi_gex', 'stats.options_volume_oi',  'computed_from', 'for_open_interest'),
+    ('analysis.options_strike_oi_gex', 'stats.options_greeks',     'computed_from', 'for_gamma'),
+    ('analysis.options_strike_oi_gex', 'stats.options_settlement', 'computed_from', 'for_underlying_close'),
+    ('analysis.options_strike_oi_gex', 'stats.options_strike',     'computed_from', 'for_strike'),
+    ('analysis.options_wall_gex_stats', 'analysis.options_strike_oi_gex', 'computed_from', 'for_strike_profile'),
+    ('analysis.options_wall_gex_stats', 'analysis.options_walls',   'similar_to',   'about_option_walls'),
     -- Live intraday stores
     ('live.options_intraday_oi',       'stats.options_volume_oi',    'computed_from', 'for_prev_day_oi'),
     ('live.options_intraday_skewness', 'live.options_intraday_oi',   'computed_from', 'for_open_interest'),

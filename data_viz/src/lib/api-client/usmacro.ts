@@ -1,6 +1,7 @@
 import { fetchJson } from "./_cache";
 import type {
   UsIndexDailyResponse,
+  UsShortRateDailyResponse,
   UsTreasuryDailyResponse,
 } from "@shared/types";
 
@@ -17,8 +18,8 @@ export function fetchUsTreasuryDaily(
   return fetchJson<UsTreasuryDailyResponse>(`/api/usmacro${qs ? `?${qs}` : ""}`);
 }
 
-/** US equity index daily bars — the closed three-code set (or one code
- *  via *code*), (code, date)-grain. */
+/** US index daily bars — the closed code set (or one code via *code*),
+ *  (code, date)-grain. */
 export function fetchUsIndexDaily(
   code?: string | null,
   startDate?: string | null,
@@ -30,4 +31,17 @@ export function fetchUsIndexDaily(
   if (endDate) params.set("end_date", endDate);
   const qs = params.toString();
   return fetchJson<UsIndexDailyResponse>(`/api/usmacro/index${qs ? `?${qs}` : ""}`);
+}
+
+/** US overnight rates — SOFR (+ percentiles + volume) beside IORB,
+ *  date-grain, full history or a date range. */
+export function fetchUsShortRateDaily(
+  startDate?: string | null,
+  endDate?: string | null,
+): Promise<UsShortRateDailyResponse> {
+  const params = new URLSearchParams();
+  if (startDate) params.set("start_date", startDate);
+  if (endDate) params.set("end_date", endDate);
+  const qs = params.toString();
+  return fetchJson<UsShortRateDailyResponse>(`/api/usmacro/rates${qs ? `?${qs}` : ""}`);
 }

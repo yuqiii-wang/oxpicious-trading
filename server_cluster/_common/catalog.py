@@ -37,6 +37,45 @@ def owns(prefixes: list[str], module: str) -> bool:
     return any(module.startswith(p) for p in prefixes)
 
 
+# The lives the high-workload recycle face must not take (2026-12-08):
+# the maintainer cannot recycle itself (the responder would die
+# mid-request) and the monitor is the stream watchdog's charge — the
+# mutual pair stands, and the detector (which lives IN the monitor)
+# excludes its own host for the same reason. Both sides read this set:
+# the workload watch skips the request, the maintainer refuses it.
+RECYCLE_FORBIDDEN = frozenset({
+    "server_cluster.monitor",
+    "server_cluster.maintainer",
+})
+
+
+def resolve_area(service: str) -> tuple[str, str, bool] | None:
+    """``(area, base_url, is_resident)`` of the area that owns ``service``
+    — the WHOLE-fleet ownership read the maintainer's control faces and
+    the workload watch share (2026-12-08): a RESIDENT exact match on any
+    area's resident table wins (the strongest claim — the seven cluster
+    servers, the infra daemons, the stream watchdog and the pollers own
+    NO module prefix, so the prefix walk alone cannot see them and a
+    maintainer emergency/recycle request for one was refused as
+    unowned), else the LONGEST module-prefix match. None when no area
+    owns it. Lazy config import: this module stays import-light."""
+    from .config import ClusterConfig
+
+    cluster = ClusterConfig.load()
+    prefix_best: tuple[int, str, str] | None = None
+    for area, cfg in cluster.areas.items():
+        base_url = f"http://{cfg.host}:{cfg.port}"
+        if any(r.service == service for r in cfg.residents):
+            return area, base_url, True
+        for prefix in cfg.module_prefixes:
+            if service.startswith(prefix) and (
+                    prefix_best is None or len(prefix) > prefix_best[0]):
+                prefix_best = (len(prefix), area, base_url)
+    if prefix_best is None:
+        return None
+    return prefix_best[1], prefix_best[2], False
+
+
 def validate_module(module: str) -> str:
     """Raise ``ValueError`` unless the module is a plausible dotted path
     (every segment fits the service charset — the same contract

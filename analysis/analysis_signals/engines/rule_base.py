@@ -67,8 +67,9 @@ cell loop this base owns):
                   completeness min(n / floor, 1) (the starvation wait
                   logic retired; the extreme-event record is now a
                   REDUCED-CONFIDENCE trading row, never a wait row —
-                  the only remaining wait rows are the ungated
-                  observational twins, options_wall's VRP-fail `_rej`)
+                  the ungated observational `_rej` twins went with the
+                  options families' 2026-12-09 retirement, so no family
+                  writes new wait rows)
 
 The rule_params therefore DIFFER per PK by construction: the same sub
 signal type measures asymmetric populations in different trends (and
@@ -82,9 +83,9 @@ per-run wipes).
 Cell axes per family shape:
   trend split + regime split   mov_rsi, bollinger
   trend split, regime pooled   ma_cross (regime_state 4)
-  both pooled                  options_wall / options_vix (trend 4 +
-                               regime 4 — sparse event populations pool
-                               at the gate; per-code stats ride the row)
+  both pooled                  the RETIRED options families (trend 4 +
+                               regime 4 — sparse event populations pooled
+                               at the gate; per-code stats rode the row)
 
 cudf layout: whole-frame grouped ops only (grouped_shift /
 groupby.agg); python loops run ONLY over the structural iterables
@@ -209,7 +210,7 @@ class RuleEntry(ABC):
     class is the family-facing abstraction."""
 
     # -- identity (every subclass sets these) ---------------------------
-    FAMILY: str = ""          # signal_type label ('mov_rsi' | 'bollinger' | 'ma_cross' | 'options_wall' | 'options_vix')
+    FAMILY: str = ""          # signal_type label ('mov_rsi' | 'bollinger' | 'ma_cross' | …)
     PACKAGE: str = ""         # dir name under engines/signal_families/
     SUB_TYPES: tuple[str, ...] = ()   # signal_sub_type labels this entry owns
     REGIME_FREE: bool = False         # True → stamp regime 4 (POOLED), no regime split
@@ -271,8 +272,17 @@ class RuleEntry(ABC):
     FORWARD_PRICE_COLS: tuple[str, ...] = ("price",)
 
     def __init__(self, conn, sec_type: str, codes: Sequence[str],
-                 boost: bool | None = None):
+                 boost: bool | None = None, read_conn=None):
         self.conn = conn
+        # the lag-gated READ route (mirrors DataAnalysis.read_conn):
+        # the entry's INPUT fetches — fetch_frame's stats.* / other-
+        # pipeline analysis.* value sources and the _attach_regimes
+        # regime join (stats.market_regimes) — ride read_conn; ``conn``
+        # stays the pipeline's OWN-table read + write connection (the
+        # families never write here — run_family owns every write — but
+        # a fetch touching this run's own output would read stale
+        # replica rows). None (default) rides ``conn`` itself.
+        self.read_conn = conn if read_conn is None else read_conn
         self.sec_type = sec_type
         self.codes = list(codes)
         # the boost collaborator: None = the class default (OFF unless
@@ -369,7 +379,7 @@ class RuleEntry(ABC):
             df["regime"] = np.full(len(df), 4, dtype="int8")
             return df
         regimes = await fetch_market_regimes(
-            self.conn, self.sec_type, since=date(1990, 1, 1),
+            self.read_conn, self.sec_type, since=date(1990, 1, 1),
         )
         if regimes is not None and not regimes.empty:
             df = df.merge(regimes, on=["code", "date"], how="left")

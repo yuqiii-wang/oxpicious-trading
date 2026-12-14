@@ -39,7 +39,8 @@ USAGE
 
     from _common.df_utils import compute_iv_and_greeks
 
-    # SZSE convention (raw prices are x1000 / x10000 scaled):
+    # SZSE / SSE ETF convention (strike + underlying_close live on the x1000
+    # 厘 naming scale; the premium is stored in yuan per share already):
     iv, delta, theta, gamma, vega, rho = compute_iv_and_greeks(df)
 
     # CFFEX convention (no scaling, CSV delta fallback):
@@ -59,7 +60,14 @@ from _common.labels import OPTION_TYPE_CODE
 # ---------------------------------------------------------------------------
 DEFAULT_RISK_FREE_RATE = 0.02
 DEFAULT_PRICE_SCALE = 1000.0   # SZSE: underlying_close / strike_price scale
-DEFAULT_OPT_SCALE = 10000.0    # SZSE: option settle price scale
+# Premium scale. stats.options_settlement.settle is stored in yuan per share
+# on the ETF venues and in index points on CFFEX — the SAME per-unit basis S
+# and K take after price_scale — so the divisor is 1. (Until 2026-12-09 this
+# was 10000.0, a stale convention of the pre-2025-07 SZSE source; it shrank
+# every ETF premium 10,000x against the underlying, so OTM contracts solved
+# to ~0 IV and ITM ones to NULL — analysis.options_iv_skew_stats atm_iv read
+# 0.6-0.9 vol points against the model-free index's 19-47.)
+DEFAULT_OPT_SCALE = 1.0
 
 # IV solver bracket and precision (mirrors the old brentq call:
 # brentq(objective, 1e-6, 5.0, xtol=1e-8)).
@@ -308,8 +316,9 @@ def compute_iv_and_greeks(
               (0 = CALL, 1 = PUT — the _common/labels contract)
         use_gpu: True -> force GPU, False -> force CPU, None -> auto.
         price_scale: divisor for underlying_close / strike_price
-            (SZSE = 1000.0, CFFEX = 1.0).
-        opt_scale: divisor for settle (SZSE = 10000.0, CFFEX = 1.0).
+            (ETF venues = 1000.0, CFFEX = 1.0).
+        opt_scale: divisor for settle (1.0 on every venue — the stored
+            premium already shares the per-unit basis of S and K).
         risk_free_rate: annualized continuously-compounded rate.
         csv_delta_col: optional column with exchange-provided delta
             (CFFEX); fills NaN deltas (rows where IV is unsolvable).

@@ -129,34 +129,41 @@ def load_yesterday_top_traded_stocks(
     """Return [(bare_code, name), ...] for the top-N SZSE stocks by
     ``trading_amount`` on the most recent trading day.
 
-    "Yesterday" is resolved as MAX(date) in ``stats.stock_basic_stats``
-    scoped to SZSE via the ``stock_identity.exchange`` join (the
-    authoritative source of real OHLC trading days — robust to
+    "Yesterday" is resolved as LEAST(MAX(date) of ``stock_identity`` for
+    exchange 'SZ', MAX(date) of ``stock_basic_stats``) — the honest
+    frontier of the two whole-day-populated bar tables, robust to
     weekends/holidays and immune to placeholder rows with 0 amount that
     streaming may insert into ``stock_liquidity_margin`` ahead of the next
-    OHLCV build). The trading amount itself is read from
-    ``stats.stock_liquidity_margin`` (where trading_shares/trading_amount
-    were migrated from stock_basic_stats — see 06_stock.sql).
+    OHLCV build. The former shape hash-joined all 16 stock_basic_stats
+    partitions to identity just to compute that one date (monitor.sql_audit
+    64951f4e: 25.0s avg); the frontier is now two index-edge MAXes, the
+    top-N read rides ``idx_stock_liquidity_margin_date`` at the frontier
+    date, and each name is a per-code identity PK probe (LATERAL) — the
+    whole statement drops from ~25s to well under a second.
+
+    The trading amount itself is read from ``stats.stock_liquidity_margin``
+    (where trading_shares/trading_amount were migrated from
+    stock_basic_stats — see 06_stock.sql).
 
     Used by stream_szse_price.py hourly mode: during trading hours the
     streamer samples the top-300 most-traded SZSE stocks each hour instead
     of the full ETF-member list (which is loaded after 15:30).
     """
     query = """
-        WITH latest AS (
-            SELECT MAX(sbs.date) AS d
-              FROM stats.stock_basic_stats sbs
-              JOIN stats.stock_identity six
-                ON six.code = sbs.code AND six.date = sbs.date
-             WHERE six.exchange = 'SZ'
-        )
         SELECT slm.code, si.name
           FROM stats.stock_liquidity_margin slm
-          JOIN stats.stock_identity si
-            ON si.code = slm.code AND si.date = slm.date
-           AND si.exchange = 'SZ'
-          CROSS JOIN latest l
-         WHERE slm.date = l.d
+          CROSS JOIN LATERAL (
+              SELECT six.name
+                FROM stats.stock_identity six
+               WHERE six.code = slm.code
+                 AND six.date = slm.date
+                 AND six.exchange = 'SZ'
+               LIMIT 1
+          ) AS si
+         WHERE slm.date = LEAST(
+                   (SELECT MAX(date) FROM stats.stock_identity
+                     WHERE exchange = 'SZ'),
+                   (SELECT MAX(date) FROM stats.stock_basic_stats))
            AND slm.trading_amount > 0
          ORDER BY slm.trading_amount DESC
          LIMIT %s

@@ -14,9 +14,8 @@
  *                                (index return vs CGB yield change) + the
  *                                same frontiers off its close source
  *   getDebtCurvePca              the level / slope / curvature scores
- *                                + variance shares
- *   getDebtCurvePcaLoadings      the factor loadings per tenor on ONE
- *                                date (latest on or before asOf)
+ *                                + the slope factor's variance share and
+ *                                the three-factor share
  *   getDebtCarry                 the tenor carry / roll-down panel
  *   getDebtNcdPolicySpread       the 1Y NCD vs MLF / 7D OMO gauge
  *   getDebtYieldStreaks          every yield series' band-break
@@ -28,7 +27,11 @@
  *   getDebtRoofFloor             one series' roof/floor anchor lines +
  *                                est levels + the short-term signal rule
  *                                columns (the page's card and the
- *                                Short-Term Tech panel's single fetch)
+ *                                Short-Term Movs panel's single fetch)
+ *   getDebtRsiPeriods            one series' RSI history-rank periods under
+ *                                the incremental period counter at the
+ *                                picked pct + fill order (the Movements
+ *                                card's RSI "periods" unit mode)
  */
 import { formatDate, toNum } from "@api/lib/db";
 import { HttpError } from "@api/lib/http";
@@ -40,14 +43,19 @@ import {
   rfEstimateSelectSql,
   toRfEstimateRow,
 } from "@api/services/analysis/mov-ave-spreads/roof-floor";
+import {
+  parseRsiPeriodPct,
+  parseRsiPeriodWindows,
+  rsiPeriodsUnpivotSql,
+  toRsiPeriods,
+  type DbRsiPeriodRow,
+} from "@api/services/analysis/mov-ave-spreads/extras";
 import { LABEL_CODE, labelDecodeSql } from "@api/services/infra/label-codes";
 import type {
   DebtCarryResponse,
   DebtCarryRow,
   DebtCnUsSpreadResponse,
   DebtCnUsSpreadRow,
-  DebtCurvePcaLoadingsResponse,
-  DebtCurvePcaLoadingsRow,
   DebtCurvePcaResponse,
   DebtCurvePcaRow,
   DebtEquityPremiumCode,
@@ -56,15 +64,27 @@ import type {
   DebtEquityPremiumRow,
   DebtNcdPolicySpreadResponse,
   DebtNcdPolicySpreadRow,
+  DebtPolicyBoundEvent,
+  DebtPolicyBoundResponse,
+  DebtPolicyBoundRow,
+  DebtSeesawSignalEvent,
+  DebtSeesawSignalResponse,
+  DebtSeesawSignalRow,
   DebtRoofFloorLinesRow,
   DebtRoofFloorRegistryResponse,
   DebtRoofFloorResponse,
+  DebtRsiPeriodsResponse,
   DebtStockBondSeesawResponse,
   DebtStockBondSeesawRow,
   DebtYieldStreaksResponse,
 } from "@shared/types";
 
 type DbRow = QueryResultRow & Record<string, unknown>;
+
+/** The Debt period counter's window registry (analysis.debt_rsi_ranks
+ *  columns — the SHORT-TERM SIGNAL RULE's Wilder RSI-of-the-yield
+ *  windows, primary first). */
+const DEBT_RSI_PERIOD_WINDOWS: readonly number[] = [30, 25, 6];
 
 /** The full numeric payload of each date-keyed series, in the UI's
  *  reading order — the row mappers walk these so the DB column list and
@@ -75,7 +95,7 @@ const EQUITY_PREMIUM_COLUMNS = [
 ] as const;
 const CURVE_PCA_COLUMNS = [
   "level", "slope", "curvature",
-  "var_share_level", "var_share_slope", "var_share_curvature", "var_share_top3",
+  "var_share_slope", "var_share_top3",
 ] as const;
 const CARRY_COLUMNS = [
   "funding_rate",
@@ -206,28 +226,6 @@ export async function getDebtCurvePca(): Promise<DebtCurvePcaResponse> {
   return { rows };
 }
 
-export async function getDebtCurvePcaLoadings(
-  asOf?: string,
-): Promise<DebtCurvePcaLoadingsResponse> {
-  // No as-of given → the latest row on or before today.
-  const onOrBefore = asOf ?? new Date().toISOString().slice(0, 10);
-  const seriesRows = await querySqlView<DbRow>(
-    `${VIEW_ROOT}curve_pca_loadings`,
-    {
-      on_or_before: onOrBefore,
-      tenor_decode: sqlFrag(labelDecodeSql("bond_tenor", "l.tenor")),
-    },
-  );
-  const as_of = seriesRows.length > 0 ? formatDate(seriesRows[0].date) : null;
-  const rows: DebtCurvePcaLoadingsRow[] = seriesRows.map((r) => ({
-    tenor: r.tenor == null ? "" : String(r.tenor),
-    level_load: toNum(r.level_load),
-    slope_load: toNum(r.slope_load),
-    curvature_load: toNum(r.curvature_load),
-  }));
-  return { as_of, rows };
-}
-
 export async function getDebtCarry(): Promise<DebtCarryResponse> {
   const seriesRows = await querySqlView<DbRow>(`${VIEW_ROOT}carry`);
   const rows: DebtCarryRow[] = seriesRows.map((r) => {
@@ -250,6 +248,133 @@ export async function getDebtNcdPolicySpread(): Promise<DebtNcdPolicySpreadRespo
     return row;
   });
   return { rows };
+}
+
+/** The policy-bound signal (政策利率边界) — ONE series' served rows
+ *  (analysis.debt_policy_bound via analysis.debt_analytics): the yield's
+ *  spread to the policy LABEL rate, its trailing-504 band bounds and
+ *  rank, and the episode-first hysteresis machine (2026-12-13 density
+ *  study: the top-zone BUY entry graded deep at >= .95, the <= .60
+ *  hysteresis SELL exit, the deep-test context marker; the treasury legs
+ *  fire nothing and carry the band/rank context). The Short-Term Movs
+ *  debt panel's Policy Bound type renders these; the band/rank/machine
+ *  computation lives in the pipeline, not the client. Events + latest
+ *  are derived here so the panel only maps. The stance / event labels
+ *  decode through the label_dim 'action' index inside the view,
+ *  event_rule through 'debt_pb_rule'. */
+export async function getDebtPolicyBound(
+  rawCode: string,
+  rawTenor: string,
+): Promise<DebtPolicyBoundResponse> {
+  const code = stripped(rawCode);
+  const tenorLabel = stripped(rawTenor);
+  const tenor = (LABEL_CODE.bond_tenor as Record<string, number>)[tenorLabel];
+  if (tenor === undefined) {
+    throw HttpError.invalidParam(
+      "tenor", `"${tenorLabel}" is not a 'bond_tenor' label`);
+  }
+  const seriesRows = await querySqlView<DbRow>(`${VIEW_ROOT}policy_bound`, {
+    code,
+    tenor,
+    stance_decode: sqlFrag(labelDecodeSql("action", "s.stance")),
+    event_decode: sqlFrag(labelDecodeSql("action", "s.event_action")),
+    rule_decode: sqlFrag(labelDecodeSql("debt_pb_rule", "s.event_rule")),
+  });
+  const rows: DebtPolicyBoundRow[] = seriesRows.map((r) => ({
+    date: formatDate(r.date),
+    yieldPct: toNum(r.yield_pct) as number,
+    policyRate: toNum(r.policy_rate),
+    spreadBp: toNum(r.spread_bp),
+    bandLowerPct: toNum(r.band_lower_pct),
+    bandUpperPct: toNum(r.band_upper_pct),
+    spreadRank: toNum(r.spread_rank),
+    zoneTopPeakRank: toNum(r.zone_top_peak_rank),
+    zoneFloorTroughRank: toNum(r.zone_floor_trough_rank),
+    stance: (r.stance as DebtPolicyBoundRow["stance"]) ?? null,
+    eventAction: (r.event_action as DebtPolicyBoundRow["eventAction"]) ?? null,
+    eventRule: (r.event_rule as DebtPolicyBoundRow["eventRule"]) ?? null,
+  }));
+  const events = rows
+    .filter((r) => r.eventAction != null)
+    .map((r) => ({
+      date: r.date,
+      action: r.eventAction as "buy" | "sell",
+      rule: (r.eventRule ?? null) as DebtPolicyBoundEvent["rule"],
+      yieldPct: r.yieldPct,
+      rank: r.spreadRank,
+      extremeRank:
+        r.eventAction === "buy" ? r.zoneTopPeakRank : r.zoneFloorTroughRank,
+      spreadBp: r.spreadBp,
+      policyRate: r.policyRate,
+    }));
+  const latest = rows.length > 0 ? rows[rows.length - 1] : null;
+  return { rows, events, latest };
+}
+
+/** GET /api/analysis/debt/seesaw-signal — ONE series' (curve x tenor)
+ *  Stock-Bond See-Saw signal rows (analysis.debt_seesaw_signal): the
+ *  yield, the equity driver's state (RSI / its top-tail bar / the
+ *  blow-off flag), the see-saw corr gauges, the trailing-year level
+ *  gauges and the rule-class event machine (2026-12-13 density study:
+ *  BUY the yield-high turn ladder — the year-band turn graded deep plus
+ *  the quarter-band turn; SELL the driver blow-off episode-first in the
+ *  gated bottom-third zone). The events' evidence is derived here so
+ *  the panel only maps: the BUY carries the high streak's run that just
+ *  ended, the SELL the driver's RSI depth past its bar (RSI points). */
+export async function getDebtSeesawSignal(
+  rawCode: string,
+  rawTenor: string,
+): Promise<DebtSeesawSignalResponse> {
+  const code = stripped(rawCode);
+  const tenorLabel = stripped(rawTenor);
+  const tenor = (LABEL_CODE.bond_tenor as Record<string, number>)[tenorLabel];
+  if (tenor === undefined) {
+    throw HttpError.invalidParam(
+      "tenor", `"${tenorLabel}" is not a 'bond_tenor' label`);
+  }
+  const seriesRows = await querySqlView<DbRow>(`${VIEW_ROOT}seesaw_signal`, {
+    code,
+    tenor,
+    stance_decode: sqlFrag(labelDecodeSql("action", "s.stance")),
+    event_decode: sqlFrag(labelDecodeSql("action", "s.event_action")),
+    rule_decode: sqlFrag(labelDecodeSql("debt_ss_rule", "s.event_rule")),
+  });
+  const rows: DebtSeesawSignalRow[] = seriesRows.map((r) => ({
+    date: formatDate(r.date),
+    yieldPct: toNum(r.yield_pct) as number,
+    driverCode: String(r.driver_code ?? ""),
+    driverRsi: toNum(r.driver_rsi),
+    driverRsiBar: toNum(r.driver_rsi_bar),
+    driverBlowoff: toNum(r.driver_blowoff),
+    seesawC60: toNum(r.seesaw_c60),
+    seesawC120: toNum(r.seesaw_c120),
+    yieldPos: toNum(r.yield_pos),
+    yieldDloBp: toNum(r.yield_dlo_bp),
+    bandHiPct: toNum(r.band_hi_pct),
+    hiStreak: toNum(r.hi_streak),
+    highRun: toNum(r.high_run),
+    hiTurn: toNum(r.hi_turn),
+    stance: (r.stance as DebtSeesawSignalRow["stance"]) ?? null,
+    eventAction: (r.event_action as DebtSeesawSignalRow["eventAction"]) ?? null,
+    eventRule: (r.event_rule as DebtSeesawSignalRow["eventRule"]) ?? null,
+  }));
+  const events: DebtSeesawSignalEvent[] = rows
+    .filter((r) => r.eventAction != null)
+    .map((r) => ({
+      date: r.date,
+      action: r.eventAction as "buy" | "sell",
+      rule: (r.eventRule ?? null) as DebtSeesawSignalEvent["rule"],
+      yieldPct: r.yieldPct,
+      evidence: r.eventAction === "buy"
+        ? (r.highRun ?? null)
+        : (r.driverRsi != null && r.driverRsiBar != null
+          ? r.driverRsi - r.driverRsiBar
+          : null),
+      yieldPos: r.yieldPos,
+      driverRsi: r.driverRsi,
+    }));
+  const latest = rows.length > 0 ? rows[rows.length - 1] : null;
+  return { rows, events, latest };
 }
 
 export async function getDebtCnUsSpread(): Promise<DebtCnUsSpreadResponse> {
@@ -312,7 +437,7 @@ export async function getDebtRoofFloorRegistry(): Promise<DebtRoofFloorRegistryR
 
 // ---------------------------------------------------------------------------
 // Roof/Floor Trendlines (the Short-Term Movements page's card + the
-// Short-Term Tech curve signal panel's fetch — one endpoint for both)
+// Short-Term Movs curve signal panel's fetch — one endpoint for both)
 // ---------------------------------------------------------------------------
 
 /** The roof/floor windows in published sessions — the lines pivot's
@@ -371,6 +496,12 @@ const RF_RULE_FIELDS = [
   "yrsi_25",
   "yrsi_bar_25",
   "recent_high_25",
+  "yrsi_6",
+  "yrsi_bar_6",
+  "recent_high_6",
+  "rank_yrsi_30",
+  "rank_yrsi_25",
+  "rank_yrsi_6",
   "in_high_streak",
 ] as const;
 
@@ -398,7 +529,7 @@ function toDebtRoofFloorLineRow(r: DbRow): DebtRoofFloorLinesRow {
 }
 
 /** The picked curve × tenor series' roof/floor trendlines panels (the
- *  Short-Term Movements page's card + the Short-Term Tech curve signal
+ *  Short-Term Movements page's card + the Short-Term Movs curve signal
  *  panel — ONE fetch for both since 2026-12-01): the ANCHOR LINES per
  *  window + the PERIOD-INVARIANT short-term signal rule columns + the
  *  read-time in-high-streak flag, pivoted per date off the lines
@@ -448,4 +579,38 @@ export async function getDebtRoofFloor(
       : Promise.resolve([]),
   ]);
   return { lines, estimates };
+}
+
+/** The Movements card's RSI "periods" unit mode: one series' (curve ×
+ *  tenor) RSI history-rank periods under the INCREMENTAL PERIOD COUNTER
+ *  at the picked pct + fill order (the MA-Spread counter's twin — see
+ *  mov-ave-spreads/extras.ts; canonical py
+ *  analysis.trends.periods.RsiRankPeriods). The active RSI window leads
+ *  the fill, the other two follow; `windows` overrides the order. All
+ *  three windows (30/25/6) are the registry. The pct and the fill order
+ *  are part of the count, so either change refetches. The SELECT lives
+ *  in the sql view .../debt/rsi_periods. */
+export async function getDebtRsiPeriods(
+  rawCode: string,
+  rawTenor: string,
+  rawPct: string | string[] | undefined | null,
+  rawWindows: string | string[] | undefined | null = null,
+): Promise<DebtRsiPeriodsResponse> {
+  const code = stripped(rawCode);
+  const tenorLabel = stripped(rawTenor);
+  const tenor = (LABEL_CODE.bond_tenor as Record<string, number>)[tenorLabel];
+  if (tenor === undefined) {
+    throw HttpError.invalidParam(
+      "tenor", `"${tenorLabel}" is not a 'bond_tenor' label`);
+  }
+  const pct = parseRsiPeriodPct(rawPct);
+  const windows = parseRsiPeriodWindows(rawWindows, DEBT_RSI_PERIOD_WINDOWS);
+  const rows = await querySqlView<DbRsiPeriodRow>(`${VIEW_ROOT}rsi_periods`, {
+    code,
+    tenor,
+    pct,
+    unpivot: sqlFrag(rsiPeriodsUnpivotSql(
+      windows, ["curve", "tenor"], (w) => `rank_yrsi_${w}`)),
+  });
+  return toRsiPeriods(rows, pct, windows);
 }

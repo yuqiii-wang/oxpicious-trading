@@ -296,9 +296,20 @@ class CffexOptionsTrendDownload(DownloadJob):
             end_date = today
 
         # Determine the earliest date to consider
+        month_start = today.replace(day=1)
         if start_date is None:
-            # Default: scan the **entire current month** (day 1 → today)
-            start_from = today.replace(day=1)
+            # Default: scan the **entire current month** (day 1 → today) AND
+            # extend back into the previous month when latest_db_date lags a
+            # month boundary (e.g. Dec 1 backfilling a missing Nov 30; capped
+            # at 31 days so an empty/ancient DB stays bounded).
+            if latest_db_date is not None and latest_db_date < month_start:
+                tail_start = max(
+                    latest_db_date + timedelta(days=1),
+                    today - timedelta(days=31),
+                )
+                start_from = min(month_start, tail_start)
+            else:
+                start_from = month_start
         else:
             start_from = start_date
 
@@ -308,14 +319,14 @@ class CffexOptionsTrendDownload(DownloadJob):
         # so that SZSE entries in the same table don't mask CFFEX gaps.
         # ------------------------------------------------------------------
         cffex_missing_from_db: Optional[Set[date]] = None
-        if start_date is None and start_from.month == today.month:
+        if start_date is None:
             # None = DB unreachable — NOT "nothing missing", which would
             # silently skip the whole month. When None, the logic below falls
             # back to the MAX(date) comparison against latest_db_date, which on
             # an unreachable DB is also None -> every date without a local or
             # shared CSV file is queued (the CSV files decide).
             cffex_missing_from_db = self._cffex_missing_dates_in_range(
-                start_from, end_date,
+                month_start, end_date,
             )
             if cffex_missing_from_db is None:
                 logger.warning(

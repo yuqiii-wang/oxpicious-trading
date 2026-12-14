@@ -4,11 +4,13 @@ price service (service split 2026-11-23: the former
 the weekly ``downloads.index.csindex.pe`` service, which drives the SAME
 runner's ``pe_only`` path).
 
-Default (no args): nightly sweep — from2020 (cached-skip) + 1m window +
-intraday per code. The PE fetch + history merge are SKIPPED by default
-(the recent rows reach the DB via SSE trend / SZSE / CNINDEX / BSE
-snapshots in builds CSINDEX DAILY's source ladder; the history CSVs are
-only the deep-history fallback).
+Default (no args): nightly sweep — from2020 (cached-skip) + 1m window
+per code (plus end-of-sweep mop-up). The PE fetch + history merge are
+SKIPPED by default (the recent rows reach the DB via SSE trend / SZSE /
+CNINDEX / BSE snapshots in builds CSINDEX DAILY's source ladder; the
+history CSVs are only the deep-history fallback). Intraday ticks are not
+fetched by the price sweep (``stats.index_intraday_5min`` is owned by
+the live stream pollers).
 
 --pe-only: PE-only mode (KEPT for invocation compatibility; the weekly
 orchestration now points at the dedicated pe service — per code ONLY
@@ -58,7 +60,7 @@ class CsindexPriceDownload(DownloadJob):
             action="store_true",
             help=(
                 "Nightly PE step mode: per code only the incremental PE "
-                "fetch + history-CSV merge (no from2020/1m/intraday) — "
+                "fetch + history-CSV merge (no from2020/1m) — "
                 "the PE series is the one csindex output the nightly "
                 "chain needs early."
             ),

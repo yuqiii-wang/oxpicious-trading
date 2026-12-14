@@ -9,7 +9,7 @@
 --      (total_exec_ms DESC / call_count DESC / last_active_at DESC /
 --      avg_exec_ms DESC); never user text verbatim
 --   limit: value int — max rows (clamped 1-500)
-SELECT sql_hash::text, sql_text, queryid, roles, instances,
+SELECT sql_hash::text, sql_text, queryid, roles, instances, stmt_kind,
        call_count, total_exec_ms, avg_exec_ms, max_exec_ms, rows_total,
        first_seen_at, last_active_at
 FROM monitor.sql_audit

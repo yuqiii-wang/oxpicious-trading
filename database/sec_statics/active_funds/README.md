@@ -2,8 +2,8 @@
 
 Hand-curated registry of the actively-managed funds (主动管理型 + 指数增强型)
 of the two tracked issuers, selected 2026-11-14 by top 资产规模 + longest
-成立历史 ("a few dozen, not all"). One JSON file per owner, keyed by the
-`owner_id` vocabulary of `../sec_owners.json`:
+成立历史 ("a few dozen, not all"). One JSON file per issuer, keyed by the
+`issuer_id` vocabulary of `../sec_issuers.json`:
 
 - `e_fund.json` — 易方达基金 (23 funds: 7 listed active ETFs + 16 OTC)
 - `pinebridge.json` — 华泰柏瑞基金 (18 funds: 3 listed active ETFs + 15 OTC)
@@ -32,7 +32,7 @@ of the two tracked issuers, selected 2026-11-14 by top 资产规模 + longest
   (ETF rows only; OTC entries are reference data, never classified).
 - `downloads.etf.huatai_pb.*` / `downloads.etf.efunds.*` — every PER-FUND
   service (archive / intro / composition / dividends) defaults to the
-  owner's `venue=etf` codes. The whole-family trend services are NOT
+  issuer's `venue=etf` codes. The whole-family trend services are NOT
   gated (one request for the whole family, never per-fund).
 - `builds.etf.feeder_nav` — the listed-ETF NAV-history backfill loads
   exactly `active_etf_codes()`.

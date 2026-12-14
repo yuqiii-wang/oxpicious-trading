@@ -58,5 +58,29 @@
   "src_host": "efunds",
   "can_be_parallel": false,
   "note": "E Fund 基金概况 intro snapshot for the listed-ETF universe (per-fund detail pages + fundlist fallbacks); quarterly cadence (2026-11: moved off the monthly tier): current-quarter intro snapshot skipped; cooldown-guarded"
+ },
+ "11": {
+  "script": "downloads.stock.szse.reports",
+  "src_host": "szse",
+  "can_be_parallel": false,
+  "note": "IMPORTANT SZ stocks' periodic reports (importance rank <= 1, holders scope 2026-12-02); PDFs for the builds.financial_report 前十大股东 parser; 90s anti-bot cadence"
+ },
+ "12": {
+  "script": "downloads.stock.sse.holders",
+  "src_host": "sse",
+  "can_be_parallel": false,
+  "note": "IMPORTANT SS stocks' latest top-10 shareholders (XBRL structured API, holders scope 2026-12-02); JSON payloads for the parser build"
+ },
+ "13": {
+  "script": "downloads.etf.szse.reports",
+  "src_host": "szse",
+  "can_be_parallel": false,
+  "note": "IMPORTANT-scope SZ ETF/fund periodic reports refresh (quarterly reports + 半年度/年度 holders reports with CSVs and .md — the dedicated quarterly identity; the reports refresh previously rode downloads.etf.szse.archive, a freq-once identity whose success closed its window forever, 2026-12-03); feeds the 前十名基金份额持有人 parser build. The one-shot full backfill is downloads.reports.szse.archive (downloads_once step 13)"
+ },
+ "14": {
+  "script": "downloads.stock.sse.reports",
+  "src_host": "sse",
+  "can_be_parallel": false,
+  "note": "IMPORTANT SS stocks' periodic reports (Q1/H1/Q3/FY, importance rank <= 1, holders scope 2026-12-02); company-bulletin JSONP + static.sse.com.cn PDFs with the acw_sc__v2 challenge solved in-process; PDFs for the builds.financial_report 前十大股东 parser (2026-12-13: SSE listed-company reports crawled — the listedinfo paths are unlocked); 180s/PDF cadence. The one-shot full backfill is downloads.reports.sse.archive (downloads_once step 14)"
  }
 }

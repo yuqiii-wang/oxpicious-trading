@@ -9,7 +9,9 @@ literals normalized to ``$n`` placeholders, covering EVERY client
 sandbox, psql) — and upserts one row per DISTINCT statement into
 ``monitor.sql_audit`` keyed by ``sql_hash`` = sha256 hex of the normalized
 statement text. The same templated query with different parameters,
-roles or connections is ONE audited identity.
+roles or connections is ONE audited identity. Each row also carries its
+write-vs-read kind (``stmt_kind``, domain ``db_stmt_kind``), classified
+from the normalized text's leading keyword at write time.
 
 The primary ships the extension preloaded (Supabase image); the replica
 gets its preload appended by database/replica/entrypoint.sh so the API's
@@ -54,6 +56,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import sys
 import time
 from typing import Optional
@@ -63,7 +66,7 @@ from pydantic import BaseModel
 
 from _common.db_commons import get_db_connection
 from _common.db_commons._helpers import _get_conn_params, _get_replica_conn_params
-from _common.labels import DB_INSTANCE_CODE
+from _common.labels import DB_INSTANCE_CODE, DB_STMT_KIND_CODE
 from _common.log_setup import setup_logging
 from _common.service_heartbeat import register_service
 
@@ -93,14 +96,15 @@ WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 # is recomputed from the accumulated totals on the row itself.
 _UPSERT_SQL = """
 INSERT INTO monitor.sql_audit
-    (sql_hash, sql_text, queryid, roles, instances,
+    (sql_hash, sql_text, stmt_kind, queryid, roles, instances,
      call_count, total_exec_ms, avg_exec_ms, max_exec_ms, rows_total,
      first_seen_at, last_active_at)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (sql_hash) DO UPDATE SET
     queryid = EXCLUDED.queryid,
     roles = EXCLUDED.roles,
     instances = EXCLUDED.instances,
+    stmt_kind = EXCLUDED.stmt_kind,
     call_count = monitor.sql_audit.call_count + EXCLUDED.call_count,
     total_exec_ms = monitor.sql_audit.total_exec_ms + EXCLUDED.total_exec_ms,
     avg_exec_ms = (monitor.sql_audit.total_exec_ms + EXCLUDED.total_exec_ms)
@@ -109,6 +113,46 @@ ON CONFLICT (sql_hash) DO UPDATE SET
     rows_total = monitor.sql_audit.rows_total + EXCLUDED.rows_total,
     last_active_at = EXCLUDED.last_active_at
 """
+
+
+# db_stmt_kind classification — the write-vs-read kind stored with every
+# row, computed ONCE here at write time (queries filter the plain
+# smallint, never re-derive it with CASE). pg_stat_statements' normalized
+# text keeps its keywords, so the FIRST word decides; a WITH statement is
+# a write when it carries a data-modifying keyword anywhere — writable
+# CTEs put the DML at top level after the parenthesized CTE list, PG's
+# reserved words (insert/update/delete) cannot appear as bare
+# identifiers, and string literals are normalized to $n placeholders.
+_LEAD_RE = re.compile(r"(?:\s+|\(|--[^\n]*|/\*.*?\*/)*([a-z]+)", re.DOTALL)
+_WITH_DML_RE = re.compile(r"\b(insert|update|delete)\b|merge\s+into")
+_READ_LEADS = frozenset({"select", "table", "values", "show", "explain"})
+_WRITE_LEADS = frozenset({
+    "insert", "update", "delete", "merge", "copy",
+    "create", "alter", "drop", "truncate", "comment",
+    "grant", "revoke", "vacuum", "analyze", "reindex",
+    "cluster", "lock", "refresh", "call", "do", "import",
+    "move", "security",
+})
+
+
+def _classify_stmt_kind(sql_text: str) -> int:
+    """Normalized statement text -> db_stmt_kind code (0 read | 1 write |
+    99 other). Utility statements (SET/BEGIN/COMMIT/...) and unrecognized
+    leads land on other."""
+    text = sql_text.lower()
+    lead = _LEAD_RE.match(text)
+    if lead is None:
+        return DB_STMT_KIND_CODE["other"]
+    word = lead.group(1)
+    if word == "with":
+        return (DB_STMT_KIND_CODE["write"]
+                if _WITH_DML_RE.search(text)
+                else DB_STMT_KIND_CODE["read"])
+    if word in _READ_LEADS:
+        return DB_STMT_KIND_CODE["read"]
+    if word in _WRITE_LEADS:
+        return DB_STMT_KIND_CODE["write"]
+    return DB_STMT_KIND_CODE["other"]
 
 
 class StatementRow(BaseModel):
@@ -157,6 +201,8 @@ class _HashAgg:
 
     def __init__(self, sql_text: str) -> None:
         self.sql_text = sql_text
+        # db_stmt_kind code — same text, same hash, same kind
+        self.stmt_kind: int = _classify_stmt_kind(sql_text)
         self.queryid: int = 0
         self.roles: set[str] = set()
         self.instances: set[str] = set()
@@ -305,7 +351,7 @@ class SqlAuditSampler:
                     # adding them again (restart inflation guard)
                     continue
                 upserts.append((
-                    h, a.sql_text, a.queryid, ",".join(sorted(a.roles)),
+                    h, a.sql_text, a.stmt_kind, a.queryid, ",".join(sorted(a.roles)),
                     ",".join(sorted(a.instances)), a.calls, round(a.total_ms, 3),
                     round(a.total_ms / a.calls, 3), round(a.max_ms, 3), a.rows,
                     # first_seen_at only lands on INSERT (the conflict

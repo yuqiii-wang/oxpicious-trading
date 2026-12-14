@@ -1,0 +1,6 @@
+{
+  "view": "server_cluster/maintainer/stage_completeness/downloads/index_daily",
+  "needs_session": true,
+  "tier": "downloads_daily",
+  "notes": "Index bars frontier-session completeness (stats.index_basic_stats close IS NOT NULL): the expected session wholly absent = missing date; coverage under 0.9 of the previous session's = missing codes (the staggered-arrival tolerance). The StageGate data phase reads it before the builds tiers; a gap re-runs downloads_daily in-queue."
+}

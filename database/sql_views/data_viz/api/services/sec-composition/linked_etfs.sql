@@ -2,7 +2,7 @@
 -- type='etf' WHERE parent_index_code = the index), enriched with the latest
 -- close price + trading-day count from stats.v_etf_margin. Four CTEs:
 --   linked_etfs   — ETF rows whose parent_index_code = the index; also
---                   pulls aum_yi (net asset value in 亿元, from
+--                   pulls aum (net asset value in 元 (scaled ×1e8 from the CSV's 亿元), from
 --                   etf_index_map_all_*.csv via build_classification.py —
 --                   available for ALL ETFs, unlike v_etf_margin
 --                   trading_amount which is SZSE only).
@@ -16,7 +16,7 @@
 -- args:
 --   index_code: value text — the tracking index code
     WITH linked_etfs AS (
-      SELECT sc.code, sc.name, sc.exchange, sc.sector_label, sc.industry_label, sc.aum_yi
+      SELECT sc.code, sc.name, sc.exchange, sc.sector_label, sc.industry_label, sc.aum
         FROM stats.sec_classification sc
        WHERE sc.type = 'etf'
          AND sc.parent_index_code = {{index_code}}
@@ -47,11 +47,11 @@
            COALESCE(la.latest_date::text, '')    AS latest_date,
            la.latest_close,
            la.latest_trading_amount,
-           le.aum_yi,
+           le.aum,
            COALESCE(co.n_days, 0)                AS n_days,
            COALESCE(fc.feeder_count, 0)          AS feeder_count
       FROM linked_etfs le
       LEFT JOIN latest        la ON la.code = le.code
       LEFT JOIN counts        co ON co.code = le.code
       LEFT JOIN feeder_counts fc ON fc.target_etf_code = le.code
-     ORDER BY le.aum_yi DESC NULLS LAST, n_days DESC, le.code
+     ORDER BY le.aum DESC NULLS LAST, n_days DESC, le.code

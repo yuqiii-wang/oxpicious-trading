@@ -34,13 +34,10 @@ import {
   IV_BLUE,
 } from "@/theme/chart-palette";
 import { fmtNum } from "@/lib/series";
-import { signalEventScatterSeries } from "@/shared/charts/signalMarker";
 import { makeSharedSkewTooltipFormatter } from "./sharedSkewTooltip";
 import type {
-  SharedBandEvent,
   SharedCorridorPoint,
   SharedSkewHighlights,
-  SharedSkewSignalEvent,
   SharedSkewSpec,
   SharedWallZones,
 } from "./types";
@@ -51,7 +48,6 @@ import {
   sharedSkewAxisDates,
 } from "./skewAxis";
 import {
-  bandEventSeries,
   corridorSeries,
   highlightOverlay,
   wallZoneSeries,
@@ -66,7 +62,6 @@ export {
   OI_WIDTH_MIN,
   OI_WIDTH_MAX,
 } from "./skewAxis";
-export { BAND_EVENT_SERIES_NAMES } from "./overlaySeries";
 
 export function buildSharedSkewOption(
   spec: SharedSkewSpec,
@@ -74,12 +69,9 @@ export function buildSharedSkewOption(
   selectedDate: string,
   dataZoomStart?: number,
   dataZoomEnd?: number,
-  bandEvents?: readonly SharedBandEvent[],
   corridor?: readonly SharedCorridorPoint[],
   wallZones?: SharedWallZones,
   highlights?: SharedSkewHighlights,
-  signalEvents?: readonly SharedSkewSignalEvent[],
-  emphasizedWallSide?: "call" | "put" | null,
 ): EChartsOption {
   const c = axisColors(mode);
   const textColor = c.textColor;
@@ -284,52 +276,29 @@ export function buildSharedSkewOption(
     });
   }
 
-  // Band-event markers (options_bands): joined to the spot curve by
-  // date; events on dates missing from the axis/spot are skipped.
+  // Spot-per-date map (the forecast overlay's pinpoint join); markers
+  // (options_bands corridor crosses) were REMOVED 2026-12-09 — the bands
+  // layer is shades-only (the corridor + wall zones).
   const spotByDate = new Map<string, number>();
   for (const d of points) {
     if (d.spot != null && Number.isFinite(d.spot)) {
       spotByDate.set(d.date, d.spot);
     }
   }
-  // the MARKER layer's two modes (the options page's toggle): in-signal
-  // (signalEvents — the signal history) replaces the corridor-event
-  // markers; both never draw together
-  // the in-signal markers draw through THE global shared
-  // action-marker layer (signalMarker.signalEventScatterSeries —
-  // the selected history day's marker grows + glows like Recent
-  // Movements)
-  const markerSeries = signalEvents
-    ? signalEventScatterSeries(signalEvents, spotByDate, { selectedDate })
-    : bandEvents
-      ? bandEventSeries(bandEvents, spotByDate)
-      : [];
   const zoneSeries =
     corridor && axisDates.length > 0 ? corridorSeries(corridor, axisDates) : [];
-  const wallSeries = wallZones
-    ? wallZoneSeries(wallZones, axisDates, emphasizedWallSide ?? null)
-    : [];
+  const wallSeries = wallZones ? wallZoneSeries(wallZones, axisDates) : [];
   // Forecast trigger-day overlay (Options Bands signal page row clicks):
   // pinpoints scatter + the spot series' full-height markArea bands.
   const hl = highlights
     ? highlightOverlay(highlights, axisDates, spotByDate)
     : { pinpoints: [], markArea: undefined };
-  const bandEventsByDate = new Map<string, SharedBandEvent[]>();
-  if (bandEvents) {
-    for (const ev of bandEvents) {
-      if (!spotByDate.has(ev.date)) continue;
-      const list = bandEventsByDate.get(ev.date);
-      if (list) list.push(ev);
-      else bandEventsByDate.set(ev.date, [ev]);
-    }
-  }
 
   const series: EChartsOption["series"] = [
     ...zoneSeries,
     ...wallSeries,
     ...perExpirySeries,
     ...expiryShadeSeries,
-    ...markerSeries,
     ...hl.pinpoints,
     {
       type: "line",
@@ -430,15 +399,14 @@ export function buildSharedSkewOption(
       formatter: makeSharedSkewTooltipFormatter(
         points,
         expiryColorMap,
-        bandEventsByDate.size > 0 ? bandEventsByDate : undefined,
         wallZones,
       ),
     }),
-    // Legend centered: the top-right corner is reserved for the overlay
-    // band-events Show/Hide toggle (absolute, top: 0, right: 8) — a
-    // right-aligned legend would sit underneath it and the texts overlap.
-    // Band zone shades + event marker classes join the legend when shown
-    // (clickable per-class toggles for free).
+    // Legend centered: the top-right corner is reserved for the bands
+    // Show/Hide toggle (absolute, top: 0, right: 8) — a right-aligned
+    // legend would sit underneath it and the texts overlap. Band zone
+    // shades join the legend when shown (clickable per-class toggles
+    // for free).
     legend: commonLegend(mode, {
       top: 14,
       left: "center",
@@ -450,9 +418,6 @@ export function buildSharedSkewOption(
           .filter((s) => (s as { name?: string }).name !== "corridor-base")
           .map((s) => (s as { name: string }).name),
         ...wallSeries.map((s) => (s as { name: string }).name),
-        ...markerSeries.map(
-          (s) => (s as { name: string }).name,
-        ),
       ],
     }),
     xAxis: {

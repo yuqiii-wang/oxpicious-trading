@@ -1,0 +1,23 @@
+{
+  "service": "strategy.factors_and_algos._kernel.train",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "on_demand",
+  "dependent_prev_task": [
+    "analysis.analysis_signals",
+    "analysis.analysis_signals.valuation",
+    "analysis.analysis_signals.risks",
+    "analysis.analysis_signals.custom",
+    "analysis.debt_analytics",
+    "analysis.market_crowdedness",
+    "analysis.mov_ave_spread",
+    "analysis.volatility"
+  ],
+  "priority": 0,
+  "schedule": "on-demand (UI Train Model button — separate task from the daily incremental strategy.singleton_trading run)",
+  "notes": "Singleton strategy convolution-kernel trainer (gate kernel incl. custom + 5 history lag kernels + amplification + valuation/risk/position today kernels) -> OOS grade -> strict OOS + block-bootstrap CI ship gate -> upsert trained kernels to strategy.algo_configs on PASS -> chain final strategy.singleton_trading --force run through the code trend with the finished active model config (pass --no-run for training-only). Distinct on-demand task from the nightly daily incremental strategy.singleton_trading run (scripts/orchestration/strategy_daily.json); NOT on any scheduled orchestration tier. excluded_parallel_services stays empty because the UI Train Model chains strategy.singleton_trading as its final step.",
+  "source_ref": "strategy/factors_and_algos/_kernel/train/__main__.py",
+  "updated_at": "2026-12-14T00:00:00+00:00"
+}

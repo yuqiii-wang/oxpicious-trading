@@ -5,9 +5,10 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "semiannually",
+  "dependent_prev_task": [],
   "priority": 130,
   "schedule": "twice-a-year pass (cron-scheduled; no in-script date guard)",
   "notes": null,
   "source_ref": "scripts/orchestration/downloads_semiannually.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "updated_at": "2026-12-13T03:29:19.661155+00:00"
 }

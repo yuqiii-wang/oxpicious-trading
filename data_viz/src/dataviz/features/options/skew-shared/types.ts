@@ -118,35 +118,6 @@ export interface SharedSkewSpec {
   priceUnit?: string;
 }
 
-/** Options-implied corridor event marker (analysis.options_bands v2): a
- *  fresh cross of the OI-mass corridor vs the PRIOR session's corridor
- *  (the corridor re-centres daily). Rendered as a scatter marker on the
- *  spot curve of the skew chart. */
-export interface SharedBandEvent {
-  date: string;
-  /** "lower" = EXIT_LOW (green up-triangle below the line — snap-back-up
-   *  side), "upper" = EXIT_HIGH (red down-triangle above), "none" =
-   *  REENTER (neutral diamond on the line). */
-  side: "lower" | "upper" | "none";
-  kind: "EXIT_LOW" | "EXIT_HIGH" | "REENTER";
-  /** OI share at strikes <= spot ([0,1]) and the validated lean at the
-   *  event date — tooltip context. */
-  spotPct: number | null;
-  lean: string | null;
-  /**
-   * Edge-significance amplifier (analysis.options_bands.edge_sig): true
-   * when this event's side was breached/approached while the exchange
-   * had JUST extended the strike grid on the same side (>= 2 new
-   * strikes in the trailing 40 sessions) — the cross is into
-   * freshly-listed price territory and renders as a bigger glowing
-   * marker. REENTER is never amplified.
-   */
-  sig?: boolean;
-  /** Count of new same-side strikes in the trailing 40 sessions at the
-   *  event date (tooltip context for `sig`; null when unknown). */
-  sigNewStrikes?: number | null;
-}
-
 /** OI-mass corridor bounds per date (analysis.options_bands v2),
  *  PRICE-SCALED to the chart's unit — the shaded bounded region between
  *  the OI-CDF P10 and P90 strikes. */
@@ -154,24 +125,6 @@ export interface SharedCorridorPoint {
   date: string;
   low: number | null;
   high: number | null;
-}
-
-/** One SIGNAL-history event to mark on the spot curve (the options
- *  page's IN-SIGNAL marker mode — analysis_signals.history_signals,
- *  the options_wall family): actionable events draw THE shared
- *  buy/sell triangle; a rejected event (is_rejection — the strategy
- *  gate's explicit no-action record) draws the grey diamond instead,
- *  never a triangle. */
-export interface SharedSkewSignalEvent {
-  date: string;
-  /** "buy" / "sell" — the event's recorded action. */
-  action: string;
-  /** TRUE = the VRP-rejected no-action record (the grey diamond). */
-  is_rejection?: boolean;
-  /** The event's confidence in PERCENT — NEGATIVE = the REJECT tier
-   *  (the cross-triangle of the event's own action: do NOT buy/sell
-   *  at this price, never the inverse action). */
-  confidence?: number;
 }
 
 /** One chain-wide zone wall per (date, side) — the DOMINANT

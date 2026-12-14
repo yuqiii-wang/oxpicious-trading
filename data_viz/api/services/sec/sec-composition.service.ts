@@ -514,7 +514,7 @@ interface DbLinkedEtfRow extends QueryResultRow {
   latest_date: string | null;
   latest_close: number | null;
   latest_trading_amount: number | null;
-  aum_yi: number | null;
+  aum: number | null;
   n_days: number | null;
   feeder_count: number | null;
 }
@@ -537,7 +537,7 @@ export async function getLinkedEtfs(
   // Four CTEs (the SELECT lives in the sql view
   // data_viz/api/services/sec-composition/linked_etfs):
   //   linked_etfs   — ETF sec_classification rows whose parent_index_code = $1.
-  //                   Also pulls aum_yi (net asset value in 亿元) which is
+  //                   Also pulls aum (net asset value in yuan, ×1e8 of the CSV's 亿元) which is
   //                   populated from the etf_index_map_all_*.csv by
   //                   build_classification.py.  Available for ALL ETFs (SSE +
   //                   SZSE), unlike v_etf_margin.trading_amount (SZSE only).
@@ -586,7 +586,7 @@ export async function getLinkedEtfs(
       latest_close: toNum(r.latest_close),
       // Trading amount (成交金额) from v_etf_margin.trading_amount (yuan).
       latest_trading_amount: toNum(r.latest_trading_amount),
-      aum_yi: toNum(r.aum_yi),
+      aum: toNum(r.aum),
       n_days: parseInt(String(r.n_days ?? 0), 10) || 0,
       feeder_count: parseInt(String(r.feeder_count ?? 0), 10) || 0,
     })),
@@ -732,7 +732,7 @@ export async function getLinkedFeeders(
     index_code: string;
     index_name: string;
     manager: string;
-    aum_yi: string | number | null;
+    aum: string | number | null;
     inception_date: string | null;
     latest_date: string | null;
     latest_nav: string | number | null;
@@ -751,7 +751,7 @@ export async function getLinkedFeeders(
     index_code: r.index_code ?? "",
     index_name: r.index_name ?? "",
     manager: r.manager ?? "",
-    aum_yi: toNum(r.aum_yi),
+    aum: toNum(r.aum),
     inception_date: r.inception_date ?? "",
     latest_date: r.latest_date ?? "",
     latest_nav: toNum(r.latest_nav),

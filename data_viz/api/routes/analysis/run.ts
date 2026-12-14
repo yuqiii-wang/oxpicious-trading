@@ -30,11 +30,24 @@ const router = Router();
 
 /** Analysis mains that support single-security recomputation (--code).
  *  debt_analytics: the --code run builds ONE index's equity-bond premium
- *  (the Equity-Bond Premium page's on-demand build button). */
+ *  (the Equity-Bond Premium page's on-demand build button).
+ *  macro_analytics: the --code run builds ONE index's overnight
+ *  pass-through (the Commons Macro page's on-demand build button).
+ *  analysis_signals.valuation: the --code run builds ONE security's valuation
+ *  curve rows (the Signals Valuation page's ad-hoc run button — the nightly
+ *  computes only the important codes, a code outside that scope is computed on
+ *  demand when its data is not found or missing its latest date).
+ *  analysis_signals.custom: the --code run builds ONE security's custom rules
+ *  + events (the Signals Custom page's ad-hoc run button — same on-demand
+ *  story; a bare stock pick reads as its stored suffixed key). */
 const RUNNABLE_ANALYSIS_MODULES = new Set([
   "mov_ave_spread",
   "pe_and_dividends",
   "debt_analytics",
+  "macro_analytics",
+  "analysis_signals.valuation",
+  "analysis_signals.risks",
+  "analysis_signals.custom",
 ]);
 
 router.post("/run-analysis", wrapAsync(async (req: Request, res: Response) => {

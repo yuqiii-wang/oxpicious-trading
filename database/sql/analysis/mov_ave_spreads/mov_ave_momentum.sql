@@ -137,6 +137,17 @@ CREATE TABLE analysis.mov_ave_momentum (
 -- per-code API reads walk the same partitioning.
 SELECT public.create_hash_partitions('analysis', 'mov_ave_momentum', 16);
 
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_momentum_sec_type_date
+    ON analysis.mov_ave_momentum (sec_type, date);
+
 -- (sec_type, code, date) index — the sec_type-leading read shape the
 -- /extras momentum group uses (one code's momentum history per request);
 -- same rationale as the mov_ave_rsi index.

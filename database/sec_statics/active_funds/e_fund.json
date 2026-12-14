@@ -1,7 +1,7 @@
 {
-  "owner_id": "e_fund",
+  "issuer_id": "e_fund",
   "owner_name": "易方达",
-  "comment": "Curated active-funds registry of 易方达基金 (owner_id matches sec_owners.json). Selection 2026-11-14: every actively-managed LISTED ETF of the issuer (7 = 6 增强策略ETF + 1 主动管理ETF, the complete set) plus the top OTC active funds by 资产规模 with long 成立历史 (A-share class primary; sibling share classes in share_classes). aum_yi = 资产规模(亿元) as of the 2026-09-30 quarterly report unless a per-fund note says otherwise. Facts verified per fund against eastmoney F10 (fundf10.eastmoney.com/jbgk_<code>.html) and the issuer fundlist (www.efunds.com.cn/fund/public/fundlist.json → temps/efunds_nav/efunds_nav_trend_*.csv). Consumers: builds.classification (venue=etf rows → strategy ACTIVE), downloads.etf.efunds.* per-fund services, builds.etf.feeder_nav listed backfill. Hand-editable — edit the file, never the consumers.",
+  "comment": "Curated active-funds registry of 易方达基金 (issuer_id matches sec_issuers.json). Selection 2026-11-14: every actively-managed LISTED ETF of the issuer (7 = 6 增强策略ETF + 1 主动管理ETF, the complete set) plus the top OTC active funds by 资产规模 with long 成立历史 (A-share class primary; sibling share classes in share_classes). aum_yi = 资产规模(亿元) as of the 2026-09-30 quarterly report unless a per-fund note says otherwise. Facts verified per fund against eastmoney F10 (fundf10.eastmoney.com/jbgk_<code>.html) and the issuer fundlist (www.efunds.com.cn/fund/public/fundlist.json → temps/efunds_nav/efunds_nav_trend_*.csv). Consumers: builds.classification (venue=etf rows → strategy ACTIVE), downloads.etf.efunds.* per-fund services, builds.etf.feeder_nav listed backfill. Hand-editable — edit the file, never the consumers.",
   "funds": [
     {
       "code": "581050",

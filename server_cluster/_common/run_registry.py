@@ -316,6 +316,13 @@ class RunRegistry:
             entry.stopped_by_api = True
         return True
 
+    def spawn_record(self, pid: int) -> LedgerEntry | None:
+        """How pid ``pid`` was spawned (the ledger's tag / module / args /
+        log path) — the high-workload recycle's re-run leg asks this for
+        the invocation it replays (2026-12-08). None = no entry (an
+        adopted run, a swept ledger, or a foreign pid)."""
+        return self._ledger.entry_for(pid)
+
     # ------------------------------------------------------------------
     # sweep — reap exits, bound the finished store
     # ------------------------------------------------------------------

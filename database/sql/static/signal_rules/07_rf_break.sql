@@ -88,6 +88,14 @@ SELECT ld.code,
     "rf504_floor_bounce": {
       "meaning": "The close breaks the prior day's 504-day median consensus floor while the donchian wick floor holds",
       "trigger": "close < mfloor504[t-1] AND close >= floor504[t-1]"
+    },
+    "rf_squeeze_break": {
+      "meaning": "NO BUY (negative confidence, FLOOR sub types only): a roof/floor break fired out of a COMPRESSED 20-row close range — the false-breakout premise inverts the break trigger on the floor side (marked +0.04% / 56% vs kept +3.12% / 76%); the roof side is never marked (the same contraction is the family's best cohort)",
+      "trigger": "a fired FLOOR-side break BUY day whose 20-row close range (max-min over close) / price < 5.5%"
+    },
+    "rf_floor_quiet_buy": {
+      "meaning": "NO BUY (negative confidence, FLOOR sub types only): a floor break in a VOLATILITY CONTRACTION — a drift through the floor, not a washout (marked +0.34% / 49% vs kept +3.10% / 76%)",
+      "trigger": "a fired FLOOR-side break BUY day whose rv20 sits 38%+ below its own yearly mean (rv20/mean252 - 1 < -0.38, shifted)"
     }
   }
 }$json$::jsonb,

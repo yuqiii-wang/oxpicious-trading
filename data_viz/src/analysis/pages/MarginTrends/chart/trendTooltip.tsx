@@ -20,8 +20,12 @@ import { MEMBERS_SUFFIX, RET_SUFFIX, VOL_SUFFIX, fmtShare } from "./types";
 import { fmtNum } from "@/lib/series";
 import { fmtDate } from "@/shared/datetime";
 import { renderReactElement, tooltipComponents } from "@/lib/react-tooltip-renderer";
-import { UP_COLOR, DOWN_COLOR, axisColors } from "@/theme/chart-palette";
+import { MA20_COLOR, UP_COLOR, DOWN_COLOR, axisColors } from "@/theme/chart-palette";
+import { FLOOR_COLOR, ROOF_COLOR } from "@/shared/charts/roofFloor/colors";
+import type { MarginGapPair } from "@shared/types";
 import type { ThemeMode } from "@/store/filters";
+import { EMA6_NAME } from "./types";
+import { rfRoofName, rfFloorName } from "./gapLines";
 
 const CLOSE_SUFFIX = " · Close";
 /** buyShare tercile display tags (index = tercile code, -1 → "—"). */
@@ -38,10 +42,44 @@ export interface TrendTooltipArgs {
    *  behind the per-side averages on that date (rows' n_members). When
    *  given, each margin row appends "· N members". */
   membersByCodeDate?: Map<string, number | null>;
+  /** Gap overlay on (normalized + window picked): the two gap series'
+   *  legend names — excluded from the margin-value rows. */
+  gapSeriesNames?: string[];
+  /** Gap overlay on: date → the picked window's gap pair (亿). Rendered
+   *  as one row under the margin values (null legs on member-change
+   *  dates — the exclusion the SQL applies). */
+  gapByDate?: Map<string, MarginGapPair>;
+  /** The picked gap window (trading rows) — labels the gap row. */
+  gapWindow?: number | null;
+  /** Roof/Floor-Trendlines overlay on (normalized mode only): the two
+   *  trendline series' legend names — excluded from the margin-value
+   *  rows (they ARE 亿 amounts on the main axis, but the dedicated row
+   *  carries them). */
+  roofFloorNames?: string[];
+  /** Trendlines overlay on: date → the window's roof/floor levels (亿 —
+   *  curve − the gaps payload's signed distance). Null on member-change
+   *  dates / null-curve days — the lines break there. */
+  roofFloorByDate?: Map<string, { roof: number | null; floor: number | null }>;
+  /** The picked trendline window (trading rows) — labels the row. */
+  roofFloorWindow?: number | null;
+  /** EMA6 overlay on: renders the DISPLAYED curve's 6-day EMA (it rides
+   *  the main curve's own y-axis — follows the Balance | Buy toggle) as
+   *  one row under the trendlines/gap rows. */
+  ema6On?: boolean;
+  /** EMA6 overlay on: date → the displayed curve's EMA6 value (yuan — the
+   *  rows' ema6 field for the active series; the row scales /1e8 like the
+   *  line does). Null on member-change dates / null-curve days (excluded
+   *  from the walk). */
+  ema6ByDate?: Map<string, number | null>;
 }
 
 export function buildTrendTooltip(args: TrendTooltipArgs) {
-  const { dates, analytics, codeToLabel, effectiveSelectedSet, unit, membersByCodeDate } = args;
+  const {
+    dates, analytics, codeToLabel, effectiveSelectedSet, unit,
+    membersByCodeDate, gapSeriesNames, gapByDate, gapWindow,
+    roofFloorNames, roofFloorByDate, roofFloorWindow,
+    ema6On, ema6ByDate,
+  } = args;
   const c = axisColors(args.themeMode);
 
   return {
@@ -66,13 +104,17 @@ export function buildTrendTooltip(args: TrendTooltipArgs) {
         Array.from(codeToLabel.entries(), ([code, l]) => [l, code] as const),
       );
 
-      // -- margin rows (top grid values; return/vol/members series excluded)
+      // -- margin rows (top grid values; return/vol/members/gap series
+      // excluded — the band-mapped gap values are not 亿 amounts)
       const marginRows = arr.filter(
         (p) => p.seriesName
           && !p.seriesName.endsWith(CLOSE_SUFFIX)
           && !p.seriesName.endsWith(RET_SUFFIX)
           && !p.seriesName.endsWith(VOL_SUFFIX)
           && !p.seriesName.endsWith(MEMBERS_SUFFIX)
+          && !(gapSeriesNames?.includes(p.seriesName) ?? false)
+          && !(roofFloorNames?.includes(p.seriesName) ?? false)
+          && p.seriesName !== EMA6_NAME
           && typeof p.value === "number",
       )
         .filter((p) => p.value != null && Number.isFinite(p.value as number))
@@ -102,6 +144,94 @@ export function buildTrendTooltip(args: TrendTooltipArgs) {
           ...(members != null
             ? [` · ${members} members${membersDelta != null ? ` (Δ ${membersDelta > 0 ? "+" : ""}${membersDelta})` : ""}`]
             : []),
+        ]));
+      }
+
+      // -- gap overlay row (normalized + window picked): the displayed
+      // curve's signed distance from its window's rolling extremes (亿 —
+      // the rows' raw yuan gaps / 1e8, the same scaling the lines use).
+      // NULL legs = member-change date (excluded from the gap) or a null
+      // curve day — the line breaks there on the chart.
+      if (gapByDate && gapWindow != null) {
+        const pair = gapByDate.get(dateStr);
+        if (pair) {
+          const leg = (v: number | null) =>
+            v != null && Number.isFinite(v)
+              ? React.createElement(
+                  tooltipComponents.Bold,
+                  null,
+                  `${v > 0 ? "+" : ""}${fmtNum(v / 1e8, 2)}`,
+                )
+              : "—";
+          children.push(React.createElement(tooltipComponents.Row, null, [
+            "● ",
+            React.createElement(
+              "span",
+              { style: { color: FLOOR_COLOR } },
+              `Gap Low(${gapWindow}d): `,
+            ),
+            leg(pair.low),
+            " / ",
+            React.createElement(
+              "span",
+              { style: { color: ROOF_COLOR } },
+              `Gap High(${gapWindow}d): `,
+            ),
+            leg(pair.high),
+            " · 100M yuan",
+          ]));
+        }
+      }
+
+      // -- Roof/Floor-Trendlines overlay row (normalized + trend mode): the
+      // window's rolling extreme LEVELS of the displayed curve (亿 — curve
+      // − the gaps payload's signed distance, the same scaling the lines
+      // use). "—" legs on member-change dates / null-curve days (excluded
+      // from the windows — the lines break there).
+      if (roofFloorByDate && roofFloorWindow != null) {
+        const pair = roofFloorByDate.get(dateStr);
+        if (pair) {
+          const leg = (v: number | null) =>
+            v != null && Number.isFinite(v)
+              ? React.createElement(tooltipComponents.Bold, null, fmtNum(v / 1e8, 2))
+              : "—";
+          children.push(React.createElement(tooltipComponents.Row, null, [
+            "● ",
+            React.createElement(
+              "span",
+              { style: { color: ROOF_COLOR } },
+              `${rfRoofName(roofFloorWindow)}: `,
+            ),
+            leg(pair.roof),
+            " / ",
+            React.createElement(
+              "span",
+              { style: { color: FLOOR_COLOR } },
+              `${rfFloorName(roofFloorWindow)}: `,
+            ),
+            leg(pair.floor),
+            " · 100M yuan",
+          ]));
+        }
+      }
+
+      // -- EMA6 overlay row: the DISPLAYED curve's 6-day EMA (亿 — the
+      // rows' raw yuan value / 1e8, the same scaling the line uses; it
+      // rides the main curve's own y-axis). "—" on member-change dates /
+      // null-curve days (excluded from the walk — the line breaks there).
+      if (ema6On) {
+        const v = ema6ByDate?.get(dateStr);
+        children.push(React.createElement(tooltipComponents.Row, null, [
+          "● ",
+          React.createElement(
+            "span",
+            { style: { color: MA20_COLOR } },
+            `${EMA6_NAME}: `,
+          ),
+          v != null && Number.isFinite(v)
+            ? React.createElement(tooltipComponents.Bold, null, fmtNum(v / 1e8, 2))
+            : "—",
+          " · 100M yuan",
         ]));
       }
 

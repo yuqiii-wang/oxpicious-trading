@@ -1,5 +1,5 @@
 /**
- * Shared option builder for the US Macro panels. All three panels share
+ * Shared option builder for the Macro page's US-region panels. All panels share
  * the same x-axis (date), zoom-aware tick labels — the tick granularity
  * comes in from useDateTickGranularity: month / quarter / year, whichever
  * is densest for the visible time-slider window at the measured width, so

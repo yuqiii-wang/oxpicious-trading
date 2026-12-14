@@ -2,13 +2,13 @@
  * families — the signal families' display REGISTRY (one file per
  * family: rsi / bollinger / macross / optionsWall / optionsVix /
  * momentum / rfBreak / rebound / macd / crowdedness / volatility /
- * hedgePairs / hpRsi). The
+ * hedgePairs / hpRsi / seesaw / vwap / mfi / cmf / ad). The
  * rules/history panels and the shared tables consume THIS registry and
  * never name a family themselves — adding a family is one file + one
  * registry entry (the ENGINES-registry pattern the Python signals
- * tier uses). The news_wash family was deleted 2026-11-22 — its rules
- * migrated into the amplifier tier (the news amplifiers render on the
- * Signal Amplification page).
+ * tier uses). (The news_wash family was deleted 2026-11-22, and the
+ * amplifier tier that absorbed its rules was itself removed
+ * 2026-12-09 — user-directed.)
  *
  * (The registry's curve-era members — the depth-response axis
  * builders, the threshold-bar decodes, the series GROUP model — were
@@ -19,14 +19,17 @@
 import { rsiFamily } from "./rsi";
 import { bollingerFamily } from "./bollinger";
 import { maCrossFamily } from "./macross";
-import { optionsWallFamily } from "./optionsWall";
-import { optionsVixFamily } from "./optionsVix";
 import { momentumFamily } from "./momentum";
 import { rfBreakFamily } from "./rfBreak";
 import { reboundFamily } from "./rebound";
 import { macdFamily } from "./macd";
 import { crowdednessFamily } from "./crowdedness";
 import { volatilityFamily } from "./volatility";
+import { seesawFamily } from "./seesaw";
+import { vwapFamily } from "./vwap";
+import { mfiFamily } from "./mfi";
+import { cmfFamily } from "./cmf";
+import { adFamily } from "./ad";
 import { hedgePairsFamily } from "./hedgePairs";
 import { hpRsiFamily } from "./hpRsi";
 
@@ -47,17 +50,52 @@ export const SIGNAL_FAMILIES: Record<string, SignalFamily> = {
   mov_rsi: rsiFamily,
   bollinger: bollingerFamily,
   ma_cross: maCrossFamily,
-  options_wall: optionsWallFamily,
-  options_vix: optionsVixFamily,
   momentum: momentumFamily,
   rf_break: rfBreakFamily,
   rebound: reboundFamily,
   macd: macdFamily,
   crowdedness: crowdednessFamily,
   volatility: volatilityFamily,
+  seesaw: seesawFamily,
+  vwap: vwapFamily,
+  mfi: mfiFamily,
+  cmf: cmfFamily,
+  ad: adFamily,
   hedge_pairs: hedgePairsFamily,
   hp_rsi: hpRsiFamily,
 };
+
+/**
+ * The NO-ACTION rule sub types (2026-12-13 migration, user-directed):
+ * the engines/no_action invalidation rules as INDEPENDENT signal_sub
+ * types under their family (the 7000+ label block). Their history rows
+ * carry NEGATIVE confidence — "do NOT take this action at this price"
+ * — and render the ⃠ no-action badge / the warning reason word beside
+ * the standard NO BUY / NO SELL chip. VERBATIM sub literals.
+ */
+export const NO_ACTION_SUB_TYPES: ReadonlySet<string> = new Set([
+  "rf_squeeze_break",
+  "rsi_squeeze_buy",
+  "mom_squeeze_buy",
+  "rebound_squeeze_buy",
+  "crowd_squeeze_buy",
+  "rsi_quiet_sell",
+  "boll_quiet_sell",
+  "ma_quiet_sell",
+  "macd_quiet_sell",
+  "macd_tiny_cross",
+  "rsi_chop_sell",
+  "rebound_volcontr_buy",
+  "rf_floor_quiet_buy",
+  "mom_lone_buy",
+  "mom_lone_sell",
+  "rsi_lone_buy",
+  "crowd_lone_sell",
+  "ma_thin_turnover_buy",
+  "macd_panic_sell",
+  "crowd_lone_washout_buy",
+  "crowd_quiet_sell",
+]);
 
 /** Display label per signal TAG (signal_type — the indicator family).
  *  New families add a registry entry and surface in the tag selector

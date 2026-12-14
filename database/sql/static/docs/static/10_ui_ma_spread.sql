@@ -13,7 +13,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.ma-spread.page',
   NULL,
-  'MA-spread pairs for {{label}}: 9 pairs (5 price/MA + 4 MA5/MA), each a short curve against its long MA — short above long is the momentum regime, below it the pullback regime; all pairs share one date axis so the nine spreads read on the same window. Every curve carries its slope (1st derivative) and curvature (2nd derivative) — the leg''s momentum and its acceleration.',
+  'MA-spread pairs for {{label}} — 9 short-vs-long pairs (5 price/MA + 4 MA5/MA) on one shared date axis, every curve carrying its slope (momentum) and curvature (acceleration).',
   NULL, NULL, 0
 ),
 (
@@ -32,6 +32,8 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
     {"key": "derivCurv", "name": "{{name}}", "description": "{{base}} 2nd derivative — the slope''s rate of change (acceleration); extremes precede price turns"},
     {"key": "deltaLow", "name": "Δ Low({{w}}d)", "description": "close − the last floor anchor''s value: positive = price above the floor anchor; crossing below = floor break (washout watch)"},
     {"key": "deltaHigh", "name": "Δ High({{w}}d)", "description": "close − the last roof anchor''s value: negative = price below the roof anchor; crossing above = roof breakout (continuation watch)"},
+    {"key": "gapLow", "name": "Gap Low({{w}}d)", "description": "close − the {{w}}d range''s lowest valid close (≥ 0): the distance off the floor extreme; at zero = price sitting on the range low"},
+    {"key": "gapHigh", "name": "Gap High({{w}}d)", "description": "close − the {{w}}d range''s highest valid close (≤ 0): the distance off the roof extreme; at zero = price sitting on the range high"},
     {"key": "amtUp", "name": "Amt Up", "unit": "亿", "description": "daily trading amount on up days — the buy-side participation"},
     {"key": "amtDown", "name": "Amt Down", "unit": "亿", "description": "daily trading amount on down days — the sell-side participation"},
     {"key": "bollUpper", "name": "Upper (+{{k}}σ)", "description": "long MA + k×σ Bollinger edge — the fixed-σ upper trigger level"},
@@ -96,6 +98,12 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
   NULL, NULL, 6
 ),
 (
+  'ui.ma-spread.group.roofFloorGaps',
+  'Roof/Floor Gaps',
+  'The gap read of the enabled roof/floor window (w = 60…1260, the same window set as the Trendlines row — 504/756/1260 read 2y/3y/5y): a rendering SEPARATE from the Trendlines row — the chart keeps the window''s High_w / Low_w envelope and draws the RISE/FALL slope lines ONLY (the (top, 2nd)-anchor roof/floor trendlines and their markers belong to the Trendlines row and are not drawn here), while the right axis carries the GAP plot — the close''s gap since the day range''s low/high. The slope lines are the stored trendlines (the 2026-12 rise/fall columns) in the Trendlines row''s SOLID style, each spanning exactly from the window''s WHOLE-WINDOW extreme (the 1st extreme, marked by ONE solid triangle) to the clicked date''s close: Rise(Wd) from the window''s lowest valid close (slope = (close − trough) / trading days since it, >= 0; the leg state 1 extending = the close has moved off the trough, 0 at_extreme = it sits on it), Fall(Wd) the mirror from the highest close (slope <= 0); the extreme''s position is located over the pair''s closes within the window (min/max valid close, ties -> earliest — the stored legs'' selection rule). The GAP plot rides the read-time derived gap columns (gap_low_w / gap_high_w = close − the window''s rolling min/max valid close, the same whole-window extremes the slope lines anchor to): Gap Low(Wd) ≥ 0 above the pinned zero (the distance off the range''s floor), Gap High(Wd) ≤ 0 below it (the distance off the range''s roof); a line at its zero = price sitting exactly on that range extreme. Indication: a steepening rise line with a wide Gap High = recovering off the trough under a distant roof; both slope lines flattening into the close with both gaps near zero = price pinned on its range extremes — a breakout watch. The slope lines draw on price pairs only (they are measured on close); the gap plot draws on every pair.',
+  NULL, NULL, 14
+),
+(
   'ui.ma-spread.group.highLowStreaks',
   'High/Low Streaks',
   'Over the trailing w rows (w = 60…1260) the band holds daily lows above their p-th percentile (low_val) and highs below their (100−p)-th (high_val), p = 1/5/10; a streak = maximal run of closes outside the band, in-band gaps ≤5 days bridged. Indication: a long streak = stretched — fade-prone; high streaks that keep extending = genuine trend; low-side streaks tend to exhaust into capitulation lows.',
@@ -128,4 +136,17 @@ Indication: on the index sample the spike-fade day carried the strongest 5d drif
   'Trend (signals tier)',
   'The code''s trend phases, from the SIGNALS TIER''s per-(code, date) classification (analysis.trend_days via the trend-spans API — the RSI re-entry classifier the rule cells split by; replaced the retired client-side close-vs-MA60 classifier 2026-10-15, whose crash-inflated MA60 kept labeling post-crash recoveries down for months): rise/fall = Wilder RSI(10) momentum episodes (fixed 50±12.5 zones, ≤5-row re-entry absorb, the Kaufman 10-row net-change sign as the direction guard; a deep RSI ≤30/≥70 anchor opens a 40-day window in which the midline re-cross with the guard flips the trend — the post-crash rebound fix) plus the 2026-10-21 TRAVEL CLAIM: a MA252-gap-extreme day whose leg has traveled ≥4 average daily moves from the prior 60-row high/low with the guard agreeing claims rise/fall directly — a large fluctuation in progress reads directional even while the RSI zone sits weeks away; top/bottom = the STATIONED gap extremes vs their own trailing q90/q10 (small fluctuation parked at the band edge); unknown = neither episode. Indication: rise spans = the momentum-long regime (ride them); fall = stand aside / fade weak bounces; top/bottom = the stationed extremes of either side.',
   NULL, NULL, 11
+),
+(
+  'ui.ma-spread.group.moneyFlowBases',
+  'Money-Flow Bases (资金流基组)',
+  'The base statistics the four money-flow signal families (VWAP / MFI / CMF / A-D — the Short-Term Movs picks over analysis.mov_ave_money_flow) are computed FROM, one curve per pick, computed at read time from the code''s bars source (the money_flow extras group):
+TP — the typical price (high+low+close)/3 where the range is published, else the close: the price basis VWAP and MFI weight (a synthesized bar''s h = l = c degenerates to the close — the formula''s own value, not a substitute).
+Turnover — the day''s trading amount (亿): the volume basis every family weights by; NULL on industry / macro (their pipeline sources read none).
+Signed flow — +turnover when TP rose vs the prior row, −turnover when it fell, 0 on a tie: MFI''s raw money flow (its P / Ng sums over the last N valid rows give the indicator).
+MFM — the money-flow multiplier (2·close−high−low)/(high−low), the close''s position inside the day''s range in [−1,+1]: the direction leg of CMF and A-D; NULL where no range publishes (a zero-range bar''s location is undefined).
+MFV — the money-flow volume MFM·turnover (the stored ad_mfv): the day''s accumulation / distribution increment, the A/D line''s daily step and CMF''s numerator term.
+A/D line — the running Σ MFV: the accumulation record the A-D divergence / mismatch rules read (ad_osc is its EMA3−EMA10).
+Indication: TP hugging VWAP with the band narrow = consensus pricing; signed flow flipping negative while price drifts up = distribution under the rally; MFV surging on a down bar = the flow confirming the fall, MFV shrinking into lows = the washout losing pressure. A pick needs its inputs — turnover-based picks disable where the source publishes no turnover, MFM where no range publishes. At most TWO bases plot at once (a third turns disabled until one is turned off); when a flow base and the MFM multiplier ride together — the one two-right-axis combination — the chart splits and the MFM drops to the bottom 20% band with its own right axis there.',
+  NULL, NULL, 13
 );

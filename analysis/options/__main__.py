@@ -57,6 +57,32 @@ Pipeline:
      latest session; each new trading day (a session after the
      underlying's latest stored corr date) adds one row per new session
      — stored rows are never rewritten.
+ 10. Compute the normalized statistics of the 30d vol index (the VIX
+     statistical guide, 2026-12-09) into analysis.options_vol_index_stats
+     (PK (underlying_code, date), no FK): rolling z-scores (20/60 sessions
+     incl. today), the trailing-year percentile rank (prior 252 sessions),
+     the constant-90d VIX3M twin + 30/90 term ratio, and rv_20 / vrp_20.
+     Reads options_vol_index + options_spot_daily (own tables, the WRITE
+     connection — pipeline 6 may have written this run) and the raw chain
+     for the 90d leg, so it runs after pipelines 6 and 8. Incremental by
+     missing (underlying, date); every column at date t depends only on
+     rows <= t, so stored rows never need re-writing.
+ 11. Compute the per-strike OI-wall / GEX profile (analysis.options_
+     strike_oi_gex) and its daily call / put wall + gamma-pin headline
+     (analysis.options_wall_gex_stats) — the options-walls statistical
+     guide, 2026-12-09: near-term (<= 45 DTE) call / put / net OI per
+     strike with the same-strike previous-session change, whole-chain
+     gamma exposure, the normalized wall distances. One fetch, two writes,
+     both keyed on the same missing (underlying, date) pairs. Settled
+     sessions only (settle > 0, the vol-index validity): a freshly listed
+     session that carries OI before its EOD file lands waits.
+
+WRITE GATE (every pipeline, both modes): a session is written only once
+it holds a settled contract (stats.options_settlement.settle > 0 —
+``_settled_session_filter``). Rows are written by MISSING pair and never
+rewritten, so a pre-close "skeleton" session (terms / strike / OI before
+the EOD data lands) must wait until the builder refreshes it, whatever
+mode the run is in.
 """
 from __future__ import annotations
 
@@ -74,7 +100,7 @@ from _common.db_commons import (
     _wait_for_replica_lag_async,
     DEFAULT_MAX_REPLICA_LAG_MB,
 )
-from _common.df_utils import host_array
+from _common.df_utils import host_array, safe_columns
 
 import numpy as np
 import pandas as pd
@@ -140,6 +166,24 @@ from analysis.options.config import (  # noqa: E402
     SPOT_NUMERIC_COLS,
     SPOT_PK_COLUMNS,
     SPOT_RESULT_COLUMNS,
+    VOL_INDEX_STATS_TABLE_NAME,
+    VOL_INDEX_STATS_ANALYSIS_NAME,
+    VOL_INDEX_STATS_DESCRIPTION,
+    VOL_INDEX_STATS_NUMERIC_COLS,
+    VOL_INDEX_STATS_PK_COLUMNS,
+    VOL_INDEX_STATS_RESULT_COLUMNS,
+    STRIKE_OI_GEX_TABLE_NAME,
+    STRIKE_OI_GEX_ANALYSIS_NAME,
+    STRIKE_OI_GEX_DESCRIPTION,
+    STRIKE_OI_GEX_NUMERIC_COLS,
+    STRIKE_OI_GEX_PK_COLUMNS,
+    STRIKE_OI_GEX_RESULT_COLUMNS,
+    WALL_GEX_STATS_TABLE_NAME,
+    WALL_GEX_STATS_ANALYSIS_NAME,
+    WALL_GEX_STATS_DESCRIPTION,
+    WALL_GEX_STATS_NUMERIC_COLS,
+    WALL_GEX_STATS_PK_COLUMNS,
+    WALL_GEX_STATS_RESULT_COLUMNS,
 )
 from analysis.options.fetch import (  # noqa: E402
     fetch_options_skewness_rows,
@@ -158,6 +202,12 @@ from analysis.options.fetch import (  # noqa: E402
     fetch_vol_spot_corr_rows,
     fetch_stored_max_corr_dates,
     fetch_missing_vol_spot_corr_dates,
+    fetch_vol_index_stats_inputs,
+    fetch_missing_vol_index_stats_dates,
+    fetch_missing_wall_gex_stats_dates,
+    fetch_missing_strike_oi_gex_dates,
+    fetch_strike_walls_rows,
+    fetch_settled_sessions,
 )
 from analysis.options.compute import (  # noqa: E402
     compute_options_skewness_stats,
@@ -169,6 +219,10 @@ from analysis.options.compute import (  # noqa: E402
     compute_options_vol_spot_corr,
     compute_options_moneyness_series,
     GREEK_SKEW_COMPUTERS,
+    VolIndexStatsComputer,
+    VolIndexStatsParams,
+    StrikeWallsGexComputer,
+    StrikeWallsGexParams,
 )
 
 from _common.log_setup import setup_logging
@@ -229,6 +283,53 @@ async def _fk_filter(conn, result_df: pd.DataFrame) -> pd.DataFrame:
     return result_df
 
 
+# The settled-session key set, read once per process (one run = one
+# process; stats does not change under a run's writes).
+_SETTLED_SESSIONS: set | None = None
+
+
+async def _settled_session_filter(conn, result_df: pd.DataFrame) -> pd.DataFrame:
+    """Drop result rows of sessions that hold no settled contract yet.
+
+    A session is SETTLED once at least one of its contracts carries a
+    settlement price (stats.options_settlement.settle > 0). An exchange's
+    freshly listed session carries terms / strike / OI before its EOD data
+    lands (SSE's listing-only rows: OI off the pre-close estimator, no
+    settle, no greeks), and every pipeline here writes by MISSING pair —
+    a stored row is never rewritten — so a row written off such a
+    skeleton would stay provisional for good (2026-12-09: a mid-day run
+    stored 80 SSE rows of the not-yet-settled session). The gate holds in
+    force mode too: the purge runs, the skeleton rows are simply not
+    re-copied, and the next incremental run builds them once settled.
+
+    Every output table carries (underlying_code, date); a frame without
+    both columns passes through untouched.
+    """
+    global _SETTLED_SESSIONS
+    columns = safe_columns(result_df)
+    if "underlying_code" not in columns or "date" not in columns:
+        return result_df
+    if _SETTLED_SESSIONS is None:
+        _SETTLED_SESSIONS = await fetch_settled_sessions(conn)
+    mask = _pk_mask_host(result_df, ["underlying_code", "date"], _SETTLED_SESSIONS)
+    n_before = len(result_df)
+    if mask.all():
+        return result_df
+    dropped = result_df.loc[~mask]
+    sessions = sorted({
+        (c, d) for c, d in zip(
+            host_array(dropped["underlying_code"].to_numpy()).tolist(),
+            host_array(dropped["date"].to_numpy()).astype("datetime64[D]").astype(object).tolist(),
+        )
+    })
+    result_df = result_df.loc[mask].reset_index(drop=True)
+    logger.info(f"  Settled-session gate: dropped {n_before - len(result_df):,} of "
+          f"{n_before:,} rows of not-yet-settled sessions "
+          f"{[f'{c}@{d}' for c, d in sessions[:8]]}"
+          f"{' …' if len(sessions) > 8 else ''}")
+    return result_df
+
+
 async def _write_rows(
     conn,
     result_df: pd.DataFrame,
@@ -240,6 +341,7 @@ async def _write_rows(
     pk_columns: list[str],
     force_delete_where: str | None = None,
     round_to: int = 2,
+    mask_columns: list[str] | None = None,
 ) -> int:
     """Write result rows to a target table.
 
@@ -247,11 +349,24 @@ async def _write_rows(
       COPY-insert.
     - incremental: filter to target_pairs + chunked upsert.
 
+    ``mask_columns`` names the columns the incremental target_pairs filter
+    probes (default: ``pk_columns``) — a per-strike table whose missing
+    pairs are (underlying, date) masks on those two columns while the
+    upsert still keys on the full three-column PK.
+
     Returns:
         Number of rows written.
     """
     if result_df.empty:
         logger.info("  no rows to write")
+        return 0
+
+    # ---- settled-session gate: never write a pre-close "skeleton" ------
+    # (before the FK filter and before any purge / upsert, so it holds in
+    # force and incremental mode alike — see _settled_session_filter)
+    result_df = await _settled_session_filter(conn, result_df)
+    if result_df.empty:
+        logger.info("  no rows to write after the settled-session gate")
         return 0
 
     # ---- FK safety: drop rows absent from options_expiry_identity ------
@@ -278,11 +393,15 @@ async def _write_rows(
     # options_moneyness_series / options_spot_daily are exempt too:
     # month-group and date-granular keys (no FK — see
     # 25_options_moneyness.sql). options_vol_index_vs_spot_price_corr is
-    # exempt for the mirror reason (date-granular, no FK).
+    # exempt for the mirror reason (date-granular, no FK). The 2026-12-09
+    # guide tables are exempt alike — all three date-granular: the
+    # vol-index stats, the per-strike OI/GEX profile, the wall/GEX headline.
     if table_name not in (
         EXPIRY_IDENTITY_TABLE, VOL_INDEX_TABLE_NAME, OI_TABLE_NAME,
         BANDS_TABLE_NAME, MONEYNESS_TABLE_NAME, SPOT_TABLE_NAME,
         VOL_SPOT_CORR_TABLE_NAME,
+        VOL_INDEX_STATS_TABLE_NAME, STRIKE_OI_GEX_TABLE_NAME,
+        WALL_GEX_STATS_TABLE_NAME,
     ):
         result_df = await _fk_filter(conn, result_df)
 
@@ -310,7 +429,9 @@ async def _write_rows(
             # Host-pure PK membership filter: target_pairs tuples hold
             # python date objects from asyncpg; materialize the frame's
             # date columns the same way and probe the tuple set.
-            mask = _pk_mask_host(result_df, pk_columns, target_pairs)
+            mask = _pk_mask_host(
+                result_df, mask_columns or pk_columns, target_pairs,
+            )
             result_df = result_df.loc[mask].reset_index(drop=True)
             logger.info(f"  Incremental filter: {len(result_df):,} of "
                   f"{n_before:,} rows are in target pairs")
@@ -364,6 +485,7 @@ async def _write_rows(
 
 async def _run_expiry_identity_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -389,8 +511,13 @@ async def _run_expiry_identity_pipeline(
         await conn.execute("DELETE FROM analysis.options_moneyness_series")
         await conn.execute("DELETE FROM analysis.options_spot_daily")
         await conn.execute("DELETE FROM analysis.options_vol_index_vs_spot_price_corr")
+        # The 2026-12-09 guide tables (pipelines 10 + 11) — same rule.
+        await conn.execute(f"DELETE FROM {VOL_INDEX_STATS_TABLE_NAME}")
+        await conn.execute(f"DELETE FROM {STRIKE_OI_GEX_TABLE_NAME}")
+        await conn.execute(f"DELETE FROM {WALL_GEX_STATS_TABLE_NAME}")
 
-    rows = await fetch_expiry_identity_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    rows = await fetch_expiry_identity_rows(read_conn, sec_type)
     logger.info(f"    {len(rows):,} distinct expiry groups")
 
     if not rows:
@@ -434,6 +561,7 @@ async def _run_expiry_identity_pipeline(
 
 async def _run_skewness_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -447,6 +575,7 @@ async def _run_skewness_pipeline(
               "for skewness stats (oi_moneyness)...")
         missing_list = await fetch_missing_skewness_groups(
             conn, sec_type, skew_type=SKEW_TYPE_MONEYNESS,
+            read_conn=read_conn,
         )
         target_pairs = {(*t, SKEW_TYPE_MONEYNESS) for t in missing_list}
         logger.info(f"    -> {len(target_pairs):,} missing expiry groups")
@@ -455,7 +584,8 @@ async def _run_skewness_pipeline(
             return 0
 
     logger.info("\n  [1/3] Fetching option contract rows for skewness...")
-    df = await fetch_options_skewness_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    df = await fetch_options_skewness_rows(read_conn, sec_type)
     logger.info(f"    {len(df):,} contract-date rows")
     if df.empty:
         logger.info("    no data; skipping.")
@@ -489,6 +619,7 @@ async def _run_skewness_pipeline(
 
 async def _run_oi_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -506,7 +637,8 @@ async def _run_oi_pipeline(
         logger.info("\n  Detecting missing expiry groups "
               "for OI stats...")
         # Per-real-expiry detection (no collapse — see 16_options.sql).
-        missing_list = await fetch_missing_oi_groups(conn, sec_type)
+        missing_list = await fetch_missing_oi_groups(
+            conn, sec_type, read_conn=read_conn)
         target_pairs = set(missing_list)
         logger.info(f"    -> {len(target_pairs):,} missing expiry groups")
         if len(target_pairs) == 0:
@@ -514,7 +646,8 @@ async def _run_oi_pipeline(
             return 0
 
     logger.info("\n  [1/3] Fetching option contract rows for OI...")
-    df = await fetch_oi_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    df = await fetch_oi_rows(read_conn, sec_type)
     logger.info(f"    {len(df):,} contract-date rows")
     if df.empty:
         logger.info("    no data; skipping.")
@@ -547,6 +680,7 @@ async def _run_oi_pipeline(
 
 async def _run_walls_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -563,7 +697,8 @@ async def _run_walls_pipeline(
     if not force:
         logger.info("\n  Detecting missing expiry groups "
               "for walls...")
-        missing_list = await fetch_missing_walls_groups(conn, sec_type)
+        missing_list = await fetch_missing_walls_groups(
+            conn, sec_type, read_conn=read_conn)
         target_pairs = set(missing_list)
         logger.info(f"    -> {len(target_pairs):,} missing expiry-group+wall-type pairs")
         if len(target_pairs) == 0:
@@ -571,7 +706,8 @@ async def _run_walls_pipeline(
             return 0
 
     logger.info("\n  [1/3] Fetching option contract rows for walls...")
-    df = await fetch_options_walls_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    df = await fetch_options_walls_rows(read_conn, sec_type)
     logger.info(f"    {len(df):,} contract-date rows")
     if df.empty:
         logger.info("    no data; skipping.")
@@ -605,6 +741,7 @@ async def _run_walls_pipeline(
 
 async def _run_iv_skew_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -623,7 +760,8 @@ async def _run_iv_skew_pipeline(
     if not force:
         logger.info("\n  Detecting missing expiry groups "
               "for IV skew stats...")
-        missing_list = await fetch_missing_iv_skew_groups(conn, sec_type)
+        missing_list = await fetch_missing_iv_skew_groups(
+            conn, sec_type, read_conn=read_conn)
         target_pairs = set(missing_list)
         logger.info(f"    -> {len(target_pairs):,} missing expiry groups")
 
@@ -633,6 +771,7 @@ async def _run_iv_skew_pipeline(
             conn, sec_type,
             table_name=SKEWNESS_TABLE_NAME,
             skew_type=SKEW_TYPE_IV_SMILE,
+            read_conn=read_conn,
         )
         corr_target_pairs = {(*t, SKEW_TYPE_IV_SMILE) for t in corr_missing}
         logger.info(f"    -> {len(corr_target_pairs):,} missing expiry groups")
@@ -642,7 +781,8 @@ async def _run_iv_skew_pipeline(
             return 0
 
     logger.info("\n  [1/4] Fetching option contract rows for IV skew...")
-    df = await fetch_iv_skew_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    df = await fetch_iv_skew_rows(read_conn, sec_type)
     logger.info(f"    {len(df):,} contract-date rows")
     if df.empty:
         logger.info("    no data; skipping.")
@@ -690,6 +830,7 @@ async def _run_iv_skew_pipeline(
 
 async def _run_greek_skew_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -716,6 +857,7 @@ async def _run_greek_skew_pipeline(
                 conn, sec_type,
                 table_name=SKEWNESS_TABLE_NAME,
                 skew_type=skew_type,
+                read_conn=read_conn,
             )
             target_pairs_by_greek[g] = {(*t, skew_type) for t in missing}
             logger.info(f"    -> {len(target_pairs_by_greek[g]):,} missing "
@@ -725,7 +867,8 @@ async def _run_greek_skew_pipeline(
             return 0
 
     logger.info("\n  [1/2] Fetching option contract rows for greek skew...")
-    df = await fetch_iv_skew_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    df = await fetch_iv_skew_rows(read_conn, sec_type)
     logger.info(f"    {len(df):,} contract-date rows")
     if df.empty:
         logger.info("    no data; skipping.")
@@ -763,6 +906,7 @@ async def _run_greek_skew_pipeline(
 
 async def _run_vol_index_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -777,7 +921,8 @@ async def _run_vol_index_pipeline(
     if not force:
         logger.info("\n  Detecting missing (underlying, date) pairs for "
               "vol index...")
-        missing_list = await fetch_missing_vol_index_dates(conn, sec_type)
+        missing_list = await fetch_missing_vol_index_dates(
+            conn, sec_type, read_conn=read_conn)
         target_pairs = set(missing_list)
         logger.info(f"    -> {len(target_pairs):,} missing pairs")
         if len(target_pairs) == 0:
@@ -785,7 +930,8 @@ async def _run_vol_index_pipeline(
             return 0
 
     logger.info("\n  [1/3] Fetching option contract rows for vol index...")
-    df = await fetch_vol_index_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    df = await fetch_vol_index_rows(read_conn, sec_type)
     logger.info(f"    {len(df):,} contract-date rows")
     if df.empty:
         logger.info("    no data; skipping.")
@@ -819,6 +965,7 @@ async def _run_vol_index_pipeline(
 
 async def _run_bands_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -835,7 +982,8 @@ async def _run_bands_pipeline(
     if not force:
         logger.info("\n  Detecting missing (underlying, date) pairs for "
               "bands...")
-        missing_list = await fetch_missing_bands_dates(conn, sec_type)
+        missing_list = await fetch_missing_bands_dates(
+            conn, sec_type, read_conn=read_conn)
         target_pairs = set(missing_list)
         logger.info(f"    -> {len(target_pairs):,} missing pairs")
         if len(target_pairs) == 0:
@@ -844,7 +992,8 @@ async def _run_bands_pipeline(
 
     logger.info("\n  [1/4] Fetching option contract rows for bands "
           "(walls source)...")
-    walls_df = await fetch_options_walls_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    walls_df = await fetch_options_walls_rows(read_conn, sec_type)
     logger.info(f"    {len(walls_df):,} contract-date rows")
     if walls_df.empty:
         logger.info("    no data; skipping.")
@@ -852,7 +1001,8 @@ async def _run_bands_pipeline(
 
     logger.info("\n  [2/4] Fetching option contract rows for bands "
           "(IV source)...")
-    iv_df = await fetch_iv_skew_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    iv_df = await fetch_iv_skew_rows(read_conn, sec_type)
     logger.info(f"    {len(iv_df):,} contract-date rows")
 
     logger.info("\n  [3/4] Computing options bands...")
@@ -883,6 +1033,7 @@ async def _run_bands_pipeline(
 
 async def _run_moneyness_pipeline(
     conn,
+    read_conn,
     force: bool,
     sec_type: str | None = None,
 ) -> int:
@@ -899,13 +1050,15 @@ async def _run_moneyness_pipeline(
     if not force:
         logger.info("\n  Detecting missing (underlying, date, month) "
               "groups for the moneyness series...")
-        missing_list = await fetch_missing_moneyness_groups(conn, sec_type)
+        missing_list = await fetch_missing_moneyness_groups(
+            conn, sec_type, read_conn=read_conn)
         target_pairs = set(missing_list)
         logger.info(f"    -> {len(target_pairs):,} missing month groups")
 
         logger.info("  Detecting missing (underlying, date) pairs for "
               "spot daily...")
-        spot_missing = await fetch_missing_spot_dates(conn, sec_type)
+        spot_missing = await fetch_missing_spot_dates(
+            conn, sec_type, read_conn=read_conn)
         spot_target_pairs = set(spot_missing)
         logger.info(f"    -> {len(spot_target_pairs):,} missing dates")
 
@@ -915,7 +1068,8 @@ async def _run_moneyness_pipeline(
 
     logger.info("\n  [1/3] Fetching option contract rows for the "
           "moneyness series (LEFT-join basis)...")
-    df = await fetch_moneyness_rows(conn, sec_type)
+    # SRC read (stats.*) — rides the lag-gated read conn
+    df = await fetch_moneyness_rows(read_conn, sec_type)
     logger.info(f"    {len(df):,} contract-date rows")
     if df.empty:
         logger.info("    no data; skipping.")
@@ -1031,14 +1185,169 @@ async def _run_vol_spot_corr_pipeline(
     return n
 
 
+async def _run_vol_index_stats_pipeline(
+    conn,
+    read_conn,
+    force: bool,
+    sec_type: str | None = None,
+) -> int:
+    """Run the options_vol_index_stats pipeline (the VIX statistical guide).
+
+    Computes the normalized statistics of the 30d vol index — rolling
+    z-scores (20/60 sessions incl. today), the trailing-year percentile
+    rank, the constant-90d VIX3M twin + 30/90 term ratio, rv_20 / vrp_20
+    (see compute/vol_index_stats.py). Reads options_vol_index +
+    options_spot_daily AFTER pipelines 6 and 8 wrote them (the write conn
+    — the newest rows are not on the replica yet) and the raw chain for the
+    90d leg. Returns number of rows written.
+    """
+    target_pairs: set | None = None
+    if not force:
+        logger.info("\n  Detecting missing (underlying, date) pairs for "
+              "vol index stats...")
+        target_pairs = await fetch_missing_vol_index_stats_dates(conn, sec_type)
+        logger.info(f"    -> {len(target_pairs):,} missing pairs")
+        if not target_pairs:
+            logger.info("    -> DB is up to date; nothing to do.")
+            return 0
+
+    logger.info("\n  [1/3] Fetching the 30d vol index + spot close...")
+    # OWN-table read — rides the WRITE conn (see the docstring)
+    vol_index = await fetch_vol_index_stats_inputs(conn, sec_type)
+    logger.info(f"    {len(vol_index):,} (underlying, date) input rows")
+    if vol_index.empty:
+        logger.info("    no data; skipping.")
+        return 0
+
+    logger.info("\n  [2/3] Fetching the raw chain for the 90d leg...")
+    # SRC read (stats.*) — rides the lag-gated read conn
+    chain = await fetch_vol_index_rows(read_conn, sec_type)
+    logger.info(f"    {len(chain):,} contract-date rows")
+
+    logger.info("\n  [3/3] Computing vol-index statistics...")
+    result_df = VolIndexStatsComputer(VolIndexStatsParams()).run(
+        vol_index, chain,
+    )
+    logger.info(f"    {len(result_df):,} (underlying, date) result rows")
+
+    logger.info("\n  Writing vol-index stats to DB...")
+    n = await _write_rows(
+        conn, result_df,
+        table_name=VOL_INDEX_STATS_TABLE_NAME,
+        numeric_cols=VOL_INDEX_STATS_NUMERIC_COLS,
+        force=force,
+        target_pairs=target_pairs,
+        pk_columns=VOL_INDEX_STATS_PK_COLUMNS,
+        round_to=4,
+    )
+
+    logger.info("\n  -> Upserting analysis.analysis_identity registry...")
+    await upsert_analysis_identity(
+        conn,
+        name=VOL_INDEX_STATS_ANALYSIS_NAME,
+        detail_name="options_vol_index_stats",
+        description=VOL_INDEX_STATS_DESCRIPTION,
+    )
+
+    return n
+
+
+async def _run_strike_walls_pipeline(
+    conn,
+    read_conn,
+    force: bool,
+    sec_type: str | None = None,
+) -> int:
+    """Run the strike OI-wall / GEX pipelines (the options-walls guide).
+
+    One chain fetch feeds two writes: the per-strike profile
+    (analysis.options_strike_oi_gex) and its daily call / put wall +
+    gamma-pin headline (analysis.options_wall_gex_stats) — see
+    compute/strike_walls.py. Incremental targets = the UNION of the two
+    tables' missing (underlying, date) pairs (each detected against its
+    own PKs, so a run that died between the writes still repairs both);
+    the upserts are idempotent, so both tables take the union.
+    Returns total number of rows written.
+    """
+    target_pairs: set | None = None
+    if not force:
+        logger.info("\n  Detecting missing (underlying, date) pairs for "
+              "wall/GEX stats...")
+        missing_summary = await fetch_missing_wall_gex_stats_dates(
+            conn, sec_type, read_conn=read_conn,
+        )
+        missing_strike = await fetch_missing_strike_oi_gex_dates(
+            conn, sec_type, read_conn=read_conn,
+        )
+        target_pairs = missing_summary | missing_strike
+        logger.info(f"    -> {len(target_pairs):,} missing pairs "
+              f"(headline {len(missing_summary):,}, "
+              f"per-strike {len(missing_strike):,})")
+        if not target_pairs:
+            logger.info("    -> DB is up to date; nothing to do.")
+            return 0
+
+    logger.info("\n  [1/3] Fetching the contract chain for OI walls + GEX...")
+    # SRC read (stats.*) — rides the lag-gated read conn
+    df = await fetch_strike_walls_rows(read_conn, sec_type)
+    logger.info(f"    {len(df):,} contract-date rows")
+    if df.empty:
+        logger.info("    no data; skipping.")
+        return 0
+
+    logger.info("\n  [2/3] Computing the strike OI / GEX profile + headline...")
+    result = StrikeWallsGexComputer(StrikeWallsGexParams()).run(df)
+    logger.info(f"    {len(result.strike):,} strike rows, "
+          f"{len(result.summary):,} headline rows")
+
+    logger.info("\n  [3/3] Writing the per-strike profile + the headline...")
+    n_strike = await _write_rows(
+        conn, result.strike,
+        table_name=STRIKE_OI_GEX_TABLE_NAME,
+        numeric_cols=STRIKE_OI_GEX_NUMERIC_COLS,
+        force=force,
+        target_pairs=target_pairs,
+        pk_columns=STRIKE_OI_GEX_PK_COLUMNS,
+        round_to=4,
+        # the missing pairs are (underlying, date); the upsert keys on
+        # the three-column PK
+        mask_columns=["underlying_code", "date"],
+    )
+    n_summary = await _write_rows(
+        conn, result.summary,
+        table_name=WALL_GEX_STATS_TABLE_NAME,
+        numeric_cols=WALL_GEX_STATS_NUMERIC_COLS,
+        force=force,
+        target_pairs=target_pairs,
+        pk_columns=WALL_GEX_STATS_PK_COLUMNS,
+        round_to=4,
+    )
+
+    logger.info("\n  -> Upserting analysis.analysis_identity registry...")
+    await upsert_analysis_identity(
+        conn,
+        name=STRIKE_OI_GEX_ANALYSIS_NAME,
+        detail_name="options_strike_oi_gex",
+        description=STRIKE_OI_GEX_DESCRIPTION,
+    )
+    await upsert_analysis_identity(
+        conn,
+        name=WALL_GEX_STATS_ANALYSIS_NAME,
+        detail_name="options_wall_gex_stats",
+        description=WALL_GEX_STATS_DESCRIPTION,
+    )
+
+    return n_strike + n_summary
+
+
 class OptionsAnalysis(DataAnalysis):
-    """``python -m analysis.options`` — nine sequential sub-pipelines.
+    """``python -m analysis.options`` — eleven sequential sub-pipelines.
 
     There is no per-sec_type loop here: the single --sec-type filter
     (or None = all) is threaded into every sub-pipeline.
     """
 
-    title = "ANALYZE OPTIONS (expiry-group skewness + OI stats + walls + IV skew + bands + moneyness series + vol-vs-spot corr)"
+    title = "ANALYZE OPTIONS (expiry-group skewness + OI stats + walls + IV skew + bands + moneyness series + vol-vs-spot corr + vol-index stats + strike OI/GEX walls)"
     component = "options"
 
     def add_arguments(self, parser) -> None:
@@ -1056,7 +1365,10 @@ class OptionsAnalysis(DataAnalysis):
                        f"{OI_TABLE_NAME}, {WALLS_TABLE_NAME}, "
                        f"{IV_SKEW_TABLE_NAME}, {BANDS_TABLE_NAME}, "
                        f"{MONEYNESS_TABLE_NAME}, {SPOT_TABLE_NAME}, "
-                       f"{VOL_SPOT_CORR_TABLE_NAME}"),
+                       f"{VOL_SPOT_CORR_TABLE_NAME}, "
+                       f"{VOL_INDEX_STATS_TABLE_NAME}, "
+                       f"{STRIKE_OI_GEX_TABLE_NAME}, "
+                       f"{WALL_GEX_STATS_TABLE_NAME}"),
             "sec_type": self.args.sec_type or "all",
             "mode": "FORCE (full recompute)" if self.args.force
                     else "incremental (missing groups only)",
@@ -1067,59 +1379,63 @@ class OptionsAnalysis(DataAnalysis):
         force = self.args.force
         sec_type = self.args.sec_type
 
+        # Each sub-pipeline gets read_conn (the lag-gated read route)
+        # ALONGSIDE conn: read_conn carries its SRC fetches; conn keeps
+        # the MIX missing-group probes, OWN frontier reads and writes.
         # ---- Pipeline 0: populate options_expiry_identity (FK lookup) -----
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 0: options_expiry_identity (FK lookup)")
         logger.info("=" * 60)
-        n_id = await _run_expiry_identity_pipeline(conn, force, sec_type)
+        n_id = await _run_expiry_identity_pipeline(
+            conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 1: options_skewness_stats --------------------------
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 1: options_skewness_stats (expiry-group skewness)")
         logger.info("=" * 60)
-        n1 = await _run_skewness_pipeline(conn, force, sec_type)
+        n1 = await _run_skewness_pipeline(conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 2: options_oi_stats -------------------------------
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 2: options_oi_stats (expiry-group OI)")
         logger.info("=" * 60)
-        n2 = await _run_oi_pipeline(conn, force, sec_type)
+        n2 = await _run_oi_pipeline(conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 3: options_walls ----------------------------------
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 3: options_walls (zone wall zones)")
         logger.info("=" * 60)
-        n3 = await _run_walls_pipeline(conn, force, sec_type)
+        n3 = await _run_walls_pipeline(conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 4: options_iv_skew_stats --------------------------
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 4: options_iv_skew_stats (IV-based skew)")
         logger.info("=" * 60)
-        n4 = await _run_iv_skew_pipeline(conn, force, sec_type)
+        n4 = await _run_iv_skew_pipeline(conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 5: greek skew (options_skewness_stats) -----------
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 5: options_skewness_stats (greek_* skew types)")
         logger.info("=" * 60)
-        n5 = await _run_greek_skew_pipeline(conn, force, sec_type)
+        n5 = await _run_greek_skew_pipeline(conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 6: options_vol_index ------------------------------
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 6: options_vol_index (30d model-free vol index)")
         logger.info("=" * 60)
-        n6 = await _run_vol_index_pipeline(conn, force, sec_type)
+        n6 = await _run_vol_index_pipeline(conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 7: options_bands -----------------------------------
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 7: options_bands (options-implied bands)")
         logger.info("=" * 60)
-        n7 = await _run_bands_pipeline(conn, force, sec_type)
+        n7 = await _run_bands_pipeline(conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 8: moneyness series + spot daily ------------------
         logger.info("\n" + "=" * 60)
         logger.info("PIPELINE 8: options_moneyness_series + options_spot_daily")
         logger.info("=" * 60)
-        n8 = await _run_moneyness_pipeline(conn, force, sec_type)
+        n8 = await _run_moneyness_pipeline(conn, self.read_conn, force, sec_type)
 
         # ---- Pipeline 9: vol index vs spot correlation -------------------
         logger.info("\n" + "=" * 60)
@@ -1127,12 +1443,28 @@ class OptionsAnalysis(DataAnalysis):
         logger.info("=" * 60)
         n9 = await _run_vol_spot_corr_pipeline(conn, force, sec_type)
 
-        total = n_id + n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8 + n9
+        # ---- Pipeline 10: vol index stats (the VIX guide) ------------------
+        logger.info("\n" + "=" * 60)
+        logger.info("PIPELINE 10: options_vol_index_stats (z / pct rank / "
+              "term structure / VRP)")
+        logger.info("=" * 60)
+        n10 = await _run_vol_index_stats_pipeline(
+            conn, self.read_conn, force, sec_type)
+
+        # ---- Pipeline 11: strike OI walls + GEX ----------------------------
+        logger.info("\n" + "=" * 60)
+        logger.info("PIPELINE 11: options_strike_oi_gex + options_wall_gex_stats")
+        logger.info("=" * 60)
+        n11 = await _run_strike_walls_pipeline(
+            conn, self.read_conn, force, sec_type)
+
+        total = n_id + n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8 + n9 + n10 + n11
         logger.info(f"\n  TOTAL: {total:,} rows written "
               f"(expiry_identity={n_id:,}, "
               f"skewness={n1:,}, oi={n2:,}, walls={n3:,}, "
               f"iv_skew={n4:,}, greek_skew={n5:,}, vol_index={n6:,}, "
-              f"bands={n7:,}, moneyness={n8:,}, vol_spot_corr={n9:,})")
+              f"bands={n7:,}, moneyness={n8:,}, vol_spot_corr={n9:,}, "
+              f"vol_index_stats={n10:,}, strike_walls={n11:,})")
 
 
 if __name__ == "__main__":

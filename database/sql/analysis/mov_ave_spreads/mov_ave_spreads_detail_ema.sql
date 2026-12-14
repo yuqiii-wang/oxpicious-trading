@@ -64,17 +64,17 @@ CREATE TABLE analysis.mov_ave_spreads_detail_ema (
     -- 2 EMA slope columns (1st derivative per (sec_type, code) by date) +
     -- 2 EMA curvature columns — windows 6/12 only, direct diffs of the
     -- EMA line values.
-    ema6_slope        NUMERIC(10,6),
-    ema12_slope       NUMERIC(10,6),
+    ema6_slope        NUMERIC(30,6),
+    ema12_slope       NUMERIC(30,6),
 
-    ema6_curvature    NUMERIC(10,6),
-    ema12_curvature   NUMERIC(10,6),
+    ema6_curvature    NUMERIC(30,6),
+    ema12_curvature   NUMERIC(30,6),
 
     -- 3 rolling population σ columns — one per typical long window
     -- {6, 12, 26} for the Bollinger envelopes.
-    std_5days         NUMERIC(10,6),
-    std_12days        NUMERIC(10,6),
-    std_26days        NUMERIC(10,6),
+    std_5days         NUMERIC(30,6),
+    std_12days        NUMERIC(30,6),
+    std_26days        NUMERIC(30,6),
 
     CONSTRAINT pk_mov_ave_spreads_detail_ema PRIMARY KEY (code, sec_type, date)
 ) PARTITION BY HASH (code);
@@ -82,6 +82,17 @@ CREATE TABLE analysis.mov_ave_spreads_detail_ema (
 -- Native hash partitions (16) keyed by code — created via the shared util
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p15
 SELECT public.create_hash_partitions('analysis', 'mov_ave_spreads_detail_ema', 16);
+
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_spreads_detail_ema_sec_type_date
+    ON analysis.mov_ave_spreads_detail_ema (sec_type, date);
 
 COMMENT ON TABLE  analysis.mov_ave_spreads_detail_ema              IS 'EMA-spread detail (WIDE format), the TYPICAL EMA pair set (2026-10-26 rebase): one row per (code, sec_type, date) with 6 EMA gap columns (3 Price/EMA + 3 EMA/EMA over the typical spans {6,12,26} — 12/26 the classic MACD pair) + 2 EMA slope + 2 EMA curvature columns (windows 6/12, direct diffs of the EMA line) + 3 rolling σ columns (std_{5,12,26}days). sec_type ∈ {etf, index, stock, industry}. Source: stats.{etf,index,stock}_tech_stats.ema{6,12,26} (industry computed in-pipeline with the same conventions).';
 COMMENT ON COLUMN analysis.mov_ave_spreads_detail_ema.sec_type     IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry).';

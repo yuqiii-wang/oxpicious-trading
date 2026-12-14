@@ -6,7 +6,9 @@
 -- Serves GET /api/live-data/trading-signals/trend-spans.
 -- args:
 --   sec_type_code: value int — LABEL_CODE.sec_type[secType]
---   code: value text — the code whose trend spans to list
+--   codes: value text[] — the code's STORED forms (a stock's bare pick +
+--     its exchange-suffix variants; an etf / index code is itself),
+--     matched with = ANY(...)
 --   window_days: value int — the clamped look-back window (90..3650)
 --   trend_decode: fragment — labelDecodeSql("trend", "trend")
 WITH d AS (
@@ -16,7 +18,7 @@ WITH d AS (
               -- DISTINCT → 1 — trend itself is NOT NULL)
               (trend IS DISTINCT FROM lag(trend) OVER (ORDER BY date))::int AS ch
        FROM analysis.trend_days
-       WHERE sec_type = {{sec_type_code}} AND code = {{code}}
+       WHERE sec_type = {{sec_type_code}} AND code = ANY({{codes}}::text[])
          AND date >= CURRENT_DATE - make_interval(days => {{window_days}})
      ), g AS (
        SELECT trend, date,

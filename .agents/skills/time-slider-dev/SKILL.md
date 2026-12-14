@@ -82,10 +82,10 @@ plus a derived/companion plot — use ONE parent card, not sibling cards:
    local `lineSeries` helper).
 
 Precedents: `dataviz/features/debt/BondYieldCurvesPanel.tsx` (yield +
-spread, family toggles), `dataviz/features/usmacro/UsMacroPage.tsx`
+spread, family toggles), `dataviz/features/usmacro/UsMacroRegion.tsx`
 `UsTreasuryCurvePanel` (yield + term spreads, abs/% toggle), and
-`dataviz/features/macro/MacroPage.tsx` `MacroSectionBox` (one box per
-asset-class section: main plot + slider-less footer plot). Debt and
+`dataviz/features/macro/GlobalMacroRegion.tsx` `MacroSectionBox` (one box
+per asset-class section: main plot + slider-less footer plot). Debt and
 usmacro predate the hook and still inline the mechanics — fold them
 onto `useZoomBroadcast` when next touched.
 

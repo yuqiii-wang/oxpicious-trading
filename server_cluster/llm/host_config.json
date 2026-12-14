@@ -4,6 +4,19 @@
   "warmup_on_start": true,
   "idle_offload_s": 600.0,
   "auth_token": null,
+  "batching": {
+    "enabled": true,
+    "max_queue_wait_s": 2.0,
+    "bucket_ratio": 1.5,
+    "max_pending": 256,
+    "vram_margin_gib": 2.0,
+    "oom_recover_batches": 8,
+    "lanes": {
+      "segment": {"max_batch": 1},
+      "systemone": {"max_batch": 1},
+      "ocr": {"max_batch": 4, "continuous": true}
+    }
+  },
   "models": [
     {
       "model_id": "dummy-1",
@@ -42,6 +55,18 @@
       "device": "cuda",
       "dtype": "bfloat16",
       "max_new_tokens": 8192
+    },
+    {
+      "model_id": "pdf-extract-kit-1.0",
+      "kind": "pdf_parse",
+      "path": "local_models/OpenDataLab/PDF-Extract-Kit-1.0",
+      "enabled": true,
+      "warmup": true,
+      "device": "cuda",
+      "dtype": "bfloat16",
+      "max_new_tokens": 4096,
+      "layout_threshold": 0.4,
+      "table_max_tiles": 12
     }
   ]
 }

@@ -70,11 +70,21 @@ def backfill_daily_from_intraday(build_ymd, verbose=True):
     intraday aggregation is the only backfill source. Partial-day archives
     (stream died pre-close) yield partial totals; the written
     ``update_time`` keeps that visible.
+
+    A mid-session archive of TODAY is never materialized (2026-12-09): the
+    day's file did not exist yet, so a pre-close run wrote a partial one
+    and — the existence check below skipping every later run — the date
+    stayed non-final for good (listing-only path). The session waits until
+    its archive reaches the close. An EXISTING non-final file is likewise
+    regenerated, in place, once the archive has since reached the close
+    (the repair of such a partial file); a final file is never touched.
     """
     made = []
+    today_ymd = datetime.date.today().strftime("%Y%m%d")
     for ymd in sorted(build_ymd):
         daily_path = os.path.join(SSE_OPTIONS_DAILY_DIR, f"sse_options_daily_{ymd}.csv")
-        if os.path.exists(daily_path):
+        exists = os.path.exists(daily_path)
+        if exists and _quotes_file_is_final(daily_path):
             continue
         intraday_path = os.path.join(SSE_OPTIONS_INTRADAY_DIR, f"sse_options_intraday_{ymd}.csv")
         if not os.path.exists(intraday_path):
@@ -87,6 +97,15 @@ def backfill_daily_from_intraday(build_ymd, verbose=True):
             continue
         df = df.sort_values("update_time", kind="stable")
         df = df.drop_duplicates(subset=["code"], keep="last")
+        last_sample = str(df["update_time"].max())
+        reached_close = last_sample[11:13] >= "15"
+        if not reached_close and (exists or ymd == today_ymd):
+            # the session may still be running — a pre-close file is a
+            # partial day (an existing non-final one just stays as it is)
+            if verbose:
+                logger.info(f"    [BACKFILL] {ymd}: intraday archive still pre-close "
+                            f"(last sample {last_sample}) — daily CSV not materialized")
+            continue
         cols = [c for c in OPTIONS_CSV_COLUMNS if c in safe_columns(df)]
         df = df[cols]
         # cuDF's CSV writer emits full float64 reprs (0.09899999999999999) —
@@ -98,8 +117,9 @@ def backfill_daily_from_intraday(build_ymd, verbose=True):
         df.to_csv(daily_path, index=False, encoding="utf-8-sig")
         made.append(ymd)
         if verbose:
-            logger.info(f"    [BACKFILL] {ymd}: daily CSV reconstructed from intraday — "
-                  f"{len(df)} contracts, last sample {df['update_time'].max()}")
+            logger.info(f"    [BACKFILL] {ymd}: "
+                        f"{'non-final daily CSV regenerated' if exists else 'daily CSV reconstructed'} "
+                        f"from intraday — {len(df)} contracts, last sample {last_sample}")
     return made
 
 
@@ -616,6 +636,10 @@ def add_derived_columns(df, etf_close=None, risk_df=None, verbose=True):
     # IV calibration price: settle when recovered (official), else close
     # (settle publishes with a one-day lag — see build_settle_map)
     iv_frame = df.assign(settle=df["settle"].fillna(df["close"]))
+    # Premium scale is the shared default (opt_scale = 1.0): settle / close
+    # are yuan per share, the same per-unit basis S / K take after the x1000
+    # strike scale (the x10000 divisor this call inherited shrank every
+    # premium 10,000x — ~0 IVs; implied_vol has no published SSE source).
     iv, delta, theta, gamma, vega, rho = compute_iv_and_greeks(iv_frame)
     df["implied_vol"] = iv
     df["delta"] = delta

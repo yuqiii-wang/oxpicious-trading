@@ -53,6 +53,18 @@ _VERDICT_CODE_TEXT = {0.0: "0", 1.0: "1", 2.0: "2"}
 # alignment_score 0..5 -> COPY-safe CSV text (same NULL-as-"" contract).
 _SCORE_CODE_TEXT = {float(v): str(v) for v in range(6)}
 
+# The detail table's PRICE-UNIT columns (MA/price-line derivatives + the
+# Bollinger σ) — declared NUMERIC(30,6) and guarded at the wide bound:
+# since the 2026-12-09 unit consolidation the macro scope's closes are
+# YUAN, so these derivatives reach ~1e13+ (the old flat NUMERIC(10,6) 1e4
+# bound silently NULLed the macro rows). The gap columns stay ratios at
+# the default bound.
+DETAIL_PRICE_UNIT_COLUMNS = (
+    "price_slope", "ma5_slope", "ma20_slope",
+    "price_curvature", "ma5_curvature", "ma20_curvature",
+    "std_5days", "std_20days", "std_60days", "std_120days", "std_252days",
+)
+
 # The five canonical alignment legs as (num_col, den_col) source pairs —
 # the close>ma5>ma20>ma60>ma120>ma252 chain.
 _ALIGNMENT_LEG_SOURCES = (
@@ -178,10 +190,10 @@ def _null_overflow_columns(
     NUMERIC bound.
 
     Default bound: NUMERIC(10,6) — |value| < 10^4 after rounding to 6 dp.
-    Wide bound (columns in ``wide_numeric_cols``): NUMERIC(24,4) —
-    |value| < 10^20 after rounding to 4 dp (the trading_amt_* columns
-    the former wide frame carried; kept for any future wide-bound
-    caller).
+    Wide bound (columns in ``wide_numeric_cols``): NUMERIC_WIDE_MAX_ABS
+    (10^20) after rounding to 6 dp — the price-unit columns' NUMERIC(30,6)
+    declaration (since the 2026-12-09 unit consolidation the macro
+    scope's yuan-scale derivatives ride here).
 
     Returns a dict of {column: count_nulled} for logging.
     """
@@ -194,7 +206,7 @@ def _null_overflow_columns(
     for c in numeric_cols:
         if c in wide_numeric_cols:
             clean, n = null_if_overflow_counted(
-                out_df[c], max_abs=NUMERIC_WIDE_MAX_ABS, scale=4,
+                out_df[c], max_abs=NUMERIC_WIDE_MAX_ABS, scale=6,
             )
         else:
             clean, n = null_if_overflow_counted(out_df[c])
@@ -230,12 +242,14 @@ def build_detail_frame(df: pd.DataFrame) -> pd.DataFrame:
     # Step 1: assemble the core detail columns (vectorized).
     out_df = _assemble_detail_columns(df)
 
-    # Step 2: overflow guard (default NUMERIC(10,6) bound). The two
-    # alignment code columns are excluded — codes never overflow and are
-    # rendered to text in step 3.
+    # Step 2: overflow guard (default NUMERIC(10,6) bound; the price-unit
+    # slope / curvature / σ columns at the wide bound — see
+    # DETAIL_PRICE_UNIT_COLUMNS). The two alignment code columns are
+    # excluded — codes never overflow and are rendered to text in step 3.
     non_numeric_cols = ("sec_type", "code", "date",
                         "alignment_score", "alignment_state")
-    nulled_counts = _null_overflow_columns(out_df, non_numeric_cols)
+    nulled_counts = _null_overflow_columns(
+        out_df, non_numeric_cols, wide_numeric_cols=DETAIL_PRICE_UNIT_COLUMNS)
     if nulled_counts:
         total = sum(nulled_counts.values())
         per_col = ", ".join(f"{c}={n}" for c, n in nulled_counts.items())

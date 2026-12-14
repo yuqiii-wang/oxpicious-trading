@@ -108,6 +108,17 @@ CREATE TABLE analysis.mov_ave_spreads_detail_ohlc_gaps (
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p15
 SELECT public.create_hash_partitions('analysis', 'mov_ave_spreads_detail_ohlc_gaps', 16);
 
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_spreads_detail_ohlc_gaps_sec_type_date
+    ON analysis.mov_ave_spreads_detail_ohlc_gaps (sec_type, date);
+
 -- The pattern vocabulary (NULL = unknown anatomy — passes the CHECK).
 SELECT public.ensure_check_constraint(
     'analysis.mov_ave_spreads_detail_ohlc_gaps',

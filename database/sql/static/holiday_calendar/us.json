@@ -83,10 +83,22 @@
       "2026-09-07",
       "2026-11-26",
       "2026-12-25"
+    ],
+    "2027": [
+      "2027-01-01",
+      "2027-01-18",
+      "2027-02-15",
+      "2027-03-26",
+      "2027-05-31",
+      "2027-06-18",
+      "2027-07-05",
+      "2027-09-06",
+      "2027-11-25",
+      "2027-12-24"
     ]
   },
   "adjusted_workdays": {},
-  "notes": "US stock market (NYSE + Nasdaq joint) CLOSURE calendar, 2020-2026. Rules: fixed-date holidays falling on Saturday are observed the prior Friday and on Sunday the following Monday — EXCEPT New Year's Day on a Saturday, which is not observed at all (the prior Friday belongs to the previous year; e.g. no closure for Jan 1 2022). Juneteenth (Jun 19) has been a market holiday since 2022 only (2021 and earlier: not observed). Good Friday is a market holiday though not a US federal one. Special closure included: 2025-01-09, National Day of Mourning for President Carter. Half-day early closes (day after Thanksgiving, Christmas Eve / day before an observed holiday, e.g. 2026-07-02) are NOT closures and are excluded. Sources: NYSE official holiday calendar (nyse.com/markets/hours-calendars), NYSE Group 2020-2022 holiday announcement, NYSE 2022 yearly trading calendar — cross-checked against the historical NYSE closures list (joshuaulrich gist). Maintenance: extend each year when NYSE publishes the next year's schedule; special mourning closures are announced ad hoc — add them.",
+  "notes": "US stock market (NYSE + Nasdaq joint) CLOSURE calendar, 2020-2027. Rules: fixed-date holidays falling on Saturday are observed the prior Friday and on Sunday the following Monday — EXCEPT New Year's Day on a Saturday, which is not observed at all (the prior Friday belongs to the previous year; e.g. no closure for Jan 1 2022). Juneteenth (Jun 19) has been a market holiday since 2022 only (2021 and earlier: not observed). Good Friday is a market holiday though not a US federal one. Special closure included: 2025-01-09, National Day of Mourning for President Carter. Half-day early closes (day after Thanksgiving, Christmas Eve / day before an observed holiday, e.g. 2026-07-02, 2027-11-26) are NOT closures and are excluded. Sources: NYSE official holiday calendar (nyse.com/markets/hours-calendars), NYSE Group 2020-2022 holiday announcement, NYSE 2022 yearly trading calendar — cross-checked against the historical NYSE closures list (joshuaulrich gist). 2027 added 2026-12-13 from the NYSE official calendar (nyse.com/markets/hours-calendars; NYSE Group announced the 2026-2028 calendar 2025): New Year's Day Jan 1, MLK Jan 18, Washington's Birthday Feb 15, Good Friday Mar 26, Memorial Day May 31, Juneteenth observed Jun 18 (Jun 19 Saturday), Independence Day observed Jul 5 (Jul 4 Sunday), Labor Day Sep 6, Thanksgiving Nov 25, Christmas observed Dec 24 (Dec 25 Saturday) — the three observed dates exercise the file's Saturday/Sunday rules verbatim. Maintenance: extend each year when NYSE publishes the next year's schedule; special mourning closures are announced ad hoc — add them.",
   "source_ref": "temp_scripts/make_holiday_calendar_json.py",
-  "updated_at": "2026-10-17"
+  "updated_at": "2026-12-13"
 }

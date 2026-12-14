@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS strategy.strategy_identity (
     strategy_name         TEXT          NOT NULL,
     seq_no                INTEGER       NOT NULL DEFAULT 1,
     sec_type              TEXT          NOT NULL DEFAULT 'index'
-        CHECK (sec_type IN ('index', 'etf', 'stock')),
+        CHECK (sec_type IN ('index', 'etf', 'stock', 'debt')),
     code                  TEXT          NOT NULL,
     -- start_date / end_date: the OHLC period the strategy is run over
     -- (df.date.min() .. df.date.max()). These are part of the NATURAL

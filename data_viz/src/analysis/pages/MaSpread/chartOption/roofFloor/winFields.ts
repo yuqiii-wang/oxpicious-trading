@@ -29,6 +29,25 @@ export interface RoofFloorWinFields {
   changeSinceLastLow: number | null;
   /** Trading days between `date` and that last low anchor date. */
   daysSinceLastLow: number | null;
+  /** The rise/fall legs off the WHOLE-window extreme (static.label_dim
+   *  'extreme_leg' codes: 1 extending = the close has moved off the
+   *  window's lowest/highest valid close, 0 at_extreme = it sits exactly
+   *  on it) and their trendline slopes to `date` — rise from the window's
+   *  minimum close (slope >= 0), fall from the maximum (slope <= 0), in
+   *  price units per trading day. NULL until the 2026-12 rise/fall
+   *  backfill reaches the row. */
+  rise: number | null;
+  riseSlope: number | null;
+  fall: number | null;
+  fallSlope: number | null;
+  /** The GAP legs (read-time derived in the extras view): close minus
+   *  the window's rolling MIN valid close (gapLow, ≥ 0 — the distance
+   *  above the range's floor) / MAX valid close (gapHigh, ≤ 0 — the
+   *  distance below the range's roof), the same whole-window extremes
+   *  the rise/fall legs measure off. Near the code's stored-history
+   *  start the window truncates to the available rows. */
+  gapLow: number | null;
+  gapHigh: number | null;
 }
 
 export const EMPTY_ROOF_FLOOR_WIN: RoofFloorWinFields = {
@@ -47,9 +66,15 @@ export const EMPTY_ROOF_FLOOR_WIN: RoofFloorWinFields = {
   daysSinceLastHigh: null,
   changeSinceLastLow: null,
   daysSinceLastLow: null,
+  rise: null,
+  riseSlope: null,
+  fall: null,
+  fallSlope: null,
+  gapLow: null,
+  gapHigh: null,
 };
 
-/** Pick the 15 OHLC extrema fields for window `w` from one extrema row. */
+/** Pick the 21 OHLC extrema fields for window `w` from one extrema row. */
 export function pickRoofFloorWinFields(r: MovAveSpreadOhlcRow, w: number): RoofFloorWinFields {
   switch (w) {
     case 60:
@@ -64,6 +89,12 @@ export function pickRoofFloorWinFields(r: MovAveSpreadOhlcRow, w: number): RoofF
         daysSinceLastHigh: r.days_since_last_high_60d,
         changeSinceLastLow: r.change_since_last_low_60d,
         daysSinceLastLow: r.days_since_last_low_60d,
+        rise: r.rise_60d,
+        riseSlope: r.rise_slope_60d,
+        fall: r.fall_60d,
+        fallSlope: r.fall_slope_60d,
+        gapLow: r.gap_low_60d,
+        gapHigh: r.gap_high_60d,
       };
     case 120:
       return {
@@ -77,6 +108,12 @@ export function pickRoofFloorWinFields(r: MovAveSpreadOhlcRow, w: number): RoofF
         daysSinceLastHigh: r.days_since_last_high_120d,
         changeSinceLastLow: r.change_since_last_low_120d,
         daysSinceLastLow: r.days_since_last_low_120d,
+        rise: r.rise_120d,
+        riseSlope: r.rise_slope_120d,
+        fall: r.fall_120d,
+        fallSlope: r.fall_slope_120d,
+        gapLow: r.gap_low_120d,
+        gapHigh: r.gap_high_120d,
       };
     case 252:
       return {
@@ -90,6 +127,12 @@ export function pickRoofFloorWinFields(r: MovAveSpreadOhlcRow, w: number): RoofF
         daysSinceLastHigh: r.days_since_last_high_252d,
         changeSinceLastLow: r.change_since_last_low_252d,
         daysSinceLastLow: r.days_since_last_low_252d,
+        rise: r.rise_252d,
+        riseSlope: r.rise_slope_252d,
+        fall: r.fall_252d,
+        fallSlope: r.fall_slope_252d,
+        gapLow: r.gap_low_252d,
+        gapHigh: r.gap_high_252d,
       };
     case 504:
       return {
@@ -103,6 +146,12 @@ export function pickRoofFloorWinFields(r: MovAveSpreadOhlcRow, w: number): RoofF
         daysSinceLastHigh: r.days_since_last_high_504d,
         changeSinceLastLow: r.change_since_last_low_504d,
         daysSinceLastLow: r.days_since_last_low_504d,
+        rise: r.rise_504d,
+        riseSlope: r.rise_slope_504d,
+        fall: r.fall_504d,
+        fallSlope: r.fall_slope_504d,
+        gapLow: r.gap_low_504d,
+        gapHigh: r.gap_high_504d,
       };
     case 756:
       return {
@@ -116,6 +165,12 @@ export function pickRoofFloorWinFields(r: MovAveSpreadOhlcRow, w: number): RoofF
         daysSinceLastHigh: r.days_since_last_high_756d,
         changeSinceLastLow: r.change_since_last_low_756d,
         daysSinceLastLow: r.days_since_last_low_756d,
+        rise: r.rise_756d,
+        riseSlope: r.rise_slope_756d,
+        fall: r.fall_756d,
+        fallSlope: r.fall_slope_756d,
+        gapLow: r.gap_low_756d,
+        gapHigh: r.gap_high_756d,
       };
     case 1260:
       return {
@@ -129,6 +184,12 @@ export function pickRoofFloorWinFields(r: MovAveSpreadOhlcRow, w: number): RoofF
         daysSinceLastHigh: r.days_since_last_high_1260d,
         changeSinceLastLow: r.change_since_last_low_1260d,
         daysSinceLastLow: r.days_since_last_low_1260d,
+        rise: r.rise_1260d,
+        riseSlope: r.rise_slope_1260d,
+        fall: r.fall_1260d,
+        fallSlope: r.fall_slope_1260d,
+        gapLow: r.gap_low_1260d,
+        gapHigh: r.gap_high_1260d,
       };
     default:
       return EMPTY_ROOF_FLOOR_WIN;

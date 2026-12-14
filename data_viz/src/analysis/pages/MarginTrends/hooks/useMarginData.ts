@@ -4,12 +4,11 @@
  * Manages:
  *   - Series data (main plot) + the raw response (analytics source)
  *   - Selected security codes (highlighting in the plot)
- *   - Single-item mode reset logic
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { fetchMarginIndustrySeries } from "@/lib/api-client";
 import type { MarginIndustrySeriesResponse } from "@shared/types";
-import type { MarginAttribution, MarginSeries } from "../constants";
+import type { MarginAttribution, MarginCategory, MarginSeries } from "../constants";
 
 /** Compute top-N codes by latest non-null value from series rows. */
 function pickTopCodes(
@@ -49,18 +48,16 @@ export interface UseMarginDataReturn {
   setSeries: (s: MarginSeries) => void;
   selectedCodes: string[];
   setSelectedCodes: (codes: string[]) => void;
-  isSingleItemMode: boolean;
 }
 
 export function useMarginData(
   industryId: string | null,
   attribution: MarginAttribution,
-  selectedItemCode: string | null | undefined,
   underlyingCode?: string | null,
   normalize?: boolean,
+  refreshKey = 0,
+  category: MarginCategory = "all",
 ): UseMarginDataReturn {
-  const isSingleItemMode = !!selectedItemCode;
-
   const [seriesData, setSeriesData] = useState<MarginIndustrySeriesResponse | null>(null);
   const [rawSeriesData, setRawSeriesData] = useState<MarginIndustrySeriesResponse | null>(null);
   const [loadingSeries, setLoadingSeries] = useState(false);
@@ -69,12 +66,12 @@ export function useMarginData(
   const [series, setSeries] = useState<MarginSeries>("balance");
   const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
 
-  // ---- Load series data when industry / attribution / value mode changes.
-  //      The RAW response is always fetched — it is the analytics source
-  //      so the hyped-vs-drained view does not move with the value toggle.
-  //      With the toggle on, the normalized response is fetched
-  //      additionally and becomes the displayed series (margin lines +
-  //      member-change dots). ---------------------------------------------
+  // ---- Load series data when industry / attribution / value mode /
+  //      category changes. The RAW response is always fetched — it is the
+  //      analytics source so the hyped-vs-drained view does not move with
+  //      the value toggle. With the toggle on, the normalized response is
+  //      fetched additionally and becomes the displayed series (margin
+  //      lines + member-change dots). ------------------------------------
   useEffect(() => {
     if (!industryId) {
       setSeriesData(null);
@@ -86,9 +83,13 @@ export function useMarginData(
     let cancelled = false;
     setLoadingSeries(true);
     setErrorSeries(null);
-    const rawFetch = fetchMarginIndustrySeries(industryId, attribution, underlyingCode);
+    const rawFetch = fetchMarginIndustrySeries(
+      industryId, attribution, underlyingCode, false, category,
+    );
     const normFetch = isNormalized
-      ? fetchMarginIndustrySeries(industryId, attribution, underlyingCode, true)
+      ? fetchMarginIndustrySeries(
+          industryId, attribution, underlyingCode, true, category,
+        )
       : null;
     Promise.all([rawFetch, normFetch])
       .then(([raw, norm]) => {
@@ -97,11 +98,7 @@ export function useMarginData(
         setSeriesData(norm ?? raw);
         setLoadingSeries(false);
         const resp = norm ?? raw;
-        if (isSingleItemMode && selectedItemCode) {
-          setSelectedCodes([selectedItemCode]);
-        } else {
-          setSelectedCodes(pickTopCodes(resp.rows, resp.securities, series, 2));
-        }
+        setSelectedCodes(pickTopCodes(resp.rows, resp.securities, series, 2));
       })
       .catch((e: Error) => {
         if (cancelled) return;
@@ -113,17 +110,7 @@ export function useMarginData(
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [industryId, attribution, underlyingCode, normalize]);
-
-  // ---- Reset selectedCodes when exiting single-item mode ----
-  const prevSingleItemRef = useRef(false);
-  useEffect(() => {
-    const wasSingle = prevSingleItemRef.current;
-    prevSingleItemRef.current = isSingleItemMode;
-    if (wasSingle && !isSingleItemMode && seriesData) {
-      setSelectedCodes(pickTopCodes(seriesData.rows, seriesData.securities, series, 2));
-    }
-  }, [isSingleItemMode, seriesData, series]);
+  }, [industryId, attribution, underlyingCode, normalize, refreshKey, category]);
 
   return {
     seriesData,
@@ -134,6 +121,5 @@ export function useMarginData(
     setSeries,
     selectedCodes,
     setSelectedCodes,
-    isSingleItemMode,
   };
 }

@@ -38,5 +38,5 @@ CREATE TABLE IF NOT EXISTS stats.us_macro_identity (
     CONSTRAINT pk_us_macro_identity PRIMARY KEY (date)
 );
 
-COMMENT ON TABLE  stats.us_macro_identity          IS 'US macro daily identity: one row per US business day. PK shared by all US macro sub-tables (stats.us_treasury curve, stats.us_index bars). Sources: US Treasury daily par yield curve CSVs (downloads/macro/ustreasury → home.treasury.gov) and US equity index daily bars (downloads/macro/us_index → eastmoney push2his kline API; Russell 2000 deferred 2026-11-28 — no reachable source).';
+COMMENT ON TABLE  stats.us_macro_identity          IS 'US macro daily identity: one row per US business day. PK shared by all US macro sub-tables (stats.us_treasury curve, stats.us_index bars). Sources: US Treasury daily par yield curve CSVs (downloads/macro/ustreasury → home.treasury.gov), US equity index daily bars (downloads/macro/us_index → sina US_MinKService.getDailyK; replaces eastmoney push2his blocked 2026-12-01), and US Dollar Index DXY (downloads/macro/usd_index → six sina forex pair klines + ICE formula).';
 COMMENT ON COLUMN stats.us_macro_identity.date     IS 'US business day (banking-day calendar — the Treasury''s publication calendar), not the China trading calendar.';

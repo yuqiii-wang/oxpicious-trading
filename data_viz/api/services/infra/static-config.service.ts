@@ -18,7 +18,8 @@
  *     Each file holds that service's ONE config object:
  *     { service, max_parallel, max_parallel_runs,
  *     included_parallel_services,
- *     excluded_parallel_services, is_resident, freq, schedule, notes,
+ *     excluded_parallel_services, is_resident, freq, start_time,
+ *     schedule, notes,
  *     source_ref (the
  *     config's code location(s) as RELATIVE FILE PATHS only —
  *     never line numbers; ';'-separated when several), updated_at }.
@@ -169,6 +170,22 @@ export interface ServiceConfigEntry {
    *  null for a resident (is_resident true: cadence does not apply).
    *  default.json fallback: on_demand. */
   freq: string | null;
+  /** The service's own daily start time "HH:MM" Asia/Shanghai — what
+   *  time to run given a due date (the arrangement's daily due
+   *  boundary: downloads 15:30, the nightly-chain stages 21:00; null =
+   *  the code fallback 15:30, _common/service_heartbeat.py
+   *  DEFAULT_START_TIME). Only the daily freq consumes it — the week /
+   *  month / quarter calendar boundaries stay midnight; a resident
+   *  carries null (no cadence at all). */
+  start_time: string | null;
+  /** The tasks whose DATA must be loaded before this one starts — the
+   *  nightly task engine's dependency graph (2026-12-13; Python reader
+   *  _common/service_heartbeat.py dependent_prev_task_for, the graph in
+   *  server_cluster/maintainer/task_graph.py). Entries are service
+   *  names, rooted dotted prefixes, or bare orchestration tier names
+   *  (downloads_daily = every task of that tier file); empty = starts
+   *  on its own verdict. */
+  dependent_prev_task: string[];
   /** The orchestration give-way rank — higher wins conflicts (a build
    *  stops for a download; less frequent gives way to more frequent; a
    *  resident outranks daily). The file's explicit int when it carries
@@ -263,6 +280,8 @@ const SERVICE_ENTRY_FALLBACK: ServiceConfigEntry = {
   excluded_parallel_services: [],
   is_resident: false,
   freq: DEFAULT_SERVICE_FREQ,
+  start_time: null,
+  dependent_prev_task: [],
   priority: 0,
   schedule: null,
   notes: null,
@@ -319,6 +338,7 @@ const FREQ_PRIORITY: Record<string, number> = {
   monthly: 50,
   quarterly: 40,
   semiannually: 30,
+  annually: 25,
   once: 20,
   occasionally: 10,
   on_demand: 0,
@@ -373,6 +393,14 @@ function normalizeServiceEntry(doc: unknown, service: string): ServiceConfigEntr
     ),
     is_resident: isResident,
     freq,
+    start_time:
+      typeof d.start_time === "string" &&
+      /^([01]\d|2[0-3]):([0-5]\d)$/.test(d.start_time)
+        ? d.start_time
+        : null,
+    // Same segment charset as the parallel-services lists (a dotted
+    // name — a service, a rooted prefix, or a bare tier name).
+    dependent_prev_task: normalizeParallelServices(d.dependent_prev_task),
     priority:
       typeof d.priority === "number" &&
       Number.isInteger(d.priority) &&
@@ -617,7 +645,14 @@ export function writeExtRequestRowsFor(
 /** Write ONE service_config/ entry — its own tree file, or the root
  *  default.json fallback when service is "default". Stamps updated_at
  *  and writes the canonical shape atomically; returns the entry as
- *  written. */
+ *  written.
+ *
+ *  Keys the file carries that this model does NOT (eod_hour,
+ *  resource_class, pausable, progress, stale_process_check … — the
+ *  Python-only readers under _common/service_heartbeat.py) are carried
+ *  over from the file as it stands: before 2026-12-13 a UI save rebuilt
+ *  the file from the modelled keys alone and silently dropped every one
+ *  of them. */
 export function writeServiceConfigEntry(entry: ServiceConfigEntry): ServiceConfigEntry {
   const stamped: ServiceConfigEntry = {
     ...normalizeServiceEntry(entry, entry.service),
@@ -627,7 +662,11 @@ export function writeServiceConfigEntry(entry: ServiceConfigEntry): ServiceConfi
     entry.service === "default"
       ? SERVICE_CONFIG_DEFAULT_PATH
       : dottedServicePath(SERVICE_CONFIG_DIR, entry.service);
-  writeJsonFile(file, stamped);
+  const onDisk = readJsonCached<Record<string, unknown>>(file, {});
+  const unmodelled = Object.fromEntries(
+    Object.entries(onDisk).filter(([key]) => !(key in stamped)),
+  );
+  writeJsonFile(file, { ...stamped, ...unmodelled });
   return stamped;
 }
 

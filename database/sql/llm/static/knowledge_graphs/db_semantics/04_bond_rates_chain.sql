@@ -42,6 +42,7 @@ FROM (VALUES
     ('stats.debt_lpr',           'stats.debt_calendar', 'anchored_by',   'for_date'),
     ('stats.debt_repo_fixing',   'stats.debt_calendar', 'anchored_by',   'for_date'),
     ('stats.debt_credit_curve',  'stats.debt_calendar', 'anchored_by',   'for_date'),
+    ('stats.debt_cds',           'stats.debt_calendar', 'anchored_by',   'for_date'),
     -- the credit curve's spread column derives from the same-tenor
     -- treasury curve row (builds.bond.credit_curve)
     ('stats.debt_credit_curve',  'stats.debt_treasury', 'computed_from', 'for_spread'),

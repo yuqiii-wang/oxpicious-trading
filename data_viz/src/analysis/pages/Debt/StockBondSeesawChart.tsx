@@ -4,6 +4,11 @@
  * rolling correlation / beta per tenor, and the calendar-year view, plus
  * the page's freshness test and on-demand build button in the card header.
  *
+ * The CGB YIELD TENOR arrives from the page — the NAV's Tenor row owns
+ * the pick (2026-12-01, user-directed "move Tenor to classification nav
+ * debt scope as the next level filter"; the card's in-card toggle is
+ * gone).
+ *
  * The page's nav is scoped to the broad-market flagship indices
  * (./navScope); the nightly run builds the see-saw for every index, so a
  * pick not built yet — or one lagging its close source — leaves the
@@ -55,17 +60,19 @@ interface Props {
   /** Display name from the nav trees (undefined for a code outside them
    *  — the series response's name then fills in). */
   name: string | undefined;
+  /** The picked CGB yield tenor — the NAV's Tenor row owns the pick
+   *  (the page passes it down). */
+  tenor: DebtSeesawTenor;
   /** Bumped by the page shell's Refresh — refetches on the same cycle. */
   refreshKey: number;
 }
 
-export default function StockBondSeesawChart({ code, name, refreshKey }: Props) {
+export default function StockBondSeesawChart({ code, name, tenor, refreshKey }: Props) {
   const themeMode = useChartThemeMode();
   const { data, loading, error: loadError, refresh } = useChartData(
     () => fetchDebtStockBondSeesaw(code),
     [code, refreshKey],
   );
-  const [tenor, setTenor] = useState<DebtSeesawTenor>("10y");
   const [rollWindow, setRollWindow] = useState<SeesawWindow>(60);
   const [metric, setMetric] = useState<SeesawMetric>("corr");
 
@@ -205,20 +212,6 @@ export default function StockBondSeesawChart({ code, name, refreshKey }: Props) 
           aiAskSubtitle={`${askSubtitle} · close vs ${tenorLabel} yield`}
           aiAskSpec={spec}
           extraOptions={[rollingOption, yearOption]}
-          controls={(
-            <ToggleButtonGroup
-              exclusive
-              size="small"
-              value={tenor}
-              onChange={(_, v: DebtSeesawTenor | null) => { if (v) setTenor(v); }}
-            >
-              {SEESAW_TENOR_SERIES.map((s) => (
-                <ToggleButton key={s.tenor} value={s.tenor} sx={toggleSx}>
-                  {s.label}
-                </ToggleButton>
-              ))}
-            </ToggleButtonGroup>
-          )}
           onReady={chartOnReady(0)}
           onEvents={chartEvents[0]}
         />

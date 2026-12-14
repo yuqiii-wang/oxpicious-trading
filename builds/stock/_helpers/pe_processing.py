@@ -5,8 +5,10 @@ Contains:
 - _read_archive_trend_files: read SSE/BSE per-stock {code}_trend.csv archive
   files (incremental by file mtime + per-code DB max date)
 - fetch_pe_estimate_candidates: DB-driven estimation source of truth
+- collect_pe_loss_marks: loss-maker marks (source PE = 0) of the ingested rows
 - _read_sse_pe_files: independent SSE PE pass (latest-missing-dates gated)
-- estimate_missing_pe_async: fill missing PE from last actual PE (constant-EPS)
+- estimate_missing_pe_async: fill missing PE from last actual PE (constant-EPS),
+  never for a loss-making issuer (source PE = 0 — PE not applicable)
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ from builds.stock._helpers.helpers import (
     _safe_columns,
     _peek_csv_max_date,
     _read_one,
+    dates_as_date_list,
 )
 
 import logging
@@ -61,7 +64,9 @@ async def _read_sse_pe_files(
     code_filter: str | None = None,
 ) -> pd.DataFrame:
     """Read SSE PE files ({code}_pe.csv) and return a DataFrame with
-    (date, code, name, pe) columns.
+    (date, code, name, pe) columns plus the int64 0/1 ``pe_is_loss`` flag
+    (1 where 静态市盈率 is not a positive number — SSE's loss-making
+    answer on an anchor row; see the note at the flag).
 
     Decoupled PE pass — independent from the OHLCV combined frame.
     Latest-missing-dates semantics at TWO levels:
@@ -86,7 +91,7 @@ async def _read_sse_pe_files(
     if not pe_files:
         if verbose:
             logger.info("    [PE] No PE files found")
-        return pd.DataFrame(columns=["date", "code", "name", "pe"])
+        return pd.DataFrame(columns=["date", "code", "name", "pe", "pe_is_loss"])
 
     row_gate_max: dict[str, date] = {}
     files_to_read = pe_files
@@ -156,7 +161,7 @@ async def _read_sse_pe_files(
                       f"loaded — nothing new to merge")
             else:
                 logger.info("    [PE] No PE files with new data to read")
-        return pd.DataFrame(columns=["date", "code", "name", "pe"])
+        return pd.DataFrame(columns=["date", "code", "name", "pe", "pe_is_loss"])
 
     frames: list[pd.DataFrame] = []
     n_rows_gated_out = 0
@@ -175,8 +180,18 @@ async def _read_sse_pe_files(
         if df.empty:
             continue
         df["exchange"] = "SS"
-        df["pe"] = _safe_to_numeric(df["静态市盈率(倍)"])
-        df["pe"] = df["pe"].where(df["pe"] != 0, float("nan"))
+        raw_pe = _safe_to_numeric(df["静态市盈率(倍)"])
+        # int64 0/1 loss-maker mark BEFORE the 0 → NaN mapping. An anchor
+        # row SSE returned for that stock-date whose 静态市盈率 is NOT a
+        # positive number is the exchange's "loss-making, PE not
+        # applicable" answer — 0 in the 2020-2021 files, "-" / blank from
+        # 2022 on (2026-12-05 file study: 13 zeros since 2022 against
+        # ~14,000 blanks; 600115 / 600011 / 600029 / 600004 carry exactly
+        # their loss-making years this way) — not a missing value. Unlike
+        # the daily snapshot loader (helpers._read_one: only an explicit
+        # 0 counts), every row here IS an anchor the API answered.
+        df["pe_is_loss"] = (~(raw_pe > 0)).astype("int64")
+        df["pe"] = raw_pe.where(raw_pe != 0, float("nan"))
         df["date"] = _safe_to_datetime(df["日期"])
         df = df.dropna(subset=["date"])
         # row gate (latest-missing-dates): single-code frame — one scalar
@@ -192,7 +207,7 @@ async def _read_sse_pe_files(
             n_rows_gated_out += n_before - len(df)
             if df.empty:
                 continue
-        cols = ["date", "code", "exchange", "pe"]
+        cols = ["date", "code", "exchange", "pe", "pe_is_loss"]
         if "证券简称" in src_cols:
             df["name"] = df["证券简称"].astype(str)
             cols.append("name")
@@ -204,7 +219,7 @@ async def _read_sse_pe_files(
               f"already in DB excluded (latest-missing-dates)")
 
     if not frames:
-        return pd.DataFrame(columns=["date", "code", "name", "pe"])
+        return pd.DataFrame(columns=["date", "code", "name", "pe", "pe_is_loss"])
 
     combined = pd.concat(frames, ignore_index=True)
     # ONE strip pass over the merged frame (per-file strips were ~1,700
@@ -244,6 +259,39 @@ async def fetch_pe_estimate_candidates(
     # Whole-column zip pairing; close is float8 in SQL so already Python floats
     return list(zip(rec_col(rows, "date"), rec_col(rows, "code"),
                     rec_col(rows, "close")))
+
+
+def collect_pe_loss_marks(
+    *frames: pd.DataFrame | None,
+) -> dict[str, list[date]]:
+    """``{code: sorted dates}`` of the rows whose SOURCE published no
+    usable PE — the loss-maker marks among this build's ingested rows:
+    市盈率 = 0 in the daily snapshot (SZSE's explicit code for a
+    loss-making issuer), a non-positive / blank 静态市盈率 on an SSE
+    {code}_pe.csv anchor row (see _read_sse_pe_files).
+
+    The loaders map such a value to a missing ``pe``; without the mark
+    the estimation cannot tell "source says loss" from "source is
+    missing". Every frame is unwrapped to host here (the DB boundary —
+    the emit convention of build_pe_upsert_rows); a frame without the
+    ``pe_is_loss`` flag (a batch of PE-less sources) contributes nothing.
+    """
+    marks: dict[str, set[date]] = defaultdict(set)
+    for df in frames:
+        if df is None or len(df) == 0:
+            continue
+        if hasattr(df, "to_pandas"):  # GPU frame → host at DB boundary
+            df = df.to_pandas()
+        if "pe_is_loss" not in _safe_columns(df):
+            continue
+        loss_df = df[df["pe_is_loss"] == 1]
+        if len(loss_df) == 0:
+            continue
+        loss_dates = dates_as_date_list(loss_df["date"])
+        loss_codes = np.asarray(loss_df["code"].astype(str)).tolist()
+        for d, c in zip(loss_dates, loss_codes):
+            marks[c].add(d)
+    return {code: sorted(ds) for code, ds in marks.items()}
 
 
 async def _read_archive_trend_files(
@@ -412,6 +460,7 @@ async def estimate_missing_pe_async(
     missing_pe_rows: list[tuple],
     history_start: date | None = None,
     history_end: date | None = None,
+    loss_marks: dict[str, list[date]] | None = None,
 ) -> dict[tuple, float]:
     """Estimate PE for rows where it's missing, using the last actual PE.
 
@@ -419,6 +468,18 @@ async def estimate_missing_pe_async(
     stats.stock_basic_stats with actual PE (is_pe_estimated=false,
     pe IS NOT NULL, pe > 0) for the same code and an earlier date, then
     computes: estimated_pe = today_close * last_pe / last_close.
+
+    Loss-maker rule (2026-12-05): a row is NOT estimated when a loss
+    mark (``collect_pe_loss_marks`` — the source published no usable PE:
+    市盈率 = 0, or a non-positive / blank SSE anchor 静态市盈率, the
+    exchanges' "loss-making, PE not applicable") lies on or after its
+    baseline date, up to and including the row's own date. A
+    constant-EPS ladder must not carry a profitable year's EPS across
+    the loss-making report: 000002.SZ kept an ESTIMATED PE of 6.3-7.0
+    for the three months after its 2025 annual report (2025-04-01 →
+    06-30) while the source answered 0 every day. A merely missing
+    source value (blank snapshot field, or no anchor that day) stays
+    estimable.
     """
     if not missing_pe_rows:
         return {}
@@ -460,6 +521,7 @@ async def estimate_missing_pe_async(
         pe_history[code].extend((d, p, c) for d, _, p, c in grp)
 
     result: dict[tuple, float] = {}
+    n_loss_excluded: int = 0
     for (d, code, close) in missing_pe_rows:
         history = pe_history.get(code)
         if not history:
@@ -469,10 +531,21 @@ async def estimate_missing_pe_async(
         if idx < 0:
             continue
         last_date, last_pe, last_close = history[idx]
+        marks = loss_marks.get(code) if loss_marks else None
+        if marks and bisect.bisect_right(marks, last_date) < bisect.bisect_right(marks, d):
+            # The source published no usable PE in (baseline date, d]: PE
+            # is not applicable from that day on — the ladder ends here.
+            n_loss_excluded += 1
+            continue
         cutoff = d - relativedelta(months=PE_ESTIMATE_MAX_MONTHS)
         if last_date < cutoff:
             continue
         if last_close > 0 and close is not None and close > 0:
             result[(d, code)] = (close * last_pe) / last_close
+
+    if n_loss_excluded:
+        logger.info(f"    [ESTIMATE] Loss-maker rule held back {n_loss_excluded:,} row(s) "
+              f"(source published no usable PE on or after the baseline — "
+              f"PE not applicable)")
 
     return result

@@ -1,0 +1,7 @@
+{
+ "1": {
+  "script": "builds.text.weekend_impact",
+  "can_be_parallel": false,
+  "note": "the WEEKEND news + QA impact check — the weekend MODE of the news-and-AI-daily feature (user-directed 2026-12-06 'for weekday should check news and qa together with market movements, on weekend add check what news and qa that could have impact on financial market'; the weekday mode — the news_daily tier, the crawls' big-move asks + the debt/industry_fluctuation/macro explain-why builds — stays untouched). This tier is NOT in the trading-day chain: the maintainer's news_weekend job drives it Saturday nights, handed over from strategy_weekend in the 20:00 fire group (arrange+force — the job is the cadence). Each run plans TWO weekend grains (this Saturday + last, each over its [W-7, W-1] week) over the week's ACCUMULATED news and QA — the feed's visible text.news rows + the stored llm.llm_qa questions; no movement detection, no fresh crawls — and builds ONLY the asks whose question is not stored yet through the same existing llm qa flow as the weekday builds (shared builds.text.qa_news_base engine, zhipu web-search summarize, category 'weekend_impact'; the ask's reference hits store as text.news). The extra grain converges a missed or failed weekend on the next run. --force purges the category and rebuilds both grains."
+ }
+}

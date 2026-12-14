@@ -167,7 +167,7 @@ class ReboundEntry(RuleEntry):
     USES_TREND_SPLIT = True
 
     async def fetch_frame(self) -> pd.DataFrame:
-        return await fetch_rebound_inputs(self.conn, self.sec_type,
+        return await fetch_rebound_inputs(self.read_conn, self.sec_type,
                                           self.codes)
 
     def run(self, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:

@@ -26,6 +26,8 @@ from downloads._common.exchanges.szse import (
     run_szse_download,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 SERVICE = "downloads.etf.szse.archive"
 
 # Endpoint URLs — the service's external_request_config JSON row (urls
@@ -94,23 +96,39 @@ class SzseArchiveMarket:
         # The daily market-archive path paces at 5s via the service file's
         # "market" request_type row (the default row's 90s is the quarterly-
         # reports sweep); sleep_sec still overrides the row's base when given.
-        return run_szse_download(
-            caller_file=str(Path(__file__).resolve()),
-            out_dirname="szse_archive",
-            banner_label="archive-etf",
-            security_cfgs=SECURITY_CFGS,
-            headers=ARCHIVE_HEADERS,
-            params_builder=_build_archive_params,
-            log_tag_fn=_archive_log_tag,
-            out_root=out_root,
-            end_date=end_date,
-            start_date=start_date,
-            security_types=["etf"],
-            sleep_sec=sleep_sec,
-            session=session,
-            service=SERVICE,
-            request_type="market",
-            exchange="SZ",
-            db_table_by_type=DB_TABLE_BY_TYPE,
-            db_exchange="SZ",
-        )
+        #
+        # The chunk ledger (monitor.non_daily_progress): the per-date loop
+        # lives in the shared run_szse_download helper, so this side wraps
+        # the whole pass as ONE "run" chunk (started → done, failed on
+        # exception).
+        progress = ChunkProgressSync(SERVICE, "run")
+        progress.begin(ChunkPlan(chunk_kind="run", chunks=["run"]))
+        try:
+            progress.chunk_started("run")
+            result = run_szse_download(
+                caller_file=str(Path(__file__).resolve()),
+                out_dirname="szse_archive",
+                banner_label="archive-etf",
+                security_cfgs=SECURITY_CFGS,
+                headers=ARCHIVE_HEADERS,
+                params_builder=_build_archive_params,
+                log_tag_fn=_archive_log_tag,
+                out_root=out_root,
+                end_date=end_date,
+                start_date=start_date,
+                security_types=["etf"],
+                sleep_sec=sleep_sec,
+                session=session,
+                service=SERVICE,
+                request_type="market",
+                exchange="SZ",
+                db_table_by_type=DB_TABLE_BY_TYPE,
+                db_exchange="SZ",
+            )
+            progress.chunk_done("run")
+            return result
+        except BaseException:
+            progress.chunk_failed("run", "download failed")
+            raise
+        finally:
+            progress.finish(success=True)

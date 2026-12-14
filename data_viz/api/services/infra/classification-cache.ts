@@ -130,6 +130,46 @@ export async function listClassificationMetaRows(
 }
 
 // ---------------------------------------------------------------------------
+//  Macro classification meta rows — one row per macro series
+// ---------------------------------------------------------------------------
+
+/**
+ * One stats.macro_classification row (US + Global + CN Macro series — the
+ * nav hides the inactive rows, so a stale series never reaches the tree).
+ * The macro sibling of listClassificationMetaRows: same 10-min TTL, small
+ * enumerated universe, display order = sort_order (the static JSON's
+ * declaration order). Feeds the nav tree (GET /api/macro/themes).
+ */
+export interface MacroClassificationMetaRow extends QueryResultRow {
+  code: string;
+  name: string;
+  sector_id: string;
+  sector_label: string;
+  industry_id: string;
+  industry_label: string;
+  industry_slug: string;
+  is_industry_not_strategy: boolean;
+  macro_source: number;
+  unit: string;
+  sort_order: number;
+  first_date: string | null;
+  last_date: string | null;
+  n_days: number;
+}
+
+export async function listMacroClassificationMetaRows(): Promise<
+  MacroClassificationMetaRow[]
+> {
+  // The SELECT lives in the sql view
+  // data_viz/api/services/classification-cache/macro_meta.
+  return cachedRows("macro_classification", () =>
+    querySqlView<MacroClassificationMetaRow>(
+      "data_viz/api/services/classification-cache/macro_meta",
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
 //  Industry-entity classification rows — one row per industry_id
 // ---------------------------------------------------------------------------
 

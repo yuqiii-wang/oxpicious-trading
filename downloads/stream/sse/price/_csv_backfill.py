@@ -12,7 +12,9 @@ the same (date, code, time) row via ON CONFLICT just updates it.
 Date-check pattern (fast-path before reading any CSV content):
   1. Glob <prefix>_*.csv files (filenames only — no reading yet)
   2. Extract dates from filenames
-  3. Query DB for MAX(time) per date
+  3. Look up MAX(time) per date — from the completeness ledger
+     (stats.intraday_bar_progress, advanced by every bar write), falling
+     back to one bounded table aggregate for dates it doesn't know yet
   4. A date is complete when the DB reaches CLOSE_TIME (15:00), or — for
      days the source stopped before 15:00 (early halt) — when the DB has
      caught up with the file's own last 5-min window (CSV tail read only)
@@ -41,6 +43,7 @@ from downloads._common import resolve_out_dir, setup_logger
 from _common.db_commons import bulk_upsert
 
 from ._io import StreamIo
+from ._ledger import IntradayBarProgress
 from ._model import AssetStream, CLOSE_TIME, ceiling_5min
 
 logger = setup_logger("stream_sse")
@@ -62,6 +65,13 @@ class StreamCsvBackfill:
 
     def __init__(self, io: StreamIo) -> None:
         self.io = io
+        # The completeness LEDGER (stats.intraday_bar_progress, _ledger.py)
+        # — the batch probe used to re-aggregate the whole intraday table
+        # every cycle (monitor.sql_audit: 13.6M heap rows / 3.7s over all
+        # dates, every 5 min) although only the newest 1-2 dates ever
+        # change. The ledger answers from ~91 tiny rows; both write paths
+        # (this backfill and the live loader) advance it.
+        self.ledger = IntradayBarProgress()
 
     def _get_db_max_times(
         self,
@@ -69,25 +79,24 @@ class StreamCsvBackfill:
         asset: AssetStream,
         all_dates: Set[date],
     ) -> Dict[date, Optional[dtime]]:
-        """Return {date: MAX(time)} in the asset's intraday table per date.
+        """Return {date: MAX(time)} per date — from the completeness
+        ledger, bootstrapping unknown dates from one bounded table
+        aggregate (see IntradayBarProgress.bulk_max_times). None means the
+        DB has no bars for that date yet (never cached — the rows can
+        still arrive, so the caller keeps classifying it incomplete)."""
+        return self.ledger.bulk_max_times(conn, asset, all_dates)
 
-        None means the DB has no bars for that date yet.
-
-        Single SQL query — batch-checks all dates at once instead of per-file.
-        """
-        if not all_dates:
-            return {}
-
-        date_list = list(all_dates)
-        cur = conn.execute(
-            f"SELECT date, MAX(time) AS max_time "
-            f"FROM {asset.intraday_table} "
-            f"WHERE date = ANY(%s) "
-            f"GROUP BY date",
-            (date_list,),
-        )
-        db_max = {row[0]: row[1] for row in cur.fetchall()}
-        return {d: db_max.get(d) for d in all_dates}
+    def _note_loaded_max_time(
+        self,
+        conn,
+        asset: AssetStream,
+        trade_date: date,
+        bar_rows: List[dict],
+    ) -> None:
+        """Advance the completeness ledger to what we just committed (the
+        max ``time`` in the written bar rows — a guaranteed lower bound of
+        the intraday table's true MAX(time) for the date)."""
+        self.ledger.note_loaded(conn, asset, trade_date, bar_rows)
 
     def backfill_csv_file(
         self,
@@ -184,6 +193,9 @@ class StreamCsvBackfill:
         if all_bars:
             bulk_upsert(conn, asset.intraday_table, all_bars, ["date", "code", "time"])
             n_bars = len(all_bars)
+            file_date = _extract_date_from_filename(csv_path)
+            if file_date is not None:
+                self._note_loaded_max_time(conn, asset, file_date, all_bars)
 
         elapsed = _time.time() - t0
         logger.info(

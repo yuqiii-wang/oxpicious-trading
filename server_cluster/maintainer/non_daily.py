@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
 from _common.internal_request import InternalRequestError, post_json
+from _common.service_heartbeat import start_time_in_config
 from server_cluster.maintainer.bring_up import monitor_base_url
 from server_cluster.maintainer.jobs import JobResult, MaintenanceJob, PassAudit
 
@@ -63,19 +64,38 @@ class NonDailyBackfillJob(MaintenanceJob):
     non-daily tasks through the monitor area's /non-daily face."""
 
     name = "non_daily_backfill"
+    audits_self = True
+    audit_service = AUDIT_SERVICE
+    catch_up_priority = 50
+    # The non-daily lane (2026-12-11, user-directed "non-daily task do
+    # not block daily tasks"): this drive never sits in front of the
+    # nightly chain or the 07:15 backfill in the orchestration lane.
+    lane = "non_daily"
+    # The Saturday gate is the weekly cadence (the UI's frequency filter).
+    freq = "weekly"
     description = ("Saturday 05:00 (China time) non-daily backfill: "
                    "drives the monitor area's /non-daily/backfill — "
                    "identity-grounded completeness checks over the "
                    "monthly/quarterly/semiannual tasks, re-running each "
                    "missing one with its force args (weekly retry until "
                    "the data is done loaded). Non-Saturday fires skip "
-                   "(force bypasses); missed fires are covered by the "
-                   "next Saturday.")
+                   "(force bypasses); a missed Saturday fire is caught "
+                   "up by the maintainer's startup catch-up (whose "
+                   "off-Saturday run then honestly services the fire "
+                   "with this skip), else covered by the next "
+                   "Saturday.")
 
     def __init__(self) -> None:
         super().__init__()
         self._request = NonDailyBackfillRunRequest()
-        self.fire_at = os.environ.get(FIRE_AT_ENV, DEFAULT_FIRE_AT)
+        # Fire time: env override → the job's service_config start_time
+        # (server_cluster/maintainer/non_daily.json — the 2026-12-08
+        # migration of the hardcoded DEFAULT_FIRE_AT; the monitor's
+        # non_daily re-check anchor reads the SAME value) → the constant
+        # as the fail-soft fallback.
+        self.fire_at = (os.environ.get(FIRE_AT_ENV)
+                        or start_time_in_config(AUDIT_SERVICE)
+                        or DEFAULT_FIRE_AT)
 
     def run(self, request: NonDailyBackfillRunRequest | None = None
             ) -> JobResult:
@@ -85,9 +105,24 @@ class NonDailyBackfillJob(MaintenanceJob):
         finally:
             self._request = NonDailyBackfillRunRequest()
 
+    def _fire_date(self) -> date:
+        """The China-calendar date of the fire this pass belongs to:
+        honors the queued fire instant when delayed/caught up past
+        midnight so a missed Saturday 05:00 fire caught up before Sunday
+        05:00 still runs Saturday's backfill."""
+        if self._for_fire_at is not None:
+            return self._for_fire_at.astimezone(CHINA_TZ).date()
+        now = datetime.now(CHINA_TZ)
+        try:
+            hh, mm = (int(part) for part in (self.fire_at or DEFAULT_FIRE_AT).split(":"))
+        except ValueError:
+            return now.date()
+        fired_today = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        return now.date() if now >= fired_today else now.date() - timedelta(days=1)
+
     def _run(self) -> tuple[list[str], str]:
         started = datetime.now(timezone.utc)
-        today = datetime.now(CHINA_TZ).date()
+        today = self._fire_date()
         if today.weekday() != _BACKFILL_WEEKDAY and not self._request.force:
             detail = (f"not Saturday ({today.isoformat()}) — backfill "
                       "skipped (force bypasses)")

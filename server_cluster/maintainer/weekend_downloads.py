@@ -14,6 +14,13 @@ tier's steps carry their own in-module gates (``WEEKLY_GATE_DAYS`` +
 today-is-Saturday in ``downloads.stock.sse.pe``), so an off-cadence
 manual run of the file stays a no-op.
 
+A THROTTLED pass is the one non-Saturday drive: the step exits
+``source throttled`` when its requests repeatedly failed the
+over-requesting way (429 / 400 / 403 — the T+1 rule,
+``_common/throttle_backoff``), and the next day's fire re-drives the
+tier for the outstanding T+1 start (``SaturdayTierJob``) instead of
+leaving the crawl a week behind.
+
 ``MAINTAINER_WEEKEND_DOWNLOADS_AT`` (env, ``HH:MM`` China time)
 overrides the fire time for testing;
 ``MAINTAINER_WEEKEND_TIER_TIMEOUT_S`` (env, seconds) the wait cap.
@@ -29,11 +36,11 @@ __all__ = ["DEFAULT_FIRE_AT", "FIRE_AT_ENV", "TIER_TIMEOUT_ENV",
 
 FIRE_AT_ENV = "MAINTAINER_WEEKEND_DOWNLOADS_AT"
 TIER_TIMEOUT_ENV = "MAINTAINER_WEEKEND_TIER_TIMEOUT_S"
-# The SSE stock PE anchor crawl is ~1-2h over the 77 important codes
-# (the anti-bot pacing dominates); 4h is the generous cap — a weekend
-# night holds nothing after it, so overshooting costs nothing but a
-# late caution.
-DEFAULT_TIER_TIMEOUT_S = 4 * 3600.0
+# The SSE stock PE anchor crawl covers the important SSE stocks (rank 0-1
+# heavyweights plus all 沪深300 + 科创50 .SS constituents, ~238 codes; the
+# anti-bot pacing dominates); 8h is the generous cap so initial historical
+# catch-up runs for newly added constituents never time out prematurely.
+DEFAULT_TIER_TIMEOUT_S = 8 * 3600.0
 
 # The tier file this job drives (scripts/orchestration/<stem>.json).
 TIER_FILE = "downloads_weekend"
@@ -53,11 +60,13 @@ class WeekendDownloadsJob(SaturdayTierJob):
                    "through the monitor area's /orchestration runner "
                    "(arrange+force — the job is the cadence; the steps' "
                    "own weekly gates keep off-cadence manual runs "
-                   "no-ops) and polls the run to its exit under a 4h "
-                   "wait cap. Non-Saturday fires skip (force bypasses); "
-                   "missed fires are covered by the next Saturday (the "
-                   "05:00 non-daily backfill catches a genuinely stale "
-                   "sweep mid-week).")
+                   "no-ops) and polls the run to its exit under an 8h "
+                   "wait cap. Non-Saturday fires skip (force bypasses) "
+                   "unless a step is due its T+1 start after a "
+                   "source-throttled run (429/400/403), which the next "
+                   "day's fire re-drives; missed fires are covered by "
+                   "the next Saturday (the 05:00 non-daily backfill "
+                   "catches a genuinely stale sweep mid-week).")
 
     tier_file = TIER_FILE
     fire_at_env = FIRE_AT_ENV
@@ -67,3 +76,6 @@ class WeekendDownloadsJob(SaturdayTierJob):
     label = "weekend downloads"
     audit_service = AUDIT_SERVICE
     audit_reason = AUDIT_EXIT_REASON
+    # The non-daily lane (2026-12-11): a weekly tier never sits in
+    # front of a daily job in the orchestration lane.
+    lane = "non_daily"

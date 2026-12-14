@@ -1,5 +1,14 @@
 """downloads.macro.ai_daily.research_autorun — the movers-embedded AI Research run.
 
+RETIRED from the nightly path 2026-12-03: the ai_daily movers phase it
+rode was removed from the run (user-directed "remove the mover, should
+be today for ai daily" — the movers asks were structurally dated the
+previous trading day), so nothing drives this auto-run from the nightly
+chain anymore. The class stays for manual/deliberate use — call
+:meth:`ResearchAutorun.run` directly (research-logic rows for a list of
+industry picks; the on-demand industry/debt archives and the
+``llm_agents.llm_qa_by_research`` CLI are the other producers).
+
 The AUTO half of the research-logic knowledge base
 (``llm.llm_qa_by_research``): embedded in the ai_daily movers phase —
 the industry llm-qa step that asks WHICH industries sit excess

@@ -11,10 +11,6 @@ subclasses (engines/rule_base.py).
                 failed-rally retest, the raw-gap breach (buy-only) +
                 the market-level breadth rules (Zweig thrust / 9:1
                 days, 2026-10-16)
-  options_wall  VRP-gated OI-wall breach (+ the wait _rej twin)
-  options_vix   the corr×spike interaction in the deep-fear regime +
-                the vol-ATH panic-peak escalation leg + the ATR
-                volatility-expansion breakout (2026-10-16)
   momentum      log-return tail breaches over the vol-adaptive
                 momentum lookbacks (per-code adaptive quantile bars)
   rf_break      the roof/floor Donchian breakout (the prior day's
@@ -66,12 +62,37 @@ subclasses (engines/rule_base.py).
                 owns the pair-native cells, the mov_rsi SOURCE layer
                 at the market + leg codes (the is_in_portfolio TRUE
                 tier) and all wipe scopes
+  seesaw        the Stock-Bond See-Saw (股债跷跷板) family (2026-12-07):
+                the flight-to-quality wash as standalone cells — the
+                index in its own RSI bottom-tail capitulation (the
+                mov_rsi bar machinery) while the code's OWN see-saw
+                gauge is ON (the rolling corr of its daily return with
+                the 10Y CGB yield change above the gauge bar — the
+                debt_stock_bond_seesaw / hedge-pairs-DEBT definition);
+                ALL-BUY (the blow-off sell measured negative twice),
+                at-least tail populations, the gauge candidates the
+                strongest-first ladder; index-only universe, not
+                live-wired. The reverse direction (equity → bond)
+                lives in the debt scope of Short-Term Movs
+                (analysis.debt_seesaw_signal, the SeesawSignalStep).
+  money_flow   the four volume-weighted money-flow families (2026-12-07)
+                over the ma-spread pipeline's money_flow value table
+                (analysis.mov_ave_money_flow), EACH its own signal type
+                so the Short-Term Movs pick strip can disable the ones a
+                security's source cannot compute:
+                vwap (15) the rolling / month-anchored VWAP crosses, the
+                sigma-band stretch, the bounce and the reject; mfi (16)
+                the Money Flow Index tail grid, failure swing and
+                divergence; cmf (17) the Chaikin Money Flow buffered
+                cross + divergence; ad (18) the A/D-line divergence, the
+                Chaikin oscillator cross and the trend mismatch. vwap /
+                mfi need turnover only; cmf / ad also the published
+                high/low. Universe = the requested --codes scope
+                intersected with the codes whose money-flow rows carry
+                the family's inputs (fetch/inputs._money_flow.
+                resolve_money_flow_universe)
 
-The options families run their OWN universe — the sec_type's option
-underlyings from stats.options_terms
-(fetch/inputs.resolve_options_universe; options_wall drops the SSE ETF
-underlyings, whose chain OI is an accumulated-volume estimator). The
-hedge_pairs universe is likewise data-driven — ALL INDUSTRY PAIRS
+The hedge_pairs universe is data-driven — ALL INDUSTRY PAIRS
 since 2026-11-07 (user-directed "for hedge pairs add all industries"):
 every unordered pair of the pool-'all' industry composites, the
 freshest offsets score/rho as nullable metadata, the pinned showcase
@@ -100,6 +121,12 @@ from analysis.analysis_signals.engines.signal_families.ma_cross import (
     MaRetestEntry,
     MaGdepthEntry,
 )
+from analysis.analysis_signals.engines.signal_families.money_flow import (
+    AdEntry,
+    CmfEntry,
+    MfiEntry,
+    VwapEntry,
+)
 from analysis.analysis_signals.engines.signal_families.momentum import (
     MomentumTailEntry,
 )
@@ -107,23 +134,21 @@ from analysis.analysis_signals.engines.signal_families.mov_rsi import (
     RsiFailureSwing,
     RsiTailEntry,
 )
-from analysis.analysis_signals.engines.signal_families.options_vix import (
-    OvixAtrBreakEntry,
-    OvixFearUnwindEntry,
-    OvixPanicPeakEntry,
-    OvixSpikeEntry,
-)
-from analysis.analysis_signals.engines.signal_families.options_wall import (
-    WallBreachEntry,
-)
 from analysis.analysis_signals.engines.signal_families.rf_break import (
     RoofFloorEntry,
 )
 from analysis.analysis_signals.engines.signal_families.rebound import (
     ReboundEntry,
 )
+from analysis.analysis_signals.engines.signal_families.seesaw import (
+    SeeSawWashEntry,
+)
 from analysis.analysis_signals.engines.signal_families.volatility import (
     VolatilityTailEntry,
+)
+from analysis.analysis_signals import config as _cfg
+from analysis.analysis_signals.engines.no_action.entry import (
+    NO_ACTION_ENTRIES,
 )
 
 # registry order = pipeline order (the signal_type label's canonical
@@ -133,22 +158,31 @@ SIGNAL_FAMILY_ENTRIES: dict[str, list[type[RuleEntry]]] = {
     "bollinger": [BollBandEntry],
     "ma_cross": [MaCrossReclaimEntry, MaRetestEntry, MaGdepthEntry,
                  MaBreadthEntry],
-    "options_wall": [WallBreachEntry],
-    "options_vix": [OvixSpikeEntry, OvixPanicPeakEntry,
-                    OvixAtrBreakEntry, OvixFearUnwindEntry],
     "momentum": [MomentumTailEntry],
     "rf_break": [RoofFloorEntry],
     "rebound": [ReboundEntry],
     "macd": [MacdCrossEntry],
     "crowdedness": [CrowdTailEntry],
     "volatility": [VolatilityTailEntry],
+    "vwap": [VwapEntry],
+    "mfi": [MfiEntry],
+    "cmf": [CmfEntry],
+    "ad": [AdEntry],
+    "seesaw": [SeeSawWashEntry],
     "hedge_pairs": [HedgePairTrioEntry],
 }
 
-# families whose universe is the option underlyings, not the study
-# indices (resolved per sec_type by fetch/inputs.resolve_options_
-# universe; options_wall drops the SSE ETF underlyings)
-OPTIONS_FAMILIES = frozenset({"options_wall", "options_vix"})
+# the NO-ACTION rule entries (2026-12-13 migration, user-directed):
+# each standalone family's invalidation rules as INDEPENDENT sub
+# signal type rules — the negatives' entry appended LAST (registry
+# order = pipeline order: the marks need every family trigger fired
+# this run, so the entry is FIRED_AWARE and runs after the positives).
+# Gated on the tier's config switch (--no-no-action filters them out
+# in run_family); the portfolio family is out of scope as it always
+# was.
+if _cfg.NO_ACTION_ENABLED:
+    for _na_label, _na_entry in NO_ACTION_ENTRIES.items():
+        SIGNAL_FAMILY_ENTRIES.setdefault(_na_label, []).append(_na_entry)
 
 # the PORTFOLIO families (label → the portfolio_type label their
 # groups ride in analysis_signals.portfolio_signal_rules): the family
@@ -171,7 +205,6 @@ def family_label(label: str) -> str:
 __all__ = [
     "RuleEntry",
     "SIGNAL_FAMILY_ENTRIES",
-    "OPTIONS_FAMILIES",
     "FAMILY_PORTFOLIO_TYPE",
     "family_label",
 ]

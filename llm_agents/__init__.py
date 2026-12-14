@@ -54,7 +54,7 @@ Modules:
 
   * ``news_digestions`` — the per-article digestion agent: summarize each
     text.news article and score its sentiment in [-5, 5] into
-    text.news_digestions (see database/sql/text/04_news_digestions.sql).
+    text.news_digestions (see database/sql/text/news_digestions.sql).
     CLI::
 
         python -m llm_agents.news_digestions run [--limit 100] [--force]

@@ -8,7 +8,7 @@ import { LABEL_CODE } from "@api/services/infra/label-codes";
 import { HttpError } from "@api/lib/http";
 import type { MaSpreadSecType } from "@shared/types";
 
-const VALID_SEC_TYPES: ReadonlySet<MaSpreadSecType> = new Set(["etf", "index", "stock", "industry"]);
+const VALID_SEC_TYPES: ReadonlySet<MaSpreadSecType> = new Set(["etf", "index", "stock", "industry", "macro"]);
 
 /** The stored sec_type value of the analysis.mov_ave* tables AND the
  *  stats.market_regime* tables: their static.label_dim SMALLINT code
@@ -27,7 +27,7 @@ export function normalizeSecType(raw: string | undefined | null): MaSpreadSecTyp
   if (!VALID_SEC_TYPES.has(v as MaSpreadSecType)) {
     throw HttpError.invalidParam(
       "sec_type",
-      `got '${raw ?? ""}'. Expected 'etf', 'index', 'stock', or 'industry'.`,
+      `got '${raw ?? ""}'. Expected 'etf', 'index', 'stock', 'industry', or 'macro'.`,
     );
   }
   return v as MaSpreadSecType;
@@ -172,6 +172,82 @@ export const SEC_SOURCES: Record<MaSpreadSecType, SecSource> = {
             NULL::double precision AS macd_hist
           FROM stats.industry_basic_stats
           WHERE pool_size = 3 AND mean_close IS NOT NULL
+        )`,
+        withSecType: false,
+        inner: true,
+      },
+    ],
+    priceExpr: "t.close",
+    openExpr: "t.open",
+    highExpr: "t.high",
+    lowExpr: "t.low",
+    tradingAmtExpr: "t.trading_amount",
+  },
+  // Macro (code = stats.macro_classification.code): the union of the
+  // backing stats tables — macro_basic_stats (global daily family),
+  // us_index (SPX/IXIC/DJI/DXY), the US Treasury curve as the single
+  // 'ust' series (us_10y = close; no OHLC range), the US overnight rates
+  // as 'sofr' / 'iorb' (us_short_rate), and the CN macro series through
+  // stats.v_cn_macro_series (the PBoC policy side: omo_rate, lpr_1y,
+  // repo_cumulative …). Same shape as the industry branch: window-aggregate
+  // MAs over the union close, NULL EMA/MACD columns (recomputed API-side),
+  // trading_amount NULL (macro quote units are not CNY turnover). The
+  // series union is tiny (~25K rows + the CN observation rows), so the
+  // un-pushed-down window aggregate is cheap.
+  macro: {
+    identityTable: "stats.v_macro_series_identity",
+    chartTables: [
+      {
+        alias: "t",
+        table: `(
+          SELECT
+            s.code, s.date,
+            s.close, s.open, s.high, s.low,
+            NULL::double precision AS trading_amount,
+            AVG(s.close) OVER (PARTITION BY s.code ORDER BY s.date
+              ROWS BETWEEN 4 PRECEDING AND CURRENT ROW) AS ma5,
+            AVG(s.close) OVER (PARTITION BY s.code ORDER BY s.date
+              ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS ma20,
+            AVG(s.close) OVER (PARTITION BY s.code ORDER BY s.date
+              ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS ma60,
+            AVG(s.close) OVER (PARTITION BY s.code ORDER BY s.date
+              ROWS BETWEEN 119 PRECEDING AND CURRENT ROW) AS ma120,
+            AVG(s.close) OVER (PARTITION BY s.code ORDER BY s.date
+              ROWS BETWEEN 254 PRECEDING AND CURRENT ROW) AS ma252,
+            NULL::double precision AS ema6,
+            NULL::double precision AS ema12,
+            NULL::double precision AS ema26,
+            NULL::double precision AS macd_line,
+            NULL::double precision AS macd_signal,
+            NULL::double precision AS macd_hist
+          FROM (
+            SELECT code, date, close, open, high, low
+            FROM stats.macro_basic_stats WHERE close IS NOT NULL
+            UNION ALL
+            SELECT code, date, close, open, high, low
+            FROM stats.us_index WHERE close IS NOT NULL
+            UNION ALL
+            SELECT 'ust' AS code, date, us_10y AS close,
+                   NULL::double precision AS open,
+                   NULL::double precision AS high,
+                   NULL::double precision AS low
+            FROM stats.us_treasury WHERE us_10y IS NOT NULL
+            UNION ALL
+            SELECT 'sofr' AS code, date, sofr AS close,
+                   NULL::double precision AS open,
+                   NULL::double precision AS high,
+                   NULL::double precision AS low
+            FROM stats.us_short_rate WHERE sofr IS NOT NULL
+            UNION ALL
+            SELECT 'iorb' AS code, date, iorb AS close,
+                   NULL::double precision AS open,
+                   NULL::double precision AS high,
+                   NULL::double precision AS low
+            FROM stats.us_short_rate WHERE iorb IS NOT NULL
+            UNION ALL
+            SELECT code, date, close, open, high, low
+            FROM stats.v_cn_macro_series
+          ) s
         )`,
         withSecType: false,
         inner: true,

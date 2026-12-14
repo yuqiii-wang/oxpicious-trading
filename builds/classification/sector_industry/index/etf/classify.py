@@ -8,7 +8,7 @@ name; 'IB names' (foreign-branded ETFs lacking the standard Chinese
 suffix) are classified by their underlying index_name instead.
 
 Two special rules live here:
-  * OVERWRITE RULE — if the ETF name (with fund-owner prefix + legal suffix
+  * OVERWRITE RULE — if the ETF name (with fund-issuer prefix + legal suffix
     stripped) EXACTLY matches an index name, parent_index_code + the
     classification are overwritten to that index (corrects wrong CSV
     mappings when the ETF name embeds the correct index verbatim).
@@ -27,9 +27,9 @@ from database.sec_statics.classification import (
 )
 
 from builds.classification.sector_industry.exchange import _is_hk_name, _is_overseas_name
-from builds.classification.sector_industry.owners import (
+from builds.classification.sector_industry.issuers import (
     clean_etf_name_for_index_match,
-    match_etf_owner,
+    match_etf_issuer,
 )
 
 import logging
@@ -55,7 +55,7 @@ def classify_etfs(
     # directly.  'IB names' (foreign-branded ETFs) are classified by their
     # underlying index_name instead — see classify_etf_by_name().
     #
-    # OVERWRITE RULE: if the ETF name (with fund-owner prefix + legal suffix
+    # OVERWRITE RULE: if the ETF name (with fund-issuer prefix + legal suffix
     # stripped) EXACTLY matches an index name, the ETF inherits that index's
     # classification AND its parent_index_code is overwritten to the matched
     # index.  This corrects cases where the CSV's ETF→index mapping points
@@ -71,7 +71,7 @@ def classify_etfs(
 
     etfs: Dict[str, Any] = {}
     n_name_classified = 0
-    n_owner_matched = 0
+    n_issuer_matched = 0
     n_primary = 0
     n_overwritten = 0
     n_overseas_reclassified = 0
@@ -114,11 +114,11 @@ def classify_etfs(
                     is_ind = False
                     n_name_classified += 1
 
-        # Owner: match via CSV `管理人` full-name (preferred) or ETF-name alias.
-        owner_id, matched_alias = match_etf_owner(
+        # Issuer: match via CSV `管理人` full-name (preferred) or ETF-name alias.
+        issuer_id, matched_alias = match_etf_issuer(
             etf_name, r.get("manager", ""), full_name_to_id, alias_pairs)
-        if owner_id is not None:
-            n_owner_matched += 1
+        if issuer_id is not None:
+            n_issuer_matched += 1
 
         # parent_index_is_primary for ETFs: TRUE iff the ETF name (with the
         # issuer/manager prefix and legal suffix stripped) exactly matches the
@@ -193,8 +193,8 @@ def classify_etfs(
             "sector_id": sector_id,
             "industry_id": industry_id,
             "is_industry_not_strategy": is_ind,
-            "aum_yi": r.get("aum_yi"),
-            "owner_id": owner_id,
+            "aum": r.get("aum"),
+            "issuer_id": issuer_id,
         }
 
     if verbose:
@@ -208,6 +208,6 @@ def classify_etfs(
               f"({n_with_index} with classified parent index, "
               f"{n_name_classified} by name rules{ow_note}{os_note}, "
               f"{n_other} → OTHER, "
-              f"{n_owner_matched} owner-matched, {n_primary} primary)")
+              f"{n_issuer_matched} issuer-matched, {n_primary} primary)")
 
     return etfs

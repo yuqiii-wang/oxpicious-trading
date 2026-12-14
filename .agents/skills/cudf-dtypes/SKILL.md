@@ -208,22 +208,104 @@ with zero fallback lines:
   artifact is bit-identical (values + gate outcomes) AND the
   IN-PIPELINE run logs zero `[cudf fallback]` lines.
 
-## numba kernels — none in the repo today; the rule when one lands
+## numba kernel shelf (landed 2026-12-02) — the rules when adding one
 
-numba is absent from the repo (verified 2026-11-30); the multi-core JIT
-compile bursts in long runs come from cudf.pandas internals. When a
-kernel IS justified: declare it `@cached_njit` (never bare
-`@njit(...)` — the `_common.numba_cache` wrapper forces `cache=True`)
-and register a zero-arg warm callable with
-`NumbaCache.register(desc, lambda: kernel(...))` right after the
-definition, so `bootstrap_runtime` compiles it at startup instead of
-mid-pipeline. `NUMBA_CACHE_DIR` is pinned to `<repo>/.cache/numba` by
-bootstrap / `activate()` (gitignored; keyed by source hash + numba/LLVM
-version — a conda upgrade invalidates it cleanly). Never
-`import numba` before bootstrap has pinned the env var. Note the
-existing numba-state lottery above applies unchanged — numba.cuda
-initialized early still breaks cudf udf `.map` compilation, which is
-why `prewarm()` runs AFTER `activate()`, not before.
+The shelf lives in `_common/df_utils/kernels/numba_*.py`
+(`numba_rolling_quantile` — grouped rolling quantile + rank(pct) via an
+incremental sorted-window kernel, behind `rolling.py`'s
+`grouped_rolling_quantile` / `grouped_rolling_rank_pct`;
+`numba_expanding` — grouped expanding mean/std, CPU-njit only). Both
+are disk-cached (`NUMBA_CACHE_DIR` → `<repo>/.cache/numba`, gitignored;
+keyed by source hash + toolchain + compute capability for CUDA — a
+conda upgrade invalidates cleanly), registered for the startup prewarm,
+and wired by `bootstrap_runtime` (it imports the kernel modules between
+`activate()` and `NumbaCache.prewarm()` — registrations must precede
+the warm pass; importing numba there is safe, CUDA context init is
+what must stay after activate).
+
+Rules for a new kernel:
+
+- declare `@cached_cuda_jit` / `@cached_njit` (never bare `@njit` /
+  `@cuda.jit` — the `_common.numba_cache` wrappers force `cache=True`);
+- register a zero-arg warm callable with `NumbaCache.register(desc,
+  lambda: kernel(...))` right after the definition (guarded by
+  `cuda_is_available()` for CUDA entries — GPU exists only under
+  Linux/WSL);
+- never `import numba` before bootstrap has pinned `NUMBA_CACHE_DIR`;
+- **THE FMA RULE (2026-12-02 probes)**: numba's CUDA target compiles
+  NVVM with fmad=true — `a + b*c` silently becomes one-rounding FMA
+  and shifts results 1 ulp vs the CPU twin / pandas (81-row drift on
+  the quantile probe). So CUDA kernels perform NO float arithmetic:
+  they emit RAW quantities (order statistics, integer counts) and the
+  pandas float formulas are assembled HOST-side in numpy
+  (`np.where`-SELECT — an always-evaluated expression would flip
+  -0.0). Recursive float chains (expanding Kahan/Welford) can't be
+  split → those kernels are CPU-NJIT only (njit LLVM with fastmath off
+  does not contract, verified bit-identical).
+- **bit-parity is per-pandas-internals, not per-numpy-docs**: pandas
+  3.0.3's `roll_mean` outputs the Kahan high part `s/nobs` WITHOUT the
+  compensation, with a uniform-value special case (`consec >= nobs` →
+  `prev`) and all-same-sign clamps (`neg_ct` via signbit); `add_var`
+  is Welford with a KAHAN-COMPENSATED mean (`prev_mean = m - comp`) —
+  the plain-Welford form drifted 122 rows. Source of record: pandas
+  `_libs/window/aggregations.pyx` (archived at
+  `temp_scripts/ref/aggregations.pyx`).
+- rolling order statistics over grouped frames: use the sorted-window
+  incremental algorithm (binary-search insert/remove per slide) — the
+  naive per-row window rescan lost ~16x to pandas' incremental
+  skiplist at w=1260 on the 848k-row full-universe probe.
+- dispatch through the existing helpers (`rolling.py`) with a small
+  module MIN_ROWS gate + try/except one-shot-logged pandas fallback —
+  call sites never branch on the backend themselves. Note pandas'
+  GROUPED rolling `rank(center=True)` is boundary-contaminated (shifts
+  results across groups; pct > 1.0 observed) — the kernel refuses it
+  (dead path: zero call sites).
+- the numba-state lottery above applies unchanged — numba.cuda init
+  still breaks cudf udf `.map` compilation, which is why `prewarm()`
+  runs AFTER `activate()`, not before.
+- **`NumbaCache.prewarm()` is INCREMENTAL (2026-12-14)**: warmed
+  descriptions are tracked and `register` is deduped by description, so
+  a DOMAIN entry point imports its own kernel module after
+  `bootstrap_runtime()` and calls `NumbaCache.prewarm()` again — only the
+  newly registered kernels compile/load (the strategy trainer warms 7 in
+  0.1 s from disk; cold compile is ~5 s). A kernel module registers its
+  warm callables at import, as the shelf does.
+- **A `prange` body must be its own `@cached_njit` helper** when it needs
+  per-iteration allocated state: a conditionally-allocated buffer inside
+  the parallel loop fails to compile (`AssertionError: unexpected cycle in
+  lookup()` from the parfor reduction pass).
+- **BIT-PARITY TRAPS when a kernel replaces pandas / Python code**
+  (each one failed a run on the way to the trainer's kernels,
+  `strategy/factors_and_algos/_kernel/numba_kernels.py`; keep the
+  reference and verify bytes, not rounded numbers):
+  1. divide — `a / b` is NOT `a * (1 / b)` (one ulp);
+  2. **Python 3.12's builtin `sum()` over floats is Neumaier-compensated**
+     — a kernel's running `+=` is one ulp off it on MOST lists (17,301 of
+     20,000 random ones), enough to flip a 4-dp rounding; replicate it
+     (`numba_kernels._sum_step` / `_sum_close`), and keep the Python side
+     on `sum()` over the SAME element order;
+  3. a derived series may read a STORED (rounded) value rather than the
+     raw one the producing loop used (the engine's daily rows normalize
+     on the first BUY's 6-dp stored fill);
+  4. a carried-state reduction (state entering each block from the last)
+     has NO bit-exact per-block shortcut — "exact in real arithmetic" is
+     not exact; replay the loop op-for-op (still 1,000× faster than
+     NumPy at 400 trials × 12,870 splits).
+- **CUDA kernels MAY hold float add / subtract / compare / divide chains**
+  — the FMA rule bars MULTIPLICATION feeding an add (the only thing NVVM's
+  `fmad=true` contracts); division keeps NVVM's default IEEE `prec-div`.
+  The bar for such a kernel: its output verified bit-identical to the
+  `@cached_njit` CPU twin AND to the Python reference (the CSCV span
+  Calmar: 5,148,000 values, 0 differing). `math.pow` is NOT libm's `pow`
+  on the device — keep anything feeding a rounding-sensitive decision
+  (a CI bound) on the CPU.
+- a CUDA kernel cannot call an `@njit` helper — compile ONE plain
+  implementation twice, `cached_njit(inline="always")(impl)` for the CPU
+  and `cuda.jit(device=True, inline="always")(impl)` for the device (the
+  shelf's `_lower_bound_impl` pattern).
+- `@cached_njit(parallel=True)` costs ~0.1–0.2 ms of thread wake-up per
+  call even for tiny inputs (24 threads): fine at the 0.3 ms/eval the
+  trainer pays, but do not wrap sub-100-microsecond work in `prange`.
 
 ## Misdiagnosis guard — these are NOT dtype problems
 

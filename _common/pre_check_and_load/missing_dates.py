@@ -126,6 +126,87 @@ async def find_missing_keys(
 # ============================================================================
 # Analysis missing-dates detection -- used by analyze_* scripts
 # ============================================================================
+
+# ---------------------------------------------------------------------------
+# The bounded existing-date probe shared by the three checks below: which
+# CANDIDATE dates the target already holds at one sec_type.
+#
+# Existence per date needs ONE row. The 2026-12-08 form (DISTINCT date
+# WHERE sec_type = $1 AND date = ANY($2)) still read EVERY index entry of the
+# sec_type -- the candidates are nearly the whole history and almost all of
+# them exist, and every entry on a not-all-visible heap page costs a fetch:
+# monitor.sql_audit + pg_stat_statements (2026-12-13) put the 12-table family
+# at 241 calls / 1,166s / 23.5M disk block reads (~180 GB) in one server life,
+# 28s a call over analysis.mov_ave_spreads_roof_floor_estimates and past the
+# statement timeout for stocks.
+#
+# SEEK: one index descent per candidate, stopped at its first row. The
+# LATERAL subquery's LIMIT 1 keeps the plan a seek -- the semi-join an EXISTS
+# would leave to the planner turns into a whole-table hash join on part of the
+# family (analysis.mov_ave_money_flow 11s vs 2s). SCAN: the former range, for
+# a table with no index a (sec_type, date) probe descends -- there a seek per
+# candidate rescans the table instead (analysis.margin_tech_stats carries
+# only its (code, sec_type, date) PK). The catalog fact choosing the form is
+# asked per call (a sub-millisecond pg_index lookup). Measured on the 18
+# tables the callers pass (2026-12-13, replica): the seek form answers 1,813
+# candidates in 3-315ms warm where the range took 2s-180s+, identical result
+# sets on all of them.
+# ---------------------------------------------------------------------------
+_SEEK_SQL = """
+SELECT c."{date_column}" AS "{date_column}"
+FROM unnest($2::date[]) AS c("{date_column}")
+CROSS JOIN LATERAL (
+    SELECT 1 FROM {table} t
+    WHERE t.sec_type = $1 AND t."{date_column}" = c."{date_column}"
+    LIMIT 1
+) AS ex
+"""
+
+_SCAN_SQL = """
+SELECT DISTINCT "{date_column}" FROM {table}
+WHERE sec_type = $1 AND "{date_column}" = ANY($2)
+"""
+
+# A valid, non-partial index (the table's own, or the partitioned index of a
+# partitioned table) whose leading key is the date column, or (sec_type, date).
+_CAN_SEEK_SQL = """
+SELECT EXISTS (
+    SELECT 1
+    FROM pg_index i
+    WHERE i.indrelid = $1::regclass
+      AND i.indisvalid
+      AND i.indpred IS NULL
+      AND (i.indkey[0] = (SELECT a.attnum FROM pg_attribute a
+                          WHERE a.attrelid = i.indrelid AND a.attname = $2)
+           OR (i.indkey[0] = (SELECT a.attnum FROM pg_attribute a
+                              WHERE a.attrelid = i.indrelid AND a.attname = 'sec_type')
+               AND i.indkey[1] = (SELECT a.attnum FROM pg_attribute a
+                                  WHERE a.attrelid = i.indrelid AND a.attname = $2)))
+)
+"""
+
+
+async def _existing_dates_async(
+    conn,
+    table: str,
+    date_column: str,
+    sec_type: str | int,
+    candidates: Sequence[datetime.date],
+) -> Set[datetime.date]:
+    """The subset of ``candidates`` that ``table`` already holds at
+    ``sec_type`` -- the SEEK or the SCAN form, by the catalog fact (see the
+    probe note above). An empty candidate list is answered without a query."""
+    if not candidates:
+        return set()
+    can_seek = await conn.fetchval(_CAN_SEEK_SQL, table, date_column)
+    rows = await conn.fetch(
+        (_SEEK_SQL if can_seek else _SCAN_SQL).format(
+            table=table, date_column=date_column),
+        sec_type, sorted(candidates),
+    )
+    return {r[date_column] for r in rows if r[date_column] is not None}
+
+
 async def find_missing_analysis_dates(
     conn,
     analysis_table: str,
@@ -169,35 +250,41 @@ async def find_missing_analysis_dates(
         has every source date (DB is up to date) or if all sources are
         empty.
     """
-    # Existing dates in the analysis table (optionally scoped to one
-    # sec_type). When sec_type is None the query spans all sec_types --
-    # which is a bug for multi-sec_type PK tables: a date populated for
-    # one sec_type would mask the same date being missing for another.
-    # The per-sec_type scope fixes this.
-    if sec_type is not None:
-        existing_rows = await conn.fetch(
-            f'SELECT DISTINCT "{date_column}" FROM {analysis_table} '
-            f"WHERE sec_type = $1",
-            sec_type,
-        )
-    else:
-        existing_rows = await conn.fetch(
-            f'SELECT DISTINCT "{date_column}" FROM {analysis_table}'
-        )
-    existing_dates = {
-        r[date_column] for r in existing_rows if r[date_column] is not None
-    }
-
     # Source dates = UNION across all source identity tables. Source
     # tables are NOT filtered by sec_type -- each identity table already
     # represents exactly one sec_type (stats.etf_identity / index_identity /
-    # stock_identity), so scoping would be redundant.
+    # stock_identity), so scoping would be redundant. Gathered FIRST so
+    # the existing-dates probe below can be bounded to them.
     source_dates: Set[datetime.date] = set()
     for tbl in source_identity_tables:
         rows = await conn.fetch(f'SELECT DISTINCT "{date_column}" FROM {tbl}')
         for r in rows:
             if r[date_column] is not None:
                 source_dates.add(r[date_column])
+
+    # Existing dates in the analysis table (optionally scoped to one
+    # sec_type). When sec_type is None the query spans all sec_types --
+    # which is a bug for multi-sec_type PK tables: a date populated for
+    # one sec_type would mask the same date being missing for another
+    # sec_type. The per-sec_type scope fixes this.
+    #
+    # The per-sec_type probe is bounded to the SOURCE dates (the
+    # subtraction can only miss a date among the candidates, so existing
+    # dates outside the source set are dead weight): the per-candidate
+    # seek of _existing_dates_async (2026-12-13) -- the DISTINCT-over-the-
+    # table probe re-read the whole table per call (monitor.sql_audit:
+    # 164s avg over the 61 GB estimates table).
+    if sec_type is not None:
+        existing_dates = await _existing_dates_async(
+            conn, analysis_table, date_column, sec_type, sorted(source_dates),
+        )
+    else:
+        existing_rows = await conn.fetch(
+            f'SELECT DISTINCT "{date_column}" FROM {analysis_table}'
+        )
+        existing_dates = {
+            r[date_column] for r in existing_rows if r[date_column] is not None
+        }
 
     return source_dates - existing_dates
 
@@ -222,7 +309,7 @@ async def filter_rows_to_missing_dates_async(
 
     In --force mode (table was just truncated), all dates are missing, so
     this is effectively a no-op (returns all rows). The overhead is one
-    ``SELECT DISTINCT date`` query per call.
+    existing-date probe per call.
 
     Used by analysis.mov_ave_spread (detail) and
     analysis.market_beta (main table) to skip
@@ -252,16 +339,17 @@ async def filter_rows_to_missing_dates_async(
     # Local scope to avoid pulling in the existing-key tuples when we
     # only care about date-level missingness. Scoping by sec_type ensures
     # that a date populated for one sec_type does not mask the same date
-    # being missing for another sec_type (the global check bug).
+    # being missing for another sec_type (the global check bug). The
+    # probe is bounded to the rows' own candidate dates (the subtraction
+    # can only miss among them) and seeks them one by one
+    # (_existing_dates_async) — this runs per written chunk per sec_type,
+    # and each call used to re-read the whole target table
+    # (monitor.sql_audit: the 164s DISTINCT-date family).
     if sec_type is not None:
-        existing_rows = await conn.fetch(
-            f'SELECT DISTINCT "{date_key}" FROM {table} WHERE sec_type = $1',
-            sec_type,
+        existing_dates = await _existing_dates_async(
+            conn, table, date_key, sec_type,
+            [d for d in source_dates if d is not None],
         )
-        existing_dates = {
-            d for d in map(itemgetter(date_key), existing_rows)
-            if d is not None
-        }
         missing = source_dates - existing_dates
     else:
         missing = await find_missing_dates(conn, table, source_dates)
@@ -305,14 +393,19 @@ async def filter_frame_to_missing_dates_async(
     from _common.df_utils import host_array
 
     if sec_type is not None:
-        existing_rows = await conn.fetch(
-            f'SELECT DISTINCT "{date_key}" FROM {table} WHERE sec_type = $1',
-            sec_type,
+        # Probe bounded to the frame's own candidate dates (the anti-join
+        # below can only keep a date among them), seeked one by one
+        # (_existing_dates_async) — this runs per written chunk.
+        # numpy datetime64 -> python datetime.date (asyncpg binds a
+        # date[]; a timestamp[] compare would defeat the (sec_type, date)
+        # index and cast the column).
+        candidates = sorted({
+            d.date() if isinstance(d, datetime.datetime) else d
+            for d in df[date_key].dropna().to_numpy().tolist()
+        })
+        existing_dates = await _existing_dates_async(
+            conn, table, date_key, sec_type, candidates,
         )
-        existing_dates = {
-            d for d in map(itemgetter(date_key), existing_rows)
-            if d is not None
-        }
     else:
         existing_rows = await conn.fetch(
             f'SELECT DISTINCT "{date_key}" FROM {table}'

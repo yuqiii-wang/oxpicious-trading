@@ -3,7 +3,8 @@
  */
 import type {
   MarketBetaAggRow,
-  MarketBetaChartResponse,
+  MarketBetaIndex,
+  MarketBetaIndustryChart,
 } from "@shared/types";
 import type { BaseChartProps } from "@/shared/charts/base-chart";
 import type { InsightPageIdentity } from "@/shared/ai-ask/insightPages";
@@ -17,12 +18,11 @@ export type PoolSize = "all" | "small" | "mid" | "large";
  *  days on the calendar grid). */
 export type CorrWindow = "20d" | "60d" | "252d";
 
-/** Rolling-days selector for the BenchmarkPriceChart shade overlay.
- *  Each value picks one of the 6 pre-materialized
- *  benchmark_non_this_industry_rolling_{N}days_price columns from
- *  analysis.industry_attributions. The dropdown lets the user pick which
- *  trailing window (5 / 20 / 60 / 120 / 252 / 504 trading days) drives the
- *  non-this-industry shade. 120d (~6 months) is the default. */
+/** Rolling-days selector for the HypesAndDrainsChart window dropdown —
+ *  the pre-computed period_days values of analysis.industry_hypes_and_drains
+ *  (5 / 20 / 60 / 120 / 252 / 504 trading days). (It used to also select the
+ *  BenchmarkPriceChart's shade column; that overlay is FIXED at the only
+ *  materialized 60d window since the 2026-12-12 consolidation.) */
 export type RollingDays = 5 | 20 | 60 | 120 | 252 | 504;
 
 /**
@@ -35,9 +35,16 @@ export interface PerIndustryAggregation {
   aggregation: MarketBetaAggRow[];
 }
 
+/** One industry slice + the page's benchmark overlay series — the merged
+ *  chart data the correlation view plots. The API serves the benchmark
+ *  series separately (fetched once per page); the page injects them here. */
+export type MergedChartData = MarketBetaIndustryChart & {
+  benchmarks: MarketBetaIndex[];
+};
+
 /** Props for the main MarketBetaPlot card. */
 export interface PlotProps {
-  data: MarketBetaChartResponse;
+  data: MergedChartData;
   /** When true, the data is a merge of multiple industries. The single
    *  mean/var overlay is hidden; instead, when meanOnly is ON, one mean
    *  curve per industry is rendered (each in a distinct color). */
@@ -45,10 +52,10 @@ export interface PlotProps {
   /** Number of source industries in the merge (1 when single-select). Used
    *  only for the subtitle when multiIndustry is true. */
   numIndustries: number;
-  /** Per-industry chart responses (the un-merged source data). Used to build
+  /** Per-industry chart slices (the un-merged source data). Used to build
    *  per-industry aggregation sets for the multi-industry mean overlay. Empty
    *  in single-industry mode (the merged `data.aggregation` is used instead). */
-  chartDataList: MarketBetaChartResponse[];
+  chartDataList: MarketBetaIndustryChart[];
   /** Effective industry IDs driving the correlation plot (selected industries
    *  + strategy themes + industries derived from L3 codes — the same set the
    *  merged chart fetches). The always-visible Correlation section fetches
@@ -172,10 +179,10 @@ export interface HypesAndDrainsChartProps {
  *  migrated from the standalone "Sec Allocation Perf Attribution" commons
  *  analysis). Reuses the Market Beta classification-nav selection. */
 export interface IndexAllocationViewProps {
-  /** Per-industry chart responses already fetched by the Market Beta
-   *  page (one per selected industry, including strategy-only codes fetched
-   *  by code). The view resolves its target index set from these. */
-  chartDataList: MarketBetaChartResponse[];
+  /** Per-industry chart slices already fetched by the Market Beta page
+   *  (one per selected industry, including strategy-only codes fetched by
+   *  code). The view resolves its target index set from these. */
+  chartDataList: MarketBetaIndustryChart[];
   /** L3-selected index codes (empty → use ALL member indices of the selected
    *  industries). */
   selectedItemCodes: string[];

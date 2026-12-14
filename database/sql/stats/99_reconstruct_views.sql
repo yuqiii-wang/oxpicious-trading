@@ -78,6 +78,9 @@ SELECT
     t.cb_30y,
     t.cb_40y,
     t.cb_50y,
+    t.cb_all,
+    t.cb_short,
+    t.cb_long,
     -- Treasury term spreads (tenor − 1Y)
     t.term_spread_2y,
     t.term_spread_3y,
@@ -89,6 +92,7 @@ SELECT
     t.term_spread_30y,
     t.term_spread_40y,
     t.term_spread_50y,
+    t.term_spread_long,
     -- LPR (monthly)
     l.lpr_1y,
     l.lpr_5y
@@ -456,6 +460,144 @@ FROM stats.us_macro_identity i
 LEFT JOIN stats.us_treasury t ON i.date = t.date;
 
 COMMENT ON VIEW stats.v_us_treasury_daily IS 'Reconstructed US macro daily view (date-grain face): JOIN of us_macro_identity + us_treasury (US Treasury par yield curve 1m..30y + 2s10s/3m10s term spreads, all %). US business days; equity-index bars live in stats.us_index by (code, date).';
+
+-- ----------------------------------------------------------------------------
+-- View: v_us_short_rate_daily
+--   The US overnight-rates face of the family, same JOIN-on-date shape as
+--   v_us_treasury_daily: one row per US business day (identity) + SOFR
+--   (rate, percentiles, volume) + the IORB administered rate + the derived
+--   SOFR−IORB spread. IORB is a policy STEP — rows persist its value across
+--   the days an FOMC decision leaves it unchanged; NULL before 2021-07-29.
+--   DROP first (see v_etf_margin note re: column insertion).
+-- ----------------------------------------------------------------------------
+DROP VIEW IF EXISTS stats.v_us_short_rate_daily;
+CREATE OR REPLACE VIEW stats.v_us_short_rate_daily AS
+SELECT
+    i.date,
+    -- SOFR (market overnight) + its percentiles / volume
+    r.sofr,
+    r.sofr_p1,
+    r.sofr_p25,
+    r.sofr_p75,
+    r.sofr_p99,
+    r.sofr_volume_bn,
+    -- IORB (Fed administered policy rate)
+    r.iorb,
+    -- derived in builds.us_macro
+    r.sofr_iorb_spread
+FROM stats.us_macro_identity i
+LEFT JOIN stats.us_short_rate r ON i.date = r.date;
+
+COMMENT ON VIEW stats.v_us_short_rate_daily IS 'Reconstructed US overnight-rates view (date-grain face): JOIN of us_macro_identity + us_short_rate (SOFR + percentiles + USD-bn volume, IORB administered rate, SOFR−IORB spread; rates %). US business days; IORB is a policy step, NULL before 2021-07-29.';
+
+-- ----------------------------------------------------------------------------
+-- View: v_pboc_monthly
+--   The PBoC monthly statistics family's date-grain face via LEFT JOIN on
+--   date: one row per calendar MONTH-END (stats.pboc_monthly_identity) +
+--   the five statistics satellites — AFRE flow (元), AFRE stock
+--   (元 + % growth), official reserve assets (亿美元 / 亿SDR / 万盎司),
+--   the depository corporations survey (money & credit, 元, + the derived
+--   money growth and the comparable-caliber M1 appendix) and overseas RMB
+--   asset holdings (元). A satellite column is NULL on a month-end that
+--   table does not carry (the overseas table lags the others) or that the
+--   source does not publish for that month.
+--   DROP first (see v_etf_margin note re: column insertion).
+-- ----------------------------------------------------------------------------
+DROP VIEW IF EXISTS stats.v_pboc_monthly;
+CREATE OR REPLACE VIEW stats.v_pboc_monthly AS
+SELECT
+    i.date,
+    -- AFRE flow / increment (元)
+    f.afre_flow,
+    f.afre_rmb_loans,
+    f.afre_fx_loans,
+    f.afre_entrusted_loans,
+    f.afre_trust_loans,
+    f.afre_undiscounted_ba,
+    f.afre_corporate_bonds,
+    f.afre_government_bonds,
+    f.afre_equity_financing,
+    f.afre_abs,
+    f.afre_loans_written_off,
+    -- AFRE stock (元) + published YoY growth (%)
+    s.afre_stock,
+    s.afre_stock_growth_pct,
+    s.afre_rmb_loans_stock,
+    s.afre_rmb_loans_growth_pct,
+    s.afre_fx_loans_stock,
+    s.afre_fx_loans_growth_pct,
+    s.afre_entrusted_loans_stock,
+    s.afre_entrusted_loans_growth_pct,
+    s.afre_trust_loans_stock,
+    s.afre_trust_loans_growth_pct,
+    s.afre_undiscounted_ba_stock,
+    s.afre_undiscounted_ba_growth_pct,
+    s.afre_corporate_bonds_stock,
+    s.afre_corporate_bonds_growth_pct,
+    s.afre_government_bonds_stock,
+    s.afre_government_bonds_growth_pct,
+    s.afre_equity_financing_stock,
+    s.afre_equity_financing_growth_pct,
+    s.afre_abs_stock,
+    s.afre_abs_growth_pct,
+    s.afre_loans_written_off_stock,
+    s.afre_loans_written_off_growth_pct,
+    -- official reserve assets (亿美元 / 亿SDR / 万盎司)
+    r.reserve_fx,
+    r.reserve_fx_sdr,
+    r.reserve_imf_position,
+    r.reserve_imf_position_sdr,
+    r.reserve_sdr_holdings,
+    r.reserve_sdr_holdings_sdr,
+    r.reserve_gold,
+    r.reserve_gold_sdr,
+    r.reserve_gold_10k_oz,
+    r.reserve_other,
+    r.reserve_other_sdr,
+    r.reserve_total,
+    r.reserve_total_sdr,
+    -- depository corporations survey (元, % growth)
+    d.net_foreign_assets,
+    d.domestic_credit,
+    d.claims_on_government,
+    d.claims_on_nonfin_sectors,
+    d.claims_on_other_fin_sectors,
+    d.m2,
+    d.m1,
+    d.m0,
+    d.corporate_demand_deposits,
+    d.demand_deposits,
+    d.payment_provisions,
+    d.quasi_money,
+    d.corporate_time_deposits,
+    d.time_deposits,
+    d.personal_deposits,
+    d.other_deposits,
+    d.deposits_excluded_m2,
+    d.bonds,
+    d.paid_in_capital,
+    d.other_items_net,
+    -- derived in builds.pboc_stats
+    d.m0_yoy_pct,
+    d.m1_yoy_pct,
+    d.m2_yoy_pct,
+    -- the PBoC's comparable-caliber M1 appendix
+    d.m1_comparable_balance,
+    d.m1_comparable_yoy_pct,
+    -- overseas RMB asset holdings (元)
+    o.overseas_equities,
+    o.overseas_bonds,
+    o.overseas_loans,
+    o.overseas_deposits,
+    o.overseas_total
+FROM stats.pboc_monthly_identity i
+LEFT JOIN stats.pboc_afre_flow f ON i.date = f.date
+LEFT JOIN stats.pboc_afre_stock s ON i.date = s.date
+LEFT JOIN stats.pboc_official_reserve r ON i.date = r.date
+LEFT JOIN stats.pboc_depository_corp_survey d ON i.date = d.date
+LEFT JOIN stats.pboc_overseas_rmb_assets o ON i.date = o.date;
+
+COMMENT ON VIEW stats.v_pboc_monthly IS 'Reconstructed PBoC monthly statistics view (month-end grain face): pboc_monthly_identity LEFT JOIN the five satellites — AFRE flow (元), AFRE stock (元 + published YoY %), official reserve assets (亿美元 / 亿SDR / 万盎司), the depository corporations survey (money & credit in 元 + the derived M0/M1/M2 YoY % + the comparable-caliber M1 appendix) and overseas RMB asset holdings (元). One row per calendar month-end from 2020-01; a satellite''s columns are NULL where that table has no row for the month.';
 
 
 -- ============================================================================

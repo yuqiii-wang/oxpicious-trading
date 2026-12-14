@@ -43,9 +43,80 @@ import {
 import { SignalActionChip } from "@/shared/components/signal-action";
 import { SignalCodeTrendChart } from "@/shared/components/signal-code-trend";
 import { regimeAccentColor } from "@/shared/charts/regimeBands";
+import { BaseChart, useChartData, useChartThemeMode } from "@/shared/charts/base-chart";
 import { fmtDate } from "@/shared/datetime";
 import type { CodeTrendSecType } from "@/ui/OhlcChart";
-import type { ForecastNextDayRow } from "@/lib/api-client";
+import type { StrategySecType } from "@shared/types";
+import {
+  fetchDebtRoofFloor,
+  type ForecastNextDayRow,
+} from "@/lib/api-client";
+import {
+  buildCurveSignalOption,
+  CURVE_RULE_TYPES,
+  evaluateCurveRoofFloorRule,
+  type CurveRuleTypeId,
+} from "@/analysis/pages/Debt/chartOption/curveSignalOption";
+
+function splitDebtCode(code: string): { curve: string; tenor: string } | null {
+  const sep = code.lastIndexOf("_");
+  if (sep <= 0 || sep >= code.length - 1) return null;
+  return { curve: code.slice(0, sep), tenor: code.slice(sep + 1) };
+}
+
+function subTypeToCurveRuleId(sub: string | null | undefined): CurveRuleTypeId {
+  if (sub === "debt_rf_touch") return "touch";
+  if (sub === "debt_rf_trendline_reject") return "trendline_reject";
+  return "reject";
+}
+
+function DebtForecastExpansionChart({
+  code,
+  subType,
+}: {
+  code: string;
+  subType: string | null;
+}) {
+  const themeMode = useChartThemeMode();
+  const parsed = useMemo(() => splitDebtCode(code), [code]);
+  const { data, loading, error } = useChartData(
+    () =>
+      parsed
+        ? fetchDebtRoofFloor(parsed.curve, parsed.tenor)
+        : Promise.resolve(null),
+    [parsed],
+  );
+  const typeId = subTypeToCurveRuleId(subType);
+  const typeDef =
+    CURVE_RULE_TYPES.find((t) => t.id === typeId) ?? CURVE_RULE_TYPES[0];
+  const option = useMemo(() => {
+    const lines = data?.lines ?? [];
+    const estimates = data?.estimates ?? [];
+    if (lines.length === 0 || estimates.length !== lines.length) {
+      return null;
+    }
+    const evaluation = evaluateCurveRoofFloorRule(lines, estimates, typeId);
+    return buildCurveSignalOption(
+      lines,
+      estimates,
+      evaluation,
+      typeDef,
+      themeMode,
+      null,
+    ).option;
+  }, [data, typeId, typeDef, themeMode]);
+
+  return (
+    <BaseChart
+      variant="bare"
+      loading={loading}
+      error={error ? `Failed to load yield curve: ${error}` : null}
+      option={option}
+      emptyText={`No yield curve data for ${code}`}
+      height={320}
+    />
+  );
+}
 
 /** The σ rung label (−kσ / +kσ) — the scenario's name. */
 function rungLabel(direction: string, sigmaMult: number): string {
@@ -131,23 +202,34 @@ function groupByScenarioCode(
 /** The Scenario cell — the σ rung + the projected close, the anchor's
  *  scenario stats in the tooltip. Indented + regular weight on the
  *  expansion rows, flush + bold on the parent rows. */
-function scenarioCell(s: ForecastNextDayRow, indented = false) {
-  return (
-    <Tooltip
-      title={[
+function scenarioCell(
+  s: ForecastNextDayRow,
+  isDebt: boolean,
+  indented = false,
+) {
+  const tooltipLines = isDebt
+    ? [
+        `anchor ${fmtDate(s.anchor_date)}`,
+        `base yield ${Number(s.base_close).toFixed(4)}%`,
+        `σ20 ${(Number(s.sigma_20d_pct) * 100).toFixed(2)}bp`,
+        `shift ${Number(s.forecast_change_pct) >= 0 ? "+" : ""}${(Number(s.forecast_change_pct) * 100).toFixed(2)}bp`,
+      ]
+    : [
         `anchor ${fmtDate(s.anchor_date)}`,
         `base close ${Number(s.base_close).toFixed(2)}`,
         `σ20 ${Number(s.sigma_20d_pct).toFixed(3)}%`,
         `change ${Number(s.forecast_change_pct) >= 0 ? "+" : ""}${Number(s.forecast_change_pct).toFixed(2)}%`,
-      ].join(" · ")}
-      arrow
-    >
+      ];
+  return (
+    <Tooltip title={tooltipLines.join(" · ")} arrow>
       <TableCell sx={{ whiteSpace: "nowrap", pl: indented ? 6 : 2 }}>
         <Box component="span" sx={{ fontWeight: indented ? 400 : 600 }}>
           {rungLabel(s.direction, s.sigma_mult)}
         </Box>
         <Box component="span" sx={{ color: "text.secondary", ml: 1 }}>
-          {Number(s.forecast_close).toFixed(2)}
+          {isDebt
+            ? `${Number(s.forecast_close).toFixed(4)}%`
+            : Number(s.forecast_close).toFixed(2)}
         </Box>
       </TableCell>
     </Tooltip>
@@ -157,10 +239,10 @@ function scenarioCell(s: ForecastNextDayRow, indented = false) {
 /** The no-signal row's cells — the scenario + the code, then the muted
  *  marker spanning the signal columns (the caller's Count cell closes
  *  the row). */
-function summaryCells(s: ForecastNextDayRow) {
+function summaryCells(s: ForecastNextDayRow, isDebt: boolean) {
   return (
     <>
-      {scenarioCell(s)}
+      {scenarioCell(s, isDebt)}
       {codeCell(s.code, s.code_name)}
       <TableCell
         colSpan={8}
@@ -180,10 +262,11 @@ export function ForecastSignalsTable({
   /** The register rows (the latest anchor per code, or one code's). */
   rows: ForecastNextDayRow[];
   loading: boolean;
-  /** The register's security type — the signal plot's baseline source. */
-  secType: CodeTrendSecType;
+  /** The register's security/debt scope — drives chart + yield formatting. */
+  secType: StrategySecType;
 }) {
   const theme = useTheme();
+  const isDebt = secType === "debt";
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const groups = useMemo(() => groupByScenarioCode(rows), [rows]);
 
@@ -271,8 +354,10 @@ export function ForecastSignalsTable({
           {groups.map((g, i) => {
             const expanded = expandedKey === g.key;
             const noSignal = g.fired.length === 0;
-            // only a multi-signal scenario holds collapsed rows to show
-            const expandable = g.fired.length > 1;
+            // allow expanding any triggered row on debt (so users can inspect
+            // the yield curve + band chart even on 1-trigger rows) and any
+            // multi-signal row on equity
+            const expandable = isDebt ? g.fired.length >= 1 : g.fired.length > 1;
             // a scenario block's first row opens on a heavier rule
             const opensScenario =
               i > 0 && groups[i - 1].scenarioKey !== g.scenarioKey;
@@ -297,7 +382,7 @@ export function ForecastSignalsTable({
                   }}
                 >
                   {noSignal
-                    ? summaryCells(g.rep)
+                    ? summaryCells(g.rep, isDebt)
                     : detailCells(g.rep, theme, false)}
                   <TableCell
                     align="right"
@@ -326,13 +411,20 @@ export function ForecastSignalsTable({
                       sx={{ p: 0, border: "none", bgcolor: "background.default" }}
                     >
                       <Box sx={{ px: 1.5, py: 1.5 }}>
-                        <SignalCodeTrendChart
-                          secType={secType}
-                          code={g.rep.code}
-                          name={g.rep.code_name ?? undefined}
-                          anchorDate={g.rep.anchor_date}
-                          height={320}
-                        />
+                        {isDebt ? (
+                          <DebtForecastExpansionChart
+                            code={g.rep.code}
+                            subType={g.rep.signal_sub_type}
+                          />
+                        ) : (
+                          <SignalCodeTrendChart
+                            secType={secType as CodeTrendSecType}
+                            code={g.rep.code}
+                            name={g.rep.code_name ?? undefined}
+                            anchorDate={g.rep.anchor_date}
+                            height={320}
+                          />
+                        )}
                       </Box>
                     </TableCell>
                   </TableRow>
@@ -354,7 +446,7 @@ export function ForecastSignalsTable({
   ) {
     return (
       <>
-        {scenarioCell(s, indented)}
+        {scenarioCell(s, isDebt, indented)}
         {codeCell(s.code, s.code_name)}
         <TableCell sx={{ whiteSpace: "nowrap" }}>
           {s.signal_type} · {s.signal_sub_type}

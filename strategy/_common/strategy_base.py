@@ -1,7 +1,8 @@
 """StrategyPipeline — ABC for strategy.* entry points.
 
 Extends :class:`_common.data_pipeline.DataPipeline` with the DB lifecycle
-shared by the strategy runners (singleton_trading, _optm_engine):
+shared by the strategy runners (singleton_trading, the kernel
+trainer ``_kernel.train``):
 
   - connection via ``get_db_or_exit()`` (transient-error retry, exit(1)
     on permanent failure) opened by the ``amain()`` template before

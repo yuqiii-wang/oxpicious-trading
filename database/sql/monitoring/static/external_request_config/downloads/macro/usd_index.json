@@ -1,0 +1,31 @@
+[
+  {
+    "service": "downloads.macro.usd_index",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 10,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 60,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": 600,
+    "settle_sleep_sec": null,
+    "urls": {
+      "sina_forex_kline": "https://vip.stock.finance.sina.com.cn/forex/api/jsonp.php/var%20t=/NewForexService.getDayKLine",
+      "sina_forex_page": "https://finance.sina.com.cn/money/forex/",
+      "sina_hq_url": "https://hq.sinajs.cn/list={symbols}",
+      "frankfurter_range": "https://api.frankfurter.dev/v1/{start}..{end}",
+      "frankfurter_page": "https://frankfurter.dev/",
+      "eastmoney_kline": "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+      "eastmoney_quote_page": "https://quote.eastmoney.com/globalindex/"
+    },
+    "notes": "US Dollar Index daily bars (stats.us_index code DXY). Split into one-time archive (downloads.macro.usd_index.archive: sina 6-pair ICE full 2020+ history -> frankfurter -> eastmoney) and daily incremental (downloads.macro.usd_index: sina 1-day direct DINIW quote 113B -> frankfurter 14-day range ~700B -> sina 6-pair 1-day FX quote 1KB). Base sleep 10 s (2026-12-03).",
+    "source_ref": "downloads/macro/usd_index/__main__.py; downloads/macro/usd_index/archive.py; downloads/macro/usd_index/_endpoints.py",
+    "updated_at": "2026-12-03T00:00:00.000000+00:00"
+  }
+]

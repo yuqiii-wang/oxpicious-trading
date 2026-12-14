@@ -5,9 +5,10 @@ that declares one. The freq-calendar rule (arrangement.py) asks "did
 it run since the window re-opened?"; the pre-check asks the question
 that decides whether a step has work at all — "is its data there?":
 
- 1. the DB table: which of the latest CLOSED sessions (trading days
-    ending at the 15:00-closed one) are absent from the service's data
-    table;
+ 1. the DB table: which of the latest expected sessions (trading days
+    ending at the service's own ``start_time`` rollover from
+    ``service_config/`` — 15:30, 17:00, or 21:00 Asia/Shanghai; never
+    hardcoded to 15:00) are absent from the service's data table;
  2. the source csv: for a service whose input is a downloaded file, is
     each absent session's file staged on disk yet?
 
@@ -88,7 +89,7 @@ import json
 import logging
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, time as clock_time, timedelta
 from pathlib import Path
 from string import Formatter
 from typing import Literal
@@ -98,11 +99,13 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from _common._holidays_and_weekdays import (
     business_days,
-    expected_publish_session,
+    is_trading_day,
+    last_business_day,
     recent_trading_day_cutoff,
 )
 from _common.caution_log import record_service_error
 from _common.db_commons import get_db_connection_async
+from _common.service_heartbeat import DEFAULT_START_TIME, start_time_for
 from _common.sql_views import frag, render_sql_view
 
 logger = logging.getLogger(__name__)
@@ -126,10 +129,44 @@ CHECKS_DIR = (_REPO_ROOT / "database" / "sql" / "monitoring" / "static"
 DEFAULT_LOOKBACK_SESSIONS = 5
 MAX_LOOKBACK_SESSIONS = 60
 
-# The A-share close (15:00 China): at/after it on a trading day the
-# session counts as CLOSED and its EOD data is expected; before it only
-# the previous session is (expected_publish_session's own rule).
+# The A-share close (15:00 China) — used ONLY as the file-mtime finality
+# floor in ``CsvStage.holds`` (a file written before the 15:00 close is
+# a pre-close intraday snapshot). Expected-session rollovers NEVER fire
+# at 15:00: each service uses its own ``start_time`` from service_config/
+# (15:30 / 17:00 / 21:00; fallback 15:30) via ``_expected_session_for``.
 _CLOSE_HOUR = 15
+
+
+def _parse_start_time(raw: str) -> clock_time:
+    """Config ``"HH:MM"`` → time-of-day; malformed falls to 15:30."""
+    try:
+        hh, mm = raw.split(":")
+        return clock_time(int(hh), int(mm))
+    except (ValueError, AttributeError):
+        return _FALLBACK_START_TIME
+
+
+# The malformed-config fallback is DEFAULT_START_TIME itself (the
+# historical repo-wide rollover), parsed so the two never drift apart.
+_FALLBACK_START_TIME = _parse_start_time(DEFAULT_START_TIME)
+
+
+def _expected_session_for(service: str, now_cn: datetime) -> date:
+    """Newest trading session expected for ``service`` at ``now_cn``
+    (Asia/Shanghai), keyed on the service's own ``start_time`` in
+    service_config/ (fallback 15:30).
+
+    Never queries today's session at 15:00: on a trading day, today is
+    expected only once ``now_cn`` reaches the service's ``start_time``
+    (15:30 for post-close SSE/BSE/intraday sources, 17:00 for SZSE /
+    CFFEX / CSIndex / CDS / news & ai_daily, 21:00 for nightly builds /
+    analysis / strategy); before that — and on non-trading days — the
+    previous completed trading session is expected."""
+    today = now_cn.date()
+    start_at = _parse_start_time(start_time_for(service))
+    if is_trading_day(today) and now_cn.time() >= start_at:
+        return today
+    return last_business_day(today - timedelta(days=1))
 
 # The downloaders' validity floor (downloads/_common/filescan.py
 # MIN_VALID_BYTES): a smaller file is an empty marker, not data.
@@ -422,11 +459,12 @@ class PreCheckReading(BaseModel):
 
 # One distinct session-presence query: a table slice's filter (its
 # coverage floor included — two floors over one slice read differently),
-# the window width, and the template it renders. ``_LOOKBACK`` indexes
-# the window width (it keys the expected-session list).
-_LOOKBACK = 7
+# the expected latest session date (per-service ``start_time`` rollover),
+# the window width, and the template it renders.
+_WINDOW_TARGET = 7
+_WINDOW_LOOKBACK = 8
 ProbeKey = tuple[str, str, str | None, str, str | None, str, int | None,
-                 int, str]
+                 date, int, str]
 
 
 class DataPreChecker:
@@ -454,8 +492,8 @@ class DataPreChecker:
         if not self._configs:
             return {}
         try:
-            windows = self._windows(now_cn)
-            return asyncio.run(self._readings_async(windows))
+            targets, windows = self._windows(now_cn)
+            return asyncio.run(self._readings_async(targets, windows))
         except Exception as exc:  # noqa: BLE001 — the calendar itself
             logger.exception(  # failed: every service fails open
                 "arrangement pre-check: no reading could be taken")
@@ -478,41 +516,55 @@ class DataPreChecker:
     # the expected sessions
     # ------------------------------------------------------------------
 
-    def _windows(self, now_cn: datetime) -> dict[int, list[date]]:
-        """Lookback → the expected sessions (trading days, newest
-        last), each ending at the latest CLOSED session."""
-        # expected_publish_session compares the hour of a NAIVE clock:
-        # hand it the China wall clock, never the host's.
-        target = expected_publish_session(now_cn.replace(tzinfo=None),
-                                          eod_hour=_CLOSE_HOUR)
-        return {
-            lookback: business_days(
+    def _windows(
+        self, now_cn: datetime
+    ) -> tuple[dict[str, date], dict[tuple[date, int], list[date]]]:
+        """Per-service expected latest session (keyed on each service's
+        ``start_time`` in service_config/) and ``(target, lookback)`` →
+        the expected trading-day sessions, newest last."""
+        targets = {
+            service: _expected_session_for(service, now_cn)
+            for service in self._configs
+        }
+        window_keys = {
+            (targets[service], cfg.lookback)
+            for service, cfg in self._configs.items()
+        }
+        windows = {
+            (target, lookback): business_days(
                 recent_trading_day_cutoff(lookback, target), target,
                 reverse=False)
-            for lookback in {cfg.lookback for cfg in self._configs.values()}}
+            for target, lookback in window_keys
+        }
+        return targets, windows
 
     # ------------------------------------------------------------------
     # the probes
     # ------------------------------------------------------------------
 
-    async def _readings_async(self, windows: dict[int, list[date]]
-                              ) -> dict[str, PreCheckReading]:
-        """One query per distinct table slice, ONE connection; a probe
-        that errors is the ``check_failed`` reading of every service it
-        serves."""
+    async def _readings_async(
+        self,
+        targets: dict[str, date],
+        windows: dict[tuple[date, int], list[date]],
+    ) -> dict[str, PreCheckReading]:
+        """One query per distinct (table slice, target, lookback), ONE
+        connection; a probe that errors is the ``check_failed`` reading
+        of every service it serves."""
         present: dict[ProbeKey, set[date] | str] = {}
         durations: dict[str, float] = {}
         started = time.monotonic()
         conn = await get_db_connection_async()
         try:
             for key in dict.fromkeys(
-                    self._probe_key(cfg, table)
-                    for cfg in self._configs.values()
+                    self._probe_key(cfg, table, targets[service])
+                    for service, cfg in self._configs.items()
                     for table in cfg.tables):
                 try:
                     probed_at = time.monotonic()
+                    window = windows[(key[_WINDOW_TARGET],
+                                      key[_WINDOW_LOOKBACK])]
                     present[key] = await self._present_sessions(
-                        conn, key, windows[key[_LOOKBACK]])
+                        conn, key, window)
                     durations[f"{key[0]}[{key[2] or key[4] or 'all'}]"] = (
                         time.monotonic() - probed_at)
                 except Exception as exc:  # noqa: BLE001 — one probe's
@@ -527,26 +579,29 @@ class DataPreChecker:
                     self._slowest(durations))
         readings: dict[str, PreCheckReading] = {}
         for service, cfg in self._configs.items():
-            probes = [present[self._probe_key(cfg, table)]
+            target = targets[service]
+            probes = [present[self._probe_key(cfg, table, target)]
                       for table in cfg.tables]
             failed = next((p for p in probes if isinstance(p, str)), None)
             if failed is not None:
                 readings[service] = self._failed(cfg, failed)
                 continue
             readings[service] = self._read(
-                cfg, windows[cfg.lookback],
+                cfg, windows[(target, cfg.lookback)],
                 [p for p in probes if not isinstance(p, str)])
         return readings
 
     @staticmethod
-    def _probe_key(cfg: PreCheckConfig, table: TableSlice) -> ProbeKey:
+    def _probe_key(cfg: PreCheckConfig, table: TableSlice,
+                   target: date) -> ProbeKey:
         """The distinct-query key: two services reading the same table
-        slice over the same window share ONE session-presence query
-        (the same slice declared with both probe shapes runs twice —
-        presence is identical, only the read differs)."""
+        slice over the same ``(target, lookback)`` share ONE
+        session-presence query (the same slice declared with both probe
+        shapes runs twice — presence is identical, only the read
+        differs)."""
         return (table.table, table.date_column, table.exchange,
                 table.exchange_column, table.code_scope, table.code_column,
-                table.min_codes, cfg.lookback, table.template)
+                table.min_codes, target, cfg.lookback, table.template)
 
     @staticmethod
     def _slowest(durations: dict[str, float]) -> str:
@@ -562,7 +617,7 @@ class DataPreChecker:
                                 sessions: list[date]) -> set[date]:
         """Which of ``sessions`` the table slice holds any row of."""
         (table, date_column, exchange, exchange_column, code_scope,
-         code_column, min_codes, _, template) = key
+         code_column, min_codes, _target, _lookback, template) = key
         names = {"table_name": frag(table),
                  "date_column": frag(date_column),
                  "sessions": sessions}

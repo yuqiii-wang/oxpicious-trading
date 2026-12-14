@@ -131,8 +131,14 @@ def add_px_vol_features(df) -> object:
     df["px_t"] = (df["ret_1d"] / df["px_sigma"]).where(ok_sigma)
 
     # --- 量能水平 z (trading-amount LEVEL z-score) -------------------------
-    df["_log_ta"] = np.log(df["trading_amount"]).where(
-        df["trading_amount"] > 0)
+    # A NULL-only amount column arrives as object dtype (asyncpg None for
+    # every row — the macro scope's: quote units are not CNY turnover);
+    # np.log on object None raises. Coerce to numeric ONCE — a numeric
+    # column passes through unchanged, an all-None column becomes NaN.
+    ta = pd.to_numeric(df["trading_amount"], errors="coerce")
+    if not ta.equals(df["trading_amount"]):
+        df["trading_amount"] = ta
+    df["_log_ta"] = np.log(ta).where(ta > 0)
     mu = grouped_rolling_agg(
         df, "code", "_log_ta", PX_VOL_SIGMA_WINDOW,
         min_periods=PX_VOL_SIGMA_MIN_DAYS, agg="mean", sort=False,

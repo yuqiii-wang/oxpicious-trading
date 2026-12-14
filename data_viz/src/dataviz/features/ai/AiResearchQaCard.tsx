@@ -54,6 +54,15 @@ function sentimentColor(level: number): "error" | "success" | "default" {
   return level < -0.5 ? "error" : level > 0.5 ? "success" : "default";
 }
 
+/** Policy-importance chip label (text.news_digestions.importance_rank,
+ *  decoded from the news_importance codes): 1 ministry, 2 central — the
+ *  top-tier official meetings (中央经济工作会议-class) and the ministries'
+ *  policy moves. Rank 0 / null hide the chip. */
+const IMPORTANCE_LABELS: Record<number, string> = {
+  1: "部委级",
+  2: "中央级",
+};
+
 /** One collapsible evaluation-dimension section (the AllSourcesSection
  *  collapse idiom): a leading toggle button + the dimension text. The
  *  text renders through AiQaRefBox — its inline [来源：ref_N] brackets
@@ -199,14 +208,22 @@ export default function AiResearchQaCard({ item }: { item: AiQaResearchItem }) {
       headline={item.question}
       snippet={mdPlainText(item.answer_snippet)}
       fetchDetail={() => fetchAiResearchDetail(item.qa_id)}
-      renderHeaderTrailing={(detail) =>
-        detail?.avg_ref_sentiment != null && (
-          <PostChip
-            label={`情绪 ${detail.avg_ref_sentiment > 0 ? "+" : ""}${detail.avg_ref_sentiment}`}
-            color={sentimentColor(detail.avg_ref_sentiment)}
-          />
-        )
-      }
+      renderHeaderTrailing={(detail) => (
+        <>
+          {detail && detail.n_funding_refs > 0 && (
+            <PostChip label={`资金流入 ${detail.n_funding_refs}`} color="success" />
+          )}
+          {detail?.max_ref_importance != null && IMPORTANCE_LABELS[detail.max_ref_importance] && (
+            <PostChip label={IMPORTANCE_LABELS[detail.max_ref_importance]} color="secondary" />
+          )}
+          {detail?.avg_ref_sentiment != null && (
+            <PostChip
+              label={`情绪 ${detail.avg_ref_sentiment > 0 ? "+" : ""}${detail.avg_ref_sentiment}`}
+              color={sentimentColor(detail.avg_ref_sentiment)}
+            />
+          )}
+        </>
+      )}
       renderDetail={(detail) => (
         <>
           {/* The 5th request's SUMMARY — the row's display content (LLM

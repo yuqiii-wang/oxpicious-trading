@@ -92,7 +92,23 @@
 --  non-empty = whitelist — enforced at registration by
 --  _common/service_heartbeat.py, previewed by the UI run guard) + its
 --  supposed-run freq mirrored from scripts/*.sh
---  (shown on the Stream Monitor page's Pipeline processes table);
+--  (shown on the Stream Monitor page's Pipeline processes table) + its
+--  daily start_time ("HH:MM" Asia/Shanghai, 2026-12-06: the service's
+--  own daily due boundary the arrangement keys on — downloads 15:30,
+--  the nightly-chain stages 21:00; fallback 15:30 when absent;
+--  2026-12-08: ALSO the config home for every former hardcoded
+--  time-of-day start — the maintainer's fire groups
+--  server_cluster/maintainer/<job>.json, the resident stream pollers'
+--  16:00 work starts — each read fail-soft through
+--  _common/service_heartbeat.start_time_in_config /
+--  start_time_clock_for with the env override (where one exists) still
+--  winning and the site's previous literal as the last-resort
+--  fallback) + its eod_hour (int hour, 2026-12-08: the service's
+--  SOURCE publication boundary — when the day's data is expected to
+--  exist: expected_publish_session rollovers and marker-confirmation
+--  clocks; NOT a due boundary — SHIBOR 12, PBoC repo_news 10, the 17:00
+--  publishers; read through eod_hour_for, fallback = the site's
+--  migrated constant; start_time stays when-the-service-runs alone);
 --  external_request_config/ holds the per-(service, request_type)
 --  pacing / anti-bot request inventory — since 2026-10-10 it is the
 --  RUNTIME source read by _common/request_config.py (AntiBotProxy

@@ -8,6 +8,8 @@ import type { AnalysisRunResponse } from "./analysis-run";
 import type {
   SignalAuditMetaResponse,
   SignalOverlapAuditResponse,
+  SignalSideBalanceResponse,
+  SignalSideSplitResponse,
   SignalTypeAuditResponse,
 } from "@shared/types";
 
@@ -53,6 +55,78 @@ export function fetchSignalOverlap(
   return fetchJson<SignalOverlapAuditResponse>(
     `/api/analysis/signals-audit/overlap?${qs}`,
   );
+}
+
+/** Per-SUB-TYPE buy/sell split for one period (year or "all"): each
+ *  sub type's buy / sell event rows beside its current rule cells. */
+export function fetchSignalSideSplits(
+  period: SignalAuditPeriod,
+  secType = "index",
+): Promise<SignalSideSplitResponse> {
+  const params = new URLSearchParams();
+  params.set("sec_type", secType);
+  params.set("period", String(period));
+  const qs = params.toString();
+  return fetchJson<SignalSideSplitResponse>(
+    `/api/analysis/signals-audit/sides?${qs}`,
+  );
+}
+
+/** The buy/sell side-balance ladder (whole history, as of the last
+ *  balance run): one row per (series anchor, side, bar step). */
+export function fetchSignalSideBalance(
+  secType = "index",
+): Promise<SignalSideBalanceResponse> {
+  const params = new URLSearchParams();
+  params.set("sec_type", secType);
+  const qs = params.toString();
+  return fetchJson<SignalSideBalanceResponse>(
+    `/api/analysis/signals-audit/balance?${qs}`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+//  Side-balance sweep trigger (2026-12-13).
+//
+//  POST /api/analysis/signals-audit/run {balance: true} SUBMITS
+//  `python -m analysis.signal_rules_audit --balance` (the census pass +
+//  the side-balance sweep — minutes) and returns the cluster receipt at
+//  the accept. Poll fetchAnalysisRunStatus([SIGNAL_SIDE_BALANCE_RUN_TAG])
+//  for the spinner; refetch when it reads not-running. Drives the side-
+//  balance panel's recompute button.
+// ---------------------------------------------------------------------------
+/** The side-balance sweep's process-id-tag — must match the server-side
+ *  SIGNAL_SIDE_BALANCE_RUN_TAG. */
+export const SIGNAL_SIDE_BALANCE_RUN_TAG = "analysis-run:signal_rules_audit:balance";
+
+/** The submit receipt of a side-balance run (never throws). */
+export interface SignalSideBalanceRunReceipt {
+  accepted: boolean;
+  already_running: boolean;
+  process_id_tag: string;
+  error: string | null;
+}
+
+export async function startSignalSideBalanceRun(): Promise<SignalSideBalanceRunReceipt> {
+  const fallback: SignalSideBalanceRunReceipt = {
+    accepted: false,
+    already_running: false,
+    process_id_tag: SIGNAL_SIDE_BALANCE_RUN_TAG,
+    error: "request failed",
+  };
+  try {
+    const res = await fetch("/api/analysis/signals-audit/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ balance: true }),
+    });
+    if (!res.ok) {
+      return { ...fallback, error: `HTTP ${res.status}` };
+    }
+    return (await res.json()) as SignalSideBalanceRunReceipt;
+  } catch (e) {
+    return { ...fallback, error: String(e) };
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -46,6 +46,42 @@ PRICE_SOURCE = {
         " FROM stats.industry_basic_stats WHERE pool_size = 3) b",
         "b.close",
     ),
+    # Macro: the union of the backing stats tables — the global macro
+    # daily family (macro_basic_stats), the US indices (us_index), the US
+    # Treasury curve as the single 'ust' series (us_10y = close), the US
+    # overnight rates as 'sofr' / 'iorb' (us_short_rate), and the CN macro
+    # series through stats.v_cn_macro_series (the PBoC policy side). No
+    # OHLC range on the synthetic-code series (NULL open/high/low). Same
+    # alias contract as the industry rename subquery (consumers bind
+    # b.code / b.close / b.is_ohl_estimated).
+    "macro": (
+        "(SELECT code, date, close, open, high, low, "
+        " FALSE AS is_ohl_estimated "
+        " FROM stats.macro_basic_stats WHERE close IS NOT NULL "
+        " UNION ALL "
+        " SELECT code, date, close, open, high, low, "
+        " FALSE AS is_ohl_estimated "
+        " FROM stats.us_index WHERE close IS NOT NULL "
+        " UNION ALL "
+        " SELECT 'ust' AS code, date, us_10y AS close, "
+        " NULL::double precision AS open, NULL::double precision AS high, "
+        " NULL::double precision AS low, FALSE AS is_ohl_estimated "
+        " FROM stats.us_treasury WHERE us_10y IS NOT NULL "
+        " UNION ALL "
+        " SELECT 'sofr' AS code, date, sofr AS close, "
+        " NULL::double precision AS open, NULL::double precision AS high, "
+        " NULL::double precision AS low, FALSE AS is_ohl_estimated "
+        " FROM stats.us_short_rate WHERE sofr IS NOT NULL "
+        " UNION ALL "
+        " SELECT 'iorb' AS code, date, iorb AS close, "
+        " NULL::double precision AS open, NULL::double precision AS high, "
+        " NULL::double precision AS low, FALSE AS is_ohl_estimated "
+        " FROM stats.us_short_rate WHERE iorb IS NOT NULL "
+        " UNION ALL "
+        " SELECT code, date, close, open, high, low, is_ohl_estimated "
+        " FROM stats.v_cn_macro_series) b",
+        "b.close",
+    ),
 }
 
 # Trading-amount + margin-buy source per sec_type. Index turnover lives
@@ -83,6 +119,14 @@ AMT_SOURCE = {
         "NULL::float8",
         "",
     ),
+    # Macro quote units (CNY/克, USD/ozt, USD, pts, %, 亿元) are not CNY
+    # turnover — no trading-amount / margin data (NULL columns, no join).
+    "macro": (
+        "",
+        "NULL::float8",
+        "NULL::float8",
+        "",
+    ),
 }
 
 # The OHLC-estimated exclusion: rows whose open/high/low are SYNTHETIC
@@ -95,4 +139,5 @@ OHL_EST_FILTER = {
     "etf": " AND COALESCE(b.is_ohl_estimated, FALSE) = FALSE",
     "stock": " AND COALESCE(b.is_ohl_estimated, FALSE) = FALSE",
     "industry": " AND COALESCE(b.is_ohl_estimated, FALSE) = FALSE",
+    "macro": " AND COALESCE(b.is_ohl_estimated, FALSE) = FALSE",
 }

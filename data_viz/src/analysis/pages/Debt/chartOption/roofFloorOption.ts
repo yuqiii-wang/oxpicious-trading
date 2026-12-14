@@ -29,19 +29,24 @@
 import type { EChartsOption, LineSeriesOption, ScatterSeriesOption } from "echarts";
 import type { ThemeMode } from "@/store/filters";
 import { baseChartOption, commonTooltip } from "@/shared/charts/base-chart";
-import { axisColors, commonDataZoom, commonGrid, MUTED_PALETTE } from "@/theme/chart-palette";
+import {
+  axisColors,
+  commonDataZoom,
+  commonGrid,
+  DOWN_COLOR,
+  MUTED_PALETTE,
+  UP_COLOR,
+} from "@/theme/chart-palette";
 import {
   ROOF_COLOR,
   FLOOR_COLOR,
 } from "@/shared/charts/roofFloor/colors";
 import { rollingExtremes, trendlineSegment } from "@/shared/charts/roofFloor/envelope";
 import { buildRoofFloorEstimateState } from "@/shared/charts/roofFloor/estimate";
-import {
-  STREAK_HIGH_ACCENT_COLOR,
-} from "@/shared/charts/streakBands";
 import type {
   DebtRfLineWindow,
   DebtRoofFloorLinesRow,
+  RsiRankPeriod,
 } from "@shared/types";
 import type { MovAveSpreadRoofFloorEstimateRow, RoofFloorEstimateMethod } from "@shared/types";
 
@@ -56,12 +61,32 @@ export const RF_DEFAULT_METHOD: RoofFloorEstimateMethod = "median";
 
 /** The RSI State row's windows — the SHORT-TERM SIGNAL RULE's Wilder
  *  RSI-of-the-yield windows (the pipeline's curve_rule_rsi_windows —
- *  30 primary / 25 secondary, the debt-specific grid). Picking one
- *  draws that window's recent-high state shading + the RSI line and
- *  its top-2% bar on the right axis; null = the overlay off. */
-export const RF_RSI_WINDOWS = [30, 25] as const;
+ *  30 primary / 25 secondary / 6 the fastest, the debt-specific grid;
+ *  6 added 2026-12-02, user-directed "rsi 6 should also be present").
+ *  Picking one draws that window's RSI line and its top-2% bar on the
+ *  bottom-biased right axis; null = no RSI line drawn. */
+export const RF_RSI_WINDOWS = [30, 25, 6] as const;
 export type DebtRsiWindow = (typeof RF_RSI_WINDOWS)[number];
 export const RF_DEFAULT_RSI_WINDOW: DebtRsiWindow = 30;
+
+/** The RSI Top-% history-rank shade options (analysis.debt_rsi_ranks —
+ *  exact mirror of MaSpread's RSI_TOP_PCTS): splits `pct` evenly across
+ *  the two ends of the series' own RSI-rank axis (top pct/2 = yield RSI
+ *  high / UP_COLOR, bottom pct/2 = yield RSI low / DOWN_COLOR). */
+export const RF_RSI_TOP_PCTS = [0.01, 0.02, 0.03, 0.05, 0.1] as const;
+const RF_RSI_SHADE_BASE_OPACITY = 0.18;
+
+/** What ONE RSI shade unit is (the Movements card's units row):
+ *  "dates" = the by-date rank shading (every qualifying day counts);
+ *  "periods" = the INCREMENTAL PERIOD COUNTER — the pct is a target in
+ *  period units against the series' biz-day count (the day threshold
+ *  widens 5% at a time until both sides reach it); pct and fill order
+ *  are part of the count, so either change refetches. */
+export type RsiUnits = "dates" | "periods";
+
+/** Identity-stable empty default (a fresh [] per render dirties the
+ *  option memo and forces a full notMerge rebuild). */
+const NO_PERIODS: RsiRankPeriod[] = [];
 
 /** Chip labels of the est-method picker (the MA-Spread naming). */
 export const RF_METHOD_LABELS: Record<RoofFloorEstimateMethod, string> = {
@@ -146,26 +171,194 @@ export interface RoofFloorCardBuild {
 
 export interface RoofFloorCardArgs {
   /** The lines pivot — the rows ARE the card's date spine (each row
-   *  carries the yield + the period-invariant rule columns). */
+   *  carries the yield + the period-invariant rule columns + RSI ranks). */
   rows: DebtRoofFloorLinesRow[];
   /** The estimates pivot — index-aligned with `rows`. */
   estimates: MovAveSpreadRoofFloorEstimateRow[];
-  window: DebtRfLineWindow;
+  /** Active roof/floor window (mutually exclusive with RSI; null = off). */
+  window: DebtRfLineWindow | null;
   estOn: boolean;
   estMethod: RoofFloorEstimateMethod;
-  /** The RSI State overlay's window (null = the overlay off). */
+  /** The RSI State overlay's window (mutually exclusive with `window`; null = off). */
   rsiWindow: DebtRsiWindow | null;
+  /** The RSI Top-% history-rank shade fraction (e.g. 0.01 = 1% split into
+   *  top 0.5% + bottom 0.5%; mutually exclusive with `window`; null = off). */
+  rsiTopPct: number | null;
+  /** What ONE shade unit is (default "dates"): "periods" draws the
+   *  fetched RSI history-rank periods instead of the per-date bands. */
+  rsiUnits?: RsiUnits;
+  /** The periods payload (GET /api/analysis/debt/rsi-periods at the
+   *  active pct); unused in the "dates" units mode. */
+  rsiPeriods?: RsiRankPeriod[];
   /** The anchor row's index (null = the latest row). */
   anchorIdx: number | null;
 }
 
-/** Build the roof/floor card's option (null-safe upstream: only called
- *  with non-empty, index-aligned rows). */
+/** Build the Top-% history-rank shade overlays (exact mirror of MaSpread's
+ *  buildRsiRankShades): splits `rsiTopPct` evenly across the two ends of
+ *  the series' own ordinal RSI-rank axis (analysis.debt_rsi_ranks) —
+ *  green where the yield RSI ranked within top pct/2 (rates high / bond
+ *  low), red where within bottom pct/2 (rates low / bond high); stacking
+ *  windows deepen opacity. */
+function buildDebtRsiRankShades(
+  rows: DebtRoofFloorLinesRow[],
+  dates: string[],
+  rsiTopPct: number,
+  activeRsi: DebtRsiWindow | null,
+): Array<{
+  label: string;
+  accent: string;
+  data: Array<[{ xAxis: string; itemStyle: { color: string; opacity: number } }, { xAxis: string }]>;
+}> {
+  const shadeWindows: readonly DebtRsiWindow[] =
+    activeRsi != null ? [activeRsi] : RF_RSI_WINDOWS;
+  const totals = new Map<DebtRsiWindow, number>();
+  for (const r of rows) {
+    for (const w of shadeWindows) {
+      const rk = r[`rank_yrsi_${w}`];
+      if (rk != null && rk > (totals.get(w) ?? 0)) totals.set(w, rk);
+    }
+  }
+  const cutoffs = new Map<DebtRsiWindow, number>();
+  for (const [w, total] of totals) {
+    cutoffs.set(w, Math.max(1, Math.ceil((rsiTopPct / 2) * total)));
+  }
+  const buildRuns = (side: "rise" | "drop") => {
+    const runs: Array<{ start: string; end: string; count: number }> = [];
+    let cur: { start: string; end: string; count: number } | null = null;
+    for (let i = 0; i < rows.length; i++) {
+      let count = 0;
+      const r = rows[i];
+      for (const w of shadeWindows) {
+        const rk = r[`rank_yrsi_${w}`];
+        const total = totals.get(w);
+        const cutoff = cutoffs.get(w);
+        if (rk == null || total == null || cutoff == null) continue;
+        if (side === "rise" && rk <= cutoff) count += 1;
+        else if (side === "drop" && rk > total - cutoff) count += 1;
+      }
+      if (count > 0) {
+        const dt = dates[i];
+        if (cur != null && cur.count === count) {
+          cur.end = dt;
+        } else {
+          cur = { start: dt, end: dt, count };
+          runs.push(cur);
+        }
+      } else {
+        cur = null;
+      }
+    }
+    return runs;
+  };
+  const toRects = (
+    runs: Array<{ start: string; end: string; count: number }>,
+    accent: string,
+  ) =>
+    runs.map((r) => [
+      {
+        xAxis: r.start,
+        itemStyle: {
+          color: accent,
+          opacity: Math.min(RF_RSI_SHADE_BASE_OPACITY * r.count, 0.8),
+        },
+      },
+      { xAxis: r.end },
+    ] as [{ xAxis: string; itemStyle: { color: string; opacity: number } }, { xAxis: string }]);
+
+  const halfPct = Math.round(rsiTopPct * 500) / 10;
+  const wLabel = shadeWindows.length === 1 ? `RSI${shadeWindows[0]} ` : "";
+  const riseRuns = buildRuns("rise");
+  const dropRuns = buildRuns("drop");
+  const out: Array<{
+    label: string;
+    accent: string;
+    data: Array<[{ xAxis: string; itemStyle: { color: string; opacity: number } }, { xAxis: string }]>;
+  }> = [];
+  if (riseRuns.length > 0) {
+    out.push({
+      label: `${wLabel}Rise ${halfPct}%`,
+      accent: UP_COLOR,
+      data: toRects(riseRuns, UP_COLOR),
+    });
+  }
+  if (dropRuns.length > 0) {
+    out.push({
+      label: `${wLabel}Drop ${halfPct}%`,
+      accent: DOWN_COLOR,
+      data: toRects(dropRuns, DOWN_COLOR),
+    });
+  }
+  return out;
+}
+
+/** Build the "periods" unit mode's shade overlays — the incremental
+ *  period counter's output (GET /api/analysis/debt/rsi-periods at the
+ *  picked pct + fill order): ONE rect PER PERIOD, a maximal run of
+ *  consecutive same-side qualifying days of at most 5 days. Unlike the
+ *  date mode the pct is a target in PERIOD units against the series'
+ *  biz-day count — the counter widened the day threshold until both
+ *  sides reached it — so the shaded dates are a different, wider set
+ *  than buildDebtRsiRankShades'. Every date sits in at most one period
+ *  (the first window in fill order takes it), so the rects never stack:
+ *  each draws the flat base fill. */
+type RsiPeriodRect = [
+  { xAxis: string; itemStyle: { color: string; opacity: number } },
+  { xAxis: string },
+];
+
+function buildDebtRsiPeriodShades(
+  periods: RsiRankPeriod[],
+  dates: string[],
+  rsiTopPct: number,
+): Array<{ label: string; accent: string; data: RsiPeriodRect[] }> {
+  const axisDates = new Set(dates);
+  const rects = (side: "rise" | "drop", accent: string): RsiPeriodRect[] =>
+    periods
+      .filter(
+        (p) => p.side === side && axisDates.has(p.start_date) && axisDates.has(p.end_date),
+      )
+      .map((p): RsiPeriodRect => [
+        { xAxis: p.start_date, itemStyle: { color: accent, opacity: RF_RSI_SHADE_BASE_OPACITY } },
+        { xAxis: p.end_date },
+      ]);
+  const halfPct = Math.round(rsiTopPct * 500) / 10;
+  const out: Array<{ label: string; accent: string; data: RsiPeriodRect[] }> = [];
+  const riseRects = rects("rise", UP_COLOR);
+  const dropRects = rects("drop", DOWN_COLOR);
+  if (riseRects.length > 0) {
+    out.push({ label: `Rise periods ${halfPct}%`, accent: UP_COLOR, data: riseRects });
+  }
+  if (dropRects.length > 0) {
+    out.push({ label: `Drop periods ${halfPct}%`, accent: DOWN_COLOR, data: dropRects });
+  }
+  return out;
+}
+
+/** Build the Movements card's option (null-safe upstream: only called
+ *  with non-empty, index-aligned rows). Roof/Floor Trendlines and RSI
+ *  are mutually exclusive overlays — at most one owns the chart and the
+ *  single bottom-biased right axis (MaSpread's 0-400 headroom pattern). */
 export function buildRoofFloorOption(
   args: RoofFloorCardArgs,
   mode: ThemeMode,
 ): RoofFloorCardBuild {
-  const { rows, estimates, window: w, estOn, estMethod, rsiWindow, anchorIdx } = args;
+  const {
+    rows,
+    estimates,
+    window: w,
+    estOn,
+    estMethod,
+    rsiWindow,
+    rsiTopPct,
+    rsiUnits,
+    rsiPeriods = NO_PERIODS,
+    anchorIdx,
+  } = args;
+  const showRf = w != null;
+  const activeRsi = !showRf ? rsiWindow : null;
+  const activeRsiTopPct = !showRf ? rsiTopPct : null;
+  const activeRsiUnits: RsiUnits = !showRf ? (rsiUnits ?? "dates") : "dates";
   const c = axisColors(mode);
   const dates = rows.map((r) => r.date);
   const yields = rows.map((r) => r.yield_pct);
@@ -174,33 +367,27 @@ export function buildRoofFloorOption(
     ? anchorIdx
     : n - 1;
 
-  // The rolling window bounds (partial windows at the history start —
-  // rollingExtremes' rule matches the pipeline's).
-  const highLine = rollingExtremes(yields, w, 1);
-  const lowLine = rollingExtremes(yields, w, -1);
-
-  // The two anchor trendlines at the anchor date (the line determined
-  // by the window's top + 2nd extrema, drawn from the earlier anchor
-  // and stopping at the anchor date).
-  const f = rfWinFields(rows[idx], w);
+  // Roof/Floor envelope, anchor trendlines, and est levels (only when a
+  // Roof/Floor window is active).
+  const highLine = showRf ? rollingExtremes(yields, w, 1) : null;
+  const lowLine = showRf ? rollingExtremes(yields, w, -1) : null;
+  const f = showRf ? rfWinFields(rows[idx], w) : null;
   const roofSeg = (() => {
-    if (f.high == null || f.highDate == null || f.high2nd == null || f.high2ndDate == null) return null;
+    if (f == null || f.high == null || f.highDate == null || f.high2nd == null || f.high2ndDate == null) return null;
     const i1 = dates.indexOf(f.highDate);
     const i2 = dates.indexOf(f.high2ndDate);
     return trendlineSegment(idx, i1, f.high, i2, f.high2nd);
   })();
   const floorSeg = (() => {
-    if (f.low == null || f.lowDate == null || f.low2nd == null || f.low2ndDate == null) return null;
+    if (f == null || f.low == null || f.lowDate == null || f.low2nd == null || f.low2ndDate == null) return null;
     const i1 = dates.indexOf(f.lowDate);
     const i2 = dates.indexOf(f.low2ndDate);
     return trendlineSegment(idx, i1, f.low, i2, f.low2nd);
   })();
 
-  // The est levels (the shared markLine block; inactive unless the
-  // estimates rows are index-aligned).
   const fmtValue = (v: number | null | undefined): string =>
     v != null && Number.isFinite(v) ? `${v.toFixed(3)}%` : "—";
-  const est = estOn
+  const est = showRf && estOn
     ? buildRoofFloorEstimateState({
         n,
         roofFloorWindow: w,
@@ -212,13 +399,17 @@ export function buildRoofFloorOption(
     : null;
 
   // One markLine block on the Yield series: the vertical anchor line +
-  // the est roof/floor horizontals (per-item lineStyle/label).
+  // the est roof/floor horizontals when Roof/Floor est levels are on.
   const markData: MarkLineDatum[] = [
-    {
-      xAxis: dates[idx],
-      lineStyle: { type: "dashed", color: c.textColor, width: 1, opacity: 0.75 },
-      label: { show: false },
-    },
+    ...(showRf || activeRsi != null
+      ? [
+          {
+            xAxis: dates[idx],
+            lineStyle: { type: "dashed" as const, color: c.textColor, width: 1, opacity: 0.75 },
+            label: { show: false },
+          },
+        ]
+      : []),
     ...(est?.markLine?.markLine.data as MarkLineDatum[] | undefined ?? []),
   ];
 
@@ -229,12 +420,6 @@ export function buildRoofFloorOption(
     triggerLineEvent: false,
     ...over,
   });
-  const deltaTooltip = {
-    tooltip: {
-      valueFormatter: (v: unknown) =>
-        typeof v === "number" ? `${(v * 100).toFixed(1)} bp` : "—",
-    },
-  };
 
   const series: Array<LineSeriesOption | ScatterSeriesOption> = [
     line({
@@ -243,146 +428,178 @@ export function buildRoofFloorOption(
       lineStyle: { width: 1.4, color: MUTED_PALETTE[0] },
       itemStyle: { color: MUTED_PALETTE[0] },
       z: 3,
+      ...(markData.length > 0
+        ? {
+            markLine: {
+              silent: true,
+              symbol: ["none", "none"],
+              label: { show: false },
+              data: markData,
+            },
+          }
+        : {}),
+    }),
+  ];
+
+  let deltaStep = 0.01;
+  if (showRf && highLine != null && lowLine != null && f != null) {
+    series.push(
+      line({
+        name: rfHighName(w),
+        data: highLine,
+        lineStyle: { color: ROOF_COLOR, width: 1, type: "dashed", opacity: 0.55 },
+        z: 4,
+        clip: true,
+      }),
+      line({
+        name: rfLowName(w),
+        data: lowLine,
+        lineStyle: { color: FLOOR_COLOR, width: 1, type: "dashed", opacity: 0.55 },
+        z: 4,
+        clip: true,
+      }),
+    );
+    if (roofSeg != null) {
+      series.push(line({
+        name: rfRoofName(w),
+        data: roofSeg,
+        lineStyle: { color: ROOF_COLOR, width: 1.8 },
+        z: 12,
+        clip: true,
+      }));
+    }
+    if (floorSeg != null) {
+      series.push(line({
+        name: rfFloorName(w),
+        data: floorSeg,
+        lineStyle: { color: FLOOR_COLOR, width: 1.8 },
+        z: 12,
+        clip: true,
+      }));
+    }
+
+    // The four anchor markers (filled = the 1st anchor, hollow = the
+    // 2nd; triangles point up on the roof side, down on the floor side).
+    const anchors: RfAnchorItem[] = [];
+    if (roofSeg != null && f.high != null && f.high2nd != null) {
+      anchors.push(
+        { value: [dates.indexOf(f.highDate), f.high], symbol: "triangle", symbolRotate: 0, itemStyle: { color: ROOF_COLOR, borderColor: ROOF_COLOR, borderWidth: 1 } },
+        { value: [dates.indexOf(f.high2ndDate), f.high2nd], symbol: "triangle", symbolRotate: 0, itemStyle: { color: "transparent", borderColor: ROOF_COLOR, borderWidth: 1.5 } },
+      );
+    }
+    if (floorSeg != null && f.low != null && f.low2nd != null) {
+      anchors.push(
+        { value: [dates.indexOf(f.lowDate), f.low], symbol: "triangle", symbolRotate: 180, itemStyle: { color: FLOOR_COLOR, borderColor: FLOOR_COLOR, borderWidth: 1 } },
+        { value: [dates.indexOf(f.low2ndDate), f.low2nd], symbol: "triangle", symbolRotate: 180, itemStyle: { color: "transparent", borderColor: FLOOR_COLOR, borderWidth: 1.5 } },
+      );
+    }
+    if (anchors.length > 0) {
+      series.push({
+        type: "scatter",
+        name: "_rfAnchors",
+        data: anchors,
+        symbolSize: 9,
+        z: 13,
+        tooltip: { show: false },
+      });
+    }
+
+    // The Δ-since-last-anchor pair on the single bottom-biased right
+    // axis (MaSpread's 0-400 headroom pattern: [-deltaStep, +deltaStep]
+    // occupies the bottom quarter [0%, 25%] with 0 pinned at 12.5%,
+    // leaving the upper 75% clear for Yield + Roof/Floor). Keeping raw
+    // series values on [-deltaStep, 7*deltaStep] preserves exact
+    // tooltip / AI-Ask readings without an inverse transform.
+    const deltaLowData = rows.map((r) => r[`change_since_last_low_${w}d`] ?? null);
+    const deltaHighData = rows.map((r) => r[`change_since_last_high_${w}d`] ?? null);
+    let deltaRawMaxAbs = 0;
+    for (const arr of [deltaLowData, deltaHighData]) {
+      for (const v of arr) {
+        if (v != null && Number.isFinite(v)) {
+          deltaRawMaxAbs = Math.max(deltaRawMaxAbs, Math.abs(v));
+        }
+      }
+    }
+    deltaStep = Math.max(1, Math.ceil(deltaRawMaxAbs * 100)) / 100;
+
+    const deltaTooltip = {
+      tooltip: {
+        valueFormatter: (v: unknown) =>
+          typeof v === "number" ? `${(v * 100).toFixed(1)} bp` : "—",
+      },
+    };
+    series.push(line({
+      name: rfDeltaLowName(w),
+      data: deltaLowData,
+      yAxisIndex: 1,
+      lineStyle: { color: FLOOR_COLOR, width: 1.2, opacity: 0.85 },
+      z: 3,
+      clip: true,
+      ...deltaTooltip,
       markLine: {
         silent: true,
         symbol: ["none", "none"],
         label: { show: false },
-        data: markData,
+        lineStyle: { type: "dashed", color: c.axisLineColor, width: 1, opacity: 0.55 },
+        data: [{ yAxis: 0 }],
       },
-    }),
-    line({
-      name: rfHighName(w),
-      data: highLine,
-      lineStyle: { color: ROOF_COLOR, width: 1, type: "dashed", opacity: 0.55 },
-      z: 4,
-      clip: true,
-    }),
-    line({
-      name: rfLowName(w),
-      data: lowLine,
-      lineStyle: { color: FLOOR_COLOR, width: 1, type: "dashed", opacity: 0.55 },
-      z: 4,
-      clip: true,
-    }),
-  ];
-  if (roofSeg != null) {
-    series.push(line({
-      name: rfRoofName(w),
-      data: roofSeg,
-      lineStyle: { color: ROOF_COLOR, width: 1.8 },
-      z: 12,
-      clip: true,
     }));
-  }
-  if (floorSeg != null) {
     series.push(line({
-      name: rfFloorName(w),
-      data: floorSeg,
-      lineStyle: { color: FLOOR_COLOR, width: 1.8 },
-      z: 12,
+      name: rfDeltaHighName(w),
+      data: deltaHighData,
+      yAxisIndex: 1,
+      lineStyle: { color: ROOF_COLOR, width: 1.2, opacity: 0.85 },
+      z: 3,
       clip: true,
+      ...deltaTooltip,
     }));
   }
 
-  // The four anchor markers (filled = the 1st anchor, hollow = the
-  // 2nd; triangles point up on the roof side, down on the floor side).
-  const anchors: RfAnchorItem[] = [];
-  if (roofSeg != null && f.high != null && f.high2nd != null) {
-    anchors.push(
-      { value: [dates.indexOf(f.highDate), f.high], symbol: "triangle", symbolRotate: 0, itemStyle: { color: ROOF_COLOR, borderColor: ROOF_COLOR, borderWidth: 1 } },
-      { value: [dates.indexOf(f.high2ndDate), f.high2nd], symbol: "triangle", symbolRotate: 0, itemStyle: { color: "transparent", borderColor: ROOF_COLOR, borderWidth: 1.5 } },
-    );
-  }
-  if (floorSeg != null && f.low != null && f.low2nd != null) {
-    anchors.push(
-      { value: [dates.indexOf(f.lowDate), f.low], symbol: "triangle", symbolRotate: 180, itemStyle: { color: FLOOR_COLOR, borderColor: FLOOR_COLOR, borderWidth: 1 } },
-      { value: [dates.indexOf(f.low2ndDate), f.low2nd], symbol: "triangle", symbolRotate: 180, itemStyle: { color: "transparent", borderColor: FLOOR_COLOR, borderWidth: 1.5 } },
-    );
-  }
-  if (anchors.length > 0) {
-    series.push({
-      type: "scatter",
-      name: "_rfAnchors",
-      data: anchors,
-      symbolSize: 9,
-      z: 13,
-      tooltip: { show: false },
-    });
-  }
-
-  // The Δ-since-last-anchor pair on the right axis (raw yield deltas,
-  // labeled bp): Δ Low with the dashed zero guide (the break line), Δ
-  // High the mirror. Crossing zero = the yield past that side's anchor.
-  series.push(line({
-    name: rfDeltaLowName(w),
-    data: rows.map((r) => r[`change_since_last_low_${w}d`] ?? null),
-    yAxisIndex: 1,
-    lineStyle: { color: FLOOR_COLOR, width: 1.2, opacity: 0.85 },
-    z: 3,
-    clip: true,
-    ...deltaTooltip,
-    markLine: {
-      silent: true,
-      symbol: ["none", "none"],
-      label: { show: false },
-      lineStyle: { type: "dashed", color: c.axisLineColor, width: 1, opacity: 0.55 },
-      data: [{ yAxis: 0 }],
-    },
-  }));
-  series.push(line({
-    name: rfDeltaHighName(w),
-    data: rows.map((r) => r[`change_since_last_high_${w}d`] ?? null),
-    yAxisIndex: 1,
-    lineStyle: { color: ROOF_COLOR, width: 1.2, opacity: 0.85 },
-    z: 3,
-    clip: true,
-    ...deltaTooltip,
-  }));
-
-  // The RSI State overlay (the SHORT-TERM SIGNAL RULE's recent-high
-  // gauge at the picked window): the state-on runs shaded on a
-  // transparent carrier series (the doc seed's "Recent-high state"),
-  // the Wilder RSI line + its shifted top-2% bar on a THIRD axis
-  // (0-100 scale — never mixed with the yield / Δ bp axes).
-  let rsiAt: number | null = null;
-  let rsiBarAt: number | null = null;
-  let recentHighAt: boolean | null = null;
-  if (rsiWindow != null) {
-    const rsiKey = `yrsi_${rsiWindow}` as const;
-    const barKey = `yrsi_bar_${rsiWindow}` as const;
-    const stateKey = `recent_high_${rsiWindow}` as const;
-    const stateRuns: Array<[{ xAxis: string }, { xAxis: string }]> = [];
-    let runStart: number | null = null;
-    for (let i = 0; i < n; i++) {
-      const on = rows[i][stateKey] === 1;
-      if (on && runStart == null) runStart = i;
-      if (!on && runStart != null) {
-        stateRuns.push([{ xAxis: dates[runStart] }, { xAxis: dates[i - 1] }]);
-        runStart = null;
-      }
-    }
-    if (runStart != null) {
-      stateRuns.push([{ xAxis: dates[runStart] }, { xAxis: dates[n - 1] }]);
-    }
+  // The RSI Top-% history-rank shade overlays (analysis.debt_rsi_ranks
+  // — exact mirror of MaSpread's buildRsiRankShades): green = yield RSI
+  // top pct/2 (rates high / bond low), red = bottom pct/2 (rates low /
+  // bond high). The "periods" units mode swaps the per-date bands for
+  // the incremental period counter's rects. Scoped to activeRsi when
+  // picked, or all windows when only a pct is picked.
+  const rsiShades = activeRsiTopPct != null
+    ? (
+        activeRsiUnits === "periods" && rsiPeriods.length > 0
+          ? buildDebtRsiPeriodShades(rsiPeriods, dates, activeRsiTopPct)
+          : buildDebtRsiRankShades(rows, dates, activeRsiTopPct, activeRsi)
+      )
+    : [];
+  for (const sh of rsiShades) {
     series.push({
       type: "line",
-      name: RF_RECENT_HIGH_NAME,
+      name: sh.label,
       data: [],
-      lineStyle: { opacity: 0 },
       symbol: "none",
+      lineStyle: { opacity: 0 },
+      itemStyle: { color: sh.accent },
       tooltip: { show: false },
       markArea: {
         silent: true,
-        itemStyle: { color: STREAK_HIGH_ACCENT_COLOR, opacity: 0.1 },
         label: { show: false },
-        data: stateRuns,
+        data: sh.data,
       },
-      z: 2,
+      z: 1,
     });
+  }
+
+  // The RSI State overlay lines (mutually exclusive with Roof/Floor):
+  // Wilder RSI + shifted top-2% bar on the single bottom-biased right
+  // axis (0-400 → RSI 0-100 occupies the bottom quarter).
+  let rsiAt: number | null = null;
+  let rsiBarAt: number | null = null;
+  let recentHighAt: boolean | null = null;
+  if (activeRsi != null) {
+    const rsiKey = `yrsi_${activeRsi}` as const;
+    const barKey = `yrsi_bar_${activeRsi}` as const;
+    const stateKey = `recent_high_${activeRsi}` as const;
     series.push(line({
-      name: rfRsiName(rsiWindow),
+      name: rfRsiName(activeRsi),
       data: rows.map((r) => r[rsiKey] ?? null),
-      yAxisIndex: 2,
+      yAxisIndex: 1,
       lineStyle: { color: MUTED_PALETTE[4], width: 1.1, opacity: 0.9 },
       z: 3,
       clip: true,
@@ -392,9 +609,9 @@ export function buildRoofFloorOption(
       },
     }));
     series.push(line({
-      name: rfRsiBarName(rsiWindow),
+      name: rfRsiBarName(activeRsi),
       data: rows.map((r) => r[barKey] ?? null),
-      yAxisIndex: 2,
+      yAxisIndex: 1,
       lineStyle: { color: MUTED_PALETTE[5], width: 1, type: "dashed", opacity: 0.8 },
       z: 3,
       clip: true,
@@ -409,18 +626,61 @@ export function buildRoofFloorOption(
     recentHighAt = at[stateKey] == null ? null : at[stateKey] === 1;
   }
 
-  const legendData = [
+  const legendData: Array<string | { name: string; icon: string }> = [
     RF_YIELD_SERIES_NAME,
-    rfHighName(w),
-    rfLowName(w),
-    ...(roofSeg != null ? [rfRoofName(w)] : []),
-    ...(floorSeg != null ? [rfFloorName(w)] : []),
-    rfDeltaLowName(w),
-    rfDeltaHighName(w),
-    ...(rsiWindow != null
-      ? [RF_RECENT_HIGH_NAME, rfRsiName(rsiWindow), rfRsiBarName(rsiWindow)]
+    ...(showRf
+      ? [
+          rfHighName(w),
+          rfLowName(w),
+          ...(roofSeg != null ? [rfRoofName(w)] : []),
+          ...(floorSeg != null ? [rfFloorName(w)] : []),
+          rfDeltaLowName(w),
+          rfDeltaHighName(w),
+        ]
       : []),
+    ...(activeRsi != null
+      ? [rfRsiName(activeRsi), rfRsiBarName(activeRsi)]
+      : []),
+    ...rsiShades.map((sh) => ({ name: sh.label, icon: "rect" })),
   ];
+
+  // Single exclusive bottom-biased right axis (MaSpread's 0-400 headroom
+  // pattern): Δ bp when Roof/Floor is active, RSI 0-100 when RSI is
+  // active, hidden when neither overlay is active.
+  const rightAxis = showRf
+    ? {
+        type: "value" as const,
+        min: -deltaStep,
+        max: 7 * deltaStep,
+        interval: deltaStep,
+        axisLine: { show: true, lineStyle: { color: c.axisLineColor } },
+        axisLabel: {
+          color: c.textColor,
+          fontSize: 9,
+          formatter: (v: number) => {
+            if (v > deltaStep * 1.001) return "";
+            const bp = Math.round(v * 100) || 0;
+            return `${bp}bp`;
+          },
+        },
+        axisPointer: { label: { show: false } },
+        splitLine: { show: false },
+      }
+    : {
+        type: "value" as const,
+        min: 0,
+        max: 400,
+        interval: 50,
+        show: activeRsi != null,
+        axisLine: { show: true, lineStyle: { color: c.axisLineColor } },
+        axisLabel: {
+          color: c.textColor,
+          fontSize: 9,
+          formatter: (v: number) => (v <= 100 ? `${v.toFixed(0)}` : ""),
+        },
+        axisPointer: { label: { show: false } },
+        splitLine: { show: false },
+      };
 
   const option = baseChartOption(mode, {
     legend: { data: legendData, type: "scroll" },
@@ -441,36 +701,27 @@ export function buildRoofFloorOption(
         type: "value",
         scale: true,
         axisLabel: { color: c.textColor, fontSize: 9, formatter: (v: number) => `${v.toFixed(2)}%` },
+        axisPointer: {
+          label: {
+            formatter: ({ value }: { value: unknown }) =>
+              typeof value === "number" ? `${value.toFixed(2)}%` : "",
+          },
+        },
         splitLine: { lineStyle: { color: c.splitLineColor } },
       },
-      {
-        type: "value",
-        scale: true,
-        axisLabel: { color: c.textColor, fontSize: 9, formatter: (v: number) => `${(v * 100).toFixed(0)}` },
-        splitLine: { show: false },
-      },
-      // The RSI State overlay's axis (0-100; shown only while the
-      // overlay is on — an unused axis draws nothing but grid space).
-      {
-        type: "value",
-        min: 0,
-        max: 100,
-        show: rsiWindow != null,
-        axisLabel: { color: c.textColor, fontSize: 9, formatter: (v: number) => `${v.toFixed(0)}` },
-        splitLine: { show: false },
-      },
+      rightAxis,
     ],
     series,
   });
 
-  const estRow = est?.active ? estimates[idx] : null;
+  const estRow = showRf && est?.active ? estimates[idx] : null;
   return {
     option,
     anchorDate: dates[idx],
-    estRoof: estRow?.[`roof_${estMethod}_${w}d`] ?? null,
-    estFloor: estRow?.[`floor_${estMethod}_${w}d`] ?? null,
-    breached: est?.breached ?? false,
-    windowLen: Math.min(idx + 1, w),
+    estRoof: showRf ? (estRow?.[`roof_${estMethod}_${w}d`] ?? null) : null,
+    estFloor: showRf ? (estRow?.[`floor_${estMethod}_${w}d`] ?? null) : null,
+    breached: showRf ? (est?.breached ?? false) : false,
+    windowLen: showRf ? Math.min(idx + 1, w) : 0,
     rsi: rsiAt,
     rsiBar: rsiBarAt,
     recentHigh: recentHighAt,

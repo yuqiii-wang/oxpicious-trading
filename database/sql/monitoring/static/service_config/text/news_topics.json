@@ -1,0 +1,17 @@
+{
+  "service": "text.news_topics",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "21:00",
+  "dependent_prev_task": [
+    "builds.text"
+  ],
+  "priority": 70,
+  "schedule": "every A-share trading date, in the 21:00 nightly chain (analysis_daily step 29 — gated on builds.text alone through dependent_prev_task: it needs that tier's digestions + keyword rows and the day's stats bars for the trading calendar, none of the other analysis steps)",
+  "notes": "Keyword-presence panel per news TOPIC (text.news_topics → text.news_topic_days / text.news_topic_presence / text.news_topic_keywords): a topic is one category of the seeded keyword vocabulary (static.keyword_maps — the explicit keyword -> category map): an industry (129), a market-state word family (kw_market, 20) or a macro theme (kw_theme, 13) — 162 topics over the 2020+ corpus. Per trading day the panel stores how many digested, non-fake, non-blocked-origin articles mention the topic's keywords (an article counts for EVERY topic its keywords map to — 91% of industry-keyword mentions sit in articles tagged with another industry), the increment against the topic's own trailing-60-trading-day baseline (the sqrt-count z, day excluded, sd floored 0.35), the share of the day's talk and its z, the trend level (0 none / 1 elevated z>=1.5 on >=2 articles / 2 burst z>=2 on >=3 / 3 strong z>=3 on >=5), the burst streak, and the sharp up-talk / down-talk inside the topic's articles (kw_market sharp_up / gap_up / break_up against sharp_dn / gap_dn / break_dn); the keyword grain says WHICH words carried it; the day ledger carries the corpus's attention volume. WHAT IT READS (verified on the built table 2026-12-13, industry topics vs their stats.industry_basic_stats 'all' composite): a SAME-DAY, MAGNITUDE-ONLY reader of the underlying — the industry's average absolute move rises 1.16% (z<1) / 1.66% (z 2..3) / 2.43% (z>=3), a >= 2% move 34.2% on burst days vs 13.8% otherwise (r 0.125 with |ret|, +0.04 with the sign); NO forward relation (a talk-only burst is followed by a >= 2% move at the 14% base rate) — a trending reading, never a forecast; on burst days the talk direction reads the move's sign (r 0.32; a burst leaning up / down by >= 2 articles averages +1.66% / -2.02%). Market-state / theme topics read the SSE Composite the same way (>= 2% move 63% of the time at z >= 3), and the day ledger's article z is a same-day index-volatility proxy (r 0.33). Forward returns are NOT stored — join the underlying on (industry_id, date). Weekend articles roll to the next SSE trading day. Incremental: the trading days the ledger lacks + uncovered (zero-article) days whose articles arrived + a 10-article-day grace tail (late digestions correct the just-closed days); probe loads from the OLDEST ledger row so gaps longer than the grace window still heal; --force truncates the three tables and rebuilds them (15 s; the incremental run is a 2 s tail recompute).",
+  "source_ref": "scripts/orchestration/analysis_daily.json",
+  "updated_at": "2026-12-13T03:30:08.386909+00:00"
+}

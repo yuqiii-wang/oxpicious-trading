@@ -11,8 +11,8 @@ Runs the audit steps over text.news (see config.py / steps.py):
      windows (needs the keyword frame too);
   4. CoverageAuditStep     — text.news_coverage_audit rows at the DAILY
      grain (per trading day per industry, '000001' = the whole-market
-     rollup row) — the coverage basis text.news_text_daily reads
-     (the 2026-11-22 coverage migration).
+     rollup row) — text.news_text_daily's incremental run reads the
+     rollup as its article-day probe.
 
 The --coverage toggle selects which audits a run executes
 (all | providers | content | coverage; default all). The registry sync

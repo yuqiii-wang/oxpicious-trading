@@ -8,12 +8,15 @@
  *   • navSlot — the shared SecClassificationNav in its TEXT corpus tree
  *     (2026-11-30; was the news mode) carrying the nav's Scope row PLUS
  *     the THREE filter blocks: the Scope row picks the FILTER FAMILY —
- *     All / Industry / Strategy / News (2026-11-30, user-directed "do not
- *     fold sector nor strategy, but add scope to do filter"; the trees are
- *     never folded). All composes every family's pick (the legacy tree ∧
- *     origin behavior); a specific family makes ONLY that family's pick
- *     filter and clears the other families' picks. The blocks themselves
- *     stay rendered on every value: the Sector/Strategy tree over ARTICLE
+ *     All / Industry / News (2026-11-30, user-directed "do not fold
+ *     sector nor strategy, but add scope to do filter"; 2026-12-05 the
+ *     Strategy option dropped — user-directed "scope has strategy, it
+ *     should not be there, remove it, there is only industry for index
+ *     aggregated"; the trees are never folded). All composes every
+ *     family's pick (the legacy tree ∧ origin behavior); a specific
+ *     family makes ONLY that family's pick filter and clears the other
+ *     families' picks. The blocks themselves stay rendered on every
+ *     value: the Sector/Strategy tree over ARTICLE
  *     counts (LEFT sector → industry, RIGHT strategy → theme, mutually
  *     exclusive; each L1 row leads with an "All (N)" tag — the unscoped
  *     pick that clears both columns, so the feed returns to 全部行业),
@@ -74,12 +77,15 @@ import {
   fetchNewsTokenize,
   invalidateCacheForPrefix,
   runNewsSearch,
+  type NewsVerdictParams,
 } from "@/lib/api-client";
-import type {
-  NewsCalendarResponse,
-  NewsDayCount,
-  NewsItemsResponse,
-  NewsSearchResponse,
+import {
+  NEWS_VERDICT_KEYS,
+  type NewsCalendarResponse,
+  type NewsDayCount,
+  type NewsItemsResponse,
+  type NewsSearchResponse,
+  type NewsVerdictKey,
 } from "@shared/types";
 import NewsFeedPage, { PAGE_SIZE } from "@/shared/components/news/NewsFeedPage";
 import { IndustryCurveChart } from "@/shared/charts/industry-curve";
@@ -93,8 +99,11 @@ import NewsSearchResults from "./NewsSearchResults";
  *  family's pick filter, and switching clears the other families' picks
  *  (the chips always show what is applied). The trees + the origin cascade
  *  stay rendered on every value — the row drives the FILTER, not the
- *  layout. */
-type NewsFilterFamily = "all" | "industry" | "strategy" | "news";
+ *  layout. "strategy" was removed 2026-12-05 (user-directed "scope has
+ *  strategy, it should not be there, remove it, there is only industry
+ *  for index aggregated") — the RIGHT tree's picks still filter under
+ *  "all", but there is no strategy-only family scope anymore. */
+type NewsFilterFamily = "all" | "industry" | "news";
 
 /** Pipeline providers produced by downloads.macro.* (mirrors
  *  builds/text/loaders.py) — the FALLBACK chip list for when the
@@ -109,6 +118,35 @@ const DEFAULT_SOURCE = "zhihu";
 const DEFAULT_STRATEGY_ID = "BROAD";
 const DEFAULT_THEME_SLUG = "broad_sse";
 
+/** The Filter row's jev-verdict toggles — ONE chip per registered verdict
+ *  (NEWS_VERDICT_KEYS → text.news_digestions.is_<key>): Stimulus News =
+ *  concrete content that could stimulate a market (vs ceremonial /
+ *  event-free reporting), Market Relevant = about the market incl.
+ *  investor discussions, Industry Relevant = a specific sector / 板块 or
+ *  its companies is the subject, Funding Inflow = explicit new capital
+ *  about to flow (state-backed funds investing an industry, central
+ *  increases, market-entry arrangements — a keyword-gated read).
+ *  Independent toggles that AND together when several are ON (Industry +
+ *  Stimulus = sector-specific catalysts); each co-filters the date strip
+ *  AND the list (the "On Big Fluctuations" contract). A verdict added to
+ *  NEWS_VERDICT_KEYS needs its label here. */
+const VERDICT_CHIP_LABELS: { readonly [K in NewsVerdictKey]: string } = {
+  stimulus: "Stimulus News",
+  market: "Market Relevant",
+  industry: "Industry Relevant",
+  funding: "Funding Inflow",
+};
+type NewsVerdictToggles = Partial<Record<NewsVerdictKey, boolean>>;
+
+/** The toggles as the API's `is_<key>` params (OFF → null = unfiltered). */
+function verdictQuery(on: NewsVerdictToggles): NewsVerdictParams {
+  const params = {} as NewsVerdictParams;
+  for (const key of NEWS_VERDICT_KEYS) {
+    params[`is_${key}`] = on[key] || null;
+  }
+  return params;
+}
+
 export default function NewsPage() {
   // Source / author filters — narrow the nav counts, the date strip AND the
   // list. Both chip rows render in the classification nav's third panel
@@ -120,6 +158,20 @@ export default function NewsPage() {
   // co-filtering contract as source/author (strip + list, not the nav
   // counts). Toggle chip renders in its own Filter row below the nav.
   const [bigMvOnly, setBigMvOnly] = useState(false);
+  // Important-news only (text.news_digestions.importance_rank >= 1): keep
+  // only the articles the policy-importance read ranked ministry or
+  // central — the top-tier official meetings (中央经济工作会议-class) and
+  // the ministries' policy moves. Same co-filtering contract as
+  // bigMvOnly; its chip renders beside it in the Filter row.
+  const [importantOnly, setImportantOnly] = useState(false);
+  // Jev-verdict toggles (text.news_digestions.is_<key> — one chip per
+  // registered verdict, see VERDICT_CHIP_LABELS): keep only the articles
+  // the ON verdicts flagged. Same co-filtering contract as bigMvOnly
+  // (strip + list, not the nav counts); render after "On Big Fluctuations"
+  // in the Filter row. verdictsKey = the ON set's identity for the
+  // dependency lists.
+  const [verdicts, setVerdicts] = useState<NewsVerdictToggles>({});
+  const verdictsKey = NEWS_VERDICT_KEYS.filter((key) => verdicts[key]).join(",");
   // Origin menu — the merged cell cascade (the nav's third panel; the UI
   // lives in NewsClassificationPanel, the page owns the state): L1 =
   // (provider_type × news_type) cell chips (a cell click filters the corpus
@@ -295,20 +347,18 @@ export default function NewsPage() {
     if (family === "all") return;
     defaultAppliedRef.current = true;
     // The trees: "industry" keeps the LEFT picks and clears the RIGHT;
-    // "strategy" the reverse; "news" clears both columns.
+    // "news" clears both columns.
     if (family === "industry") {
       nav.handleStrategyChange(null); // clears the theme too
     }
-    if (family === "strategy" || family === "news") {
+    if (family === "news") {
       nav.handleSectorChange(null);
       nav.handleIndustryChange(null);
-    }
-    if (family === "news") {
       nav.handleStrategyChange(null); // clears the theme too
     }
     // The origin cascade (cell/provider/author) filters only under
     // "news" (and "all") — cleared when a tree family holds.
-    if (family === "industry" || family === "strategy") {
+    if (family === "industry") {
       setActiveCell(null);
       setSource(null);
       setAuthor(null);
@@ -339,13 +389,14 @@ export default function NewsPage() {
     // Family "news": the origin cascade (cell/provider/author, riding in
     // scopeParams below) IS the filter — the trees contribute nothing.
     if (family === "news") return {};
-    // Family "industry": only the LEFT tree pick applies; "strategy": only
-    // the RIGHT tree pick; "all": both trees compose (the legacy behavior).
+    // Family "industry": only the LEFT tree pick applies; "all": both trees
+    // compose (the legacy behavior — the last pick wins through the nav's
+    // mutual exclusivity).
     // (The family switch usually cleared the excluded picks already — this
     // guard keeps the composition correct if any pick survived.)
-    const industrySlug = family === "strategy" ? null : nav.industrySlug;
+    const industrySlug = nav.industrySlug;
     const themeSlug = family === "industry" ? null : nav.themeSlug;
-    const sectorId = family === "strategy" ? null : nav.sectorId;
+    const sectorId = nav.sectorId;
     const strategyId = family === "industry" ? null : nav.strategyId;
     if (industrySlug || themeSlug) {
       const industryId =
@@ -375,13 +426,15 @@ export default function NewsPage() {
       source,
       author,
       is_big_fluctuation: bigMvOnly || null,
+      important: importantOnly || null,
+      ...verdictQuery(verdicts),
       // The active cell's two registry codes filter the corpus (validated
       // against label_dim by the route); null = unfiltered.
       provider_type: activeCell?.ptype ?? null,
       news_type: activeCell?.ntype ?? null,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- scopeKey is the canonical scope identity
-    [scopeKey, searchTerm, searchMode, source, author, bigMvOnly, activeCell],
+    [scopeKey, searchTerm, searchMode, source, author, bigMvOnly, importantOnly, verdictsKey, activeCell],
   );
 
   // Scope/search/origin-filter changes reset the day pick + pagination +
@@ -394,7 +447,7 @@ export default function NewsPage() {
     setAuthorsExpanded(false);
     setAuthorSearch(null);
     setProvidersExpanded(false);
-  }, [scopeKey, searchTerm, source, bigMvOnly, activeCell]);
+  }, [scopeKey, searchTerm, source, bigMvOnly, importantOnly, verdictsKey, activeCell]);
 
   // ---- Origin-menu pick handlers ------------------------------------------
   // The page's AUTO-applied default scope (BROAD / broad_sse) hides every
@@ -433,8 +486,12 @@ export default function NewsPage() {
   // source itself; a fetch failure falls back to the pipeline list.
   const [providers, setProviders] = useState<NewsOriginChip[]>([]);
   const [providersExpanded, setProvidersExpanded] = useState(false);
+  // The provider chips fetch (up to ~9s on a cold cache) surfaces as the
+  // classification panel's chip-row spinner — never a silent refetch.
+  const [providersLoading, setProvidersLoading] = useState(false);
   useEffect(() => {
     let cancelled = false;
+    setProvidersLoading(true);
     fetchNewsProviders({
       ...scope,
       search: searchTerm,
@@ -457,6 +514,9 @@ export default function NewsPage() {
       })
       .catch(() => {
         if (!cancelled) setProviders([]);
+      })
+      .finally(() => {
+        if (!cancelled) setProvidersLoading(false);
       });
     return () => { cancelled = true; };
   }, [scopeKey, searchTerm, searchMode, author]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -478,8 +538,10 @@ export default function NewsPage() {
   const [authors, setAuthors] = useState<NewsOriginChip[]>([]);
   const [authorsExpanded, setAuthorsExpanded] = useState(false);
   const [authorSearch, setAuthorSearch] = useState<string | null>(null);
+  const [authorsLoading, setAuthorsLoading] = useState(false);
   useEffect(() => {
     let cancelled = false;
+    setAuthorsLoading(true);
     fetchNewsAuthors({
       ...scope,
       search: searchTerm,
@@ -496,6 +558,9 @@ export default function NewsPage() {
       })
       .catch(() => {
         if (!cancelled) setAuthors([]);
+      })
+      .finally(() => {
+        if (!cancelled) setAuthorsLoading(false);
       });
     return () => { cancelled = true; };
   }, [scopeKey, searchTerm, searchMode, source, activeCell, authorSearch]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -576,7 +641,10 @@ export default function NewsPage() {
   const authorChips: NewsOriginChip[] = authors;
 
   // ---- The nav's Scope row — the FILTER FAMILY (2026-11-30, user-directed
-  //      "do not fold sector nor strategy, but add scope to do filter") ----
+  //      "do not fold sector nor strategy, but add scope to do filter";
+  //      2026-12-05 the Strategy option dropped — user-directed "scope has
+  //      strategy, it should not be there, remove it, there is only
+  //      industry for index aggregated") ----
   // All composes every family's pick; a specific family makes ONLY that
   // family's pick filter (the switch clears the other families' picks).
   // Every option loads the SAME TEXT corpus tree — the row drives the
@@ -588,7 +656,6 @@ export default function NewsPage() {
       [
         { value: "all", label: "All" },
         { value: "industry", label: "Industry" },
-        { value: "strategy", label: "Strategy" },
         { value: "news", label: "News" },
       ] as const
     ).map((o) => ({
@@ -644,6 +711,7 @@ export default function NewsPage() {
               <NewsClassificationPanel
                 providerChips={providerChips}
                 authorChips={authorChips}
+                loading={providersLoading || authorsLoading}
                 activeCell={activeCell}
                 source={source}
                 author={author}
@@ -683,10 +751,16 @@ export default function NewsPage() {
             localEmpty={localEmpty}
             active={searchResult !== null}
           />
-          {/* Big-move filter — single toggle chip in its own Filter row (same
-              chip idiom as the nav's Provider/Author rows). ON keeps only
+          {/* Filter row — toggle chips (same chip idiom as the nav's
+              Provider/Author rows). "On Big Fluctuations" ON keeps only
               articles whose mapped industry had a big market move that day
-              (is_big_fluctuation); co-filters the date strip AND the list. */}
+              (is_big_fluctuation); "Important News" ON keeps only the
+              articles the policy-importance read ranked ministry/central
+              (importance_rank >= 1 — the top-tier official meetings and
+              the ministries' policy moves); the jev-verdict chips (one per
+              NEWS_VERDICT_KEYS) keep only the articles their verdict
+              flagged (news_digestions.is_<key>). All co-filter the date
+              strip AND the list, and AND together when several are ON. */}
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mb: 0.75 }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 56, fontSize: "0.75rem" }}>
               Filter
@@ -699,6 +773,25 @@ export default function NewsPage() {
               onClick={() => setBigMvOnly((v) => !v)}
               sx={{ fontSize: "0.7rem" }}
             />
+            <Chip
+              label="Important News"
+              size="small"
+              color={importantOnly ? "primary" : "default"}
+              variant={importantOnly ? "filled" : "outlined"}
+              onClick={() => setImportantOnly((v) => !v)}
+              sx={{ fontSize: "0.7rem" }}
+            />
+            {NEWS_VERDICT_KEYS.map((key) => (
+              <Chip
+                key={key}
+                label={VERDICT_CHIP_LABELS[key]}
+                size="small"
+                color={verdicts[key] ? "primary" : "default"}
+                variant={verdicts[key] ? "filled" : "outlined"}
+                onClick={() => setVerdicts((on) => ({ ...on, [key]: !on[key] }))}
+                sx={{ fontSize: "0.7rem" }}
+              />
+            ))}
           </Stack>
           {/* Industry curve — the picked industry's (L2 industry chip or
               strategy theme) composite close as ONE line, above the date
@@ -753,7 +846,7 @@ export default function NewsPage() {
           onPageChange={setPage}
           loading={itemsLoading}
           error={itemsError}
-          scopeLabel={`${scopeLabel}${selectedDate ? ` · ${fmtDate(selectedDate)}` : ""}${searchTerm ? ` · “${searchTerm}”` : ""}${source ? ` · ${source}` : ""}${author ? ` · ${author}` : ""}${activeCell ? ` · ${newsCellLabel(activeCell)}` : ""}${bigMvOnly ? " · On Big Fluctuations" : ""}`}
+          scopeLabel={`${scopeLabel}${selectedDate ? ` · ${fmtDate(selectedDate)}` : ""}${searchTerm ? ` · “${searchTerm}”` : ""}${source ? ` · ${source}` : ""}${author ? ` · ${author}` : ""}${activeCell ? ` · ${newsCellLabel(activeCell)}` : ""}${bigMvOnly ? " · On Big Fluctuations" : ""}${importantOnly ? " · Important News" : ""}${NEWS_VERDICT_KEYS.filter((key) => verdicts[key]).map((key) => ` · ${VERDICT_CHIP_LABELS[key]}`).join("")}`}
         />
       )}
     </SecNavShell>

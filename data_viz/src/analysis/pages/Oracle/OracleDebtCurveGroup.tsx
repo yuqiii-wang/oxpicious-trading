@@ -1,9 +1,11 @@
 /**
  * OracleDebtCurveGroup — the Oracle page's DEBT panel: ONE ChinaBond
  * curve's hindsight-oracle panels over its published tenors. The nav's
- * debt pick is the CURVE (static.debt_classification) — the tenor is
- * the panel's own chip row (the Debt cards' rule, the
- * DebtCurveSignalPanel precedent), default the 10Y where present; each
+ * debt pick is the CURVE (static.debt_classification) — the TENOR is the
+ * NAV's Tenor next-level row (2026-12-01, user-directed "move Tenor to
+ * classification nav debt scope as the next level filter"; the shell —
+ * SecCodesPageShell — owns the pick and passes it down; the panel's own
+ * chip row is gone), default the 10Y where present; each
  * tenor fetches its oracle series for the 'cgb_10y'-shape key through
  * GET /api/analysis/oracle/series?sec_type=debt. The SERIES is the
  * yield; the stored actions are in BOND terms per the house debt axiom
@@ -13,9 +15,10 @@
  * highs and sell markers at yield lows (the yield variant's relabels),
  * and the pivots table's Close column reads the pivot-date yield.
  */
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Alert, Box, Chip, Paper, Stack, Typography } from "@mui/material";
 import { useChartData } from "@/shared/charts/base-chart";
+import { defaultDebtTenor } from "@/shared/components/sec-nav";
 import { fetchOracleSeries } from "@/lib/api-client";
 import OracleDecisionChart from "./OracleDecisionChart";
 import OraclePivotsTable from "./OraclePivotsTable";
@@ -26,16 +29,16 @@ interface Props {
   name: string;
   /** The curve's oracle-registered tenor tokens (the codes endpoint). */
   tenors: string[];
+  /** The picked tenor — the NAV's Tenor row owns the pick (the shell
+   *  passes its effective pick; null falls back to the 10Y / the first
+   *  registered tenor). */
+  tenor: string | null;
 }
 
-export default function OracleDebtCurveGroup({ code, name, tenors }: Props) {
-  // The tenor pick (the Debt cards' rule): page-owned chips, default
-  // the 10Y where present.
-  const [pickedTenor, setPickedTenor] = useState<string | null>(null);
+export default function OracleDebtCurveGroup({ code, name, tenors, tenor }: Props) {
   const activeTenor = useMemo(
-    () =>
-      pickedTenor ?? (tenors.includes("10y") ? "10y" : tenors[0] ?? null),
-    [pickedTenor, tenors],
+    () => tenor ?? defaultDebtTenor(tenors),
+    [tenor, tenors],
   );
   const seriesCode = activeTenor ? `${code}_${activeTenor}` : null;
 
@@ -66,35 +69,6 @@ export default function OracleDebtCurveGroup({ code, name, tenors }: Props) {
           </Stack>
         )}
       </Stack>
-
-      {/* ---- Tenor chips (the Debt cards' rule — the pick is the curve,
-          the tenor is the chip row) ---- */}
-      {tenors.length > 0 && (
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap", mb: 1 }}>
-          <Typography
-            variant="caption"
-            component="span"
-            sx={{ fontSize: "0.65rem", minWidth: 88, color: "primary.main", fontWeight: 700 }}
-          >
-            Tenor
-          </Typography>
-          {tenors.map((t) => {
-            const active = activeTenor === t;
-            return (
-              <Chip
-                key={t}
-                label={t}
-                size="small"
-                clickable
-                color={active ? "primary" : "default"}
-                variant={active ? "filled" : "outlined"}
-                onClick={() => setPickedTenor(t)}
-                sx={{ fontSize: "0.7rem", height: 22 }}
-              />
-            );
-          })}
-        </Box>
-      )}
 
       {error && (
         <Alert severity="error" sx={{ mb: 1 }}>

@@ -1,0 +1,14 @@
+{
+  "service": "builds.pboc_stats",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "monthly",
+  "dependent_prev_task": [],
+  "priority": 50,
+  "schedule": "monthly pass in the builds_monthly tier of the nightly chain (refresh on the 1st) — in the same chain order as downloads.macro.pboc.stats (downloads_monthly step 1), which fetches the month's newly published statistics the same night; in-run missing-month-end build + newest-3-month revision refresh (a plain rerun is always safe and a no-op once current)",
+  "notes": "Reads temps/pboc_stats/*.csv (downloads.macro.pboc.stats — the PBoC 调查统计司 monthly tables) into stats.pboc_monthly_identity + the five satellites (pboc_afre_flow / pboc_afre_stock / pboc_depository_corp_survey / pboc_official_reserve / pboc_overseas_rmb_assets); served through stats.v_pboc_monthly + GET /api/pboc/stats (the Macro page CN region's monthly panels) and classified as the monthly CN macro series of stats.v_cn_macro_series (社会融资 / 货币信贷 / 官方储备 / 境外人民币资产).",
+  "source_ref": "scripts/orchestration/builds_monthly.json",
+  "updated_at": "2026-12-13T03:29:18.392032+00:00"
+}

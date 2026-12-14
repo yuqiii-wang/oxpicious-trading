@@ -93,6 +93,17 @@ CREATE TABLE IF NOT EXISTS analysis.mov_ave_price_vs_amt (
 
 SELECT public.create_hash_partitions('analysis', 'mov_ave_price_vs_amt', 16);
 
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_price_vs_amt_sec_type_date
+    ON analysis.mov_ave_price_vs_amt (sec_type, date);
+
 -- ----------------------------------------------------------------------------
 --  Comments
 -- ----------------------------------------------------------------------------

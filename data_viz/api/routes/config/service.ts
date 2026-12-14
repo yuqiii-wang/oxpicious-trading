@@ -15,6 +15,7 @@ import {
   writeServiceConfigEntry,
   type ServiceConfigEntry,
 } from "../../services/infra/static-config.service.js";
+import { readOrchestrationTiers } from "../../services/infra/orchestration.service.js";
 
 const router = Router();
 
@@ -48,6 +49,16 @@ export interface ServiceConfigPayload {
   isResident: boolean;
   /** The one-time task's start cadence — null for a resident. */
   freq: string | null;
+  /** The service's own daily start time "HH:MM" Asia/Shanghai (what
+   *  time to run given a due date — the arrangement's daily boundary;
+   *  null = the code fallback 15:30). Null on a resident. */
+  startTime: string | null;
+  /** The tasks whose data must be loaded before this one starts — the
+   *  nightly task engine's dependency graph (service_config
+   *  dependent_prev_task, 2026-12-13): service names, rooted dotted
+   *  prefixes, or bare orchestration tier names (downloads_daily =
+   *  every task of that tier file); empty = starts on its own verdict. */
+  dependentPrevTask: string[];
   /** The orchestration give-way rank (higher = wins conflicts). */
   priority: number;
   schedule: string | null;
@@ -65,6 +76,8 @@ function toServicePayload(e: ServiceConfigEntry): ServiceConfigPayload {
     excludedParallelServices: e.excluded_parallel_services,
     isResident: e.is_resident,
     freq: e.freq,
+    startTime: e.start_time,
+    dependentPrevTask: e.dependent_prev_task,
     priority: e.priority,
     schedule: e.schedule,
     notes: e.notes,
@@ -127,6 +140,23 @@ function parseServiceEntry(body: unknown): ServiceConfigEntry {
       throw new HttpError(400, "INVALID_PARAM",`freq must be one of: ${FREQ_VALUES.join(" | ")} (or null when isResident)`);
     }
   }
+  // The daily start time "HH:MM" Asia/Shanghai — what time to run given
+  // a due date (the arrangement's daily due boundary; null = the code
+  // fallback 15:30, _common/service_heartbeat.py DEFAULT_START_TIME).
+  // Like freq, a resident carries none (no cadence at all).
+  let startTime: string | null = null;
+  if (b.startTime != null) {
+    if (
+      typeof b.startTime !== "string" ||
+      !/^([01]\d|2[0-3]):([0-5]\d)$/.test(b.startTime)
+    ) {
+      throw new HttpError(400, "INVALID_PARAM","startTime must be 'HH:MM' Asia/Shanghai (00:00–23:59) or null");
+    }
+    startTime = b.startTime;
+  }
+  if (isResident && startTime != null) {
+    throw new HttpError(400, "INVALID_PARAM","startTime must be null for a resident (no cadence — same rule as freq)");
+  }
   // The orchestration give-way rank: an optional integer >= 0 — absent
   // (or invalid) derives from isResident/freq + service domain (same
   // fallback as the tree read path; keep an explicit value in sync with
@@ -146,7 +176,15 @@ function parseServiceEntry(body: unknown): ServiceConfigEntry {
   // prefix of every service name), so a typo'd entry is a 400 instead of
   // a list the runtime guards silently never match.
   const validEntries = validParallelServiceEntries();
-  const parseParallelList = (v: unknown, field: string): string[] => {
+  // The orchestration TIER names (scripts/orchestration/<tier>.json
+  // stems) are a second valid vocabulary for dependent_prev_task alone:
+  // "downloads_daily" = every task of that tier file.
+  const tierNames = new Set(readOrchestrationTiers().map((t) => t.tier));
+  const parseParallelList = (
+    v: unknown,
+    field: string,
+    alsoAllowed: Set<string> = new Set(),
+  ): string[] => {
     if (v == null) return [];
     if (!Array.isArray(v) || v.some((e) => typeof e !== "string")) {
       throw new HttpError(400, "INVALID_PARAM",`${field} must be an array of dotted names`);
@@ -160,9 +198,10 @@ function parseServiceEntry(body: unknown): ServiceConfigEntry {
           `${field} entries must be dotted names (scope, sub-scope path, or full service name), got '${entry}'`,
         );
       }
-      if (!validEntries.has(entry)) {
+      if (!validEntries.has(entry) && !alsoAllowed.has(entry)) {
         throw new HttpError(400, "INVALID_PARAM",
-          `${field} entry '${entry}' matches no scope, sub-scope path, or service in the service_config tree`,
+          `${field} entry '${entry}' matches no scope, sub-scope path, or service in the service_config tree` +
+            (alsoAllowed.size > 0 ? " and names no orchestration tier" : ""),
         );
       }
       if (!out.includes(entry)) out.push(entry);
@@ -186,6 +225,22 @@ function parseServiceEntry(body: unknown): ServiceConfigEntry {
       `entries cannot be in both parallel lists: ${both.join(", ")}`,
     );
   }
+  // dependent_prev_task — the nightly task engine's dependency list
+  // (the task starts once the data of every entry is loaded). Same
+  // dotted-name vocabulary as the parallel lists, plus the bare
+  // orchestration tier names; a typo'd entry is a 400 here instead of
+  // an entry the Python graph drops with a caution, and a task never
+  // names itself (the graph would only lose the back-edge).
+  const dependentPrevTask = parseParallelList(
+    b.dependentPrevTask,
+    "dependentPrevTask",
+    tierNames,
+  );
+  if (dependentPrevTask.includes(service)) {
+    throw new HttpError(400, "INVALID_PARAM",
+      `dependentPrevTask: a task cannot depend on itself (${service})`,
+    );
+  }
   const strOrNull = (v: unknown, field: string): string | null => {
     if (v == null) return null;
     if (typeof v !== "string") throw new HttpError(400, "INVALID_PARAM",`${field} must be a string or null`);
@@ -203,6 +258,8 @@ function parseServiceEntry(body: unknown): ServiceConfigEntry {
     excluded_parallel_services: excluded,
     is_resident: isResident,
     freq,
+    start_time: startTime,
+    dependent_prev_task: dependentPrevTask,
     priority,
     schedule: strOrNull(b.schedule, "schedule"),
     notes: strOrNull(b.notes, "notes"),

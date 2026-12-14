@@ -33,6 +33,9 @@ description: >
 
 # Signal families — business logic and evidence (rules era)
 
+**options_wall / options_vix were REMOVED 2026-12-09 (user-directed: the options signal families and their UI page are gone — the derivative options data they read, `analysis.options_*`, stays). The sections below are the historical record of what they were.**
+
+
 The BIZ side of the signals: what each family means as a trade, and
 the measured evidence behind every rule. Architecture — the rule-cell
 tier, pipeline, trend/regime splits, live wiring — is the sibling
@@ -71,6 +74,80 @@ This matches the published record: short-term reversal after sharp
 drops (Dunis et al. 2011, Da 2011), continuation near highs (George &
 Hwang 2004), short-sale constraints (Zhu et al.). Any proposal to
 "symmetrize" the sides must beat these numbers, not an aesthetic.
+
+### The side-balance ladder — the asymmetry measured at full scale (2026-12-13)
+
+User-directed ("usually the buy and sell actions are not even, there
+are biases ... by what adjusted params to what extended loosened
+condition the buy/sell will be even, and if uneven param set up could
+boost performance"). Measured on the FULL index universe (523 indices)
+with the production machinery over WIDENED bar grids (study:
+`docs/signal_side_balance_study_2026-12-13.md`; harness under
+`temp_scripts/side_balance_*`):
+
+- WHERE the imbalance comes from: (1) the raw distribution at the same
+  bar — rsi14 raw episodes buy/sell 12,723 / 8,314 (1.53x), hv20
+  21,060 / 11,995 (1.76x); the two tails are not mirror images (RSI /
+  Bollinger buys fire only in FALL-trend states, sells only in RISE);
+  (2) the evidence gate — sell cells pass far less often (rsi14 62% buy
+  / 40% sell; hv20 58 / 33); (3) buy-only families (rf_break); (4) the
+  cross families under the asymmetric gate (macd 10,306 buys vs 13,677
+  sells — a symmetric 0.25% gate reads 10,306 vs 9,238).
+- UNGATED the sell side is NEGATIVE at every bar of every nested
+  family (rsi14 −138bp at a 1% tail ... −34bp at 20%). The gated
+  in-sample sell edge (+130 ... +215bp) COLLAPSES out of sample: the
+  walk-forward edge (cells selected ≤ 2023 at the production gate,
+  evaluated 2024–2026) is negative on every series but momlong.
+- THE EVEN BAR (the thin side loosened until the counts match the
+  other side's shipped total): sell tail ≈ 5.9% rsi6 · ≈ 7.1% rsi10 ·
+  ≈ 6.6% rsi14 · ≈ 5.0% mom5 · ≈ 6.5% mom20 · ≈ 5.4% momshort · ≈ 6.0%
+  mommid · ≈ 4.5% momlong · ≈ 7.0% mfi10 · ≈ 10.6% mfi14; Bollinger is
+  1.10x as shipped (even at a sell band ≈ 1.97σ). hv20 (4.14x) and ewma
+  (3.02x) are UNREACHABLE inside a 40% tail. Tail families loosen UP (a
+  larger percent), the sigma bands loosen DOWN (a smaller k) —
+  `BalanceSpec.loosen`.
+- EVEN vs UNEVEN: every rung that has to be ADDED to the sell side
+  carries a negative walk-forward edge (−16 ... −110bp). Evening lowers
+  the total return in 8 of the 11 reachable series and raises the
+  Sharpe in 10 of 11, because exposure roughly halves (rsi14 61% → 37%,
+  mom5 56% → 12%). Buy & hold over the scope (+11,096%, Sharpe 0.15)
+  has the highest total return and a higher Sharpe than 8 of the 11
+  shipped stances (three beat it on Sharpe: Bollinger 0.17, momshort
+  0.17, mom5 0.16). THE BUYS CLEAR THE DRIFT, THE SELLS FORGO IT: the
+  walk-forward years drifted only +24bp (rsi14 buys +92bp, sells
+  −116bp). THE ASYMMETRY STANDS: count-evenness is bought with losing
+  sells; the stances' edge is return per unit of exposure.
+- THE DRIFT BENCHMARK IS PER CODE, REALIZED ROWS ONLY: +9bp over the
+  whole frame, −4bp to 2023, +24bp in 2024–2026 (`balance.py` computes
+  it off the engine's own `_blend` column; a ladder row's
+  `excess_wf_at_bar_bp` = its walk-forward edge − sign × that drift).
+  The study script's first `frame_drift` printed +38 / +85 — WRONG:
+  it shifted prices by ROW POSITION across the whole frame, so the
+  rows near each code's end divided one index's price by another's
+  (fixed 2026-12-13; recheck `temp_scripts/side_balance_drift_recheck`).
+  Never forward-shift a multi-code frame without the code boundary.
+- The OTHER direction reads off the same ladder: tightening the BUY
+  side to its deepest rung (rsi14 at buy 1% only: 2,431 buys vs 3,287
+  sells, +194bp walk-forward) evens the counts with the best signals,
+  but shrinks the buy side by two thirds — a scope decision, not a bar.
+- NO production gate or bar was changed by the study (an open owner
+  decision). The two candidates: a symmetric 0.25% gate for the cross
+  families, and a 5% buy tail on RSI / momentum (the added buy rung
+  keeps a positive walk-forward edge — rsi14 +58bp, mom20 +70bp,
+  mom5 +27bp — mostly above the period's +24bp drift).
+- The ladder is a PRODUCT SURFACE: `python -m analysis.signal_rules_audit
+  --balance` → `analysis_signals.signal_side_balance` →
+  `GET /api/analysis/signals-audit/balance` → the Signal Rules Audit
+  page's side-balance panel (`analysis-signal-ui`). The step sweeps the
+  five NESTED-CARVE families only — mov_rsi, bollinger, momentum,
+  volatility, mfi (`analysis/signal_rules_audit/config.py`
+  `BALANCE_SPECS`: entry module/class, the config grid attribute it
+  widens for the sweep's own process, the shipped + extended grids);
+  the at-least families (vwap20_stretch) and the single-candidate
+  crosses (macd / vwap / cmf / ad) have no bar ladder — their only
+  lever is the evidence gate. GRID LITERALS ARE NEVER COERCED (ints stay
+  ints — the engines format their sub type names off them: a float 1.0
+  would name `rsi14_1.0pct` and lose the registered code).
 
 ## The shared evaluation contract (how "does it work" is decided)
 
@@ -266,7 +343,7 @@ conditioned and gated. Three entries (regime-free, trend split):
   — the whipsaw split; ALL conditioning is trigger-time-observable
   (episode FINAL sizes are hindsight and never condition anything).
 
-## options_wall — the VRP-gated OI-wall family
+## options_wall — the VRP-gated OI-wall family (REMOVED 2026-12-09)
 
 "Dominant OI walls repel spot": the chain-dominant wall per side from
 `analysis.options_walls`; a close MEANINGFULLY past a wall is a
@@ -316,7 +393,7 @@ breach otherwise ACCELERATES).
   only serves from 2025-07-01 (the 4 ETF codes' whole history);
   backfilling needs SZSE's historical-archive endpoint or a vendor.
 
-## options_vix — the vol-spike-in-fear-regime family
+## options_vix — the vol-spike-in-fear-regime family (REMOVED 2026-12-09)
 
 BUY THE PANIC, conditionally. Axes: corr20 (the PUBLISHED 20-session
 corr of spot log-return vs vol log-change, linearly interpolated
@@ -969,7 +1046,7 @@ same washout class.
   etf/stock resolve empty and skip). Sub types hv20_{5,10,15,20}pct +
   ewma_{5,10,15,20}pct (labels 6210-6217); the vol panel's own
   252-row pct_rank/z gauges are panel-side readings, never the
-  family's bars. DISPLAY: the Short-Term Tech chart swaps to the
+  family's bars. DISPLAY: the Short-Term Movs chart swaps to the
   family's trigger source on the volatility pick
   (SignalVolatilityChart — the Commons Volatility top chart: close +
   HV 20d + EWMA % annualized, markers ON the close curve; the
@@ -983,6 +1060,111 @@ same washout class.
   no-action marks. (The degenerate first build: 61 cells / 87
   events, buys +3.5..+5.4% — the edge was never in question, the
   population was.)
+
+## The money-flow families — vwap / mfi / cmf / ad (2026-12-07)
+
+Volume-weighted money-flow indicators as rule cells, IMPORTED from the
+ma-spread pipeline's internal step: `analysis.mov_ave_money_flow` (one
+row per source-price day, built by `analysis.mov_ave_spread`'s
+`MoneyFlowStep`, config `analysis/mov_ave_spread/config/money_flow.py`)
+— the four engines under `engines/signal_families/money_flow/` compute
+no indicator, they read the table (user-directed: "implement in
+ma-spread … analysis signals short term tech importing data from
+ma-spread"). Volume = the house turnover `trading_amount` (成交额); the
+typical price TP = (H+L+C)/3 where the day's range is PUBLISHED (not
+`is_ohl_estimated`, both bounds present), the close otherwise; the
+VWAP weight w = turnover / TP (share-equivalent).
+
+- **WHICH INPUTS EACH INDICATOR NEEDS — the degraded-input study**
+  (user-directed "if ohlcv is present also enable and implement below,
+  also study if only close and volume are present, and no volume but
+  just ohl"): VWAP and MFI need turnover + close (TP falls back to the
+  close); CMF and the A/D family need the PUBLISHED high/low as well —
+  the money-flow multiplier (2C−H−L)/(H−L) is the close's position in
+  the day's range and is undefined without one. So: OHLCV → all four;
+  close + volume → VWAP + MFI only; OHLC without volume → none (every
+  indicator is turnover-weighted); close only → none. Every row is
+  stamped with its mode (`input_mode`, label domain `ohlcv_input`: 0
+  ohlcv / 1 close_volume / 2 ohlc_only / 3 close_only); a family's
+  universe = the requested codes with ≥ 1 row carrying its inputs
+  (`MONEY_FLOW_READY_SQL` → `resolve_money_flow_universe`), and the
+  Short-Term Movs pick strip DISABLES a family's button on a security
+  that cannot compute it, the reason as the tooltip.
+- **WINDOWS COUNT VALID ROWS**: every rolling value is taken over the
+  last N rows that carry the indicator's inputs — a day without them is
+  NULL itself and never breaks the window (a strict last-N-rows rule
+  would NULL 10.3% of ETF rows at 20 rows: 37,704 interior no-turnover
+  rows across 543 codes). The A/D LINE is not stored (its level depends
+  on where the history starts): the table holds the increments `ad_mfv`
+  and the oscillator `ad_osc` (EMA3−EMA10 of the line); the line is the
+  per-code running total.
+- **The measured input-mode mix (first fill 2026-12-07, 9,425,866
+  rows)**: index ohlcv 698,813 / close_volume 123,705 / ohlc_only 350 /
+  close_only 26,827; etf ohlcv 1,022,033 / ohlc_only 40,204 /
+  close_only 4,364; stock ohlcv 7,273,242 / ohlc_only 11,198; industry
+  and macro ALL ohlc_only (no turnover in the ma-spread source → none
+  of the four computes there). Verified against an independent host
+  recomputation on every scope (all 14 columns to 6-dp rounding,
+  identical NULL patterns — `temp_scripts/money_flow_value_check_2026-12-07.py`
+  + `..._etf_stock_2026-12-08.py`).
+- **vwap** (VwapEntry, signal_type 15, sub types 6400-6404): VWAP(N) =
+  Σw·TP / Σw — the window's volume-weighted average cost (price above =
+  the average holder in profit). `vwap20_cross` BUY the close crossing
+  UP through the rolling 20-row VWAP / SELL the cross DOWN (exit
+  timing), each with an any-cross and a slope-confirmed candidate (the
+  VWAP itself rising / falling); `vwapmo_cross` the same on the
+  MONTH-anchored VWAP (the sums since the month's first row);
+  `vwap20_stretch` BUY the close ≥ k·σ BELOW VWAP(20) (k ∈ {1.5, 2,
+  2.5}, σ = the volume-weighted band sd) / SELL ≥ k·σ above;
+  `vwap20_bounce` BUY the pullback that holds (the prior 3 closes above
+  a RISING VWAP, the low dips to or through it, the close holds above);
+  `vwap20_reject` SELL the mirror — the last two need the published
+  range (the wick).
+- **mfi** (MfiEntry, 16, 6410-6422): MFI = 100·P/(P+Ng) over the
+  window's turnover on TP-up / TP-down days (Quong & Soudack 1989 —
+  the volume-weighted RSI). `mfi{14,10}_{1,2,3,5}pct` the nested tail
+  grid on the code's OWN trailing-10y adaptive quantiles (BUY the
+  money-flow capitulation, SELL the exhausted top — a fixed 20/80
+  either never fires or fires constantly); `mfi{14,10}_fswing` the
+  Wilder failure swing (BUY-only); `mfi14_div` the price / MFI
+  divergence (BUY a lower price low on a higher MFI low, SELL a higher
+  high on a lower MFI high).
+- **cmf** (CmfEntry, 17, 6430-6431): CMF(20) = Σ ad_mfv / Σ turnover
+  (−1..1; Chaikin's accumulation/distribution pressure). `cmf20_cross`
+  BUY the cross UP through a buffer (0 / +0.10) / SELL the cross DOWN
+  through the mirror; `cmf20_div` the price / CMF divergence (both
+  actions).
+- **ad** (AdEntry, 18, 6440-6442): `ad_div` the price / A-D-line
+  divergence (both actions, the line read in mean |ad_mfv| units);
+  `ad_osc_cross` the Chaikin oscillator crossing ±b (b ∈ {0, 0.5} in
+  units of its own trailing mean |osc|; BUY up / SELL down);
+  `ad_mismatch` the line's 20-row slope against the price's 20-row
+  change (BUY the line rising ≥ z while the price did not rise — stealth
+  accumulation; SELL the line falling while the price did not fall; z ∈
+  {0.25, 0.5}).
+- Shared frame: REGIME-FREE with a trend split, trend-aware reentry
+  off, OHLCV boost off, plain K=5 absorb, depth factor 0.5; the
+  divergence scan is ONE host-numpy boundary (`_base.attach_divergence`
+  → `divergence_scan`: pivots ±3 rows, ≤ 60 rows apart, the trigger the
+  confirmation day after the second pivot). LIVE + FORECAST WIRING
+  (2026-12-08, user-directed "the four families join those consumers"):
+  vwap and mfi JOINED both consumers — live `SIGNAL_VALUE_SOURCE` "mf"
+  (the vwap20_stretch cells over the stored vwap_20_dev with rule_params
+  top-level k; the mfi{W}_{P}pct tails over the stored mfi with their
+  own mf_bars) and the forecast's `SCENARIO_FAMILIES` (the stretch band
+  and the tail grid project onto the synthetic day via
+  `ScenarioValues.vwap_dev` / `.mfi` — the synthetic day joins as the
+  range-less TP = close row carrying the last real turnover; the mfi
+  tail bars ride the stored mfi history). cmf and ad stay OUT of both
+  (`SKIPPED_FAMILIES` there, no map entry here) — every one of their
+  triggers reads the day's PUBLISHED RANGE (the flow multiplier), which
+  a synthetic close has none of; vwap's cross / bounce / reject cells
+  and mfi's fswing / divergence stay per-cell kind-skipped. DISPLAY: the
+  Short-Term Movs pick
+  swaps to `SignalMoneyFlowChart` (close + the family's own trigger
+  axes, markers on the close; `ruleParams.ts` decodes the bar words
+  vwap_cross / vwap_stretch / vwap_slope / divergence / cmf_cross /
+  ad_osc_cross / trend_mismatch).
 
 ## Does it hold against published best practice? (audited 2026-10-14; momentum + the 2026-10-16 study folded in)
 
@@ -1159,7 +1341,7 @@ hysteresis, trigger-time-observable conditioning only.
 
 ## What the UI displays (rules-era, 2026-10-15)
 
-Short-Term Tech (`/analysis/signals/recent-movements`) and the
+Short-Term Movs (`/analysis/signals/recent-movements`) and the
 Options page (`/analysis/signals/options`) render the two surfaces:
 **SignalRulesPanel** (one row per rule cell: action chip, the TREND
 chip — the per-PK asymmetry axis, the regime word, the BAR decoded
@@ -1175,7 +1357,7 @@ signal would be a red flag. Variant-axes display (2026-10-26): the
 rules row's bar word renders the PE / AMT gate suffixes
 (bar_def.pe_gate / .ohlcv_gate — the ruleBarLabel generic suffix;
 the old BOOST column died with the ohlcv_boost_conf snapshot in the
-2026-10-20 slimming), and the Short-Term Tech history panel carries
+2026-10-20 slimming), and the Short-Term Movs history panel carries
 the PE boosted / OHLCV boosted columns (✓ where the event replays
 the boosted variant — i.e. generation actually used the boost; – on
 the plain population) in the main table AND the per-date expansion.

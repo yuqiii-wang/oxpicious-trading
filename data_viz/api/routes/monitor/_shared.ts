@@ -2,12 +2,14 @@
  * Symbols shared by two or more monitor route subfiles: the always-on
  * service catalog + staleness constant, the freq auto-skip windows, the
  * host-level resource snapshot parser (the 2026-11-27 resource monitor),
- * and the repo-root module-existence check.
+ * the repo-root module-existence check, and the throttled dead-run reap
+ * a ledger-reading poll asks the monitor area for.
  * Full route docs: see index.ts.
  */
 
 import { existsSync } from "fs";
 import path from "path";
+import { monitorNonDailyReap } from "../../services/infra/monitor-client.service.js";
 
 // Mirror of _common/service_heartbeat.py (MONITORED_SERVICES + the area
 // servers' resident tables — plus STALE_AFTER_S); keep in sync. The
@@ -56,7 +58,7 @@ export const SERVICE_CATALOG: ReadonlyArray<{
   { service: "server_cluster.llm", scope: "server_cluster", subScope: "llm", supervisedBy: "server_cluster.monitor" },
   // Read-only configuration area (2026-11, port 8774) + maintenance area
   // (2026-11, port 8775): the config API and the cluster's scheduler
-  // (03:30 maintenance, 07:00 fleet bring-up, 16:00 trading-day nightly
+  // (03:30 maintenance, 07:00 fleet bring-up, 21:00 trading-day nightly
   // pipeline chain — the retired sh tier's successor) + resident-process
   // executor — monitor residents like the rest.
   { service: "server_cluster.config", scope: "server_cluster", subScope: "config", supervisedBy: "server_cluster.monitor" },
@@ -161,6 +163,18 @@ export function parseHostSample(
   };
 }
 
+/** The ``daily`` skip/postpone window (user-directed 2026-12-11
+ *  "update 4hr to 1hr"; 4h from 2026-12-10 "daily skip/postpone only if
+ *  last run < 4 hr, not 24 hr" — was 24h): a daily service auto-skips
+ *  (the Run guard) only while its last successful exit is inside this
+ *  rolling window. Mirror of
+ *  `_common.service_heartbeat.DAILY_RERUN_WINDOW` — keep the two in
+ *  sync. It is the SKIP rule, not the start time: a daily service's
+ *  next scheduled start is its own service_config `start_time`
+ *  boundary (never earlier than this window's end — the board's live
+ *  due, nextBoundaryMs in orchestration-board.ts). */
+export const DAILY_RERUN_WINDOW_MS = 1 * 3600_000;
+
 /** Freq → auto-skip window in ms (NON-RESIDENT tasks — a resident
  *  carries freq null and never auto-skips). `null` = never auto-skip
  *  (ad-hoc / continuous); `Infinity`-marker SKIP_ANY_SUCCESS = one
@@ -169,7 +183,7 @@ export function parseHostSample(
  *  service_config tree's is_resident flag (2026-11-20). */
 export const SKIP_ANY_SUCCESS = Number.POSITIVE_INFINITY;
 export const FREQ_PERIOD_MS: Record<string, number | null> = {
-  daily: 24 * 3600_000,
+  daily: DAILY_RERUN_WINDOW_MS,
   weekly: 7 * 24 * 3600_000,
   monthly: 30 * 24 * 3600_000,
   quarterly: 92 * 24 * 3600_000,
@@ -193,4 +207,35 @@ export function isRunnableModule(service: string): boolean {
     existsSync(path.join(REPO_ROOT, rel, "__main__.py")) ||
     existsSync(path.join(REPO_ROOT, `${rel}.py`))
   );
+}
+
+// ---------------------------------------------------------------------------
+// Dead-run reap before a ledger read (2026-12-06)
+// ---------------------------------------------------------------------------
+// A chunked run whose child died (crash, OOM, SIGKILL) keeps `running`
+// in monitor.non_daily_task_state until something reaps it, and the
+// only regular reaper was the Saturday evaluate pass — a killed crawl
+// read `running` on the board for days. The monitor area owns the reaper
+// (POST /non-daily/reap: no live heartbeat → interrupted); the polled
+// ledger readers (the orchestration board, the stream) ask for it first,
+// throttled to one call per interval per API process so a 5s stream
+// poll does not become a 5s write. Best effort by design: an unreachable
+// monitor leaves the rows as they are — the read goes on.
+export const LEDGER_REAP_INTERVAL_MS = 30_000;
+let ledgerReapAt = 0;
+let ledgerReapInFlight: Promise<void> | null = null;
+
+export async function reapDeadLedgerRuns(): Promise<void> {
+  const now = Date.now();
+  if (now - ledgerReapAt < LEDGER_REAP_INTERVAL_MS) {
+    return ledgerReapInFlight ?? Promise.resolve();
+  }
+  ledgerReapAt = now;
+  ledgerReapInFlight = monitorNonDailyReap()
+    .then(() => undefined)
+    .catch(() => undefined)
+    .finally(() => {
+      ledgerReapInFlight = null;
+    });
+  return ledgerReapInFlight;
 }

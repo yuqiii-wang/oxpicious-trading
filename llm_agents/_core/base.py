@@ -42,6 +42,20 @@ class BaseLlmProvider(abc.ABC):
 
     name: ClassVar[str] = "<base>"
     API_KEY_ENV_VARS: ClassVar[Sequence[str]] = ()
+    # Process-lifetime balance-exhaustion memos — ONE PER OP, because
+    # search and llm are independent operations with independent chains
+    # (user-directed 2026-12-06): once an op's provider account proves
+    # out of money (_core.errors.is_balance_exhausted — zhipu 1113,
+    # tencent 401008/HTTP 402), THIS PROCESS stops paying that OP's
+    # requests into it, while the other op keeps probing its own primary
+    # (a search death does not preempt the chat chain or vice versa).
+    # The fallback-aware dispatch templates consult these BEFORE trying
+    # the primary and route straight to the declared fallback. Keyed by
+    # the transport label (LlmProviderError.provider) — a search-only
+    # provider's DELEGATED chat failure marks the delegate's account
+    # ("zhipu"), never the wrapper's ("zhihu").
+    BALANCE_EXHAUSTED: ClassVar[set] = set()            # the LLM/chat op
+    SEARCH_BALANCE_EXHAUSTED: ClassVar[set] = set()     # the search op
     # WHICH CREDENTIAL the provider resolves from the DB secret
     # registry (static.secret_config — the root .env's successor): the
     # audit's selected-domain contract, llm -> ext_llm_provider,

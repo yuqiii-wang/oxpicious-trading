@@ -8,10 +8,10 @@
  *
  * A shared date-range slider at the bottom windows the chart.
  *
- * Data is fetched in parallel via the shared per-code baseline endpoint
- * (one request per index — fetchSecBaseline), which returns full OHLC +
- * MAs + trading_amount; the same path every other code-trend consumer
- * uses.
+ * Data is fetched in ONE light request via the shared index-series endpoint
+ * (fetchMarketBetaIndexSeries — close + trading_amount only). It used to
+ * pull the full OHLC + MA baseline bundle per index (4 requests, fields
+ * mostly unused).
  *
  * SUB-VIEW TOGGLE: "Overview" (default) vs "Hypes & Drains". The latter
  * shows the pre-computed top-5 HYPE / bottom-5 DRAIN industries against a
@@ -35,12 +35,11 @@ import type { AiAskSpec, InsightPageIdentity } from "@/shared/ai-ask";
 import { useDocs, compactDefined } from "@/shared/docs";
 import type { ECharts, EChartsOption } from "echarts";
 import {
-  fetchSecBaseline,
+  fetchMarketBetaIndexSeries,
   fetchIndustryAttributionBenchmarks,
 } from "@/lib/api-client";
 import type {
-  IndexBundle,
-  IndexDailyRow,
+  MarketBetaIndexSeriesRow,
   IndustryAttributionBenchmarkEntry,
 } from "@shared/types";
 import { MARKET_TREND_INDICES, DEFAULT_ROLLING_DAYS } from "./constants";
@@ -58,7 +57,7 @@ interface IndexData {
   code: string;
   name: string;
   color: string;
-  rows: IndexDailyRow[];
+  rows: MarketBetaIndexSeriesRow[];
 }
 
 export function MarketTrendChart({
@@ -87,6 +86,9 @@ export function MarketTrendChart({
   // SAME broad-market benchmark list as Benchmark Attribution.
   const [benchmarks, setBenchmarks] = useState<IndustryAttributionBenchmarkEntry[]>([]);
   const [benchmarkCode, setBenchmarkCode] = useState<string>("000300");
+  // The benchmark-list fetch can take tens of seconds on a cold cache —
+  // surfaced on the dropdown's loading row, never silent.
+  const [benchmarksLoading, setBenchmarksLoading] = useState(false);
 
   // Hypes & Drains control state — lifted here so the card's Ask AI spec
   // always describes the CURRENT sub-view (the child only renders controls).
@@ -100,6 +102,7 @@ export function MarketTrendChart({
   useEffect(() => {
     if (subView !== "hypes_drains" || benchmarks.length > 0) return;
     let cancelled = false;
+    setBenchmarksLoading(true);
     fetchIndustryAttributionBenchmarks()
       .then((resp) => {
         if (cancelled) return;
@@ -108,32 +111,34 @@ export function MarketTrendChart({
       .catch(() => {
         // Non-fatal — the dropdown will be empty but the default
         // benchmarkCode (000300) still works via the API.
+      })
+      .finally(() => {
+        if (!cancelled) setBenchmarksLoading(false);
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subView]);
 
-  // Fetch all four indices' OHLC series in parallel via the shared
-  // per-code baseline endpoint (one request per index, returns full OHLC +
-  // MAs + trading_amount). Keyed on the joined code string so it only fires once.
+  // Fetch all four indices' light close + trading_amount series in ONE
+  // request (the shared index-series endpoint). Keyed on the joined code
+  // string so it only fires once.
   const codesKey = MARKET_TREND_INDICES.map((m) => m.code).join(",");
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    Promise.all(
-      MARKET_TREND_INDICES.map((m) =>
-        fetchSecBaseline("index", m.code).then((resp) => ({
-          code: m.code,
-          name: m.name,
-          color: m.color,
-          rows: (resp.bundle as IndexBundle | null)?.rows ?? [],
-        })),
-      ),
-    )
-      .then((results) => {
+    fetchMarketBetaIndexSeries(MARKET_TREND_INDICES.map((m) => m.code))
+      .then((resp) => {
         if (cancelled) return;
-        setDatasets(results);
+        const rowsByCode = new Map(resp.series.map((s) => [s.code, s.rows]));
+        setDatasets(
+          MARKET_TREND_INDICES.map((m) => ({
+            code: m.code,
+            name: m.name,
+            color: m.color,
+            rows: rowsByCode.get(m.code) ?? [],
+          })),
+        );
         setLoading(false);
       })
       .catch((e: Error) => {
@@ -288,6 +293,8 @@ export function MarketTrendChart({
             size="small"
             sx={{ minWidth: 260, flex: "1 1 260px", maxWidth: 400 }}
             options={benchmarks}
+            loading={benchmarksLoading}
+            loadingText="Loading benchmarks…"
             getOptionLabel={(b) =>
               `${b.benchmark_name} (${b.benchmark_code})${b.is_broad_market === true ? " ★" : ""}`
             }

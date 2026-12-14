@@ -122,6 +122,34 @@ export function findCodeInThemes(
 }
 
 /**
+ * Look up a text that is CONTIGUOUS INSIDE an item's code or name
+ * (case-insensitive) in the two-level themes tree — for the scopes whose
+ * codes are names (the holder entities: 汇金 finds every entity whose name
+ * carries it). Returns the first match in tree order (within a node the
+ * items are listed best-connected first) with its sector id + industry
+ * slug; null when nothing carries the text.
+ */
+export function findPartialInThemes(
+  sectors: SectorNode[],
+  rawText: string,
+): { sectorId: string; industrySlug: string; name: string; code: string } | null {
+  const needle = rawText.trim().toUpperCase();
+  if (!needle) return null;
+  for (const s of sectors) {
+    for (const ind of s.industries) {
+      const hit = ind.items.find(
+        (it) => it.code.toUpperCase().includes(needle)
+          || it.name.toUpperCase().includes(needle),
+      );
+      if (hit) {
+        return { sectorId: s.sector_id, industrySlug: ind.industry_slug, name: hit.name, code: hit.code };
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Look up a code in the strategy tree (RIGHT column) and return the strategy
  * id + theme slug that contain it.  Parallel to findCodeInThemes but for the
  * RIGHT column of the two-column selector.

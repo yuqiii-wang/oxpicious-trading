@@ -108,6 +108,7 @@ class PairPctChangeRatiosAnalysis(DataAnalysis):
     async def run(self) -> None:
         await run_pair_pct_change_ratios(
             self.conn,
+            self.read_conn,  # SRC loads ride the lag-gated read route
             force=self.args.force,
             stride=self.args.stride,
             codes=self.code_args or None,

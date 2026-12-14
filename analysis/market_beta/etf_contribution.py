@@ -130,6 +130,7 @@ ANALYSIS_DESCRIPTION = (
 async def run_etf_contribution(
     conn,
     *,
+    read_conn,
     target_dates: Optional[Set[datetime.date]] = None,
     force: bool = False,
 ) -> None:
@@ -137,7 +138,9 @@ async def run_etf_contribution(
 
     Reuses the caller's DB connection (does not open/close its own) so the
     sentiments + correlations + attributions + etf_contribution steps form
-    a single atomic-ish batch.
+    a single atomic-ish batch. ``read_conn`` (the lag-gated replica read
+    route) serves the SOURCE reads (stats.index_exts et al); ``conn``
+    keeps the writes and the identity upsert.
 
     Pipeline
       1. Guard: if stats.index_exts has no non-NULL
@@ -169,8 +172,9 @@ async def run_etf_contribution(
         logger.info(f"    mode: incremental ({len(target_dates)} target dates)")
 
     # ---- Step 1: guard — check upstream availability ----------------
+    # SOURCE read (stats.index_exts) — rides the lag-gated read conn.
     view = render_sql_view("analysis/market_beta/etf_contribution/count_source")
-    n_src = await conn.fetchval(view.sql)
+    n_src = await read_conn.fetchval(view.sql)
     if not n_src:
         logger.info("\n[e1/5] stats.index_exts has no non-NULL "
               "total_etf_trading_amount rows — nothing to materialize. "
@@ -191,19 +195,21 @@ async def run_etf_contribution(
     logger.info("\n[e3/5] Aggregating index_exts total_etf_trading_amount "
           "per (date, industry_id, pool_size)...")
     t_sql = time.time()
+    # SOURCE rows (stats.index_exts x sec_classification/sec_composition) —
+    # read conn; the target table is only touched by the write below.
     if incremental:
         sorted_dates = sorted(target_dates)
         view = render_sql_view(
             "analysis/market_beta/etf_contribution/aggregate",
             date_filter=frag("AND ie.date = ANY($1::date[])"),
         )
-        rows = await conn.fetch(view.sql, *view.params, sorted_dates)
+        rows = await read_conn.fetch(view.sql, *view.params, sorted_dates)
     else:
         view = render_sql_view(
             "analysis/market_beta/etf_contribution/aggregate",
             date_filter=frag(""),
         )
-        rows = await conn.fetch(view.sql)
+        rows = await read_conn.fetch(view.sql)
     logger.info(f"    -> {len(rows):,} aggregated rows "
           f"({time.time() - t_sql:.1f}s)")
 

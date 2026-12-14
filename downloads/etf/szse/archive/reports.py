@@ -12,8 +12,9 @@ Workflow per ETF:
      basic fund metadata and which sub-sections had content.
 
 Anti-bot: the external_request_config JSON row for downloads.etf.szse.archive
-sets a 90s inter-request sleep — the SZSE disclosure endpoint blocks on
-request volume.
+paces the annList calls at 90s; the PDF downloads pass PDF_SLEEP_SEC
+(180s — 3 minutes per one PDF task, user-directed 2026-12-02) per-call —
+the SZSE disclosure endpoint blocks on request volume.
 
 ETF universe source: ``stats.etf_identity`` (exchange='SZ'). The DB
 stores codes BARE (``160812``) — passed straight to the API.
@@ -57,6 +58,9 @@ from downloads._common import (
     setup_logger,
     sleep_sec_for,
 )
+from _common.pdf_to_md import (DEFAULT_MODE, PdfToMarkdown,
+                               PdfToMdMode)
+from _common.non_daily_progress import CorpusLedger, RunLedger
 from downloads.etf.szse.archive.extract import (
     CSV_NAMES,
     IDENTIFY_CSV_NAME,
@@ -93,10 +97,20 @@ SLEEP_SEC = sleep_sec_for(SERVICE)
 # can appear within this window. 90 days ≈ 3 months.
 SKIP_WITHIN_SEC = 90 * 24 * 3600
 
+# Per-PDF anti-bot pacing (user-directed 2026-12-02: 3 minutes per one
+# PDF task) — passed per-call on the PDF downloads, overriding the row.
+PDF_SLEEP_SEC = 180.0
+
 # Quarterly-report title filter.
 # Matches: "2026年第2季度报告" or "2026年第二季度报告"
 # Does NOT match: "2025年年度报告" (no 第X季度), summaries, updates, etc.
 RE_QUARTERLY = re.compile(r"(\d{4})\s*年\s*第\s*([一二三四1-4])\s*季度报告")
+
+# Holders-report title filter (--include-holders-reports, 2026-12-02):
+# 半年度/年度 fund reports carry the 前十名基金份额持有人 table which the
+# quarterly reports lack. Fund titles use 中期报告 for the interim report
+# (same convention as SSE); 半年度 accepted as the synonym.
+RE_HOLDERS = re.compile(r"(\d{4})\s*年\s*(中期|半年度|年度)\s*报告")
 
 # Titles containing any of these substrings are excluded even if the
 # quarterly regex matches (they are summaries / corrections, not the
@@ -230,8 +244,13 @@ def _parse_quarterly(
     etf_code: str,
     etf_name: str,
     rows: List[Dict[str, Any]],
+    include_holders_reports: bool = False,
 ) -> List[QuarterlyReport]:
-    """Filter annList data rows to quarterly reports."""
+    """Filter annList data rows to quarterly reports.
+
+    With *include_holders_reports* the 半年度 (中期) / 年度 fund reports
+    are matched too (period_tag H1 / FY on the produced QuarterlyReport).
+    """
     reports: List[QuarterlyReport] = []
     for row in rows:
         title = (row.get("title") or "").strip()
@@ -239,27 +258,43 @@ def _parse_quarterly(
         title_plain = re.sub(r"<[^>]+>", "", title)
         if any(tok in title_plain for tok in EXCLUDE_TITLE_TOKENS):
             continue
-        m = RE_QUARTERLY.search(title_plain)
-        if not m:
-            continue
-        year = int(m.group(1))
-        q_raw = m.group(2)
-        quarter = _CN_QUARTER.get(q_raw, int(q_raw) if q_raw.isdigit() else 0)
-        if quarter < 1 or quarter > 4:
-            continue
         attach = row.get("attachPath") or ""
         if not attach:
             continue
-        reports.append(QuarterlyReport(
-            etf_code=etf_code,
-            etf_name=etf_name,
-            year=year,
-            quarter=quarter,
-            title=title_plain,
-            publish_date=(row.get("publishTime") or "")[:10],
-            attach_path=attach,
-            attach_id=row.get("announcementId") or row.get("id") or "",
-        ))
+        m = RE_QUARTERLY.search(title_plain)
+        if m:
+            year = int(m.group(1))
+            q_raw = m.group(2)
+            quarter = _CN_QUARTER.get(q_raw, int(q_raw) if q_raw.isdigit() else 0)
+            if quarter < 1 or quarter > 4:
+                continue
+            reports.append(QuarterlyReport(
+                etf_code=etf_code,
+                etf_name=etf_name,
+                year=year,
+                quarter=quarter,
+                title=title_plain,
+                publish_date=(row.get("publishTime") or "")[:10],
+                attach_path=attach,
+                attach_id=row.get("announcementId") or row.get("id") or "",
+            ))
+        elif include_holders_reports:
+            hm = RE_HOLDERS.search(title_plain)
+            if not hm:
+                continue
+            period_tag = {"中期": "H1", "半年度": "H1", "年度": "FY"}[hm.group(2)]
+            reports.append(QuarterlyReport(
+                etf_code=etf_code,
+                etf_name=etf_name,
+                year=int(hm.group(1)),
+                # quarter stays 0 for H1/FY — the ordinal property maps it.
+                quarter=0,
+                title=title_plain,
+                publish_date=(row.get("publishTime") or "")[:10],
+                attach_path=attach,
+                attach_id=row.get("announcementId") or row.get("id") or "",
+                period_tag=period_tag,
+            ))
     return reports
 
 
@@ -331,8 +366,9 @@ class SzseArchiveReports:
     delegated to the ``SzseArchiveExtractor`` instance held in ``__init__``
     (the former ``write_section_csvs`` call)."""
 
-    def __init__(self) -> None:
+    def __init__(self, pdf_md_mode: PdfToMdMode = DEFAULT_MODE) -> None:
         self.extractor = SzseArchiveExtractor()
+        self.pdf_to_md = PdfToMarkdown(pdf_md_mode)
 
     def fetch_sz_etf_codes(
         self,
@@ -443,6 +479,29 @@ class SzseArchiveReports:
                 seen[bare] = name
         return sorted(seen.items())
 
+    def load_universe(
+        self,
+        etf_codes: Optional[List[str]] = None,
+        max_etfs: Optional[int] = None,
+        other_only: bool = True,
+        include_lof: bool = True,
+    ) -> List[Tuple[str, str]]:
+        """The walk's universe as (bare code, name) pairs. Explicit
+        codes bypass the other_only / include_lof filters; else it is
+        the DB universe (:meth:`fetch_sz_etf_codes`). ``max_etfs`` keeps
+        the first N (dev/testing). The once archive pre-builds it to
+        open ONE ledger over both of its corpora."""
+        if etf_codes is not None:
+            universe = [(c, "") for c in etf_codes]
+        else:
+            universe = self.fetch_sz_etf_codes(
+                other_only=other_only, include_lof=include_lof)
+        if max_etfs is not None and max_etfs > 0:
+            universe = universe[:max_etfs]
+        # bare, stripped codes — the walk's keys and the ledger's chunk keys
+        return [(str(code).strip(), name) for code, name in universe
+                if str(code).strip()]
+
     def fetch_annlist_page(
         self,
         session: requests.Session,
@@ -494,6 +553,7 @@ class SzseArchiveReports:
         proxy: AntiBotProxy,
         etf_code: str,
         etf_name: str = "",
+        include_holders_reports: bool = False,
     ) -> List[QuarterlyReport]:
         """Paginate the annList API and return quarterly reports for *etf_code*.
 
@@ -512,7 +572,8 @@ class SzseArchiveReports:
             all_rows.extend(rows)
             if not has_more:
                 break
-        return _parse_quarterly(etf_code, etf_name, all_rows)
+        return _parse_quarterly(etf_code, etf_name, all_rows,
+                                include_holders_reports=include_holders_reports)
 
     def download_report_pdf(
         self,
@@ -525,9 +586,10 @@ class SzseArchiveReports:
     ) -> Optional[Path]:
         """Download a single quarterly-report PDF. Returns the saved path or None.
 
-        Anti-bot: sleeps *sleep_sec* (default: proxy's configured base_sleep_sec,
-        the service JSON row's 90s in production) after each HTTP request
-        via the AntiBotProxy. Cached PDFs skip the request and the sleep.
+        Anti-bot: sleeps *sleep_sec* after each HTTP request via the
+        AntiBotProxy — the caller passes PDF_SLEEP_SEC (180s, 3 minutes
+        per one PDF task, user-directed 2026-12-02). Cached PDFs skip the
+        request and the sleep.
         """
         out_file = out_dir / report.pdf_filename
         if is_valid_file(out_file, min_bytes=MIN_VALID_BYTES):
@@ -600,6 +662,12 @@ class SzseArchiveReports:
         other_only: bool = True,
         include_lof: bool = True,
         start_date: str = DEFAULT_START_DATE,
+        include_holders_reports: bool = False,
+        pdf_md_mode: PdfToMdMode = DEFAULT_MODE,
+        archive: bool = False,
+        service: str = SERVICE,
+        universe: Optional[List[Tuple[str, str]]] = None,
+        ledger: Optional[CorpusLedger] = None,
     ) -> dict:
         """Download SZSE ETF quarterly reports and extract holdings CSVs.
 
@@ -628,18 +696,42 @@ class SzseArchiveReports:
                 (default: DEFAULT_START_DATE = 2020-01-01). Reports with
                 (year, quarter) before the cutoff are skipped, and pagination
                 stops once a page contains only reports older than the cutoff.
+            include_holders_reports: Also download the 半年度/年度 fund reports
+                (2026-12-02 holders extension — those carry the 前十名基金份额
+                持有人 table the quarterly reports lack; saved as
+                {code}_{year}H1.pdf / {code}_{year}FY.pdf). Default False —
+                the legacy quarterly-only behavior is unchanged.
+            pdf_md_mode: the PDF→Markdown lane for the beside-the-PDF .md
+                (markitdown | pymupdf4llm | pymupdf4llm_llm | hybrid).
+            archive: the one-shot BACKFILL mode (downloads.reports.szse.
+                archive) — the per-ETF 90-day cache-first skip is
+                bypassed and pagination runs to exhaustion instead of
+                stopping at the first page that downloads anything new,
+                so probed ETFs with fresh files but missing periods are
+                re-checked and full histories land. The default
+                incremental mode keeps both shortcuts.
+            service: the RUNNING identity the chunk ledger is kept under
+                (monitor.non_daily_progress / non_daily_task_state). The
+                quarterly refresh, the once archive and the legacy
+                ``reports`` sub-command share this orchestration but
+                each owns its own ledger — never the request-pacing
+                row's service, which stays SERVICE above.
+            universe: the (code, name) pairs to walk, pre-built by the
+                caller (:meth:`load_universe` — the once archive opens
+                ONE ledger over both its corpora). None = build it here.
+            ledger: an archive's ledger slice to write the boundaries
+                into. None = this call opens and finishes its own run.
         """
+        self.pdf_to_md = PdfToMarkdown(pdf_md_mode)
         out_dir = resolve_out_dir(__file__, "szse_etf_reports", out_root)
         cutoff_year, cutoff_quarter = _parse_start_cutoff(start_date)
 
-        # Build the ETF universe. Explicit --etf-code always bypasses other_only
-        # and include_lof.
-        if etf_codes is not None:
-            universe: List[Tuple[str, str]] = [(c, "") for c in etf_codes]
-        else:
-            universe = self.fetch_sz_etf_codes(other_only=other_only, include_lof=include_lof)
-        if max_etfs is not None and max_etfs > 0:
-            universe = universe[:max_etfs]
+        # Build the ETF universe. Explicit --etf-code always bypasses
+        # other_only and include_lof.
+        if universe is None:
+            universe = self.load_universe(
+                etf_codes=etf_codes, max_etfs=max_etfs,
+                other_only=other_only, include_lof=include_lof)
 
         logger.info(
             "Starting SZSE ETF quarterly-report download: %d ETFs "
@@ -647,7 +739,10 @@ class SzseArchiveReports:
             len(universe),
             other_only if etf_codes is None else "bypassed",
             include_lof if etf_codes is None else "bypassed",
-            sleep_sec, out_dir, start_date,
+            # the row's base when --sleep-sec was not passed (the raw arg
+            # is None there — %.1f cannot format it)
+            sleep_sec if sleep_sec is not None else SLEEP_SEC,
+            out_dir, start_date,
         )
 
         session = build_default_session()
@@ -663,11 +758,26 @@ class SzseArchiveReports:
         reports_found = 0
         csvs_written = 0
 
+        # The chunk ledger (monitor.non_daily_progress), kept under the
+        # RUNNING identity. One chunk per ETF code — the resume unit a
+        # killed / preempted run picks up from — and one data UNIT per
+        # report period inside the code's walk (UnitWalk): what is done
+        # and what remains, report by report. An injected ledger (the
+        # once archive) is the caller's run: never begun, never closed.
+        run = (RunLedger.inject(ledger) if ledger is not None
+               else RunLedger.open(
+                   service, "code", [code for (code, _n) in universe if code]))
+        corpus = run.corpus
+
         try:
             for idx, (code, name) in enumerate(universe, 1):
+                if not corpus.pending(code):
+                    continue
                 if proxy.is_blocked(ANL_LIST_URL):
                     logger.warning("[host-blocked] szse.cn blocked, stopping at ETF %s", code)
+                    corpus.failed(code, "host blocked — annList")
                     break
+                walk = corpus.walk(code)
                 logger.info("== ETF %s (%s) %d/%d ==", code, name or "?", idx, len(universe))
 
                 etf_dir = out_dir / code
@@ -679,7 +789,8 @@ class SzseArchiveReports:
                 # anti-bot sleep per ETF. Empty marker files (created when
                 # annList returned no new reports) also trigger this skip via
                 # their mtime.
-                latest_mtime = _latest_file_mtime(etf_dir, code)
+                latest_mtime = None if archive else \
+                    _latest_file_mtime(etf_dir, code)
                 if latest_mtime is not None and (time.time() - latest_mtime) < SKIP_WITHIN_SEC:
                     age_days = int((time.time() - latest_mtime) / 86400)
                     logger.info(
@@ -687,6 +798,7 @@ class SzseArchiveReports:
                         code, age_days, SKIP_WITHIN_SEC // 86400,
                     )
                     stats.skipped_cached += 1
+                    walk.close()
                     continue
 
                 # Lazy pagination: fetch page 1, download its quarterly reports,
@@ -696,25 +808,29 @@ class SzseArchiveReports:
                 # the only ones missing — a common case for incremental runs.
                 page = 1
                 n_new_total = 0
-                pagination_blocked = False
                 while page <= MAX_PAGES:
                     if proxy.is_blocked(ANL_LIST_URL):
                         logger.warning("[%s] annList host blocked, stopping", code)
-                        pagination_blocked = True
+                        walk.cut("annList host blocked")
                         break
 
                     rows, has_more = self.fetch_annlist_page(session, proxy, code, page)
                     if not rows:
+                        walk.end_of_history()
                         break
 
-                    reports = _parse_quarterly(code, name, rows)
-                    # Filter out reports older than the start_date cutoff.
+                    reports = _parse_quarterly(
+                        code, name, rows,
+                        include_holders_reports=include_holders_reports,
+                    )
+                    # Filter out reports older than the start_date cutoff
+                    # (ordinal order Q1 < H1 < Q3 < FY inside a year).
                     # annList returns newest-first, so once we see reports before
                     # the cutoff, all subsequent pages will also be too old.
                     in_range: List[QuarterlyReport] = []
                     too_old = False
                     for rpt in reports:
-                        if (rpt.year, rpt.quarter) < (cutoff_year, cutoff_quarter):
+                        if (rpt.year, rpt.ordinal) < (cutoff_year, cutoff_quarter):
                             too_old = True
                             continue
                         in_range.append(rpt)
@@ -725,11 +841,17 @@ class SzseArchiveReports:
                         # quarterly reports at all). Stop paginating since older
                         # pages will only have older reports.
                         if too_old:
+                            # an exhaustive walk: every later page is older
+                            walk.end_of_history()
                             logger.info(
                                 "[%s] page %d: all reports before cutoff %s, stopping",
                                 code, page, start_date,
                             )
                         break
+
+                    # The listing named these units of the code — they
+                    # land in the ledger now (the plan grows as we walk).
+                    walk.found(rpt.period for rpt in in_range)
 
                     # Download each in-range quarterly report on this page.
                     # PDF downloads use the same anti-bot sleep (sleep_sec,
@@ -738,14 +860,16 @@ class SzseArchiveReports:
                     for rpt in in_range:
                         if proxy.is_blocked(PDF_BASE_URL):
                             logger.warning("[host-blocked] disc.static.szse.cn blocked, stopping")
-                            pagination_blocked = True
+                            walk.cut("PDF CDN host blocked")
                             break
                         was_cached = is_report_cached(rpt, etf_dir)
                         pdf_path = self.download_report_pdf(
-                            session, proxy, rpt, etf_dir, sleep_sec=sleep_sec,
+                            session, proxy, rpt, etf_dir,
+                            sleep_sec=PDF_SLEEP_SEC,
                         )
                         if pdf_path is None:
                             stats.failed += 1
+                            walk.failed(rpt.period, "PDF download failed")
                             continue
                         if was_cached:
                             # PDF was already on disk — count as cached, not new.
@@ -756,6 +880,7 @@ class SzseArchiveReports:
                             stats.files.append(str(pdf_path))
                         else:
                             stats.failed += 1
+                            walk.failed(rpt.period, "PDF too small")
                             continue
 
                         if extract:
@@ -775,6 +900,11 @@ class SzseArchiveReports:
                                 )
                             except Exception as e:
                                 logger.warning("[%s] CSV extraction failed: %s", rpt.tag, e)
+                                # the identify CSV stays missing, so the next
+                                # walk re-extracts this cached PDF
+                                walk.failed(rpt.period, f"CSV extraction failed: {e}")
+                                continue
+                        walk.done(rpt.period)
 
                     n_new_total += n_new
                     logger.info(
@@ -788,23 +918,46 @@ class SzseArchiveReports:
                     # stop paginating — we've caught up. Only fetch the next page
                     # when everything was already cached (looking for older
                     # missing reports further back in the announcement history).
-                    if n_new > 0:
+                    # The ledger's still-open units suspend that shortcut until
+                    # they are met again (a failed report is really retried).
+                    # archive mode never stops early — it walks every page in
+                    # range (the full-history backfill).
+                    if not archive and walk.stop_early(n_new):
                         break
                     if not has_more:
+                        walk.end_of_history()
                         break
                     page += 1
 
-                # If pagination completed normally (not blocked) and no new
-                # reports were downloaded, write empty marker files for the
-                # latest expected quarter. The markers' mtime allows the
+                # If pagination completed normally (the walk was not cut) and
+                # no new reports were downloaded, write empty marker files for
+                # the latest expected quarter. The markers' mtime allows the
                 # cache-first skip to avoid annList on the next run (saving a
                 # 90s anti-bot sleep). After 90 days the mtime expires and
                 # annList will be re-queried for the next quarter's reports.
-                if not pagination_blocked and n_new_total == 0:
+                # A cut walk never writes them: its code was not probed
+                # through, and the marker would hide it from the next run.
+                if not walk.is_cut and n_new_total == 0:
                     _write_empty_markers(etf_dir, code, _latest_expected_quarter())
                     stats.empty += 1
+
+                # Holders mode (user-directed 2026-12-02): the 半年度/年度
+                # PDFs get their beside-the-PDF .md here — the download tier
+                # owns the conversion; builds.financial_report reads it.
+                # The legacy quarterly mode keeps the CSV extraction path
+                # (no .md needed).
+                if include_holders_reports:
+                    n_md = self.pdf_to_md.convert_dir(etf_dir)
+                    if n_md:
+                        logger.info("[%s] %d report PDF(s) converted to .md",
+                                    code, n_md)
+                # done only when nothing failed, nothing was cut and no
+                # unit is left open — else failed, naming what remains
+                walk.close()
         except KeyboardInterrupt:
             logger.warning("Interrupted by user")
+        finally:
+            run.finish(success=stats.failed == 0)
 
         summary = stats.to_dict(
             out_dir=str(out_dir),

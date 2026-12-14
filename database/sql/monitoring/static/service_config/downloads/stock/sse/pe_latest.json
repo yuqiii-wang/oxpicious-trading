@@ -5,9 +5,11 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "daily",
+  "start_time": "17:00",
+  "dependent_prev_task": [],
   "priority": 170,
-  "schedule": "every A-share trading date, in the 16:00 nightly chain after downloads.stock.sse.trend, before builds_daily",
-  "notes": "Latest-missing-date PE auto-load for the IMPORTANT SSE stocks only (curated importance rank 0-1, the shared load_important_stocks universe): appends the latest biz date's 静态市盈率 row to temps/sse_archive/{code}_pe.csv (builds.stock auto-loads the missing tail). Keeps the important stocks' estimation anchors fresh day-to-day; the gap-anchor crawl (quarterly snapshots + big-jump dates) is the weekly downloads.stock.sse.pe service (its own name since 2026-11-23; the archive module's former PE half, migrated to the trend side 2026-11-20 — the shared 成交概况 fetch helpers + universe loader live in that pe module). Non-important stocks keep their fetched PE history but stop getting fresh anchors.",
+  "schedule": "every A-share trading date, in the 21:00 nightly chain after downloads.stock.sse.trend, before builds_daily. Throttle backoff (2026-12-05, user-directed 'wait t+1 day to start again'): a sweep whose requests repeatedly failed the over-requesting way (429/400/403, or failures without end) stops at the verdict and exits NORMAL with the 'source throttled' marker (a non-normal exit would re-run the daily tier and block the builds at the nightly stage gate); the next start is held until T+1 — only a same-day re-start (a manual run, the morning back-fill) ever meets it, and --force bypasses",
+  "notes": "Missing-tail PE auto-load for the IMPORTANT SSE stocks only (curated importance rank 0-1, the shared load_important_stocks universe): per stock appends the 静态市盈率 rows of the trading sessions its temps/sse_archive/{code}_pe.csv still lacks — every session of the trailing 20 days, newest first, at most 5 per sweep, the stock's walk stopping at its first no-data answer (builds.stock auto-loads the missing tail). Target = the newest session SSE has published by now (published_target_date: today's only from 17:00 China time on a trading day, else the previous session — 2026-12-05; the former last_business_day(today) target made every pre-publication fire fetch nothing and starved the same first ~90 importance-ordered stocks). Keeps the important stocks' estimation anchors fresh day-to-day; the gap-anchor crawl (quarterly snapshots + big-jump dates) is the weekly downloads.stock.sse.pe service (its own name since 2026-11-23; the archive module's former PE half, migrated to the trend side 2026-11-20 — the shared 成交概况 fetch helpers + universe loader live in that pe module). Non-important stocks keep their fetched PE history but stop getting fresh anchors.",
   "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "updated_at": "2026-12-13T03:30:08.274373+00:00"
 }

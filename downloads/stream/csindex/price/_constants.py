@@ -9,6 +9,8 @@ from datetime import time
 
 from database.sec_statics.exclusion_rules_store import excluded_codes
 
+from _common.service_heartbeat import start_time_clock_for
+
 # Loop cadence: 30 minutes between full sweeps.
 LOOP_INTERVAL_SEC = 30 * 60  # 1800s
 
@@ -23,8 +25,13 @@ TRADING_END = time(15, 5)
 
 # CSIndex post-close start: the streamer waits until 16:00 on trading days
 # before entering the main loop, so API calls focus on post-close data.
-# Intraday data is already captured by SSE/SZSE.
-CSINDEX_START_TIME = time(16, 0)
+# Intraday data is already captured by SSE/SZSE. The boundary lives in the
+# service's service_config start_time (2026-12-08 migration of the
+# hardcoded 16:00) — the literal is the fail-soft fallback (the dotted
+# name spelled out: SERVICE itself lives in _config.py, and importing it
+# here would risk an import cycle).
+CSINDEX_START_TIME = start_time_clock_for(
+    "downloads.index.csindex.price", fallback=time(16, 0))
 
 # Bond indices (name contains '债') are skipped in CSIndex streaming — they
 # typically lack meaningful intraday tick data on csindex.com.cn.

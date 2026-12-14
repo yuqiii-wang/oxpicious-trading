@@ -1,0 +1,7 @@
+{
+  "view": "server_cluster/maintainer/daily_check/strategy/forecast_next_day_stock",
+  "params": {
+    "min_closes": 21
+  },
+  "notes": "strategy_daily step 5 (important stocks forecast): strategy.forecast_next_day max(anchor_date) per important stock (stats.sec_importance_ranks rank <= 1 with >=21 clean closes) vs stats.stock_basic_stats frontier (1-day slack)."
+}

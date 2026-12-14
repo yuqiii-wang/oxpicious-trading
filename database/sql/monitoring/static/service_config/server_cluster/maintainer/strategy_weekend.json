@@ -1,0 +1,7 @@
+{
+  "service": "server_cluster.maintainer.strategy_weekend",
+  "start_time": "20:00",
+  "notes": "The Saturday 20:00 weekend fire group (China time) — step 2 of the handover trio. The trio's sequence is the registration order (weekend_downloads → strategy_weekend → news_weekend), so all three files MUST carry the SAME start_time: change them together. Migrated 2026-12-08 from weekend_tier.py's shared hardcoded DEFAULT_FIRE_AT (env override MAINTAINER_STRATEGY_WEEKEND_AT still wins; the py constant remains the fail-soft fallback). This file carries ONLY start_time — is_resident/freq/priority keep resolving from server_cluster/maintainer.json as before the file existed.",
+  "source_ref": "server_cluster/maintainer/weekend_tier.py DEFAULT_FIRE_AT (via SaturdayTierJob)",
+  "updated_at": "2026-12-08T13:23:54.266644+00:00"
+}

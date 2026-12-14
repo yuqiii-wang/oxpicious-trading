@@ -11,14 +11,16 @@ BINARY (single family): ``--algo macd``. The collector delegates
 fetch/apply/backtest to that one family's algo. The strategy_name stored
 in the DB is the family name itself.
 
-MIXED (equal blend — weighting REMOVED 2026-11-07, user-directed):
+MIXED (kernel comb — weighting REMOVED 2026-11-07, user-directed; the
+combination is the convolution kernels since 2026-12-12):
 ``--algo macd,mov_rsi``. Two phases:
   1. Phase 1 — ``run_sub_algos``: each family runs INDEPENDENTLY on its
      own pooled connection (async gather), writing its own strategy_identity
      run (strategy_name = family name).
   2. Phase 2 — ``build_algo_portfolio``: the collector (mixed mode) runs
-     the blended backtest under a new ``portfolio:macd+mov_rsi``
-     strategy_name (equal weights — no weight suffixes).
+     the kernel-combined backtest under a new ``portfolio:macd+mov_rsi``
+     strategy_name (the gate kernel + five history kernels — no weight
+     suffixes).
 
 After both phases, risks are computed for every run the pass wrote
 (sub-algos + portfolio).
@@ -56,6 +58,7 @@ from _common.data_pipeline import bootstrap_runtime
 bootstrap_runtime()
 
 from _common.code_scope import CodeScope
+from _common.numba_cache import NumbaCache
 from strategy._common.db import print_wall_time  # noqa: F401
 from strategy._common.strategy_base import StrategyPipeline
 from strategy._common.constants import (
@@ -75,6 +78,12 @@ from strategy.factors_and_algos import (
 # __getattr__ machinery stays untouched.
 from strategy.factors_and_algos.portfolio import PortfolioRunner
 from strategy.factors_and_algos._algo.fault_tolerance import append_ft_suffix
+import strategy.factors_and_algos._kernel.position  # noqa: F401
+
+# Load the disk-cached position-walk @cached_njit kernel from
+# <repo>/.cache/numba (incremental — skips kernels already warmed by
+# bootstrap_runtime).
+NumbaCache.prewarm()
 from strategy._common.fetch import (
     discover_available_codes,
     validate_important_stock_codes,
@@ -145,7 +154,7 @@ class SingletonTradingStrategy(StrategyPipeline):
                 f"Analysis signal family(ies) whose recorded events drive "
                 f"the backtest (picked up from analysis_signals.history_"
                 f"signals). Default: {DEFAULT_ALGO}. Binary: 'macd'. "
-                f"Mixed (equal blend): 'macd,mov_rsi'."
+                f"Mixed (kernel comb): 'macd,mov_rsi'."
             ),
         )
         parser.add_argument(
@@ -168,17 +177,16 @@ class SingletonTradingStrategy(StrategyPipeline):
                  "_ft{N} suffix.",
         )
         parser.add_argument(
-            "--comb-json", default=None,
+            "--kernel-json", default=None,
             help=(
-                "MIXED-mode comb-config overrides (JSON), merged over the "
-                "portfolio's algo_configs row and the default config (the "
-                "naive weight matrix, every other stage off) — e.g. "
-                '\'{"enabled": false}\' to disable the comb stack, or '
-                '\'{"weights": {"families": ["macd", "mov_rsi"], "values": '
-                '{"macd": {"macd": 2.0, "mov_rsi": 0.0}, "mov_rsi": '
-                '{"macd": 0.0, "mov_rsi": 1.0}}}}\' for a diagonal whose '
-                "entries are each 0, 0.5, 1 or 2. "
-                "See strategy/factors_and_algos/_comb/config.py."
+                "MIXED-mode kernel-config overrides (JSON), merged over "
+                "the portfolio's algo_configs row and the default config "
+                "(the neutral kernel: the naive gate, history off) — e.g. "
+                '\'{"enabled": false}\' to disable the kernel comb, or '
+                '\'{"gate": {"macd": 1.0, "mov_rsi": 2.0}, "history": '
+                '[{"lag": 1, "weights": {"macd": 1.0}}], "amplify": 1.0}\' '
+                "for an explicit kernel set. "
+                "See strategy/factors_and_algos/_kernel/config.py."
             ),
         )
 
@@ -215,25 +223,25 @@ class SingletonTradingStrategy(StrategyPipeline):
             if self.scope.kind == "codes" and args.sec_type else None
         )
 
-        # MIXED-mode comb overrides (--comb-json): validated NOW via the
-        # comb schema so an invalid override fails fast at startup, not
-        # mid-run. None keeps the default config / DB row.
-        self.comb_overrides = None
-        if args.comb_json:
+        # MIXED-mode kernel overrides (--kernel-json): validated NOW via
+        # the kernel schema so an invalid override fails fast at startup,
+        # not mid-run. None keeps the default config / DB row.
+        self.kernel_overrides = None
+        if args.kernel_json:
             import json as _json
-            from strategy.factors_and_algos._comb import CombParams
+            from strategy.factors_and_algos._kernel import KernelParams
             try:
-                raw = _json.loads(args.comb_json)
+                raw = _json.loads(args.kernel_json)
             except (TypeError, ValueError) as exc:
                 raise ValueError(
-                    f"--comb-json is not valid JSON: {exc}"
+                    f"--kernel-json is not valid JSON: {exc}"
                 ) from exc
             if not isinstance(raw, dict):
-                raise ValueError("--comb-json must be a JSON object")
+                raise ValueError("--kernel-json must be a JSON object")
             # Validate through the strict schema (CLI is not a stale row —
             # invalid values SHOULD fail loudly here).
-            CombParams.model_validate(raw)
-            self.comb_overrides = raw
+            KernelParams.model_validate(raw)
+            self.kernel_overrides = raw
 
         # Mixed mode only: one pooled connection per non-zero sub-algo.
         self.pool_size = (
@@ -278,6 +286,11 @@ class SingletonTradingStrategy(StrategyPipeline):
                 "    [scope] stock (important ranks 0-1) -> %d code(s)",
                 len(imp_stocks),
             )
+
+        # What the run wrote, per sec_type — (strategy_name, codes) — for
+        # the tail's forecast hook (filled by the mixed branch; a binary
+        # run is never the forecast's portfolio).
+        forecast_runs: dict[str, tuple[str, list[str]]] = {}
 
         if not self.is_mixed:
             # ---- BINARY mode: single algo (existing path) ----
@@ -367,7 +380,7 @@ class SingletonTradingStrategy(StrategyPipeline):
             portfolio = PortfolioRunner(
                 conn, self.pool, collector, selection,
                 trading_layer=self.trading_layer, fault_tolerance=ft,
-                comb_overrides=self.comb_overrides,
+                kernel_overrides=self.kernel_overrides,
                 force=args.force, seq_no=args.seq_no, t0=t0,
             )
 
@@ -402,6 +415,7 @@ class SingletonTradingStrategy(StrategyPipeline):
                     sec_type=st, codes=codes,
                     dry_run=args.dry_run,
                 )
+                forecast_runs[st] = (pf_name, codes)
 
             if not args.dry_run:
                 # Risks for every run this pass wrote (sub-algos +
@@ -427,6 +441,19 @@ class SingletonTradingStrategy(StrategyPipeline):
             await PortfolioSyncRunner(conn).sync_after_run(
                 sec_types=tuple(sec_types), force=args.force,
             )
+
+            # Forecast sync — the forecast reads the nightly portfolio's
+            # POSITION STATE, so a run of that portfolio re-forecasts the
+            # codes it just wrote (2026-12-14, user-directed "study and
+            # implement forecast and portfolio to get hooked up to
+            # singleton run" — the reverse link, the forecast spawning a
+            # stale strategy run, already existed). Any other strategy
+            # (oracle / a single family / another selection) is not what
+            # the forecast reads and is skipped. Same contract as the
+            # portfolio sync: awaited, best-effort, never fails the run.
+            from strategy.forecast_next_day.sync import ForecastSyncRunner
+
+            await ForecastSyncRunner(conn).sync_after_run(forecast_runs)
 
 
 if __name__ == "__main__":

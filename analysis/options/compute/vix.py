@@ -149,6 +149,79 @@ def _expiry_variances(strikes: pd.DataFrame) -> pd.DataFrame:
         .reset_index(drop=True)
 
 
+def _constant_maturity(exp_var: pd.DataFrame, target_days: int) -> pd.DataFrame:
+    """Time-interpolate per-expiry variances to one constant maturity.
+
+    near = the expiry with the largest dte <= ``target_days``, far = the
+    smallest dte > ``target_days`` (per date + underlying), then the
+    variance-interpolation of the CBOE recipe (all T in calendar days):
+
+      var_T = (var_near*dte_near*(dte_far - T)
+               + var_far*dte_far*(T - dte_near)) / ((dte_far - dte_near)*T)
+
+    Pairs whose nearest listed expiry is still beyond the target (early
+    listings) fall back to that single expiry: its variance IS the result
+    (deliberately NOT rescaled) and the far side stays NULL.
+
+    Args:
+        exp_var: [_GROUP_KEY..., dte, var] from :func:`_expiry_variances`.
+        target_days: the constant maturity in calendar days (30 = the vol
+            index, 90 = its VIX3M twin).
+
+    Returns:
+        [date, underlying_code, near_expiry_date, far_expiry_date, dte_near,
+        dte_far, var_near, var_far, variance] — one row per (date,
+        underlying_code).
+    """
+    t = target_days
+    near_idx = exp_var.loc[exp_var["dte"] <= t] \
+        .groupby(_PAIR_KEY, sort=False)["dte"].idxmax()
+    far_idx = exp_var.loc[exp_var["dte"] > t] \
+        .groupby(_PAIR_KEY, sort=False)["dte"].idxmin()
+    near = exp_var.loc[near_idx].set_index(_PAIR_KEY)
+    far = exp_var.loc[far_idx].set_index(_PAIR_KEY)
+
+    # Pairs whose nearest listed expiry is still > the target: that single
+    # expiry becomes the near side, far stays NULL.
+    only_far = far.index.difference(near.index)
+    if len(only_far) > 0:
+        near = pd.concat([near, far.loc[only_far]])
+
+    result = near.join(
+        far.rename(columns={
+            "expiry_date": "far_expiry_date", "dte": "dte_far",
+            "var": "var_far",
+        }),
+        how="left",
+    ).rename(columns={
+        "expiry_date": "near_expiry_date", "dte": "dte_near", "var": "var_near",
+    }).reset_index()
+
+    # Fallback rows re-join their own expiry as the far side — a genuine
+    # bracket never has near == far, so null the far columns there.
+    fb_mask = result["far_expiry_date"].notna() & (
+        result["far_expiry_date"] == result["near_expiry_date"]
+    )
+    result.loc[fb_mask, "far_expiry_date"] = pd.NaT
+    result.loc[fb_mask, "dte_far"] = np.nan
+    result.loc[fb_mask, "var_far"] = np.nan
+
+    # Single-expiry fallback (no bracket): the near expiry's variance IS
+    # the result — deliberately NOT rescaled to exactly the target.
+    result["variance"] = result["var_near"]
+
+    span = result["dte_far"] - result["dte_near"]
+    interp = span.notna() & (span > 0)
+    vn = result.loc[interp, "var_near"].to_numpy()
+    dn = result.loc[interp, "dte_near"].to_numpy()
+    vf = result.loc[interp, "var_far"].to_numpy()
+    dfr = result.loc[interp, "dte_far"].to_numpy()
+    result.loc[interp, "variance"] = (
+        vn * dn * (dfr - t) + vf * dfr * (t - dn)
+    ) / (dfr - dn) / t
+    return result
+
+
 def compute_options_vol_index(df: pd.DataFrame) -> pd.DataFrame:
     """Compute the daily per-underlying 30d model-free vol index.
 
@@ -167,66 +240,14 @@ def compute_options_vol_index(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame(columns=_cols)
 
-    t = VOL_INDEX_TARGET_DAYS
     exp_var = _expiry_variances(_strike_level_frame(df))
     if exp_var.empty:
         return pd.DataFrame(columns=_cols)
 
-    # Near = largest dte <= 30; far = smallest dte > 30 (per date+underlying).
-    near_idx = exp_var.loc[exp_var["dte"] <= t] \
-        .groupby(_PAIR_KEY, sort=False)["dte"].idxmax()
-    far_idx = exp_var.loc[exp_var["dte"] > t] \
-        .groupby(_PAIR_KEY, sort=False)["dte"].idxmin()
-    near = exp_var.loc[near_idx].set_index(_PAIR_KEY)
-    far = exp_var.loc[far_idx].set_index(_PAIR_KEY)
-
-    # Pairs whose nearest listed expiry is still > 30 days (early
-    # listings): that single expiry becomes the near side, far stays NULL.
-    only_far = far.index.difference(near.index)
-    if len(only_far) > 0:
-        near = pd.concat([near, far.loc[only_far]])
-
-    result = near.join(
-        far.rename(columns={
-            "expiry_date": "far_expiry_date", "dte": "dte_far",
-            "var": "var_far",
-        }),
-        how="left",
-    ).reset_index()
-
-    # Fallback rows re-join their own expiry as the far side — a genuine
-    # bracket never has near == far, so null the far columns there. (The
-    # near side still carries its pre-rename name expiry_date here.)
-    fb_mask = result["far_expiry_date"].notna() & (
-        result["far_expiry_date"] == result["expiry_date"]
+    # Constant-maturity interpolation at 30 days.
+    result = _constant_maturity(exp_var, VOL_INDEX_TARGET_DAYS).rename(
+        columns={"variance": "variance_30d"},
     )
-    result.loc[fb_mask, "far_expiry_date"] = pd.NaT
-    result.loc[fb_mask, "dte_far"] = np.nan
-    result.loc[fb_mask, "var_far"] = np.nan
-
-    # Single-expiry fallback (no bracket): the near expiry's variance IS
-    # the index variance — deliberately NOT rescaled to exactly 30 days.
-    result["variance_30d"] = result["var"]
-
-    # Constant-maturity interpolation where both bracket sides exist
-    # (near columns still carry their pre-rename names var / dte here):
-    #   var30 = (var_near*dte_near*(dte_far-30)
-    #            + var_far*dte_far*(30-dte_near))
-    #           / ((dte_far - dte_near) * 30)
-    span = result["dte_far"] - result["dte"]
-    interp = span.notna() & (span > 0)
-    vn = result.loc[interp, "var"].to_numpy()
-    dn = result.loc[interp, "dte"].to_numpy()
-    vf = result.loc[interp, "var_far"].to_numpy()
-    dfr = result.loc[interp, "dte_far"].to_numpy()
-    result.loc[interp, "variance_30d"] = (
-        vn * dn * (dfr - t) + vf * dfr * (t - dn)
-    ) / (dfr - dn) / t
-
-    result = result.rename(columns={
-        "expiry_date": "near_expiry_date", "dte": "dte_near",
-        "var": "var_near",
-    })
     result["vol_index_30d"] = 100.0 * np.sqrt(
         result["variance_30d"].clip(lower=0.0),
     )

@@ -1,8 +1,9 @@
 /**
  * Signal Rules Audit (composite analysis) — the per-family census
- * (analysis_signals.signal_type_audit) and the pairwise family overlap
- * (analysis_signals.signal_overlap_audit) over the standalone trading
- * tier of analysis_signals.history_signals.
+ * (analysis_signals.signal_type_audit), the pairwise family overlap
+ * (analysis_signals.signal_overlap_audit) and the buy/sell side-balance
+ * ladder (analysis_signals.signal_side_balance) over the standalone
+ * trading tier of analysis_signals.history_signals.
  *
  * Source: built by `python -m analysis.signal_rules_audit`; the UI
  * refresh runs it via POST /api/analysis/signals-audit/run. Periods are
@@ -19,6 +20,11 @@ import type {
   SignalAuditPeriodRow,
   SignalOverlapAuditResponse,
   SignalOverlapAuditRow,
+  SignalSideBalanceResponse,
+  SignalSideBalanceRow,
+  SignalSideSplitResponse,
+  SignalSideSplitRow,
+  SignalSideStancePayload,
   SignalTypeAuditResponse,
   SignalTypeAuditRow,
 } from "../../../shared/types.js";
@@ -109,6 +115,8 @@ interface DbSummaryRow extends QueryResultRow {
   signal_universe: string | number;
   first_date: Date | string;
   last_date: Date | string;
+  conf_buy_bp: string | number | null;
+  conf_sell_bp: string | number | null;
 }
 
 export async function getSignalTypeSummary(
@@ -151,9 +159,160 @@ export async function getSignalTypeSummary(
     signal_universe: toNum(r.signal_universe) ?? 0,
     first_date: formatDate(r.first_date),
     last_date: formatDate(r.last_date),
+    conf_buy_bp: toNum(r.conf_buy_bp),
+    conf_sell_bp: toNum(r.conf_sell_bp),
   }));
 
   return { sec_type: secType, period, enable_filters: true, rows: summary };
+}
+
+// ----------------------------------------------------------------------------
+//  GET sides — the per-SUB-TYPE buy/sell split of one period (or all
+//  history): each standalone sub type's buy / sell EVENT rows beside
+//  the current rule CELLS per side. Feeds the family table's expansion.
+// ----------------------------------------------------------------------------
+interface DbSideSplitRow extends QueryResultRow {
+  signal_type: number;
+  signal_type_label: string | null;
+  signal_sub_type: number;
+  signal_sub_type_label: string | null;
+  n_buy: string | number;
+  n_sell: string | number;
+  cells_buy: string | number;
+  cells_sell: string | number;
+  reject_buy: string | number;
+  reject_sell: string | number;
+}
+
+export async function getSignalSideSplits(
+  rawSecType: string | undefined,
+  rawPeriod: string | undefined,
+): Promise<SignalSideSplitResponse> {
+  const secType = resolveSecType(rawSecType);
+  const period = resolvePeriod(rawPeriod);
+  const secCode = secTypeCode(rawSecType);
+  const common = {
+    sec_type: secCode,
+    signal_type_decode: sqlFrag(labelDecodeSql("signal_type", "j.signal_type")),
+    sub_type_decode: sqlFrag(
+      labelDecodeSql("signal_sub_type", "j.signal_sub_type"),
+    ),
+  };
+  const rows = await querySqlView<DbSideSplitRow>(
+    period === "all"
+      ? "data_viz/api/services/analysis/signal-rules-audit/sides-all"
+      : "data_viz/api/services/analysis/signal-rules-audit/sides-year",
+    period === "all" ? common : { ...common, period },
+  );
+
+  const sides: SignalSideSplitRow[] = rows.map((r) => ({
+    signal_type: r.signal_type,
+    signal_type_label: r.signal_type_label,
+    signal_sub_type: r.signal_sub_type,
+    signal_sub_type_label: r.signal_sub_type_label,
+    n_buy: toNum(r.n_buy) ?? 0,
+    n_sell: toNum(r.n_sell) ?? 0,
+    cells_buy: toNum(r.cells_buy) ?? 0,
+    cells_sell: toNum(r.cells_sell) ?? 0,
+    reject_buy: toNum(r.reject_buy) ?? 0,
+    reject_sell: toNum(r.reject_sell) ?? 0,
+  }));
+
+  return { sec_type: secType, period, rows: sides };
+}
+
+// ----------------------------------------------------------------------------
+//  GET balance — the side-balance LADDER (whole history, as of the last
+//  --balance run): one row per (series anchor, side, bar step).
+// ----------------------------------------------------------------------------
+interface DbSideBalanceRow extends QueryResultRow {
+  signal_type: number;
+  signal_type_label: string | null;
+  series_sub_type: number;
+  series_sub_type_label: string | null;
+  action: number;
+  action_label: string | null;
+  bar_step: string | number;
+  is_shipped: boolean;
+  is_even: boolean;
+  bar_def: Record<string, unknown>;
+  params: Record<string, unknown>;
+  n_cells: number;
+  n_cells_pass: number;
+  n_episodes: number;
+  n_fires: number;
+  edge_bp: string | number | null;
+  hit_rate: string | number | null;
+  t_stat: string | number | null;
+  n_ungated: number;
+  edge_ungated_bp: string | number | null;
+  hit_ungated: string | number | null;
+  n_wf: number;
+  edge_wf_bp: string | number | null;
+  hit_wf: string | number | null;
+  n_fires_at_bar: number;
+  edge_at_bar_bp: string | number | null;
+  edge_ungated_at_bar_bp: string | number | null;
+  edge_wf_at_bar_bp: string | number | null;
+  excess_wf_at_bar_bp: string | number | null;
+  /** The stance comparison riding the EVEN row (JSONB). */
+  stance: SignalSideStancePayload | null;
+  as_of: string;
+  computed_at: string;
+}
+
+export async function getSignalSideBalance(
+  rawSecType: string | undefined,
+): Promise<SignalSideBalanceResponse> {
+  const secType = resolveSecType(rawSecType);
+  const rows = await querySqlView<DbSideBalanceRow>(
+    "data_viz/api/services/analysis/signal-rules-audit/balance",
+    {
+      sec_type: secTypeCode(rawSecType),
+      signal_type_decode: sqlFrag(labelDecodeSql("signal_type", "b.signal_type")),
+      series_sub_type_decode: sqlFrag(
+        labelDecodeSql("signal_sub_type", "b.series_sub_type"),
+      ),
+      action_decode: sqlFrag(labelDecodeSql("action", "b.action")),
+    },
+  );
+
+  const ladder: SignalSideBalanceRow[] = rows.map((r) => ({
+    signal_type: r.signal_type,
+    signal_type_label: r.signal_type_label,
+    series_sub_type: r.series_sub_type,
+    series_sub_type_label: r.series_sub_type_label,
+    action: r.action,
+    action_label: r.action_label,
+    bar_step: toNum(r.bar_step) ?? 0,
+    is_shipped: r.is_shipped === true,
+    is_even: r.is_even === true,
+    bar_def: r.bar_def ?? {},
+    params: r.params ?? {},
+    n_cells: r.n_cells,
+    n_cells_pass: r.n_cells_pass,
+    n_episodes: r.n_episodes,
+    n_fires: r.n_fires,
+    edge_bp: toNum(r.edge_bp),
+    hit_rate: toNum(r.hit_rate),
+    t_stat: toNum(r.t_stat),
+    n_ungated: r.n_ungated,
+    edge_ungated_bp: toNum(r.edge_ungated_bp),
+    hit_ungated: toNum(r.hit_ungated),
+    n_wf: r.n_wf,
+    edge_wf_bp: toNum(r.edge_wf_bp),
+    hit_wf: toNum(r.hit_wf),
+    n_fires_at_bar: r.n_fires_at_bar,
+    edge_at_bar_bp: toNum(r.edge_at_bar_bp),
+    edge_ungated_at_bar_bp: toNum(r.edge_ungated_at_bar_bp),
+    edge_wf_at_bar_bp: toNum(r.edge_wf_at_bar_bp),
+    excess_wf_at_bar_bp: toNum(r.excess_wf_at_bar_bp),
+    stance: r.stance ?? null,
+    as_of: r.as_of,
+    computed_at: r.computed_at,
+  }));
+
+  return { sec_type: secType, rows: ladder };
 }
 
 // ----------------------------------------------------------------------------

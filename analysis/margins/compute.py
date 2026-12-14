@@ -276,9 +276,13 @@ def compute_industry_stats(
     curve; zero-margin members are excluded from BOTH numerator and
     denominator, so a day's norm reflects only contributing members).
 
-    The inputs are the RAW rz_balance / rz_buy per (code, date) — NOT the
-    tech-stats output. Pass the raw history DataFrames from
-    fetch.fetch_margin_history.
+    The inputs are the rz_balance / rz_buy per (code, date) — NOT the
+    tech-stats output. Pass the history DataFrames from
+    fetch.fetch_margin_history — INTERPOLATED by
+    interpolate.MarginHistoryInterpolator since 2026-12-12 (the
+    member-level smoothing pass; a member's interpolated value counts as
+    a contribution on its bridged dates, which is what keeps the SUM /
+    norm curves continuous).
 
     Inputs:
       etf_tech    — DataFrame [code, date, rz_balance, rz_buy] for ETFs

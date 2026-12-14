@@ -24,6 +24,7 @@ import pandas as pd
 _EPOCH = _date(1970, 1, 1)
 
 from _common.labels import CONTRACT_TYPE_CODE
+from builds._commons.units import YUAN_PER_WAN
 from builds.futures.config import (
     COL_MAP,
     PRODUCT_NAMES,
@@ -259,6 +260,13 @@ def build_futures_df(
     # Inner merge attaches parsed attrs + drops rows whose code is invalid
     merged_df = all_df.merge(pd.DataFrame(meta_rows), on="code", how="inner")
     n_parse_fail = len(all_df) - len(merged_df)
+
+    # Unit consolidation (2026-12-09): CFFEX publishes 成交金额 in 万元 —
+    # scale to yuan here so stats.futures_basic_stats.trading_amount is
+    # yuan like every other amount column. 0 (SGX) / empty (HKEX, parsed
+    # NaN) stay 0 / NaN — the offshore families publish no amount.
+    if "trading_amount" in np.asarray(merged_df.columns).tolist():
+        merged_df["trading_amount"] = merged_df["trading_amount"] * YUAN_PER_WAN
 
     # days_to_expiry: expiry epoch-days (per-contract constant) minus the
     # row's trade-date epoch days, clamped at 0 — fully vectorized, no

@@ -13,5 +13,7 @@
       "pattern": "sse_trend_etf_{date}.csv"
     }
   ],
-  "notes": "SSE ETF EOD (sse codes start with 5) → builds.etf. Presence = the SSE slice of stats.etf_basic_stats (the build's own gate)."
+  "lookback": 1,
+  "notes": "SSE ETF EOD (sse codes start with 5) → builds.etf. Presence = the SSE slice of stats.etf_basic_stats (the build's own gate). LOOKBACK 1 (2026-12-13, user-directed): the SSE EOD snapshot endpoint serves TODAY's snapshot only - a session older than the latest closed one can never be fetched, so the 5-session default turned the unrepairable 2026-12-08 wedge hole into a permanently-due row (csv_missing) until the window slid past it. The latest closed session is the only one this source can serve; deeper holes stay the 07:00 daily check's domain.",
+  "updated_at": "2026-12-13T04:33:18.730867+00:00"
 }

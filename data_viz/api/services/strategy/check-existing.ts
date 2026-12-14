@@ -5,9 +5,10 @@
  * confirmation modal (user-directed 2026-11-25).
  */
 import { querySqlView } from "@api/lib/sql-views";
-import type { MaSpreadSecType } from "../../../shared/types.js";
+import type { StrategySecType } from "../../../shared/types.js";
 import { LABEL_CODE } from "../infra/label-codes.js";
 import { DEFAULT_STRATEGY_NAME } from "./_shared.js";
+import { parseDebtCode } from "./important-stocks.js";
 
 interface CheckExistingRow {
   seq_id: number;
@@ -42,8 +43,22 @@ export async function checkExistingStrategy(
   rawSecType: string | undefined | null,
   strategyName: string = DEFAULT_STRATEGY_NAME,
 ): Promise<CheckExistingRow | null> {
-  const secType = (rawSecType as MaSpreadSecType) ?? "index";
+  const secType = (rawSecType as StrategySecType) ?? "index";
   const code = rawCode.trim();
+  if (secType === "debt") {
+    const parsed = parseDebtCode(code);
+    if (!parsed) return null;
+    const rows = await querySqlView<CheckExistingRow>(
+      "strategy/check-existing/check_existing_debt",
+      {
+        strategy_name: strategyName,
+        code,
+        curve: parsed.curve,
+        tenor_code: parsed.tenorCode,
+      },
+    );
+    return rows.length > 0 ? rows[0] : null;
+  }
   const secTypeCode = LABEL_CODE.sec_type[secType] ?? LABEL_CODE.sec_type.index;
   const rows = await querySqlView<CheckExistingRow>(
     "strategy/check-existing/check_existing",

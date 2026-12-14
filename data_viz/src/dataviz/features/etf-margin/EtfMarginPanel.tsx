@@ -21,12 +21,19 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { renderReactElement, tooltipComponents } from "@/lib/react-tooltip-renderer";
 import { Alert, Box, Button, Chip, Stack } from "@mui/material";
-import { PieChart as PieChartIcon, Link as LinkIcon } from "@mui/icons-material";
+import { PieChart as PieChartIcon, Link as LinkIcon, People as PeopleIcon, Business as BusinessIcon } from "@mui/icons-material";
 import ChartCard from "@/shared/components/ChartCard";
 import RefreshButton from "@/components/RefreshButton";
 import CompositionPieChart from "@/components/CompositionPieChart";
 import LinkedEtfsFeedersTable from "@/components/LinkedEtfsFeedersTable";
-import { invalidateCacheForPrefix, invalidateCacheForUrl } from "@/lib/api-client";
+import SecHoldersTable from "@/components/SecHoldersTable";
+import SecIssuerPanel from "@/components/SecIssuerPanel";
+import {
+  invalidateCacheForPrefix,
+  invalidateCacheForUrl,
+  invalidateSecHoldersCache,
+  invalidateSecIssuerCache,
+} from "@/lib/api-client";
 import EChart from "@/shared/charts/EChart";
 import OhlcModeToggle from "@/shared/components/OhlcModeToggle";
 import { baseChartOption, commonTooltip, useChartThemeMode } from "@/shared/charts/base-chart";
@@ -61,6 +68,7 @@ import {
   type OhlcMode,
 } from "@/lib/ohlc";
 import { computeMarginScores } from "@/lib/margin-score";
+import { useExclusiveOpen } from "@/hooks/useExclusiveOpen";
 import type { ECharts, EChartsOption } from "echarts";
 
 interface Props {
@@ -81,6 +89,22 @@ interface Props {
    *  page overrides the PE default. */
   insightPage?: { tab: string; page: string };
 }
+
+/** The panel's expansion panels under the chart — the button row's
+ *  EXCLUSIVE accordion (useExclusiveOpen: one open at a time). */
+type ExpansionPanel = "composition" | "issuer" | "holders" | "feeders";
+
+/** ChartCard height with every expansion panel folded. */
+const BASE_CARD_HEIGHT = 360;
+/** How much each expansion panel grows the card (the open one only). */
+const EXPANSION_PANEL_GROW: Record<ExpansionPanel, number> = {
+  composition: 360,
+  issuer: 180,
+  holders: 440,
+  feeders: 500,
+};
+/** Composition's per-stock OHLC sub-expansion grows the card further. */
+const STOCK_OHLC_EXTRA_GROW = 340;
 
 function retBadge(values: number[], idxFromEnd: number): number | null {
   if (values.length <= idxFromEnd) return null;
@@ -637,28 +661,43 @@ export default function EtfMarginPanel({ etf, showDivEst = false, defaultStartDa
   // OHLC display mode — "percentage" (default) rebases OHLC + MAs to % change
   // from the first valid close; "absolute" shows raw prices.
   const [ohlcMode, setOhlcMode] = useState<OhlcMode>("percentage");
-  // Lifted composition panel open state — controls ChartCard height so the
-  // pie chart stays inside the parent box when expanded.
-  const [compositionOpen, setCompositionOpen] = useState(false);
-  // Per-stock OHLC expansion open state — when true the card grows
-  // further to fit the stock chart below the pie charts.
+  // The button row's expansion panels are EXCLUSIVE (useExclusiveOpen):
+  // at most one of Composition / Issuer / Holders / Feeder Funds is open —
+  // clicking a button opens that panel and folds the others. The open
+  // panel's content sets the ChartCard height (EXPANSION_PANEL_GROW). The
+  // feeder-funds section renders the unified index→ETF→feeder table scoped
+  // to this ETF's tracking index, with this ETF highlighted.
+  const [openPanel, togglePanel, closePanels] = useExclusiveOpen<ExpansionPanel>();
+  const compositionOpen = openPanel === "composition";
+  const issuerOpen = openPanel === "issuer";
+  const holdersOpen = openPanel === "holders";
+  const feedersOpen = openPanel === "feeders";
+  // Per-stock OHLC expansion open state (inside Composition) — when true
+  // the card grows further to fit the stock chart below the pie charts.
   const [stockOhlcOpen, setStockOhlcOpen] = useState(false);
-  // Linked feeder funds (ETF联接基金) table open state — lifted so the card
-  // grows to fit the expanded table (mirrors the composition panel pattern).
-  // The section now renders the unified index→ETF→feeder table scoped to
-  // this ETF's tracking index, with this ETF highlighted.
-  const [feedersOpen, setFeedersOpen] = useState(false);
-  // Shared button row (Composition + Linked Feeder ETFs): parent-owned
-  // refresh keys + loading spinners — both child panels run in hideButton
-  // mode and render only their content (same contract as IndexPanel).
+  // Shared button row (Composition + Issuer + Holders + Linked Feeder ETFs):
+  // parent-owned refresh keys + loading spinners — all child panels run in
+  // hideButton mode and render only their content (same contract as IndexPanel).
   const [compositionRefreshKey, setCompositionRefreshKey] = useState(0);
   const [compositionLoading, setCompositionLoading] = useState(false);
+  const [holdersRefreshKey, setHoldersRefreshKey] = useState(0);
+  const [holdersLoading, setHoldersLoading] = useState(false);
+  const [issuerRefreshKey, setIssuerRefreshKey] = useState(0);
+  const [issuerLoading, setIssuerLoading] = useState(false);
   const [feederRefreshKey, setFeederRefreshKey] = useState(0);
   const [feederLoading, setFeederLoading] = useState(false);
 
   const handleCompositionRefresh = () => {
     invalidateCacheForUrl(`/api/sec-composition?code=${etf.code}`);
     setCompositionRefreshKey((k) => k + 1);
+  };
+  const handleHoldersRefresh = () => {
+    invalidateSecHoldersCache(etf.code);
+    setHoldersRefreshKey((k) => k + 1);
+  };
+  const handleIssuerRefresh = () => {
+    invalidateSecIssuerCache(etf.code);
+    setIssuerRefreshKey((k) => k + 1);
   };
   const handleFeederRefresh = () => {
     if (etf.index_code) {
@@ -699,13 +738,12 @@ export default function EtfMarginPanel({ etf, showDivEst = false, defaultStartDa
     };
   }, [allRows, defaultStartDate, defaultEndDate]);
 
-  // Collapse the composition / stock-OHLC / feeder-funds expansion panels
-  // when the data changes (e.g., ETF switch or page change).
+  // Collapse the open expansion panel (and the per-stock OHLC
+  // sub-expansion) when the data changes (e.g., ETF switch or page change).
   useEffect(() => {
-    setCompositionOpen(false);
+    closePanels();
     setStockOhlcOpen(false);
-    setFeedersOpen(false);
-  }, [etf.code, allRows.length, defaultStartDate, defaultEndDate]);
+  }, [etf.code, allRows.length, defaultStartDate, defaultEndDate, closePanels]);
 
   const option = useMemo(
     () => buildOption(etf, themeMode, ohlcMode, showDivEst, dataZoomRange.start, dataZoomRange.end),
@@ -761,16 +799,14 @@ export default function EtfMarginPanel({ etf, showDivEst = false, defaultStartDa
     getInstance: () => aiAskChartRef.current,
   });
 
-  // Dynamic card height: expand when composition panel is open so the pie
-  // chart fits inside the parent box; expand further when the per-stock
-  // OHLC expansion is open; expand when the feeder-ETFs table is open
-  // (combined with whichever composition state is active).
-  const feederTableGrow = feedersOpen ? 500 : 0;
-  const cardHeight = compositionOpen
-    ? (stockOhlcOpen ? 1060 : 720) + feederTableGrow
-    : feedersOpen
-      ? 830
-      : 360;
+  // Dynamic card height: the ONE open expansion panel grows the card so
+  // its content fits inside the parent box (the panels are exclusive —
+  // never summed); Composition grows further while its per-stock OHLC
+  // sub-expansion is open.
+  const cardHeight =
+    BASE_CARD_HEIGHT +
+    (openPanel ? EXPANSION_PANEL_GROW[openPanel] : 0) +
+    (compositionOpen && stockOhlcOpen ? STOCK_OHLC_EXTRA_GROW : 0);
 
   return (
     <ChartCard
@@ -797,17 +833,17 @@ export default function EtfMarginPanel({ etf, showDivEst = false, defaultStartDa
             if (date) onDateClick(date);
           } : undefined}
         />
-        {/* Shared button row — Composition and Linked Feeder Funds toggles
-         * sit on the same horizontal line (same pattern as IndexPanel's
-         * Composition + Linked-ETFs row). Both panels render only their
-         * content; the buttons + refresh spinners are owned here via
-         * hideButton + lifted refresh/loading state. */}
+        {/* Shared button row — Composition, Issuer, Holders, and Linked
+         * Feeder Funds toggles sit on the same horizontal line. EXCLUSIVE:
+         * opening one folds the others (togglePanel). Child panels render
+         * only their content; the buttons + refresh spinners are owned here
+         * via hideButton + lifted refresh/loading state. */}
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexWrap: "wrap" }}>
           <Button
             size="small"
             variant="outlined"
             startIcon={<PieChartIcon />}
-            onClick={() => setCompositionOpen(!compositionOpen)}
+            onClick={() => togglePanel("composition")}
             sx={{ fontSize: "0.7rem", textTransform: "none", mt: 0.5 }}
           >
             {compositionOpen ? "Hide Composition" : "Composition"}
@@ -823,8 +859,42 @@ export default function EtfMarginPanel({ etf, showDivEst = false, defaultStartDa
           <Button
             size="small"
             variant="outlined"
+            startIcon={<BusinessIcon />}
+            onClick={() => togglePanel("issuer")}
+            sx={{ fontSize: "0.7rem", textTransform: "none", mt: 0.5 }}
+          >
+            {issuerOpen ? "Hide Issuer" : "Issuer"}
+          </Button>
+          {issuerOpen && (
+            <RefreshButton
+              onClick={handleIssuerRefresh}
+              loading={issuerLoading}
+              size="tiny"
+              tooltip={`Refresh issuer for ${etf.code}`}
+            />
+          )}
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<PeopleIcon />}
+            onClick={() => togglePanel("holders")}
+            sx={{ fontSize: "0.7rem", textTransform: "none", mt: 0.5 }}
+          >
+            {holdersOpen ? "Hide Holders" : "Holders"}
+          </Button>
+          {holdersOpen && (
+            <RefreshButton
+              onClick={handleHoldersRefresh}
+              loading={holdersLoading}
+              size="tiny"
+              tooltip={`Refresh holders for ${etf.code}`}
+            />
+          )}
+          <Button
+            size="small"
+            variant="outlined"
             startIcon={<LinkIcon />}
-            onClick={() => setFeedersOpen(!feedersOpen)}
+            onClick={() => togglePanel("feeders")}
             sx={{ fontSize: "0.7rem", textTransform: "none", mt: 0.5 }}
           >
             {feedersOpen ? "Hide Index → ETF → Feeder Fund" : "Index → ETF → Feeder Fund"}
@@ -842,18 +912,37 @@ export default function EtfMarginPanel({ etf, showDivEst = false, defaultStartDa
         <CompositionPieChart
           code={etf.code}
           open={compositionOpen}
-          onToggle={() => setCompositionOpen(!compositionOpen)}
+          onToggle={() => togglePanel("composition")}
           onStockOhlcOpenChange={setStockOhlcOpen}
           hideButton
           refreshKey={compositionRefreshKey}
           onLoadingChange={setCompositionLoading}
         />
 
+        <SecIssuerPanel
+          code={etf.code}
+          open={issuerOpen}
+          onToggle={() => togglePanel("issuer")}
+          hideButton
+          refreshKey={issuerRefreshKey}
+          onLoadingChange={setIssuerLoading}
+        />
+
+        <SecHoldersTable
+          code={etf.code}
+          secType="etf"
+          open={holdersOpen}
+          onToggle={() => togglePanel("holders")}
+          hideButton
+          refreshKey={holdersRefreshKey}
+          onLoadingChange={setHoldersLoading}
+        />
+
         <LinkedEtfsFeedersTable
           code={etf.index_code}
           focusCode={etf.code}
           open={feedersOpen}
-          onToggle={() => setFeedersOpen(!feedersOpen)}
+          onToggle={() => togglePanel("feeders")}
           hideButton
           refreshKey={feederRefreshKey}
           onLoadingChange={setFeederLoading}

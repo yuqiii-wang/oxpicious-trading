@@ -15,6 +15,7 @@
  * must never block or fail on the signal overlay.
  */
 import { useEffect, useMemo, useState } from "react";
+import { CircularProgress } from "@mui/material";
 import { CodeTrendChart } from "@/ui/OhlcChart";
 import type {
   CodeTrendChartOptions,
@@ -79,17 +80,25 @@ export default function SignalCodeTrendChart({
   // fetch). A failure degrades to no markers — never blocks the trend.
   const [ownHistory, setOwnHistory] =
     useState<TradingSignalHistoryResponse | null>(null);
+  // The internal fetch's in-flight flag — surfaced as a small header
+  // spinner (the chart's own baseline spinner is a DIFFERENT request, so
+  // without this the marker overlay loads silently).
+  const [ownLoading, setOwnLoading] = useState(false);
 
   useEffect(() => {
     if (history !== undefined) return;
     let cancelled = false;
     setOwnHistory(null);
+    setOwnLoading(true);
     fetchTradingSignalHistory(secType, code, null, null, anchorDate)
       .then((resp) => {
         if (!cancelled) setOwnHistory(resp);
       })
       .catch(() => {
         if (!cancelled) setOwnHistory(null);
+      })
+      .finally(() => {
+        if (!cancelled) setOwnLoading(false);
       });
     return () => {
       cancelled = true;
@@ -124,7 +133,14 @@ export default function SignalCodeTrendChart({
       code={code}
       name={name}
       height={height}
-      headerAction={headerAction}
+      headerAction={
+        history === undefined && ownLoading ? (
+          <>
+            {headerAction}
+            <CircularProgress size={14} sx={{ color: "text.secondary", ml: 1 }} />
+          </>
+        ) : headerAction
+      }
       aiAskInsight={INSIGHT_PAGES.signalCodeTrend}
       chartOptions={{
         ...chartOptions,

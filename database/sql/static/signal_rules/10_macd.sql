@@ -16,6 +16,18 @@ SELECT ld.code,
     "macd_cross_dn": {
       "meaning": "The MACD line crosses below its EMA9 signal line — the classic bearish crossover",
       "trigger": "macd < signal AND prev_macd >= prev_signal (the classic 12/26/9 spans)"
+    },
+    "macd_tiny_cross": {
+      "meaning": "NO BUY (negative confidence): a cross-up whose |histogram| is a rounding-scale share of price — the tiny-amplitude cross, the lines barely separated (marked +0.11% vs kept +0.94%)",
+      "trigger": "a fired cross-up BUY day whose |hist| / price < 2e-5"
+    },
+    "macd_quiet_sell": {
+      "meaning": "NO SELL (negative confidence): a cross-down fired in a VOLATILITY CONTRACTION — a drift, not a blow-off (marked -0.75% vs kept +0.57%)",
+      "trigger": "a fired cross-down SELL day whose rv20 sits 52.5%+ below its own yearly mean (rv20/mean252 - 1 < -0.525, shifted)"
+    },
+    "macd_panic_sell": {
+      "meaning": "NO SELL (negative confidence): a cross-down inside the PANIC WINDOW — vol expanded vs rv60 AND the 60-row move is down or flat, the Daniel-Moskowitz state: MACD lags an exhausted decline, the blend harvests the rebound (marked -1.31% / 30% vs kept +0.56% / 60%)",
+      "trigger": "a fired cross-down SELL day with rv20/rv60 - 1 >= 0.40 AND the 60-row close move <= 0 (shifted)"
     }
   }
 }$json$::jsonb,

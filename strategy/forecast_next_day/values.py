@@ -32,6 +32,24 @@ value conventions the analysis engines measure on real days:
                 compute_emas's convention) over it; the cross state +
                 the K=5 episode-first-day check + the histogram as a
                 pct of close (the family's recorded value).
+  mfi(w)        the Money Flow Index at the synthetic day over the
+                trailing W VALID rows (turnover > 0, close present —
+                the window counts valid rows, gaps widen the calendar
+                span): each real row's flow is its turnover SIGNED by
+                its TP move (TP = (H+L+C)/3 where the range is
+                published, else the close — the ma-spread convention;
+                a tie carries no flow); the synthetic day joins as the
+                range-less TP = synth_close row carrying the LAST real
+                row's turnover (a synthetic turnover is unknowable —
+                the carried stand-in, stated here, never invented
+                silently). 100·P/(P+Ng) over the window's flows.
+  vwap_dev(w)   the synthetic close's σ-depth in the volume-weighted
+                band: VWAP(W) = Σ(w·TP)/Σw with w = turnover/TP over
+                the trailing W−1 valid rows + the synthetic day (same
+                range-less TP = synth_close, carried turnover), the
+                volume-weighted σ = sqrt(Σw·TP²/Σw − VWAP²), and
+                dev = (synth − VWAP)/σ — the vwap20_stretch cells'
+                value space.
 
 Plain host float math per code (the sanctioned per-group boundary —
 this is a per-code scalar walk, never a frame pipeline). The price
@@ -59,6 +77,10 @@ BOLL_SIGMA_FLOOR = 1e-12
 # a re-cross inside it is the SAME episode, so the synthetic day only
 # fires when no same-side cross sits in the prior 5 real days
 MACD_REENTRY_DAYS = 5
+
+# the money-flow band's degenerate-σ guard (the same floor — a
+# zero-width volume-weighted band has no depth to measure)
+MF_SIGMA_FLOOR = 1e-9
 
 
 @dataclass(frozen=True)
@@ -91,11 +113,29 @@ class ScenarioValues:
         ema12: list[float] | None = None,
         ema26: list[float] | None = None,
         ewma_vol_anchor: float | None = None,
+        mf_rows: list[tuple[float, float, float, float, bool]] | None = None,
     ) -> None:
         self.closes = closes
         self.ema12 = ema12 or []
         self.ema26 = ema26 or []
         self.ewma_vol_anchor = ewma_vol_anchor
+        # the money-flow valid rows, oldest-first: (TP, turnover) with
+        # TP = (H+L+C)/3 where the range is published (not
+        # OHLC-estimated, high/low present, high >= low), else the
+        # close — the ma-spread source convention; VALID = turnover > 0
+        # and a close (the window counts valid rows). mf_rows carries
+        # (close, high, low, trading_amount, is_ohl_estimated) raw.
+        self._mf_tp: list[float] = []
+        self._mf_v: list[float] = []
+        for close, high, low, amount, is_est in mf_rows or []:
+            if close is None or amount is None or amount <= 0.0:
+                continue
+            tp = close
+            if (not is_est and high is not None and low is not None
+                    and high >= low):
+                tp = (high + low + close) / 3.0
+            self._mf_tp.append(tp)
+            self._mf_v.append(amount)
 
     # -- mov_rsi -------------------------------------------------------
 
@@ -201,6 +241,74 @@ class ScenarioValues:
         var_prev = (self.ewma_vol_anchor / 100.0) ** 2 / vol_cfg.ANN_DAYS
         var = lam * var_prev + (1.0 - lam) * ret * ret
         return math.sqrt(var * vol_cfg.ANN_DAYS) * 100.0
+
+    # -- money-flow (vwap stretch / mfi tails) ---------------------------
+
+    def _mf_flows(self, synth_close: float) -> list[float]:
+        """The signed flows up to and including the synthetic day, one
+        per valid row from the second on: ±turnover by the TP move, a
+        tie carrying no flow. The synthetic day reads as the TP =
+        synth_close row carrying the LAST real row's turnover."""
+        tp, v = self._mf_tp, self._mf_v
+        if len(tp) < 2:
+            return []
+        flows = [
+            v[i] if tp[i] > tp[i - 1] else (-v[i] if tp[i] < tp[i - 1] else 0.0)
+            for i in range(1, len(tp))
+        ]
+        if synth_close > tp[-1]:
+            flows.append(v[-1])
+        elif synth_close < tp[-1]:
+            flows.append(-v[-1])
+        else:
+            flows.append(0.0)
+        return flows
+
+    def mfi(self, window: int, synth_close: float) -> float | None:
+        """MFI(window) at the synthetic day: 100·P/(P+Ng) over the
+        trailing window's flows (the window's first valid row carries
+        no flow — the trailing sums ride the row-to-row moves). None
+        when the valid history is too thin or the window's flows are
+        all ties."""
+        tp = self._mf_tp
+        if len(tp) < window + 1:
+            # the window needs `window` REAL valid rows behind the
+            # synthetic day (its own row joins them) — the engine's
+            # first-window warmup convention
+            return None
+        flows = self._mf_flows(synth_close)
+        if len(flows) < window:
+            return None
+        tail = flows[-window:]
+        pos = sum(f for f in tail if f > 0.0)
+        neg = sum(-f for f in tail if f < 0.0)
+        if pos + neg <= 0.0:
+            return None
+        return 100.0 * pos / (pos + neg)
+
+    def vwap_dev(self, window: int, synth_close: float) -> float | None:
+        """The synthetic close's σ-depth in the volume-weighted band:
+        (synth − VWAP(W))/σ_W with the synthetic day joining the
+        trailing W−1 valid rows (TP = synth_close, the carried
+        turnover). None on a thin history or a degenerate band."""
+        tp, v = self._mf_tp, self._mf_v
+        if len(tp) < window - 1 or window < 2:
+            return None
+        w_tp = tp[-(window - 1):] + [synth_close]
+        w_v = v[-(window - 1):] + [v[-1]]
+        if any(t <= 0.0 for t in w_tp):
+            return None
+        weights = [vi / ti for vi, ti in zip(w_v, w_tp)]
+        sw = sum(weights)
+        if sw <= 0.0:
+            return None
+        vwap = sum(wi * ti for wi, ti in zip(weights, w_tp)) / sw
+        second = sum(wi * ti * ti for wi, ti in zip(weights, w_tp)) / sw
+        variance = second - vwap * vwap
+        if variance <= MF_SIGMA_FLOOR:
+            return None
+        sigma = math.sqrt(variance)
+        return (synth_close - vwap) / sigma
 
     # -- macd ------------------------------------------------------------
 

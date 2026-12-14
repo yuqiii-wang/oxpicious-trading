@@ -85,6 +85,18 @@ from analysis.mov_ave_spread.config import (
     EMA_SLOPE_COLUMNS,
     EMA_STD_COLUMNS,
     EMA_VS_COLUMNS,
+    NUMERIC_WIDE_MAX_ABS,
+)
+
+# Price-unit columns (EMA-line derivatives + the Bollinger σ) — declared
+# NUMERIC(30,6) and guarded at the wide bound: since the 2026-12-09 unit
+# consolidation the macro scope's closes are YUAN, so these derivatives
+# reach ~1e13+ (the old flat NUMERIC(10,6) 1e4 bound silently NULLed the
+# macro rows). The gap columns stay ratios at the default bound.
+EMA_PRICE_UNIT_COLUMNS = (
+    *EMA_SLOPE_COLUMNS,
+    *EMA_CURVATURE_COLUMNS,
+    *EMA_STD_COLUMNS,
 )
 
 import logging
@@ -188,19 +200,24 @@ def sanitize_ema_rows(df: pd.DataFrame) -> list[dict]:
     non_numeric = ("sec_type", "code", "date")
     numeric_cols = [c for c in out_cols if c not in non_numeric]
 
-    # Overflow guard (NUMERIC(10,6): |value| < 10^4 after rounding to 6dp).
-    # Gap columns are ratios (typical |value| < 1.0); the σ columns are
-    # price-unit values that can overflow for high-priced assets.
+    # Overflow guard — gap columns are ratios (typical |value| < 1.0) at
+    # the default NUMERIC(10,6) bound; the slope / curvature / σ columns
+    # are price-unit at the NUMERIC(30,6) wide bound (see
+    # EMA_PRICE_UNIT_COLUMNS).
     nulled = {}
     for c in numeric_cols:
-        clean, n = null_if_overflow_counted(out[c])
+        if c in EMA_PRICE_UNIT_COLUMNS:
+            clean, n = null_if_overflow_counted(
+                out[c], max_abs=NUMERIC_WIDE_MAX_ABS, scale=6)
+        else:
+            clean, n = null_if_overflow_counted(out[c])
         out[c] = clean
         if n > 0:
             nulled[c] = n
     if nulled:
         total = sum(nulled.values())
         per = ", ".join(f"{c}={n}" for c, n in nulled.items())
-        logger.info(f"    -> NUMERIC(10,6) overflow-guard nulled {total:,} value(s) "
+        logger.info(f"    -> overflow-guard nulled {total:,} value(s) "
               f"across {len(nulled)} column(s): {per}")
 
     return sanitize_for_db_insert(out, numeric_cols=numeric_cols)

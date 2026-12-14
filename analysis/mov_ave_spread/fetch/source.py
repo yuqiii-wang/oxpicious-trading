@@ -38,6 +38,7 @@ from _common.sql_views import render_sql_view
 from analysis.mov_ave_spread.config import (
     GAP_COLUMNS,
     MA_WINDOWS,
+    RECENT_TRADING_DAYS_BY_SEC_TYPE,
     SEC_TYPE_IDENTITY_TABLE,
     TECH_STATS_EMA_COLUMNS,
 )
@@ -91,6 +92,7 @@ _SOURCE_FETCH_VIEWS = {
     "index": "analysis/mov_ave_spread/fetch/source/index_source",
     "stock": "analysis/mov_ave_spread/fetch/source/stock_source",
     "industry": "analysis/mov_ave_spread/fetch/source/industry_source",
+    "macro": "analysis/mov_ave_spread/fetch/source/macro_source",
 }
 
 
@@ -119,6 +121,14 @@ def _source_fetch_view(sec_type: str) -> str:
     table — the MA/EMA columns are computed by fetch_source_data after
     the load (same compute_moving_averages / compute_emas conventions
     the builds use), so its view returns the 8 base columns only.
+
+    Macro (sec_type='macro') unions the three backing stats tables through
+    its source view (macro_source): stats.macro_basic_stats (the global
+    daily family), stats.us_index (SPX / IXIC / DJI / DXY), and the US
+    Treasury curve as the single 'ust' series (us_10y = price, no OHLC).
+    trading_amount is NULL (macro quote units are not CNY turnover), so
+    like industry it has no tech columns — the MA/EMA columns are computed
+    in-pipeline below the load (the industry branch's path).
     """
     view = _SOURCE_FETCH_VIEWS.get(sec_type)
     if view is None:
@@ -171,8 +181,11 @@ async def fetch_source_data(
     given sec_type ('etf', 'index', 'stock', or 'industry'), then compute
     per-(code) slope and curvature for each MA window.
 
-    Pre-filter: only codes with at least one identity-table row in the last
-    RECENT_TRADING_DAYS trading days are loaded. A code with no recent data
+    Pre-filter: only codes with at least one identity-table row in the
+    recent trading window are loaded — RECENT_TRADING_DAYS (22) by default,
+    the scope's RECENT_TRADING_DAYS_BY_SEC_TYPE where one is declared
+    (macro: a wider window, its month-end statistical series stay active
+    across their publication gap). A code with no recent data
     (delisted / suspended / never-traded) is excluded from the analysis
     universe entirely — its full history is skipped — so the detail table
     only carries the active universe.
@@ -232,12 +245,15 @@ async def fetch_source_data(
     """
     # ---- Pre-filter: keep only codes with data in the recent trading window.
     identity_table = SEC_TYPE_IDENTITY_TABLE[sec_type]
-    cutoff = recent_trading_day_cutoff(RECENT_TRADING_DAYS)
+    # The window is the scope's: month-end statistical series (macro) need
+    # a wider one than securities.
+    window = RECENT_TRADING_DAYS_BY_SEC_TYPE.get(sec_type, RECENT_TRADING_DAYS)
+    cutoff = recent_trading_day_cutoff(window)
     active_codes = await fetch_codes_with_recent_data_async(
-        conn, identity_table, n_trading_days=RECENT_TRADING_DAYS,
+        conn, identity_table, n_trading_days=window,
     )
     logger.info(f"      pre-filter: {len(active_codes):,} {sec_type} codes have "
-          f"data in the last {RECENT_TRADING_DAYS} trading days "
+          f"data in the last {window} trading days "
           f"(cutoff={cutoff.isoformat()})")
     if code_filter is not None:
         # Single-code mode (--code): bypass the active-universe pre-filter
@@ -336,7 +352,7 @@ async def fetch_source_data(
     # loads its 8-column base set (no tech_stats) and derives the
     # MA/EMA columns below.
     source_columns = (
-        _INDUSTRY_SOURCE_COLUMNS if sec_type == "industry"
+        _INDUSTRY_SOURCE_COLUMNS if sec_type in ("industry", "macro")
         else _TECH_SOURCE_COLUMNS
     )
     df = pd.DataFrame(rec_cols(rows), columns=source_columns)
@@ -370,6 +386,15 @@ async def fetch_source_data(
     # Numeric columns arrive as native float64 via the ::float8 SQL casts
     # (asyncpg NUMERIC → Python Decimal → object column would make every
     # pd.to_numeric fall back per column) — no post-parse conversion.
+    # EXCEPT a fully-NULL column: asyncpg hands back None for every row and
+    # the frame materializes it as OBJECT dtype (the macro scope's
+    # trading_amount — macro quote units are not CNY turnover). Coerce it
+    # to numeric ONCE at the source boundary so every downstream consumer
+    # sees float64 NaN, never object None (np.log on object None raises —
+    # px_vol 2026-12-04).
+    if df["trading_amount"].dtype == object:
+        df["trading_amount"] = pd.to_numeric(df["trading_amount"],
+                                             errors="coerce")
     # ---- Industry-only: derive the tech columns the other sec_types load
     # from their stats.*_tech_stats tables. The composite industry series
     # (rebased-to-100 mean OHLC) has no build-side tech_stats, so the
@@ -378,7 +403,7 @@ async def fetch_source_data(
     # (min_periods=1 partial windows, 6dp round) and compute_emas
     # (adjust=False, 6dp round). Whole-frame grouped passes (GPU under
     # cudf.pandas); the universe is ~106 industries — small.
-    if sec_type == "industry":
+    if sec_type in ("industry", "macro"):
         df = compute_moving_averages(
             df, group_key="code", value_col="price",
             windows=list(MA_WINDOWS), add_ratio=False,
@@ -387,7 +412,7 @@ async def fetch_source_data(
             df, group_key="code", value_col="price",
             spans=list(TECH_STATS_EMA_COLUMNS.keys()),
         )
-        logger.info(f"      industry tech columns derived in-pipeline: "
+        logger.info(f"      {sec_type} tech columns derived in-pipeline: "
               f"ma{list(MA_WINDOWS)} + ema{list(TECH_STATS_EMA_COLUMNS.keys())}")
     # Compute slope (1st derivative) and curvature (2nd derivative) per code.
     # This is computed over the FULL per-code history so the diff() values

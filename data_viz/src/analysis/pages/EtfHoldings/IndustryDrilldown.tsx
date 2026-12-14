@@ -46,7 +46,7 @@ import { fmtNum } from "@/lib/series";
 import { fmtDate } from "@/shared/datetime";
 import { rebaseTo100 } from "@/analysis/pages/MarketBeta/helpers";
 import type {
-  MarketBetaChartResponse,
+  MarketBetaIndustryChart,
   IndustryWeightSeriesResponse,
 } from "@shared/types";
 import type { EChartsOption, LineSeriesOption } from "echarts";
@@ -70,7 +70,7 @@ export default function IndustryDrilldown({
   color,
 }: Props) {
   const themeMode = useChartThemeMode();
-  const [chart, setChart] = useState<MarketBetaChartResponse | null>(null);
+  const [chart, setChart] = useState<MarketBetaIndustryChart | null>(null);
   const [weights, setWeights] = useState<IndustryWeightSeriesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

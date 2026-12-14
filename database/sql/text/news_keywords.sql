@@ -43,8 +43,7 @@ CREATE INDEX IF NOT EXISTS ix_news_keywords_industry_date
     ON text.news_keywords (industry_id, date);
 
 -- The keyword rows' own (denormalized) article date. Windowed reads of the
--- keyword table (text.news_audit's audit_keywords, news_text_daily's
--- mention_articles) filter on it so they start from the dated rows instead
--- of every keyword row in the corpus.
+-- keyword table (text.news_audit's audit_keywords) filter on it so they
+-- start from the dated rows instead of every keyword row in the corpus.
 CREATE INDEX IF NOT EXISTS ix_news_keywords_date
     ON text.news_keywords (date);

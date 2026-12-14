@@ -5,9 +5,10 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "occasionally",
+  "dependent_prev_task": [],
   "priority": 10,
   "schedule": "no fixed cadence — scheduled passes run it before heavy writes; also on demand via the Stream Monitor health-check button",
   "notes": "Point-in-time health check (replica sync, replay backlog, slot WAL retention, pg_wal dir size vs max_wal_size, downloads-stream liveness); the --schema-drift variant runs in the same pass. Alert-only: a monitoring failure does not prevent the scheduled work.",
   "source_ref": "scripts/orchestration/monitoring_occasionally.json;data_viz/api/routes/monitor.ts",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "updated_at": "2026-12-13T03:29:18.527748+00:00"
 }

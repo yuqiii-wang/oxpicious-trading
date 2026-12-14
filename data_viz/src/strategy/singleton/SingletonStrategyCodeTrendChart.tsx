@@ -56,7 +56,7 @@ import {
   escapeTooltipText,
   tooltipComponents,
 } from "@/lib/react-tooltip-renderer";
-import { parseMixReason, splitReasonRows } from "../_common/mixReason";
+import { fmtTodayEvidence, parseMixReason, splitReasonRows } from "@/strategy/_common/mixReason";
 import type { SelectedPeriod } from "../_common/types";
 import type {
   StrategyBacktestResponse,
@@ -437,6 +437,19 @@ export default class SingletonStrategyCodeTrendChart extends CodeTrendChart<Sing
                   );
                 }
                 lines.push(`· Σ ${signed1(parsed.mix.blended)}`);
+                const k = parsed.mix.kernel;
+                if (k) {
+                  lines.push(
+                    `· kernel ${k.state}`
+                    + ` (gate ${signed1(k.gate)} · hist ${signed1(k.hist)}`
+                    + ` · amp ${k.amplify})`,
+                  );
+                  // The today kernels' evidence — one more row only on a
+                  // decision a live valuation / risk / position kernel scaled.
+                  if (k.today) {
+                    lines.push(`· today ${fmtTodayEvidence(k.today)}`);
+                  }
+                }
               } else {
                 const [first, ...rest] = splitReasonRows(parsed.human);
                 if (first) {

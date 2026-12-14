@@ -113,10 +113,25 @@
       "2026-10-01",
       "2026-10-19",
       "2026-12-25"
+    ],
+    "2027": [
+      "2027-01-01",
+      "2027-02-08",
+      "2027-02-09",
+      "2027-03-26",
+      "2027-03-29",
+      "2027-04-05",
+      "2027-05-13",
+      "2027-06-09",
+      "2027-07-01",
+      "2027-09-16",
+      "2027-10-01",
+      "2027-10-08",
+      "2027-12-27"
     ]
   },
   "adjusted_workdays": {},
-  "notes": "HKEX securities market CLOSURE calendar, 2020-2026 — exactly the GovHK gazetted general holidays (General Holidays Ordinance) that fall on weekdays; HKEX trades Mon-Fri so weekend-falling holidays vanish (no substitution for Saturday-falling holidays since the 2006 five-day week — e.g. no closure for Jan 1 2022 or Oct 1 2022; no Monday substitute when 'first weekday after Christmas' itself lands on a Saturday, as 2020-12-26 and 2026-12-26). Sunday-falling holidays are substituted the following Monday, with collision handling: LNY extends to the fourth day (2021, 2023, 2024); Ching Ming colliding with Easter Monday adds the next Tuesday (2021-04-06, 2026-04-07); Christmas Day on Sunday promotes the second weekday after (2022-12-27). The Mid-Autumn closure is the day FOLLOWING the festival; 'day following' Ching Ming / Birthday of the Buddha / Chung Yeung entries appear when those fall on Sunday. Ad-hoc typhoon / black-rainstorm session suspensions (e.g. 2023-10-08 morning) are NOT holidays and are excluded. Source: GovHK gazetted general holidays per year (gov.hk/en/about/abouthk/holiday/<year>.htm), all seven years transcribed 2026-10-17. Maintenance: HK gazettes each year's list in the prior year's second half — extend then.",
+  "notes": "HKEX securities market CLOSURE calendar, 2020-2027 — exactly the GovHK gazetted general holidays (General Holidays Ordinance) that fall on weekdays; HKEX trades Mon-Fri so weekend-falling holidays vanish (no substitution for Saturday-falling holidays since the 2006 five-day week — e.g. no closure for Jan 1 2022 or Oct 1 2022; no Monday substitute when 'first weekday after Christmas' itself lands on a Saturday, as 2020-12-26 and 2026-12-26). Sunday-falling holidays are substituted the following Monday, with collision handling: LNY extends to the fourth day (2021, 2023, 2024, 2027 — 2027 LNY day 2 Feb 7 is a Sunday, so the fourth day Feb 9 substitutes; LNY day 1 Feb 6 falls on a Saturday and vanishes); Ching Ming colliding with Easter Monday adds the next Tuesday (2021-04-06, 2026-04-07); Christmas Day on Sunday promotes the second weekday after (2022-12-27). The Mid-Autumn closure is the day FOLLOWING the festival; 'day following' Ching Ming / Birthday of the Buddha / Chung Yeung entries appear when those fall on Sunday. Ad-hoc typhoon / black-rainstorm session suspensions (e.g. 2023-10-08 morning) are NOT holidays and are excluded. Source: GovHK gazetted general holidays per year (gov.hk/en/about/abouthk/holiday/<year>.htm), 2020-2026 transcribed 2026-10-17; 2027 added 2026-12-13 from the gazetted 2027 list (gov.hk/en/about/abouthk/holiday/2027.htm — announced 2026-05): weekday closures Jan 1, LNY 3rd+4th day Feb 8-9, Good Friday Mar 26, Easter Monday Mar 29, Ching Ming Apr 5, Buddha May 13, Tuen Ng Jun 9, HKSAR Day Jul 1, Mid-Autumn following Sep 16, National Day Oct 1, Chung Yeung Oct 8, first weekday after Christmas Dec 27; Saturday-falling Feb 6 (LNY day 1), Mar 27 (day after Good Friday), May 1 (Labour Day), Dec 25 (Christmas) vanish. Maintenance: HK gazettes each year's list in the prior year's second half — extend then.",
   "source_ref": "temp_scripts/make_holiday_calendar_json.py",
-  "updated_at": "2026-10-17"
+  "updated_at": "2026-12-13"
 }

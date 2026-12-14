@@ -24,6 +24,8 @@ export type LabelDomain =
   | 'signal_type'
   | 'signal_sub_type'
   | 'action'
+  | 'debt_pb_rule'
+  | 'debt_ss_rule'
   | 'oracle_action'
   | 'trend'
   | 'weighting'
@@ -76,6 +78,7 @@ export type LabelDomain =
   | 'db_instance'
   | 'db_replication_state'
   | 'db_write_flag'
+  | 'db_stmt_kind'
   | 'backup_mode'
   | 'backup_status'
   | 'non_daily_state'
@@ -94,6 +97,7 @@ export type LabelDomain =
   | 'portfolio_type'
   | 'portfolio_sub_type'
   | 'roof_floor_method'
+  | 'extreme_leg'
   | 'rf_rebound_outcome'
   | 'research_logic'
   | 'prompt_type'
@@ -107,20 +111,38 @@ export type LabelDomain =
   | 'provider_type'
   | 'fin_dict_polarity'
   | 'news_scope_kind'
+  | 'news_source_class'
   | 'news_importance'
+  | 'news_topic_kind'
+  | 'news_trend_level'
   | 'kw_category_type'
   | 'kw_market'
   | 'kw_pos'
   | 'kw_language'
   | 'kw_theme'
   | 'portfolio_mode'
-  | 'portfolio_category';
+  | 'portfolio_category'
+  | 'training_stage'
+  | 'holiday_kind'
+  | 'holiday_name'
+  | 'code_scope';
 
 /** label -> code, per domain (mirror of static.label_dim). */
 export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   regime: { calm: 0, hot: 1, panic: 2, quiet: 3, all: 4 },
   side: { top: 0, bottom: 1, flat: 2 },
   action: { buy: 0, sell: 1, wait: 2 }, // 2 wait (renamed from no_action 2026-10-16)
+  // the Short-Term Movs debt Policy Bound's event classes (2026-12-13
+  // density study, analysis.debt_policy_bound.event_rule): the
+  // episode-first hysteresis machine on the yield−policy spread rank
+  // (band_entry / band_entry_deep / hyst_exit / deep_test — see the
+  // debt_pb_rule seed rows in 03_signal_detection.sql)
+  debt_pb_rule: { band_entry: 0, band_entry_deep: 1, hyst_exit: 2, deep_test: 3 },
+  // the Short-Term Movs debt Stock-Bond See-Saw's event classes
+  // (2026-12-13 density study, analysis.debt_seesaw_signal.event_rule):
+  // the yield-high turn ladder + the driver's gated blow-off-floor
+  // rotation (see the debt_ss_rule seed rows)
+  debt_ss_rule: { high_turn: 0, high_turn_deep: 1, high_turn_120: 2, blowoff_floor: 3 },
   // the hindsight ORACLE tier's action vocabulary (2026-11-19,
   // analysis.oracle_signals.action — DECOUPLED from the rule tier):
   // the perfect-foresight decision per 5-trading-day unit; 2 no_action
@@ -221,14 +243,14 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     // The reverse direction (equity -> bond) lives in the debt scope
     // of Short-Term Movs (analysis.debt_seesaw_signal)
     seesaw: 19,
-    // simple (20, 2026-12-10): the SIMPLE rules tier — a lightweight
+    // custom (20, 2026-12-10 as 'simple', renamed 2026-12-12): the CUSTOM rules tier — a lightweight
     // signal family with its OWN table pair (analysis_signals
-    // .simple_rules + simple_signals), fired AS DEFINED (no
+    // custom_rules + custom_signals), fired AS DEFINED (no
     // trend/regime cells, no measured gate — evidence informational).
     // NOT in the SIGNAL_FAMILY_ENTRIES registry: its own module
-    // analysis.analysis_signals.simple, its own page
-    // /analysis/signals/simple. First rule: open_close_gap
-    simple: 20,
+    // analysis.analysis_signals.custom, its own page
+    // /analysis/signals/custom. First rule: open_close_gap
+    custom: 20,
   },
   // the family config grid (converted 2026-10-11): SERIES codes
   // (curves) 0.., THRESHOLD codes (thresholds/history)
@@ -679,15 +701,126 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     ss14_2pct: 6505,
     ss14_3pct: 6506,
     ss14_5pct: 6507,
-    // simple 6600+ (2026-12-10): the SIMPLE rules tier's sub types.
-    // open_close_gap = the open-close-gap rule — BUY on a small-body
-    // day (|close - open| < 0.75σ of the body's own trailing 255-row
-    // std, shifted 1) after a ≥5-traded-day stretch with ≥75%
-    // down-semantics days ((close < open AND gap > 0.75σ) OR close <
-    // prev close); the cutoff = that most recent stretch's first day;
-    // SELL the exact mirror on up-semantics (exit timing). One sub
-    // type, both sides — the action column distinguishes
+    // custom 6600+ (2026-12-10): the CUSTOM rules tier's sub types.
+    // open_close_gap = the open-close-gap rule v3 — the day's GAP =
+    // its move in σ units on EITHER gauge (open-to-close |close-open|
+    // or close-to-close |close-prev|, each vs its own trailing
+    // 255-row std, shifted 1); the day's gap READING is the larger.
+    // BUY on a quiet day (gap < 0.6σ, both gauges) closing a
+    // ≥5-traded-day stretch with ≥60% down-gap days (a DOWN move >
+    // 0.6σ on either gauge) containing a displacement (≥1 day >1.25σ
+    // or ≥2 days >1σ, either gauge, direction-neutral); the cutoff =
+    // that most recent stretch's first day; SELL the exact mirror on
+    // up-gap days (exit timing). One sub type, both sides — the
+    // action column distinguishes
     open_close_gap: 6600,
+    // ema6_slope_gap (2026-12-11 as ma5_slope_gap; EMA6 + rename
+    // 2026-12-12, user-directed "update to EMA6, and correct naming as
+    // well to EMA6, and there is existing EMA6 in analysis so do not
+    // duplicate calculation"): the custom tier's second rule — the
+    // narrow-gap fade of a consistent EMA6 trend stretch. The PREV
+    // stretch (>= 5 consecutive traded days, ending the day BEFORE the
+    // trigger) of CONSISTENT EMA6 slope sign (EMA6 = the PRECOMPUTED
+    // stats.*_tech_stats.ema6 — span 6, the recursive EMA whose recent
+    // days carry exponentially heavier weight, read never recomputed;
+    // was an SMA5 at the first build, an in-engine EMA5 for one day;
+    // slope = EMA6 vs its prior-row value — every daily slope the same
+    // sign); the trigger day's gap reading (the SAME shared gauge the
+    // open_close_gap rule reads — the larger of open-to-close and
+    // close-to-close, each vs its own trailing 255-row std, shifted 1)
+    // is NARROW: < 0.4σ, both gauges quiet. slope > 0 (a rising-EMA6
+    // stretch) → SELL (exit timing); slope < 0 (a falling-EMA6
+    // stretch) → BUY (reversal). One fire per stretch episode (the
+    // first narrow-gap day inside each consecutive qualifying run);
+    // the cutoff = the stretch's first day. One sub type, both sides.
+    ema6_slope_gap: 6601,
+    // ema6_slope_deacceleration (2026-12-12 as the SELL-ONLY
+    // 'ema6_slope_drop'; RENAMED + given the BUY MIRROR the same day,
+    // user-directed "rename EMA6 Slope Drop to EMA6 Slope
+    // Deacceleration, then mirror Sell for EMA6 Slope Deacceleration
+    // to implement for Buy as well"; the turn sub rule 6602
+    // 'ema6_slope_turn' REMOVED the same day): the custom tier's
+    // THIRD rule. The SAME shared EMA6 machinery with a different
+    // TRIGGER: the PREV stretch is the last >= 2 consecutive traded
+    // days whose EMA6 slope sat on ONE side of its own trailing
+    // 255-row average (the mean of the PRIOR window's slopes, min 60,
+    // shifted 1 — the day's own slope never enters its own average) —
+    // all HIGHER (an above-average climb, the sell side) or all LOWER
+    // (a below-average decline, the buy side), ending the day BEFORE
+    // the trigger; the day's gap reading (the SAME shared gauge the
+    // open_close_gap rule reads — the larger of open-to-close and
+    // close-to-close, each vs its own trailing 255-row std, shifted
+    // 1) is BIG: > 1.0σ (EMA6_DEACC_GAP_BAR — the rule fires BEYOND
+    // the bar, unlike the two gap rules' quiet/narrow fires under
+    // theirs), AND the day is a REAL DEACCELERATION of its stretch's
+    // side: the curvature (the slope's own one-row change) turned
+    // AGAINST it beyond a 0.002%-of-close noise floor — NEGATIVE on
+    // the above-average climb (the rollover → SELL, exit timing),
+    // POSITIVE on the below-average decline (the fall deaccelerating
+    // → BUY, reversal). Every qualifying day fires; the recorded
+    // signal is the trigger day's gap in σ units vs reference 1.0
+    // (excess POSITIVE).
+    ema6_slope_deacceleration: 6603,
+    // no_jump (2026-12-13, user-directed "add a new family no jump, that
+    // is no action of sell nor buy if close to close has a large gap"):
+    // the custom tier's FOURTH rule and its first NO-ACTION rule — the
+    // day's close-to-close gap vs its own trailing 2y std (the CLOSE
+    // gauge alone) beyond 4.5σ, the bar the 2-year audit set (the next
+    // jump day within 5 traded rows 33..47% of the time vs 6..9%). Every
+    // jump day fires BOTH sides at a fixed NEGATIVE confidence (-150bp):
+    // NO BUY and NO SELL, never the inverse action; direction-neutral.
+    no_jump: 6604,
+    // no-action 6605..6609 (2026-12-13, user-directed "study and add
+    // history 5d or more day ema ... and ohlc and close to close gap as
+    // prior knowledge to make no action decision ... increase more
+    // actions ... implement as sub signal rules"): the custom tier's
+    // ONE-SIDED no-action rules — the prior knowledge on a jump day
+    // (the earlier days' EMA6 move over the prior 5 rows, the day's
+    // turnover vs its own prior-252-row mean, the ETF breadth) decides
+    // the side; each fires its ONE declined side at the fixed NEGATIVE
+    // confidence (-150bp) where that action measured a loss and leaves
+    // the other side free (no_jump keeps the direction-neutral
+    // remainder). no_capitulation_sell: NO SELL on the DOWN jump that
+    // reverts; no_breakout_sell: NO SELL on the UP jump that continues;
+    // no_climax_buy: NO BUY on an index up jump on a volume climax (>=
+    // 3x); no_lone_jump_buy: NO BUY on an ETF jump the market did not
+    // join (< 5% of the universe); no_panic_sell: NO SELL on an ETF
+    // NON-jump day >= 3% below its EMA6.
+    no_capitulation_sell: 6605,
+    no_breakout_sell: 6606,
+    no_climax_buy: 6607,
+    no_lone_jump_buy: 6608,
+    no_panic_sell: 6609,
+    // no-action 7000+ (2026-12-13, user-directed): the INVALIDATION
+    // rules of engines/no_action as their OWN signal_sub_type under
+    // the family they invalidate. Code = 7000 + the retired
+    // no_action_reason code (the overlay table's reason vocabulary —
+    // analysis_signals.no_action_signals retired with the migration);
+    // only the ACTIVE rules carry codes; the declined buy/sell side
+    // rides the row's action + the NEGATIVE confidence (the ✕-crossed
+    // NO BUY / NO SELL conventions). 7019 reserved for the
+    // implemented-but-inactive ma_orderly_bounce_buy.
+    rf_squeeze_break: 7007,
+    rsi_squeeze_buy: 7008,
+    mom_squeeze_buy: 7009,
+    rebound_squeeze_buy: 7010,
+    crowd_squeeze_buy: 7011,
+    rsi_quiet_sell: 7012,
+    boll_quiet_sell: 7013,
+    ma_quiet_sell: 7014,
+    macd_quiet_sell: 7015,
+    macd_tiny_cross: 7016,
+    rsi_chop_sell: 7017,
+    rebound_volcontr_buy: 7018,
+    rf_floor_quiet_buy: 7020,
+    mom_lone_buy: 7021,
+    mom_lone_sell: 7022,
+    rsi_lone_buy: 7023,
+    crowd_lone_sell: 7024,
+    ma_thin_turnover_buy: 7025,
+    macd_panic_sell: 7026,
+    crowd_lone_washout_buy: 7027,
+    crowd_quiet_sell: 7028,
   },
   weighting: { equal: 0, amt: 1 },
   rank_side: { HYPE: 0, DRAIN: 1 },
@@ -772,14 +905,44 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // structural twin; 2026-12-08): WHICH risk measure the curve / the
   // rule reads. margin = the MARGIN (融资) LEVERAGE RISK — the margin
   // financing balance 融资余额 (the stock of leveraged longs) imported
-  // verbatim from the margins analytics, in yuan. v1 carries the margin
-  // type only.
-  risk_type: { margin: 0 },
-  // analysis_signals.risk_rules / risk_performance (risk_sub_type) —
-  // the RISK SUB TYPE: WHICH RULE under the risk type (one rule = one
-  // risk curve): balance = the type's raw balance-level curve, no
-  // parameter.
-  risk_sub_type: { balance: 0 },
+  // verbatim from the margins analytics, in yuan; roof_floor_gap
+  // (2026-12-12) = the Roof/Floor Gaps family, imported from the
+  // MA-Spread page's Roof/Floor Gaps read (the close's position inside
+  // its trailing 252-session roof/floor close range, the two gap lines
+  // folded) — the etf / index / stock scopes.
+  risk_type: { margin: 0, roof_floor_gap: 1 },
+  // analysis_signals.risk / risk_rules / risk_performance
+  // (risk_sub_type) — the RISK SUB TYPE: WHICH RULE under the risk
+  // type, and (2026-12-12, user-directed "under the Roof/Floor Gaps
+  // implement another sub type for slope, keep the current range
+  // position") a PK member of analysis_signals.risk — the curve grain
+  // IS the rule grain, one curve + own-history rank per sub type:
+  // balance = the margin type's raw balance-level curve, no parameter;
+  // range_position_60d / range_position_120d / range_position_252d /
+  // range_position_504d = the roof_floor_gap type's close-in-range
+  // position curves, one per day range (2026-12-13, user-directed
+  // "for Roof/Floor Gaps · range position, also split to 60d, 120d,
+  // 252d and 504d to map Roof/Floor Gaps · slope" — the single-window
+  // `range_position` = code 1 retired with the split), 0 = the window
+  // floor / 100 = the window roof, no parameter; slope_60d /
+  // slope_120d / slope_252d / slope_504d = the roof_floor_gap type's
+  // SIGNED SLOPE gauges, one per day range (2026-12-12, user-directed
+  // "the since extreme should have multiple days ... diff sub type
+  // rules per day range") — the pace off the active extreme of that
+  // window's roof/floor range, % per session, no parameter. BOTH
+  // day-range families' codes ascend by window and map 1:1: 60d /
+  // 120d / 252d / 504d (2y).
+  risk_sub_type: {
+    balance: 0,
+    slope_60d: 2,
+    slope_120d: 3,
+    slope_252d: 4,
+    slope_504d: 5,
+    range_position_60d: 6,
+    range_position_120d: 7,
+    range_position_252d: 8,
+    range_position_504d: 9,
+  },
   // analysis_signals.risk_performance (horizon) — the FORECAST HORIZON
   // of the risk evaluation: over how many rows after an entry the
   // forward high / low are measured (252 / 504 / 756 / 1260 rows =
@@ -787,11 +950,12 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   risk_horizon: { '1y': 0, '2y': 1, '3y': 2, '5y': 3 },
   // analysis_signals.risk_performance (side) — the RISK SIDE of the
   // entries a forecast run measures (risk does not trigger buy/sell —
-  // a rule's reading carries sides): leveraged = the outer zone of the
-  // own-history rank at the rule's leveraged end (the margin balance:
-  // the HIGH end — a heavy balance is leveraged), deleveraged = the
-  // outer zone at the other (LOW) end.
-  risk_side: { leveraged: 0, deleveraged: 1 },
+  // a rule's reading carries sides; user-directed 2026-12-11 "the side
+  // is only named high/low" — the generic positional pair): high = the
+  // outer zone of the own-history rank at the curve's HIGH end (the
+  // margin balance: the leveraged side — a heavy balance is leveraged),
+  // low = the outer zone at the LOW end (the deleveraged side).
+  risk_side: { high: 0, low: 1 },
   // analysis_signals.risk_performance (target) — WHICH CURVE a forecast
   // run measures the forward high / low on: curve = the rule's own risk
   // curve (the margin balance level), underlying = the security's
@@ -1080,6 +1244,7 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // rows)/s over the sample window vs the fixed amber/red thresholds).
   // Code order is semantic: best -> worst.
   db_write_flag: { ok: 0, amber: 1, red: 2 },
+  db_stmt_kind: { read: 0, write: 1, other: 99 },
   // maintenance.src_data_backup — the maintainer backup audit's robocopy
   // batch scope (mode) and outcome (status, from robocopy's exit bits:
   // 0-3 ok, 4-7 mismatches, 8+ failures)
@@ -1181,6 +1346,11 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // (analysis.mov_ave_spreads_roof_floor_estimates.method; median = the
   // cross-method consensus row)
   roof_floor_method: { trendline: 0, donchian: 1, quantile: 2, channel: 3, boll: 4, median: 5 },
+  // rise/fall leg state off a whole-window extreme
+  // (analysis.mov_ave_spreads_roof_and_floor_lines.rise_over_period /
+  // fall_over_period; the column picks the reading — rise 1 = rising,
+  // fall 1 = falling)
+  extreme_leg: { at_extreme: 0, extending: 1 },
   // rebound-audit outcome of a recorded extreme
   // (analysis.mov_ave_spreads_roof_floor_rebounds.outcome)
   rf_rebound_outcome: { no_rebound: 0, never_retested: 1, held: 2, broken: 3, unresolved: 4 },
@@ -1346,20 +1516,30 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     positive: 1,
     both: 2,
   },
-  // text.news_text_daily.scope_kind — which scope a daily news-text
-  // metric row speaks for (2026-11-22). Code order = market breadth:
-  // 0 market_all = every digested article that day (vs the SSE
-  // Composite), 1 market_recap = the BROAD_SSE-tagged recap subset
-  // (the CFSD source-class split), 2 industry = EVENT-DAY rows per
-  // industry_id (a row only on article-days — the daily-index grain is
-  // infeasible at ~1-2 articles/industry-day), 3 sector = EVENT-DAY
-  // rows per sector_id (the industry rows rolled UP the taxonomy to
-  // the L1 parent sector — text.news.sector_id).
+  // text.news_text_daily.scope_kind — which scope a daily news-text row
+  // speaks for (2026-11-22; reshaped 2026-12-12): 0 market_all = THE
+  // market scope, the only produced one (the digested articles about the
+  // market, read vs the SSE Composite, split per news_source_class);
+  // 1 market_recap, 2 industry and 3 sector are LEGACY rows — no longer
+  // produced, the codes stay so the stored rows keep decoding.
   news_scope_kind: {
     market_all: 0,
     market_recap: 1,
     industry: 2,
     sector: 3,
+  },
+  // text.news_text_daily.source_class — WHICH kind of source the day's
+  // mood is read from (2026-12-12). The market link differs by class
+  // (2023+ same-day r with the index return: social 0.66 / web 0.14 /
+  // official 0.02), so each class carries its own row and is never
+  // blended: 0 all = every class together, 1 social = provider_type
+  // social_media, 2 official = provider_type prc_gov, 3 web =
+  // provider_type web / ai_digest / other.
+  news_source_class: {
+    all: 0,
+    social: 1,
+    official: 2,
+    web: 3,
   },
   // text.news_digestions.importance_rank — the article's policy-importance
   // rank (2026-12-07), the threshold-mapped jev score read over the 3-level
@@ -1374,6 +1554,30 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     general: 0,
     ministry: 1,
     central: 2,
+  },
+  // text.news_topic_presence.topic_kind (+ news_topic_keywords) — which
+  // family a news topic of the keyword-presence panel belongs to
+  // (2026-12-13). A topic is one category of static.keyword_maps: 0
+  // industry = the keywords mapped to one sec_classification industry_id
+  // (carried in industry_id), 1 market_state = a market-state word family
+  // (its kw_market code in category_code), 2 theme = a macro-policy theme
+  // (its kw_theme code in category_code).
+  news_topic_kind: {
+    industry: 0,
+    market_state: 1,
+    theme: 2,
+  },
+  // text.news_topic_presence.trend_level — how far a topic's keyword
+  // presence rose above its own trailing baseline that trading day.
+  // Code order = rising increment (article floors ride the z cuts): 0
+  // none, 1 elevated = z >= 1.5 on >= 2 articles, 2 burst = z >= 2 on >= 3
+  // articles (the trending cut), 3 strong = z >= 3 on >= 5 articles. A
+  // same-day reading of the topic's underlying, never a forecast.
+  news_trend_level: {
+    none: 0,
+    elevated: 1,
+    burst: 2,
+    strong: 3,
   },
   // static.keyword_maps — the seeded keyword → category map for news-text
   // auditing (2026-11-01). category_type picks the family; category_code
@@ -1460,6 +1664,30 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     equity_defensive: 2,
     equity_high_vol: 3,
   },
+  // strategy.training_trials.stage — which stage of the kernel trainer's
+  // HIERARCHICAL search evaluated a trial (search.py: Stage A gate →
+  // Stage B history → Stage C amplify → Stage D today — the valuation /
+  // risk / position confidence scalers); NULL = a pre-staged flat-sweep row
+  training_stage: { baseline: 0, gate: 1, history: 2, amplify: 3, today: 4 },
+  // analysis.holiday_events.kind + analysis.holiday_days.to_kind / from_kind
+  // — the market-closure taxonomy of the holiday / weekend study: the
+  // plain weekend, a short public-holiday closure, a golden week or two
+  // holiday closures bridged by fewer than 5 sessions
+  holiday_kind: { weekend: 0, short_holiday: 1, long_holiday: 2 },
+  // analysis.holiday_events.name / name_to — the festival a public-holiday
+  // closure belongs to (rule-named off its calendar span)
+  holiday_name: {
+    new_year: 0,
+    spring_festival: 1,
+    qingming: 2,
+    labour_day: 3,
+    dragon_boat: 4,
+    mid_autumn: 5,
+    national_day: 6,
+  },
+  // analysis.holiday_study_days.scope — which codes of the sec_type the
+  // row's cross-section aggregates over (the passed run scope)
+  code_scope: { all: 0, important: 1, test: 2, codes: 3 },
 };
 
 /** code -> label, per domain. */

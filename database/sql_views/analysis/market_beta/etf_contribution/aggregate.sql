@@ -4,9 +4,11 @@
 --   etf_amt      — (code, date, total_etf_trading_amount) source rows;
 --                  the date_filter fragment applies HERE ONLY (incremental
 --                  mode targets specific dates).
---   index_info   — per-index industry_id / industry_label / stock_num
---                  (COUNT(DISTINCT stock_code) in sec_composition, via
---                  LEFT JOIN LATERAL — same as builds.industry).
+--   index_info   — per-index industry_id / stock_num (COUNT(DISTINCT
+--                  stock_code) in sec_composition, via LEFT JOIN LATERAL —
+--                  same as builds.industry). No industry_label: the stored
+--                  column was dropped 2026-12-12 as unused (the UI view
+--                  joins its own label from sec_classification).
 --   pool_rows    — static.label_dim pool codes: 3 (all) for every index
 --                  plus the specific pool (0 small / 1 mid / 2 large) by
 --                  stock_num; UNION ALL expands each index into 1-2 rows.
@@ -31,10 +33,9 @@ index_info AS (
     SELECT
         cls.code,
         cls.industry_id,
-        COALESCE(cls.industry_label, cls.industry_id) AS industry_label,
         sc.stock_num
     FROM (
-        SELECT DISTINCT code, industry_id, industry_label
+        SELECT DISTINCT code, industry_id
         FROM stats.sec_classification
         WHERE type = 'index'
           AND is_active = TRUE
@@ -53,26 +54,25 @@ index_info AS (
 -- 1 mid / 2 large / 3 all): 3 (all) for every index, plus the specific
 -- pool based on stock_num.
 pool_rows AS (
-    SELECT code, industry_id, industry_label, 3::smallint AS pool_size
+    SELECT code, industry_id, 3::smallint AS pool_size
     FROM index_info
     UNION ALL
-    SELECT code, industry_id, industry_label, 0::smallint AS pool_size
+    SELECT code, industry_id, 0::smallint AS pool_size
     FROM index_info WHERE stock_num IS NOT NULL AND stock_num < 51
     UNION ALL
-    SELECT code, industry_id, industry_label, 1::smallint AS pool_size
+    SELECT code, industry_id, 1::smallint AS pool_size
     FROM index_info WHERE stock_num IS NOT NULL
                        AND stock_num >= 51 AND stock_num <= 180
     UNION ALL
-    SELECT code, industry_id, industry_label, 2::smallint AS pool_size
+    SELECT code, industry_id, 2::smallint AS pool_size
     FROM index_info WHERE stock_num IS NOT NULL AND stock_num > 180
 )
 SELECT
     extract(epoch from ea.date)::float8 AS date,
     pr.industry_id,
-    pr.industry_label,
     pr.pool_size,
     COUNT(DISTINCT ea.code) AS industry_etf_count,
     SUM(ea.code_etf_trading_amount) AS industry_etf_trading_amount
 FROM etf_amt ea
 JOIN pool_rows pr ON pr.code = ea.code
-GROUP BY ea.date, pr.industry_id, pr.industry_label, pr.pool_size
+GROUP BY ea.date, pr.industry_id, pr.pool_size

@@ -17,7 +17,11 @@ ONE registry driving EVERY model uniformly — with ONE offload: to disk.
 * :meth:`start` — ONE idle-watchdog daemon thread sweeping every
   ``check_s`` (``max(1, min(30, min_idle_offload_s/10))``): a
   ``loaded`` model idle past its ``idle_offload_s`` (10 min by
-  default) is offloaded to disk,
+  default) is offloaded to disk — per model, and the idle age is
+  re-checked under the model lock at the moment of offload
+  (``ModelBackend.offload_if_idle``), so a model a request / admin
+  load / warm-up just used or reloaded while the sweep waited for its
+  lock stays loaded,
 * :meth:`warmup_all` — the startup warm-up pass (background thread):
   each ``warmup``-enabled model loads onto the GPU and runs a tiny
   inference, so first real requests never pay cold-start. A failed
@@ -196,9 +200,14 @@ class ModelManager:
 
     # ------------------------------------------------------------- watchdog
     def _idle_watchdog_loop(self, check_s: float) -> None:
-        """The idle policy, per model: a ``loaded`` model idle past its
-        ``idle_offload_s`` is offloaded to disk — neither RAM nor VRAM
-        keeps it, and the next use cold-loads."""
+        """The idle policy, PER MODEL: a ``loaded`` model idle past its
+        own ``idle_offload_s`` is offloaded to disk — neither RAM nor
+        VRAM keeps it, and the next use cold-loads. The outside-lock
+        state/idle reads here are a cheap filter (they keep the sweep
+        off every model's lock); the DECISION is re-checked under the
+        model lock (:meth:`ModelBackend.offload_if_idle`) — a request,
+        admin load or warm-up that got the lock first has just used or
+        reloaded the model, and that model stays."""
         while not self._halt.wait(check_s):
             for model_id, backend in self._models.items():
                 if backend.state != "loaded":
@@ -207,7 +216,10 @@ class ModelManager:
                 if idle is None or idle < backend.idle_offload_s:
                     continue
                 try:
-                    backend.offload_to_disk()
+                    if not backend.offload_if_idle():
+                        logger.debug(
+                            "local model host: %s idle offload skipped "
+                            "— used again since the sweep's read", model_id)
                 except Exception:  # noqa: BLE001 — logged, retried next sweep
                     logger.exception(
                         "local model host: idle offload-to-disk failed for "

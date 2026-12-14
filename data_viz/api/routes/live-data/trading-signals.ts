@@ -2,7 +2,8 @@
  * The Trading Signals (analysis scheme) tier: POST /trading-signals/run,
  * POST /trading-signals/run-analysis, GET /trading-signals/run/status,
  * /configs, /history, /portfolio-history, /rules, /portfolios,
- * /portfolio, /trend-spans and GET /trading-signals. The module-level
+ * /portfolio-codes, /portfolio, /trend-spans and GET /trading-signals.
+ * The module-level
  * on-demand compute cooldown state moves with GET /trading-signals, its
  * only consumer.
  * Full route docs: see index.ts.
@@ -13,9 +14,8 @@ import { wrapAsync, strParam, dateParam } from "../../lib/http.js";
 import { runPythonModule, getPythonProcessStatus } from "../../services/infra/py-runner.service.js";
 import {
   fetchSignalRules,
-  fetchSignalAmplificationRules,
-  fetchSignalAmplificationHistory,
   fetchSignalPortfolios,
+  fetchSignalPortfolioCodes,
   fetchPortfolioSignals,
   fetchPortfolioSignalHistory,
   fetchTrendSpans,
@@ -220,58 +220,6 @@ router.get("/trading-signals/rules", wrapAsync(async (req: Request, res: Respons
   });
 }));
 
-/** GET /api/live-data/trading-signals/amplification-rules?sec_type=index
- *  &code=000001 → { sec_type, code, rules: [...] } — the code's SIGNAL
- *  AMPLIFICATION binding configs (analysis_signals.
- *  signal_amplification_rules, 2026-11-18): one row per amplified
- *  family whose rule_params JSONB binds the amplifiers — the two-level
- *  axis (which parent types + sub types, action side, base_bp, depth
- *  scale, bars + the measured per-amplifier evidence). The Signal
- *  Amplification page's rules panel; the amplifier-day records below
- *  are its event tier. */
-router.get("/trading-signals/amplification-rules", wrapAsync(async (req: Request, res: Response) => {
-  const secType = typeof req.query.sec_type === "string"
-    ? req.query.sec_type : "index";
-  const code = strParam(req, "code", { required: true });
-  const rules = await fetchSignalAmplificationRules(secType, code);
-  res.json({
-    sec_type: sec_type_valid(secType),
-    code,
-    rules,
-  });
-}));
-
-/** GET /api/live-data/trading-signals/amplification-history?sec_type=
- *  index&code=000001[&amplifier_type=margin|margin_washout]
- *  [&since=YYYY-MM-DD]
- *  → { sec_type, code, amplifier_type, since, records: [...] } — the
- *  SIGNAL AMPLIFICATION history (analysis_signals.
- *  signal_amplification_history, the ORIGINAL RECORD KEEPER): one row
- *  per amplifier day (the two-level amplifier_type + sub_type axis)
- *  with the day's anatomy facts (incl. the margin amplifiers'
- *  margin_vs_bar) and the per-bound-family amplification applied
- *  (bindings JSONB). amplifier_type filters by the two-level axis — a
- *  PARENT type label (ohlcv / margin) or a SUB label (e.g.
- *  flush_washout, margin_washout). The Signal Amplification page's
- *  records table. */
-router.get("/trading-signals/amplification-history", wrapAsync(async (req: Request, res: Response) => {
-  const secType = typeof req.query.sec_type === "string"
-    ? req.query.sec_type : "index";
-  const code = strParam(req, "code", { required: true });
-  const amplifierType = strParam(req, "amplifier_type") ?? null;
-  const since = dateParam(req, "since");
-  const records = await fetchSignalAmplificationHistory(
-    secType, code, amplifierType, since,
-  );
-  res.json({
-    sec_type: sec_type_valid(secType),
-    code,
-    amplifier_type: amplifierType,
-    since,
-    records,
-  });
-}));
-
 /** GET /api/live-data/trading-signals/portfolios?sec_type=index
  *  [&portfolio_type=neg_corr_hedge_pair]
  *  → { sec_type, portfolio_type, portfolios: [...] } — the managed
@@ -296,6 +244,20 @@ router.get("/trading-signals/portfolios", wrapAsync(async (req: Request, res: Re
     portfolio_type: portfolioType,
     portfolios,
   });
+}));
+
+/** GET /api/live-data/trading-signals/portfolio-codes?sec_type=index
+ *  → { sec_type, codes: [...] } — the LIGHT managed-PORTFOLIO roster:
+ *  the DISTINCT codes of analysis_signals.portfolio_signal_rules (no
+ *  per-row census probes — the heavy /portfolios census costs
+ *  204s-class per call). Serves the shared portfolio-signal UI
+ *  component's no-match empty-state hint, which reads ONLY the codes;
+ *  the heavy census route stays for genuine census consumers. */
+router.get("/trading-signals/portfolio-codes", wrapAsync(async (req: Request, res: Response) => {
+  const secType = typeof req.query.sec_type === "string"
+    ? req.query.sec_type : "index";
+  const codes = await fetchSignalPortfolioCodes(secType);
+  res.json({ sec_type: sec_type_valid(secType), codes });
 }));
 
 /** GET /api/live-data/trading-signals/portfolio?sec_type=index

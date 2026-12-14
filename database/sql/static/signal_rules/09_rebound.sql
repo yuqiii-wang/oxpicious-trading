@@ -35,6 +35,14 @@ SELECT ld.code,
     "rebound_reclaim_252": {
       "meaning": "The close reclaims the trailing-252d high after the drop — the yearly-anchor reclaim",
       "trigger": "close > hi252[t-1] (episode active)"
+    },
+    "rebound_squeeze_buy": {
+      "meaning": "NO BUY (negative confidence): a capitulation / reclaim trigger fired out of a COMPRESSED 20-row close range (marked -0.01% vs kept +1.31%)",
+      "trigger": "a fired capitulation/reclaim BUY day whose 20-row close range (max-min over close) / price < 3%"
+    },
+    "rebound_volcontr_buy": {
+      "meaning": "NO BUY (negative confidence, CAPITULATION sub types only): a trough-break capitulation in a VOLATILITY LULL — rv20 contracted 40%+ against rv60 (marked -1.06% / 29% vs kept +1.17% / 61%); the same lull on reclaim buys is fine — never marked",
+      "trigger": "a fired capitulation BUY day whose rv20/rv60 - 1 < -0.40 (shifted)"
     }
   }
 }$json$::jsonb,

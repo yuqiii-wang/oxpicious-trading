@@ -37,7 +37,7 @@ def worst_case_buy_fill(
 
     The buyer is stressed to the day's worst (highest) plausible price:
     either the session high or the close + band, whichever is higher.
-    ``band`` defaults to SLIPPAGE_BAND; the optimizer (_optm_engine) passes
+    ``band`` defaults to SLIPPAGE_BAND; the trainer (_kernel.train) passes
     its static ``slippage_band`` through params so fills are consistent.
     """
     rng = high - low
@@ -108,7 +108,7 @@ def buy_fee(
 
     Applied to BUY only (0 for SELL, per A-share convention). Deducted
     from cash_after on BUY. ``rate`` defaults to FEE_RATE; the optimizer
-    (_optm_engine) passes its static ``fee_rate`` through params.
+    (_kernel.train) passes its static ``fee_rate`` through params.
     """
     return rate * (qty / SHARES_PER_QTY) * norm_price
 

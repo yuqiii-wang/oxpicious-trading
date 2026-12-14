@@ -1,8 +1,9 @@
 /**
  * ProcessRow — one batch pipeline process of the Pipeline processes table:
  * the last-run state chip (hover for the stop reason / the never-run
- * note), the supposed-run freq (hover for schedule / notes / config
- * source), the RESOURCE cells — CPU / RAM / VRAM (the 2026-11-27 resource
+ * note), the supposed-run freq + its service_config daily start time
+ * (hover for the start time / schedule / notes / config source), the
+ * RESOURCE cells — CPU / RAM / VRAM (the 2026-11-27 resource
  * monitor: the process self-samples on every beat; a running run shows its
  * last beat's figures with the run's peaks on hover, a stopped / stale row
  * its last run's PEAKS muted, a never-run row "—" — the page's shared
@@ -38,6 +39,8 @@ import { PROCESS_CHIP, type ProcessRunsState } from "./constants";
 import { fmtAge, fmtBytes, fmtPeriod, fmtPct, liveAge } from "@/monitor/fmt";
 import ServiceRunTrend from "@/monitor/components/service-run-trend";
 import ServiceResourceTrend from "@/monitor/components/service-resource-trend";
+import RepairProgress from "@/monitor/components/repair-progress";
+import DependsOnLine from "@/monitor/components/depends-on-line";
 import ResourceCells from "./ResourceCells";
 import ServiceCommandMenu from "./ServiceCommandMenu";
 
@@ -105,14 +108,38 @@ export default function ProcessRow({
         ? "registered in the service_config tree but no heartbeat row on record — never ran"
         : undefined;
   // Supposed-run cadence from the service_config/ static tree — the
-  // timing detail + quirks + where the config lives, on hover.
+  // daily start time + timing detail + quirks + where the config lives,
+  // on hover.
   const freqTip = [
+    proc.startTime != null
+      ? `starts ${proc.startTime} Asia/Shanghai`
+      : null,
     proc.schedule,
     proc.notes,
+    proc.dependentPrevTask.length > 0
+      ? `depends on: ${proc.dependentPrevTask.join(", ")}`
+      : null,
     proc.sourceRef ? `config: ${proc.sourceRef}` : null,
   ]
     .filter((s): s is string => s != null && s !== "")
     .join("\n");
+  // The cadence cell: the freq plus the service_config's own daily start
+  // time (what time of day a due run starts — only the daily freq
+  // carries one; null renders as the bare freq).
+  const freqCell = (
+    <Box sx={{ display: "flex", alignItems: "baseline", gap: 0.5 }}>
+      <span>{freqLabel}</span>
+      {proc.startTime != null && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontFamily: "monospace" }}
+        >
+          {proc.startTime}
+        </Typography>
+      )}
+    </Box>
+  );
   const statusChip = (
     <Chip size="small" color={chip.color} label={chip.label} />
   );
@@ -154,6 +181,27 @@ export default function ProcessRow({
         />
       </Tooltip>
     );
+  // The chunk-progress repair bar (2026-12-05): the durable chunk ledger
+  // behind this service's non-daily run — done/total per chunk, warning
+  // when interrupted (the next run resumes past the done chunks). Renders
+  // nothing for a service that never ran through the chunk engine. The
+  // two levels (2026-12-06): the units line under the chunks, "is it all
+  // finished?" and the remaining sample ride the tooltip.
+  const repairBar = (
+    <RepairProgress
+      runState={proc.chunkRunState ?? null}
+      chunkKind={proc.chunkKind ?? null}
+      chunksTotal={proc.chunksTotal ?? 0}
+      chunksDone={proc.chunksDone ?? 0}
+      chunksFailed={proc.chunksFailed ?? 0}
+      unitsTotal={proc.unitsTotal ?? 0}
+      unitsDone={proc.unitsDone ?? 0}
+      unitsFailed={proc.unitsFailed ?? 0}
+      finished={proc.ledgerFinished ?? null}
+      remainingChunks={proc.remainingChunks ?? []}
+      remainingUnits={proc.remainingUnits ?? []}
+    />
+  );
   // The resource cells: a running run shows its last beat's figures, a
   // stopped / stale row the PEAKS of its last run (muted), a never-run row
   // nothing. The trend's window follows the same run.
@@ -231,24 +279,27 @@ export default function ProcessRow({
         <TableCell>{proc.scope}</TableCell>
         <TableCell>{proc.subScope ?? "—"}</TableCell>
         <TableCell>
-          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-            {statusTip != null ? (
-              <Tooltip title={statusTip}>
-                {statusChip}
-              </Tooltip>
-            ) : (
-              statusChip
-            )}
-            {progressChip}
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+              {statusTip != null ? (
+                <Tooltip title={statusTip}>
+                  {statusChip}
+                </Tooltip>
+              ) : (
+                statusChip
+              )}
+              {progressChip}
+            </Box>
+            {repairBar}
           </Box>
         </TableCell>
         <TableCell>
           {freqTip !== "" ? (
             <Tooltip title={freqTip}>
-              <span>{freqLabel}</span>
+              <span>{freqCell}</span>
             </Tooltip>
           ) : (
-            freqLabel
+            freqCell
           )}
         </TableCell>
         <TableCell>{proc.pid ?? "—"}</TableCell>
@@ -279,6 +330,11 @@ export default function ProcessRow({
         <TableCell colSpan={13} sx={{ py: 0, border: 0 }}>
           <Collapse in={open} unmountOnExit>
             <Box sx={{ px: 5, py: 1.5 }}>
+              {/* What the config says this task waits for (2026-12-13):
+                  the service_config dependent_prev_task — the nightly
+                  task engine starts it once every entry's data is
+                  loaded. */}
+              <DependsOnLine list={proc.dependentPrevTask} />
               {/* The run's RESOURCE trend first (self-sampled CPU / RAM /
                   VRAM — the window of a stopped row's last run, else the
                   trailing 24h), then its run TREND (the monitor-scope

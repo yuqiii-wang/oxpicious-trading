@@ -7,6 +7,8 @@ import {
   fetchMarketBetaThemes,
   fetchMovAveSpreadStrategyThemes,
   fetchMovAveSpreadThemes,
+  fetchNewsStrategyThemes,
+  fetchNewsThemes,
 } from "@/lib/api-client";
 
 /** Nav trees endpoints per sec_type — the classification pick scopes chart
@@ -17,7 +19,14 @@ import {
  *     stats.sec_classification classification — the same two-column shape the
  *     Analysis Summary page's industry scope and the MA-Spread industry mode
  *     use. Entity ids ARE the feed's industry tags (llm.llm_qa /
- *     text.news industry_id), so a pick scopes the feed directly. */
+ *     text.news industry_id), so a pick scopes the feed directly.
+ *   • text — the NEWS scope: the news-corpus classification trees the
+ *     dataviz News page navigates (chips count news ARTICLES per industry /
+ *     theme, no exchange row — an article has no listing venue, hence the
+ *     ignored exchange arg). The corpus industry_ids use the same UPPERCASE
+ *     industry-tag space as the feed rows (incl. the UNCLASSIFIED bucket and
+ *     the BROAD_* macro themes), so a pick scopes BOTH pages' feeds the same
+ *     way as the other sec types. */
 export const THEMES_SOURCES = {
   index: {
     themes: (exchange: string | null) => fetchMarketBetaThemes(exchange),
@@ -26,6 +35,10 @@ export const THEMES_SOURCES = {
   industry: {
     themes: (exchange: string | null) => fetchMovAveSpreadThemes("industry", exchange),
     strategyThemes: (exchange: string | null) => fetchMovAveSpreadStrategyThemes("industry", exchange),
+  },
+  text: {
+    themes: () => fetchNewsThemes(),
+    strategyThemes: () => fetchNewsStrategyThemes(),
   },
 };
 

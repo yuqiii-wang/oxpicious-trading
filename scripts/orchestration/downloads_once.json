@@ -1,10 +1,76 @@
 {
-  "1": { "script": "downloads.stock.szse.archive", "can_be_parallel": false, "note": "full-history archive seed loads are kept serial: heavy concurrent bulk DB writes (hardware overheat history)" },
-  "2": { "script": "downloads.etf.szse.archive", "can_be_parallel": false },
-  "3": { "script": "downloads.index.szse.archive", "can_be_parallel": false },
-  "4": { "script": "downloads.stock.sse.archive", "can_be_parallel": false, "note": "OHLCV/dayk backfill only — the module's former PE half (quarterly-snapshot + big-jump anchors) is the weekly downloads.stock.sse.trend_pe service since 2026-11-20" },
-  "5": { "script": "downloads.stock.bse.archive", "can_be_parallel": false },
-  "6": { "script": "downloads.futures.cffex.archive", "can_be_parallel": false },
-  "7": { "script": "downloads.etf.huatai_pb.archive", "can_be_parallel": false },
-  "8": { "script": "downloads.etf.efunds.archive", "can_be_parallel": false }
+  "1": {
+    "script": "downloads.stock.szse.archive",
+    "can_be_parallel": false,
+    "note": "full-history archive seed loads are kept serial: heavy concurrent bulk DB writes (hardware overheat history)"
+  },
+  "2": {
+    "script": "downloads.etf.szse.archive",
+    "can_be_parallel": false
+  },
+  "3": {
+    "script": "downloads.index.szse.archive",
+    "can_be_parallel": false
+  },
+  "4": {
+    "script": "downloads.stock.sse.archive",
+    "can_be_parallel": false,
+    "note": "OHLCV/dayk backfill only — the module's former PE half (quarterly-snapshot + big-jump anchors) is the weekly downloads.stock.sse.trend_pe service since 2026-11-20"
+  },
+  "5": {
+    "script": "downloads.stock.bse.archive",
+    "can_be_parallel": false
+  },
+  "6": {
+    "script": "downloads.futures.cffex.archive",
+    "can_be_parallel": false
+  },
+  "7": {
+    "script": "downloads.etf.huatai_pb.archive",
+    "can_be_parallel": false
+  },
+  "8": {
+    "script": "downloads.etf.efunds.archive",
+    "can_be_parallel": false
+  },
+  "9": {
+    "script": "downloads.macro.us_index.archive",
+    "can_be_parallel": false,
+    "note": "one-time full-history (2020+) US equity index archive (SPX/IXIC/DJI via sina -> tencent -> eastmoney); daily incremental runs in downloads_daily"
+  },
+  "10": {
+    "script": "downloads.macro.usd_index.archive",
+    "can_be_parallel": false,
+    "note": "one-time full-history (2020+) US Dollar Index archive (DXY via sina 6-pair ICE -> frankfurter -> eastmoney); daily incremental runs in downloads_daily"
+  },
+  "11": {
+    "script": "downloads.macro.ustreasury.archive",
+    "can_be_parallel": false,
+    "note": "one-time full-history (2020+) US Treasury yield curve archive (home.treasury.gov -> eastmoney_datacenter -> fred); daily incremental runs in downloads_daily"
+  },
+  "12": {
+    "script": "downloads.futures.sgx_a50.archive",
+    "can_be_parallel": false,
+    "note": "one-time full-history (2016+) SGX A50 futures archive (eastmoney -> sina CHA50CFD); daily incremental runs in downloads_daily"
+  },
+  "13": {
+    "script": "downloads.reports.szse.archive",
+    "can_be_parallel": false,
+    "note": "one-shot full backfill of the SZSE financial-report corpora — stock Q1/H1/Q3/FY PDFs (important rank<=1, temps/szse_stock_reports) + ETF/fund quarterly+H1/FY reports with CSVs and .md (temps/szse_etf_reports); archive mode bypasses the 90-day skips and paginates each code to exhaustion; paced at the configured 180s/PDF so it grinds over many chain passes until its once window fills; the quarterly incremental refreshes stay in downloads_quarterly (steps 11/13)"
+  },
+  "14": {
+    "script": "downloads.reports.sse.archive",
+    "can_be_parallel": false,
+    "note": "one-shot full backfill of the SSE financial-report corpora — stock top-10-holder XBRL payloads (temps/sse_stock_holders, ~8s/code), then stock Q1/H1/Q3/FY report PDFs (important rank<=1, temps/sse_stock_reports — the listedinfo acw_sc__v2 challenge is solved in-process, 2026-12-13), then fund H1/FY report PDFs (temps/sse_fund_reports); archive mode bypasses the freshness skips and paginates to exhaustion; paced at the configured sleeps (180s/PDF); the incremental refreshes stay in downloads_quarterly (steps 12/14) + downloads_semiannually step 3"
+  },
+  "15": {
+    "script": "downloads.bond.cds.archive",
+    "can_be_parallel": false,
+    "note": "one-time full-depth CDS index archive (CFETS-SHCH CDS指数, 2025-12-03 anchor; five indexes x month chunks via the paged CDSIndexHis endpoint); daily incremental runs in downloads_daily (downloads.bond.cds)"
+  },
+  "16": {
+    "script": "downloads.macro.us_short_rate.archive",
+    "can_be_parallel": false,
+    "note": "one-time full-history (2018+) US overnight-rates archive (NY Fed SOFR per-year search spans -> FRED SOFR/IORB per-year CSVs into temps/us_short_rate/); daily incremental runs in downloads_daily"
+  }
 }

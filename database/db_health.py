@@ -4,7 +4,8 @@ database/monitoring.py answers "is the cluster healthy RIGHT NOW" as
 exit-code alerts; this module is the HISTORY side: every ``--interval``
 (default 60s) it samples BOTH Postgres instances — reachable? how fast?
 DB-internal vitals (uptime, connections, size, cache hit ratio,
-xact_commit, WAL shipping state, replay backlog, pg_wal dir size) plus
+xact_commit, WAL shipping state, replay backlog, replay lag, pg_wal dir
+size) plus
 the container's CPU/memory from ``docker stats`` — and appends one row
 per instance to ``monitor.db_health``. An unreachable instance is
 SAMPLED TOO (healthy=false + a short error; container stats filled when
@@ -75,6 +76,19 @@ _CONTAINER = {
 # sample after 5s and record it as unreachable instead.
 _CONNECT_TIMEOUT_S = 5
 
+# Statement timeout on the vitals query — the sampler answers to no one;
+# a hung statement must fail the pass, not wedge the loop (the 2026-12-07
+# check incident ran an unbounded statement 7.8h).
+_VITALS_STATEMENT_TIMEOUT_S = 15
+
+# pg_database_size() walks the whole data directory through the Docker
+# Desktop bind mount (~4-7s per call — monitor.sql_audit: the vitals
+# query spent 2.6-2.8h/day on this single leg). It is sampled every
+# _SIZE_REFRESH_PASSES-th pass; the cached value rides the rows in
+# between (a quarter-hour-old figure stays honest for a health series —
+# DB size moves slowly). All other legs stay per-pass.
+_SIZE_REFRESH_PASSES = 15
+
 _DOCKER_STATS_TIMEOUT_S = 30
 
 # A deleted/retired sample's TTL, enforced each pass (2 rows/min — the
@@ -90,41 +104,55 @@ _INSERT_SQL = """
 INSERT INTO monitor.db_health
     (instance, healthy, connect_ms, error,
      uptime_s, active_connections, db_size_bytes, cache_hit_ratio,
-     xact_commit, replication_state, replay_backlog_bytes,
+     xact_commit, replication_state, replay_backlog_bytes, replay_lag_ms,
      cpu_pct, mem_used_bytes, mem_limit_bytes, mem_pct, wal_dir_bytes)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 
 # One round trip per instance. The replication legs differ by role:
 # primary reads the STANDBY's sender row (most-behind first — there is
 # exactly one physical replica today), replica reads its own receiver +
-# local receive-vs-replay gap. wal_dir_bytes is the instance's own pg_wal
+# local receive-vs-replay gap. The lag leg is the time-dimension companion
+# of the byte backlog: on the primary, PG's replay_lag estimate from the
+# same most-behind sender row (refreshed from standby feedback only while
+# WAL flows); on the replica NULL — the only replica-side time measure
+# (pg_last_xact_replay_timestamp age) is idle-unsafe and banned
+# (database/REPLICA_SYNC.md). wal_dir_bytes is the instance's own pg_wal
 # directory size (recycled segments included — it legitimately idles under
 # max_wal_size; growth beyond ~1.5× max_wal_size means segments are pinned).
+# {size_sql} is the cached-size leg: pg_database_size() on refresh passes,
+# NULL::bigint on cache passes (see _SIZE_REFRESH_PASSES).
 _VITALS_SQL = """
 WITH d AS (SELECT * FROM pg_stat_database WHERE datname = current_database())
 SELECT EXTRACT(EPOCH FROM (now() - pg_postmaster_start_time()))::bigint,
        d.numbackends,
-       pg_database_size(current_database()),
+       {size_sql},
        CASE WHEN d.blks_hit + d.blks_read > 0
             THEN d.blks_hit::numeric / (d.blks_hit + d.blks_read) END,
        d.xact_commit,
        {repl_state_sql},
        {backlog_sql},
+       {lag_sql},
        (SELECT coalesce(sum(size), 0)::bigint FROM pg_ls_waldir())
 FROM d
 """
+
+# instance -> (cached db_size_bytes, cache passes remaining)
+_db_size_cache: dict[str, tuple[int, int]] = {}
 
 _REPL_LEGS = {
     "primary": (
         "(SELECT state FROM pg_stat_replication ORDER BY replay_lsn DESC NULLS LAST LIMIT 1)",
         "(SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)::bigint "
         "FROM pg_stat_replication ORDER BY replay_lsn DESC NULLS LAST LIMIT 1)",
+        "(SELECT (extract(epoch from replay_lag) * 1000)::bigint "
+        "FROM pg_stat_replication ORDER BY replay_lsn DESC NULLS LAST LIMIT 1)",
     ),
     "replica": (
         "(SELECT status FROM pg_stat_wal_receiver)",
         "(SELECT pg_wal_lsn_diff(pg_last_wal_receive_lsn(), "
         "pg_last_wal_replay_lsn())::bigint)",
+        "NULL::bigint",
     ),
 }
 
@@ -186,6 +214,7 @@ def sample_instance(instance: str, containers: dict[str, dict]) -> tuple | None:
         None,
         None, None, None, None,
         None, None, None,
+        None,  # replay_lag_ms — filled from the vitals query
         container.get("cpu_pct") if container else None,
         container.get("mem_used_bytes") if container else None,
         container.get("mem_limit_bytes") if container else None,
@@ -197,10 +226,20 @@ def sample_instance(instance: str, containers: dict[str, dict]) -> tuple | None:
     try:
         conn = _connect(params)
         try:
+            conn.execute(f"SET statement_timeout = '{_VITALS_STATEMENT_TIMEOUT_S}s'")
+            cached = _db_size_cache.get(instance)
+            if cached and cached[1] > 0:
+                size_sql = "NULL::bigint"  # cache pass — the leg is skipped
+                used_cache = True
+            else:
+                size_sql = "pg_database_size(current_database())"
+                used_cache = False
             with conn.cursor() as cur:
                 cur.execute(_VITALS_SQL.format(
+                    size_sql=size_sql,
                     repl_state_sql=_REPL_LEGS[instance][0],
                     backlog_sql=_REPL_LEGS[instance][1],
+                    lag_sql=_REPL_LEGS[instance][2],
                 ))
                 vitals = cur.fetchone()
         finally:
@@ -212,10 +251,16 @@ def sample_instance(instance: str, containers: dict[str, dict]) -> tuple | None:
 
     row[2] = int((time.monotonic() - t0) * 1000)
     (uptime_s, backends, db_size, cache_ratio, xact_commit, state, backlog,
-     wal_bytes) = vitals
+     lag_ms, wal_bytes) = vitals
+    if used_cache and cached:
+        db_size = cached[0]
+        _db_size_cache[instance] = (cached[0], cached[1] - 1)
+    elif db_size is not None:
+        _db_size_cache[instance] = (int(db_size), _SIZE_REFRESH_PASSES)
     row[4:11] = [uptime_s, backends, db_size, cache_ratio, xact_commit,
                  _state_code(state), backlog]
-    row[15] = wal_bytes
+    row[11] = lag_ms
+    row[16] = wal_bytes
 
     # streaming is the only healthy shipping state (mirrors
     # database/monitoring.py check_health: any other state — including
@@ -228,8 +273,9 @@ def sample_instance(instance: str, containers: dict[str, dict]) -> tuple | None:
         )
     else:
         logger.info(
-            "[ok] %s: %dms, %d conns, backlog=%sB, wal_dir=%sB, cpu=%s%%, mem=%sB (%s%%)",
-            instance, row[2], backends, backlog, wal_bytes,
+            "[ok] %s: %dms, %d conns, backlog=%sB, lag=%sms, wal_dir=%sB, "
+            "cpu=%s%%, mem=%sB (%s%%)",
+            instance, row[2], backends, backlog, lag_ms, wal_bytes,
             container.get("cpu_pct") if container else "?",
             container.get("mem_used_bytes") if container else "?",
             container.get("mem_pct") if container else "?",

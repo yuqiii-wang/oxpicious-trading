@@ -7,12 +7,13 @@
  * the action files own the SQL).
  *
  * The registry is GENERIC in credential type (secret_type SMALLINT
- * label code: 0 llm | 1 web_search | 2 jev | 3 tokenization) and the
- * provider column follows the audit's SELECTED-DOMAIN contract:
- * decoded via 'ext_llm_provider' for llm / jev / tokenization rows,
- * 'ext_http_source' for web_search rows. sub_type is the credential
- * SERVICE TIER ('secret_sub_type': 0 general | 1 pro) — one shared
- * domain across all types.
+ * label code: 0 llm | 1 web_search | 2 jev | 3 tokenization | 4 ocr |
+ * 5 pdf_parse) and the provider column follows the audit's
+ * SELECTED-DOMAIN contract: decoded via 'ext_llm_provider' for llm /
+ * jev / tokenization / ocr / pdf_parse rows, 'ext_http_source' for
+ * web_search rows. sub_type is the credential SERVICE TIER
+ * ('secret_sub_type': 0 general | 1 pro) — one shared domain across
+ * all types.
  *
  * The masking contract (see also secret-box.service):
  *   - NO query here ever selects api_key_enc for a RETURN — the
@@ -46,6 +47,7 @@ export const SECRET_TYPES = [
   "jev",
   "tokenization",
   "ocr",
+  "pdf_parse",
 ] as const;
 export type SecretType = (typeof SECRET_TYPES)[number];
 
@@ -62,8 +64,8 @@ export const LLM_MODALITIES = ["text", "text+vision", "text+image-gen", "audio",
 export type LlmModality = (typeof LLM_MODALITIES)[number];
 
 /** The provider domain SELECTED BY secret_type (the audit pattern):
- *  the LLM-host families (chat / decision / segmentation / OCR)
- *  draw from ext_llm_provider, the search families from
+ *  the LLM-host families (chat / decision / segmentation / OCR /
+ *  PDF-parse) draw from ext_llm_provider, the search families from
  *  ext_http_source. */
 function providerDomain(secretType: SecretType): "ext_llm_provider" | "ext_http_source" {
   return secretType === "web_search" ? "ext_http_source" : "ext_llm_provider";
@@ -330,6 +332,7 @@ const PROVIDER_DEFAULT_URLS: Record<string, string> = {
   "web_search/zhipu": "https://open.bigmodel.cn/api/paas/v4/web_search",
   "web_search/zhihu": "https://developer.zhihu.com/api/v1/content/zhihu_search",
   "ocr/local": "http://127.0.0.1:8767/v1/ocr",
+  "pdf_parse/local": "http://127.0.0.1:8767/v1/pdf/parse",
 };
 
 /** The env fallback chain, mirroring BaseLlmProvider.API_KEY_ENV_VARS:
@@ -516,6 +519,9 @@ export async function testSecret(
   if (input.secretType === "ocr") {
     return testOcrTranscribe(url, key, keySource, modelName);
   }
+  if (input.secretType === "pdf_parse") {
+    return testPdfParse(url, key, keySource, modelName);
+  }
   return testLlmChat(
     url, key, keySource, modelName ?? "",
     stored?.input_modality === 1);
@@ -696,6 +702,55 @@ async function testOcrTranscribe(
         ? result.finish_reason === "length"
           ? "(blank probe image — served, finish=length)"
           : "(blank probe image — served, finish=stop)"
+        : null,
+    });
+  } catch (err) {
+    return requestFailed(err, { url, keySource: "none", model, started });
+  }
+}
+
+/** The local-model host's PDF-parse surface — POST /v1/pdf/parse
+ *  {images:[{data}], task:"layout"} → {pages:[{blocks:[…],…}]}
+ *  (the PdfParseRequest/PdfParseResponse contract, server_cluster/llm
+ *  data_definitions/pdf_parse_api). ONE tiny probe image in (the
+ *  vision-probe constant); success = a well-formed per-image result —
+ *  a BLANK square has no layout blocks, so zero blocks is a correct
+ *  answer. The host offloads an idle model to disk after 600 s, so the
+ *  first read then pays the cold load inside the request: the LAYOUT
+ *  weights alone measured ~40 s warm-cache / longer cold (2026-12-02,
+ *  9p-mounted weights), and the kit serves the TABLE model lazily but
+ *  the layout forward waits behind whatever request holds the model
+ *  lock — a 60 s budget timed out on a just-recycled host (the UI
+ *  probe, same day). 120 s covers the cold load. */
+async function testPdfParse(
+  url: string, key: string, keySource: SecretTestResult["keySource"],
+  model: string | null,
+): Promise<SecretTestResult> {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        images: [{ data: VISION_PROBE_IMAGE_DATA_URL }],
+        task: "layout",
+        ...(model ? { model } : {}),
+      }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    const latencyMs = Date.now() - started;
+    const body = (await res.json().catch(() => null)) as
+      | { pages?: Array<{ blocks?: unknown[]; width?: number }>; error?: { message?: string } | string; message?: string }
+      | null;
+    const page = body?.pages?.[0];
+    const served = res.ok && page != null && Array.isArray(page.blocks);
+    return judged(res, served, {
+      latencyMs, url, keySource: "none", model, body,
+      snippet: served
+        ? `(blank probe image — served, ${page.blocks?.length ?? 0} layout block(s))`
         : null,
     });
   } catch (err) {

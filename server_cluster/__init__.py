@@ -30,7 +30,7 @@ itself). Restarts EXECUTE on the maintainer (the cluster's ONE
 resident-process executor); the supervisors stay the detectors. The
 maintainer also owns the SCHEDULES: one scheduler thread, per-job fire
 groups — the 03:30 maintenance pass, the 07:00 fleet bring-up, and the
-16:00 (A-share trading days) nightly pipeline chain (the sh tier's
+21:00 (A-share trading days) nightly pipeline chain (the sh tier's
 successor: the ``scripts/orchestration/*.json`` tiers driven serially
 through the monitor area's orchestration runner —
 ``maintainer/pipeline.py``).

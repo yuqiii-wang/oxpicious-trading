@@ -1,7 +1,7 @@
 """downloads.macro.ai_daily.topics — AI-mentioned topics -> Zhihu news.
 
 The phase that closes the loop between the AI daily asks and the news
-corpus: after the general summary / geo asks / movers asks produced the
+corpus: after the general summary / geo asks produced the
 day's answers, ONE plain chat completion (``llm_agents.llm_ask`` — no
 web search attached) extracts the day's key topics from those answers,
 and every topic becomes a Zhihu question-mode content search via the
@@ -12,9 +12,16 @@ Each topic search stores the standard
 ``temps/zhihu_news/`` — the same artifact shape the News page's question
 bar produces — so ``builds.text`` ingests the topic hits into text.news
 (+ text.news_comments via the per-item comments fetch) with zero loader
-changes. The daily-tier ordering makes the composition safe: ai_daily
-runs BEFORE the scheduled zhihu download; builds.text loads both
-afterwards.
+changes. The daily-tier composition is safe with the crawls IN PARALLEL
+(2026-12-11: ai_daily holds its own ``zhipu`` slot beside the step-1
+zhihu crawl / step-3 gov crawl — the asks' query destination is the
+zhipu online-search API, and these ≤6 searches ride the
+developer.zhihu.com Bearer API whose ``search`` row already backs off
+on rate limits, a different surface from the crawl's www.zhihu.com
+anti-bot surface); the artifact names are distinct from the scheduled
+crawl's ``<keyword>_<date>`` families (one-off ``search_``-prefixed
+questions only), and ``builds.text`` (step 4, ``after`` all three
+downloads) loads both afterwards.
 
 Topics are capped per run (``--max-topics``), deduped order-preserving —
 the extractor lists the most important first. A failed extraction or a
@@ -102,22 +109,20 @@ class TopicSearches:
 
     Stateless — the AI answers arrive as the phase outputs the caller has
     already assembled (the general :class:`SearchSummary`, the geo asks
-    envelope, the movers envelope). Mirrors the geo-ask failure contract:
-    one failed extraction / search is recorded, never fatal.
+    envelope). Mirrors the geo-ask failure contract: one failed
+    extraction / search is recorded, never fatal.
     """
 
     def collect_answers(
         self,
         summary: Optional[SearchSummary],
         geo_env: Optional[Dict[str, Any]],
-        movers_env: Optional[Dict[str, Any]],
     ) -> str:
         """Concatenate the day's AI answers into one extraction context.
 
-        Whatever phases ran contribute: the general summary's answer, each
-        geo ask's answer (labeled by scope), and each OK movers ask's
-        question+answer (cached / weekly-skip / stale movers envelopes
-        carry no asks). Empty string when nothing ran.
+        Whatever phases ran contribute: the general summary's answer and
+        each geo ask's answer (labeled by scope). Empty string when
+        nothing ran.
         """
         blocks: List[str] = []
         if summary is not None and summary.answer:
@@ -127,12 +132,6 @@ class TopicSearches:
                 answer = ask.get("answer")
                 if answer:
                     blocks.append(f"【{ask.get('scope', 'geo')}新闻】{answer}")
-        if movers_env and movers_env.get("status") == "ok":
-            for outcome in movers_env.get("asked", []):
-                answer = outcome.get("answer")
-                if answer:
-                    blocks.append(
-                        f"【行业动态】{outcome.get('question', '')}\n{answer}")
         return "\n\n".join(blocks)
 
     async def extract_topics(
@@ -186,7 +185,6 @@ class TopicSearches:
         self,
         summary: Optional[SearchSummary],
         geo_env: Optional[Dict[str, Any]],
-        movers_env: Optional[Dict[str, Any]],
         *,
         provider_name: str = "zhipu",
         model: Optional[str] = None,
@@ -202,7 +200,7 @@ class TopicSearches:
         ``partial`` (some topic searches failed). Per-topic failures never
         kill the batch.
         """
-        answers = self.collect_answers(summary, geo_env, movers_env)
+        answers = self.collect_answers(summary, geo_env)
         if not answers.strip():
             logger.warning("topics: no AI answers collected — skipping")
             return {"status": "no-answers", "topics": [], "searched": [],

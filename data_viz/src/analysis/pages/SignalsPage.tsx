@@ -4,60 +4,80 @@
  * Each card navigates to the signal's detail page. New signals can be
  * added to the SIGNALS_ANALYSES array below.
  */
-import { Box, Card, CardActionArea, CardContent, Typography } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 import { useNavigate } from "react-router-dom";
 import { ShowChart } from "@mui/icons-material";
+import AnalysisCard from "@/shared/components/analysis-card/AnalysisCard";
 
 interface SignalItem {
   /** Slug used in the URL: /analysis/signals/<slug>. */
   slug: string;
   /** Display title. */
   title: string;
-  /** Short description of what the signal computes. */
+  /** One-sentence description of what the signal computes. */
   description: string;
+  /** A few keyword tags. */
+  tags: string[];
 }
 
 export const SIGNALS_ANALYSES: SignalItem[] = [
   {
     slug: "recent-movements",
-    title: "Short-Term Tech",
+    title: "Short-Term Movs",
     description:
       "Per-security short-term price-movement signals over the daily " +
-      "price-trend chart (OHLC + MAs).",
+      "OHLC + MA trend chart.",
+    tags: ["signals", "OHLC", "short-term"],
   },
   {
     slug: "hedge-pairs",
     title: "Hedge Pairs",
     description:
-      "Pick two industries (subject vs benchmark, role-swappable) to see " +
-      "the pair portfolio's close curves with signal events, the hedge-ratio " +
-      "trend (raw / market-offset, 20/60/252d), and the pair's signal rules " +
-      "and replayed history.",
-  },
-  {
-    slug: "options",
-    title: "Options",
-    description:
-      "OI-weighted moneyness skew and options-wall breach signals for the " +
-      "picked underlying (ETF or index).",
-  },
-  {
-    slug: "signal-amplification",
-    title: "Signal Amplification",
-    description:
-      "The day-anatomy amplifiers — intraday gaps, wicks and volume " +
-      "shapes, margin levels and news-text states that amplify (or " +
-      "discount) the signal families' claims, with their measured " +
-      "evidence.",
+      "Two industries (subject vs benchmark, role-swappable) with the " +
+      "pair portfolio's close curves, hedge-ratio trend and replayed " +
+      "signal history.",
+    tags: ["pairs", "hedge ratio", "history"],
   },
   {
     slug: "oracle",
     title: "Oracle",
     description:
-      "The hindsight oracle (decoupled from the rule tier): a " +
-      "perfect-foresight action at every local extreme — 5-bar-window " +
-      "pivots scanned daily, buy at a local minimum / sell at a local " +
-      "maximum, one action per 5-day window.",
+      "The hindsight oracle — a perfect-foresight action at every " +
+      "5-bar-window local extreme, buy at minima / sell at maxima.",
+    tags: ["hindsight", "pivots", "benchmark"],
+  },
+  {
+    slug: "valuation",
+    title: "Valuation",
+    description:
+      "The picked security's valuation rules above the chart with a " +
+      "curve per rule, and the forecast performance history below.",
+    tags: ["PE", "spread", "performance"],
+  },
+  {
+    slug: "risks",
+    title: "Risks",
+    description:
+      "Risk gauges over the industry and exchange margin scopes — a " +
+      "risk curve per rule with percentile side zones and the month-end " +
+      "forecast history.",
+    tags: ["margin", "risk curves", "forecast"],
+  },
+  {
+    slug: "custom",
+    title: "Custom",
+    description:
+      "Lightweight custom rules fired as defined — the Short-Term Movs " +
+      "cell grammar above the chart, the fired events below.",
+    tags: ["custom rules", "cell grammar", "events"],
+  },
+  {
+    slug: "signal-rules-audit",
+    title: "Signal Rules Audit (信号规则审计)",
+    description:
+      "Per year per family signal counts and per ordered pair the " +
+      "co-firing overlap judged by lift, Jaccard and conflict splits.",
+    tags: ["audit", "co-firing", "lift"],
   },
 ];
 
@@ -80,24 +100,14 @@ export default function SignalsPage() {
         }}
       >
         {SIGNALS_ANALYSES.map((a) => (
-          <Card key={a.slug} variant="outlined" sx={{ height: "100%" }}>
-            <CardActionArea
-              onClick={() => navigate(`/analysis/signals/${a.slug}`)}
-              sx={{ height: "100%" }}
-            >
-              <CardContent sx={{ height: "100%", display: "flex", flexDirection: "column", gap: 1 }}>
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                  <ShowChart fontSize="small" color="primary" />
-                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                    {a.title}
-                  </Typography>
-                </Box>
-                <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>
-                  {a.description}
-                </Typography>
-              </CardContent>
-            </CardActionArea>
-          </Card>
+          <AnalysisCard
+            key={a.slug}
+            icon={<ShowChart fontSize="small" color="primary" />}
+            title={a.title}
+            description={a.description}
+            tags={a.tags}
+            onOpen={() => navigate(`/analysis/signals/${a.slug}`)}
+          />
         ))}
       </Box>
     </Box>

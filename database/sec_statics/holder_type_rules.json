@@ -1,0 +1,277 @@
+{
+  "version": 2,
+  "comment": "Holder-entity type rule — the single hand-editable source of record for stats.sec_holders.type / sub_type and their mirror stats.sec_holder_positions.holder_type / sub_type (label_dim domains sec_owner_type / sec_owner_sub_type). Evaluated by database/sec_statics/holder_type_rules_store.py (HolderTypeRule) for builds.financial_report; no classification vocabulary lives in Python. PRINCIPLE: a holder's type is the business class of whoever OWNS the account. A printed holder name is either a plain legal entity, or `<institution>－<account / product>`: a POOLED product (fund, asset-management plan, trust plan, pension / annuity plan, wealth-management product) is its own owner → fund, even when the printed name starts with the product's CUSTODIAN bank / broker or its MANAGER; an institution's OWN account (insurer 传统 / 分红 / 万能 accounts, 自有资金) keeps the institution's class; where a manager runs a single-client account for an insurer, the insurer is the owner. RULES are an ordered list — first match wins; edit a pattern / order here, then run `python -m builds.financial_report --reclassify` (via the builder area server's jobs API) to re-derive the stored types. DECISIONS (2026-12-05, user-directed '人寿保险 should be insurance but labelled as fund'): (1) custodian-prefixed fund products (中国工商银行股份有限公司－华泰柏瑞沪深300交易型…) stay FUND — the bank is only the custodian; (2) an employee stock-ownership plan (公司－第N期员工持股计划) is the listed company's own vehicle → COMPANY, unlike the pooled pension / annuity plans; (3) 香港中央结算 / HKSCC nominees stay COMPANY (the stock-connect nominee, not a beneficial owner); (4) 4-character names are individuals only without a company-look token — stock lists print company short names (长江电力) and carry no nature. `overrides` pins exact holder ids ahead of every rule.",
+  "normalize": {
+    "strip_prefix": [
+      "^\\d{1,2}\\s*[、.．]"
+    ],
+    "strip_suffix": [
+      "(注\\d+)+$",
+      "\\d{1,3}(,\\d{3})+$",
+      "\\d{7,}$"
+    ]
+  },
+  "segment_separator": "[－—–\\-]",
+  "natures": {
+    "person": ["境内自然人", "境外自然人", "自然人"],
+    "organization": ["境内一般法人", "境内非国有法人", "国有法人", "境内国有法人", "境外法人", "其他", "Other"],
+    "fund_product": ["基金、理财产品等", "基金、理财产品", "理财产品", "资产管理计划", "资管计划", "集合资金信托", "私募基金", "公募基金"],
+    "business": {
+      "保险公司": "insurance",
+      "银行": "bank",
+      "证券公司": "broker",
+      "券商": "broker",
+      "信托公司": "asset_manager"
+    }
+  },
+  "business_identity": [
+    {
+      "type": "fund_manager",
+      "why": "a fund-management company itself (易方达基金管理有限公司), never a product — the product shapes are caught by the earlier rules",
+      "patterns": ["基金管理"]
+    },
+    {
+      "type": "asset_manager",
+      "why": "asset-management companies and trust companies (their own-capital holdings); insurance / securities AM products are caught earlier as pooled products",
+      "patterns": ["资产管理", "资管(?!理)", "信托(股份|有限|集团)", "信托$"]
+    },
+    {
+      "type": "broker",
+      "why": "securities companies — full, short and English names; fund names carrying 证券 (…全指证券公司交易型…) are caught earlier as pooled products",
+      "patterns": [
+        "证券(股份|有限|公司|资管|\\(|$)",
+        "(?i)securities",
+        "MORGAN STANLEY|Morgan Stanley",
+        "高盛|GOLDMAN|Goldman",
+        "UBS",
+        "^瑞银",
+        "摩根(士丹利|大通)",
+        "(?i)citigroup",
+        "^中国国际金融股份有限公司",
+        "^中金公司"
+      ]
+    },
+    {
+      "type": "bank",
+      "why": "banks (CN and foreign); custodian-prefixed products are caught earlier",
+      "patterns": ["银行", "(?i)\\bbank", "(?i)citibank", "BANCO|BANCA"]
+    },
+    {
+      "type": "insurance",
+      "why": "insurers and reinsurers by their business token; fund names carrying 保险 as a THEME (…中证保险主题交易型…) have no such token and are caught earlier as pooled products",
+      "patterns": [
+        "(人寿|财产|养老|健康|再|相互|责任|信用|农业)保险",
+        "保险(集团|股份|\\(|有限公司|资管)",
+        "国寿股份"
+      ]
+    }
+  ],
+  "state_owned": {
+    "why": "the state-ownership FLAG feeding sub_type (the state_<business> mirror of the resolved type): the report's 国有法人 nature (境内国有法人 — the same flag under the label some issuers print) — which describes the NOMINAL holder, so it never applies to a pooled product whose custodian printed 国有法人 — or an explicit state-owned name token",
+    "natures": ["国有法人", "境内国有法人"],
+    "nature_applies_to_types": ["fund_manager", "broker", "asset_manager", "insurance", "bank", "company"],
+    "name_patterns": [
+      "国有",
+      "国资委",
+      "^国家.*基金",
+      "^国开发展基金",
+      "^国调.*基金",
+      "^先进制造产业投资基金"
+    ],
+    "sub_type_by_type": {
+      "fund": "state_fund",
+      "insurance": "state_insurance",
+      "bank": "state_bank",
+      "broker": "state_broker",
+      "fund_manager": "state_fund_manager",
+      "asset_manager": "state_asset_manager",
+      "company": "state_company"
+    }
+  },
+  "overrides": {
+    "why": "exact holder ids pinned by hand — evaluated first, ahead of every rule",
+    "entries": {
+      "中兴新": {"type": "company"},
+      "1中兴新": {"type": "company"},
+      "1、兴新": {"type": "company"}
+    }
+  },
+  "rules": [
+    {
+      "id": "person_by_nature",
+      "why": "the report says the holder is a natural person — decisive",
+      "when": {"natures_any": "person"},
+      "then": {"type": "individual"}
+    },
+    {
+      "id": "non_name_fragment",
+      "why": "text the extractor picked up that names no holder — punctuation, a single character, table header words, wrapped-line suffix fragments (a PDF cell that broke mid-name)",
+      "when": {
+        "text_any": [
+          "^$",
+          "^[^\\w一-龥]+$",
+          "^[一-龥]$",
+          "^(A股|港股股东[AB]?|股东名称|变更日期|序号|报告期|股东性质|持股数量|持股比例|激励对象|限制性股票激励计划激励对象|本基金基|基金管理人所|期末基金.*|伙企业\\(有限合伙\\)|投资管理有限合伙企业|有限合伙企业－|基金管理人所)$",
+          "^(份|限)?(有限)?(责任)?(公司|股份|股)$",
+          "^(公司|司|股|金|中)$"
+        ]
+      },
+      "then": {"type": "other"}
+    },
+    {
+      "id": "central_state_huijin",
+      "why": "中央汇金 (the sovereign investment platform) — fund / investment-platform shape → state_fund. Anchored so a private fund whose MANAGER merely contains 汇金 (杭州博海汇金…) is not caught",
+      "when": {"text_any": ["中央汇金|^汇金公司|^汇金$|汇金资管"]},
+      "then": {"type": "state", "sub_type": "state_fund"}
+    },
+    {
+      "id": "central_state_social_security",
+      "why": "全国社保基金 portfolios and 基本养老保险基金 portfolios — the national social-security / basic-pension funds (NOT insurers: 养老保险 without 基金 is the insurer token)",
+      "when": {"text_any": ["社保基金|社会保障基金|社保基金会|基本养老保险基金"]},
+      "then": {"type": "state", "sub_type": "state_fund"}
+    },
+    {
+      "id": "central_state_csf",
+      "why": "中国证券金融股份有限公司 (证金公司) — the joint-stock margin / rescue-funding institution → state_company",
+      "when": {"text_any": ["^中国证券金融|^中国证券金$|证金公司"]},
+      "then": {"type": "state", "sub_type": "state_company"}
+    },
+    {
+      "id": "central_state_investor_protection",
+      "why": "中国证券投资者保护基金 — the 证金-style state-funded market fund → state_fund",
+      "when": {"text_any": ["中国证券投资者保护基金"]},
+      "then": {"type": "state", "sub_type": "state_fund"}
+    },
+    {
+      "id": "central_state_mof",
+      "why": "财政部 — a state organ, not a business form: no sub_type",
+      "when": {"text_any": ["^中华人民共和国财政部$|^财政部$"]},
+      "then": {"type": "state", "sub_type": null}
+    },
+    {
+      "id": "custody_nominee",
+      "why": "the stock-connect / custody nominees (香港中央结算, HKSCC) hold for others — recorded as a company, never the beneficial owner",
+      "when": {"text_any": ["香港中央结算|HKSCC|Clearstream|Euroclear|^中国证券登记结算"]},
+      "then": {"type": "company"}
+    },
+    {
+      "id": "person_by_shape",
+      "why": "stock lists print bare personal names and carry NO nature: 2-4 CJK characters with no company-look token and no organization nature",
+      "when": {
+        "segments_max": 1,
+        "natures_none": "organization",
+        "text_any": ["^[一-龥]{2,4}$"],
+        "text_none": [
+          "公司|集团|企业|银行|保险|证券|信托|基金|资管|合伙|中心|研究院|研究所|大学|学院|学会|协会|持股|账户|股东|控股|投资|电力|电网|能源|科技|实业|酒业|制药|传媒|通信|电子|地产|建设|商贸|物流|钢铁|水泥|化工|机械|重工|农业|牧业|烟草|金融|资本|贸易|工程|咨询|文化|教育|旅游|酒店|百货|家电|生物|医疗|医药|铁路|港口|航运|航空|机场|公路|水务|燃气|石油|石化|煤炭|有色|矿业|冶金|纺织|服装|食品|饮料|乳业|环保|软件|网络|数据|信息|新能|光伏|水电|建材|包装|游戏|影视|出版|养老|健康"
+        ]
+      },
+      "then": {"type": "individual"}
+    },
+    {
+      "id": "fund_product_by_nature",
+      "why": "the report names the holder a fund product / wealth product — decisive",
+      "when": {"natures_any": "fund_product"},
+      "then": {"type": "fund"}
+    },
+    {
+      "id": "insurer_client_account",
+      "why": "a MANAGER (or custodian) runs an account for an INSURER — 富国基金－中国人寿保险股份有限公司－传统险－…单一资产管理计划: the insurer owns the money → insurance. ANY non-head segment carrying the insurance token counts (the same segment may also carry its manager's 基金管理 token); the token is an institution name (人寿保险 / 保险(集团)), so a fund whose NAME merely carries 保险 as a theme (…中证保险主题…) is not caught here and falls to the pooled-product rule",
+      "when": {"segments_min": 2, "tail_identity_any": ["insurance"]},
+      "then": {"type": "$identity"}
+    },
+    {
+      "id": "insurer_client_account_compact",
+      "why": "the wrapped second line of an insurer-client account, where the PDF fused the manager's short name onto the insurer's (广发基金国寿股份均衡股票…单一资产管理计划): a manager-shaped opening plus the insurer token in ONE segment — the insurer owns the money",
+      "when": {
+        "segments_max": 1,
+        "text_any": ["^[^－—–\\-]{2,10}基金(?!管理)"],
+        "text_identity_any": ["insurance"]
+      },
+      "then": {"type": "$identity"}
+    },
+    {
+      "id": "pooled_product",
+      "why": "a POOLED product owns itself → fund, whoever administers it: public funds (…证券投资基金 / 联接基金 / 基金中基金 / ETF), private & industry fund vehicles, fund entities (…基金股份有限公司), asset-management plans & products (集合 / 专项 / 单一资产管理计划, 资产管理产品), trust plans, wealth-management products, pension products and annuity plans. Management companies are excluded by the (?!管理) lookaheads; an own-money tail (自有资金 / 客户资金) is never a product",
+      "when": {
+        "text_none": ["^自有(资金)?(\\(|$)|^自$|^客户资金"],
+        "tail_none": ["^自有(资金)?(\\(|$)|^自$|^客户资金"],
+        "text_any": [
+          "证券投资基金",
+          "交易型开放式",
+          "联接基金",
+          "基金中基金",
+          "指数基金",
+          "私募(证券|股权)?投资基金(?!管理)",
+          "私募基金(?!管理)",
+          "股权投资基金(?!管理)",
+          "创业投资基金(?!管理)",
+          "产业投资基金(?!管理)",
+          "母基金",
+          "投资基金(?!管理)(股份|有限|合伙|\\()",
+          "基金(?!管理)[^－—–\\-]{0,6}公司",
+          "集合资产管理计划",
+          "专项资产管理计划",
+          "资产管理计划",
+          "资产管理产品",
+          "集合资金信托",
+          "单一资金信托",
+          "资金信托",
+          "信托计划",
+          "理财产品",
+          "养老金产品",
+          "年金计划",
+          "企业年金",
+          "职业年金",
+          "(ETF|LOF|FOF)",
+          "(?i)\\bfund\\b"
+        ]
+      },
+      "then": {"type": "fund"}
+    },
+    {
+      "id": "product_named_fund",
+      "why": "a two-or-more-segment name that ends in 基金 is a manager's / custodian's product (上海高毅资产管理合伙企业－高毅邻山1号远望基金) — a bare one-segment XX基金 is the manager short name and is not caught",
+      "when": {"segments_min": 2, "text_any": ["基金$"]},
+      "then": {"type": "fund"}
+    },
+    {
+      "id": "custodied_or_managed_product",
+      "why": "an institution of custodian / manager shape followed by a non-empty, non-own-funds tail denotes ITS PRODUCT — including names the PDF cell truncated before the fund token (中国工商银行股份有限公司－华泰沪深300交, 陕西省国际信托股份有限公司－陕国投·东) → fund. Own-money tails (自有资金) fall through to the head's own class",
+      "when": {
+        "segments_min": 2,
+        "head_any": ["基金|管理|资管|资本|投资$|银行|证券|信托|期货"],
+        "tail_none": ["^自有(资金)?(\\(|$)|^自$|^客户资金"]
+      },
+      "then": {"type": "fund"}
+    },
+    {
+      "id": "own_account",
+      "why": "an institution followed by its OWN account — insurer 传统 / 分红 / 万能 / 投连 / 自有资金 accounts, broker own-money and margin accounts, an issuer's buyback / pledge / ESOP vehicles — keeps the institution's class",
+      "when": {"segments_min": 2, "head_identity": true},
+      "then": {"type": "$identity"}
+    },
+    {
+      "id": "issuer_vehicle",
+      "why": "a multi-segment name whose head has no business identity is a company with its own vehicle (南山集团－…担保及信托财产专户, 中联重科股份有限公司－第一期员工持股计划) → company; the later segments are custodians / administrators, never the owner",
+      "when": {"segments_min": 2},
+      "then": {"type": "company"}
+    },
+    {
+      "id": "entity_by_business",
+      "why": "a plain one-segment legal entity: its business token names the class (order of business_identity decides mixed names)",
+      "when": {"segments_max": 1, "identity": true},
+      "then": {"type": "$identity"}
+    },
+    {
+      "id": "entity_by_nature_business",
+      "why": "no business token in the name, but the report names the holder's own kind (股东性质 保险公司 / 银行 / 券商 / 信托公司)",
+      "when": {"natures_business": true},
+      "then": {"type": "$nature_business"}
+    },
+    {
+      "id": "default_company",
+      "why": "a corporate legal person by default",
+      "then": {"type": "company"}
+    }
+  ]
+}

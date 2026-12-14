@@ -88,6 +88,8 @@ from downloads.etf.efunds._endpoints import (
     quarter_ends,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 logger = setup_logger("efunds_composition")
 
 SERVICE = "downloads.etf.efunds.composition"
@@ -242,41 +244,70 @@ class EfundsCompositionDownload(DownloadJob):
     ) -> Dict[str, Any]:
         start = datetime.strptime(backfill_start, "%Y-%m-%d").date()
         total_quarters = 0
-        for fund in universe:
-            fund_start = start
-            setup = fund.get("setup_date") or ""
-            if setup:
-                try:
-                    fund_start = max(start, datetime.strptime(
-                        setup, "%Y-%m-%d").date())
-                except ValueError:
-                    pass
-            for qe in quarter_ends(fund_start, today):
-                total_quarters += 1
-                csv_cached = _snapshot_csv_path(
-                    out_dir, qe.strftime("%Y%m%d"), fund["code"])
-                if is_valid_file(csv_cached, min_bytes=64):
-                    stats.skipped_cached += 1
-                    continue
-                if not await_host_cooldown(proxy, ASSETINFO_URL, logger):
-                    summary = stats.to_dict(
-                        out_dir=str(out_dir), funds=len(universe),
-                        status="blocked", fund=fund["code"], quarter=str(qe))
-                    logger.warning("Backfill aborted (host blocked): %s", summary)
-                    return summary
-                payload = self.endpoints.fetch_assetinfo(
-                    session, proxy, fund["code"], qe.isoformat(),
-                    service=SERVICE, logger=logger)
-                if payload is None:
-                    stats.failed += 1
-                    continue
-                report_date, rows = assetinfo_to_rows(payload)
-                if not rows:
-                    stats.empty += 1
-                    continue
-                path = _save_snapshot(out_dir, fund, report_date, rows)
-                stats.files.append(str(path))
-                stats.downloaded += 1
+
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # fund — a killed / preempted run resumes past its done funds
+        # (the cached quarters re-skip instantly either way)
+        fund_by_code = {fund["code"]: fund for fund in universe}
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code", chunks=list(fund_by_code)))
+
+        try:
+            for code in resume.todo:
+                fund = fund_by_code[code]
+                progress.chunk_started(code)
+                fund_got = False
+                fund_had_failure = False
+                fund_start = start
+                setup = fund.get("setup_date") or ""
+                if setup:
+                    try:
+                        fund_start = max(start, datetime.strptime(
+                            setup, "%Y-%m-%d").date())
+                    except ValueError:
+                        pass
+                for qe in quarter_ends(fund_start, today):
+                    total_quarters += 1
+                    csv_cached = _snapshot_csv_path(
+                        out_dir, qe.strftime("%Y%m%d"), fund["code"])
+                    if is_valid_file(csv_cached, min_bytes=64):
+                        stats.skipped_cached += 1
+                        fund_got = True
+                        continue
+                    if not await_host_cooldown(proxy, ASSETINFO_URL, logger):
+                        progress.chunk_failed(code, "host blocked")
+                        summary = stats.to_dict(
+                            out_dir=str(out_dir), funds=len(universe),
+                            status="blocked", fund=fund["code"], quarter=str(qe))
+                        logger.warning("Backfill aborted (host blocked): %s", summary)
+                        return summary
+                    payload = self.endpoints.fetch_assetinfo(
+                        session, proxy, fund["code"], qe.isoformat(),
+                        service=SERVICE, logger=logger)
+                    if payload is None:
+                        stats.failed += 1
+                        fund_had_failure = True
+                        continue
+                    report_date, rows = assetinfo_to_rows(payload)
+                    if not rows:
+                        stats.empty += 1
+                        continue
+                    path = _save_snapshot(out_dir, fund, report_date, rows)
+                    stats.files.append(str(path))
+                    stats.downloaded += 1
+                    fund_got = True
+                if fund_had_failure:
+                    progress.chunk_failed(code, "quarter fetch failed")
+                elif not fund_got:
+                    progress.chunk_done(code, "no published reports")
+                else:
+                    progress.chunk_done(code)
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
+
         summary = stats.to_dict(
             out_dir=str(out_dir), funds=len(universe), quarters=total_quarters)
         logger.info("Done composition backfill: %s", summary)
@@ -295,51 +326,75 @@ class EfundsCompositionDownload(DownloadJob):
     ) -> Dict[str, Any]:
         latest_qe = latest_quarter_end(today)
         prev_qe = latest_quarter_end(latest_qe - timedelta(days=1))
-        for fund in universe:
-            got = False
-            had_failure = False
-            latest_cached = _snapshot_csv_path(
-                out_dir, latest_qe.strftime("%Y%m%d"), fund["code"])
-            if not force_quarter_start and is_valid_file(latest_cached, min_bytes=64):
-                stats.skipped_cached += 1
-                continue
-            for qe in (latest_qe, prev_qe):
-                csv_cached = _snapshot_csv_path(
-                    out_dir, qe.strftime("%Y%m%d"), fund["code"])
-                if is_valid_file(csv_cached, min_bytes=64):
+
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # fund — a killed / preempted run resumes past its done funds
+        # (the quarter guard re-skips them instantly either way)
+        fund_by_code = {fund["code"]: fund for fund in universe}
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code", chunks=list(fund_by_code)))
+
+        try:
+            for code in resume.todo:
+                fund = fund_by_code[code]
+                progress.chunk_started(code)
+                got = False
+                had_failure = False
+                latest_cached = _snapshot_csv_path(
+                    out_dir, latest_qe.strftime("%Y%m%d"), fund["code"])
+                if not force_quarter_start and is_valid_file(latest_cached, min_bytes=64):
                     stats.skipped_cached += 1
+                    progress.chunk_done(code)
+                    continue
+                for qe in (latest_qe, prev_qe):
+                    csv_cached = _snapshot_csv_path(
+                        out_dir, qe.strftime("%Y%m%d"), fund["code"])
+                    if is_valid_file(csv_cached, min_bytes=64):
+                        stats.skipped_cached += 1
+                        got = True
+                        logger.info("[comp %s] cached snapshot %s", fund["code"], qe)
+                        break
+                    if not await_host_cooldown(proxy, ASSETINFO_URL, logger):
+                        progress.chunk_failed(code, "host blocked")
+                        summary = stats.to_dict(
+                            out_dir=str(out_dir), funds=len(universe),
+                            status="blocked", fund=fund["code"], quarter=str(qe))
+                        logger.warning("Quarterly pass aborted (host blocked): %s", summary)
+                        return summary
+                    payload = self.endpoints.fetch_assetinfo(
+                        session, proxy, fund["code"], qe.isoformat(),
+                        service=SERVICE, logger=logger)
+                    if payload is None:
+                        stats.failed += 1
+                        had_failure = True
+                        break
+                    report_date, rows = assetinfo_to_rows(payload)
+                    if not rows:
+                        continue  # latest report not yet published → try prev
+                    path = _save_snapshot(out_dir, fund, report_date, rows)
+                    stats.files.append(str(path))
+                    stats.downloaded += 1
                     got = True
-                    logger.info("[comp %s] cached snapshot %s", fund["code"], qe)
+                    logger.info("[comp %s] saved snapshot %s (%d holdings)",
+                                fund["code"], report_date, len(rows))
                     break
-                if not await_host_cooldown(proxy, ASSETINFO_URL, logger):
-                    summary = stats.to_dict(
-                        out_dir=str(out_dir), funds=len(universe),
-                        status="blocked", fund=fund["code"], quarter=str(qe))
-                    logger.warning("Quarterly pass aborted (host blocked): %s", summary)
-                    return summary
-                payload = self.endpoints.fetch_assetinfo(
-                    session, proxy, fund["code"], qe.isoformat(),
-                    service=SERVICE, logger=logger)
-                if payload is None:
-                    stats.failed += 1
-                    had_failure = True
-                    break
-                report_date, rows = assetinfo_to_rows(payload)
-                if not rows:
-                    continue  # latest report not yet published → try prev
-                path = _save_snapshot(out_dir, fund, report_date, rows)
-                stats.files.append(str(path))
-                stats.downloaded += 1
-                got = True
-                logger.info("[comp %s] saved snapshot %s (%d holdings)",
-                            fund["code"], report_date, len(rows))
-                break
-            if not got and not had_failure:
-                # neither the latest nor the previous quarter has a
-                # published report (new fund / nothing disclosed yet)
-                logger.info("[comp %s] no published report for %s..%s",
-                            fund["code"], prev_qe, latest_qe)
-                stats.empty += 1
+                if got:
+                    progress.chunk_done(code)
+                elif had_failure:
+                    progress.chunk_failed(code, "quarter fetch failed")
+                else:
+                    # neither the latest nor the previous quarter has a
+                    # published report (new fund / nothing disclosed yet)
+                    logger.info("[comp %s] no published report for %s..%s",
+                                fund["code"], prev_qe, latest_qe)
+                    stats.empty += 1
+                    progress.chunk_done(code, "no published report")
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
+
         summary = stats.to_dict(out_dir=str(out_dir), funds=len(universe))
         logger.info("Done composition quarterly: %s", summary)
         return summary

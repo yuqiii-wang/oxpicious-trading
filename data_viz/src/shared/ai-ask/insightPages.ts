@@ -39,12 +39,12 @@ export const INSIGHT_PAGES = {
   marketQa: { tab: "text", page: "ai-market-qa" },
   marketNews: { tab: "text", page: "market-sentiment-news" },
   newsTextStates: { tab: "text", page: "news-text-states" },
+  trendingTopics: { tab: "text", page: "trending-topics" },
   // signals
   signalCodeTrend: { tab: "signals", page: "code-trend" },
   signalRules: { tab: "signals", page: "signal-rules" },
   hedgePairCurves: { tab: "signals", page: "hedge-pair-curves" },
   hedgeRatio: { tab: "signals", page: "hedge-ratio" },
-  optionsSignals: { tab: "signals", page: "options-signals" },
 } as const;
 
 export type InsightPageIdentity = { tab: string; page: string };

@@ -1,0 +1,7 @@
+{
+  "service": "server_cluster.maintainer.non_daily",
+  "start_time": "05:00",
+  "notes": "The Saturday 05:00 non-daily backfill fire group (China time; drives only on Saturdays, _BACKFILL_WEEKDAY 5). Migrated 2026-12-08 from maintainer/non_daily.py's hardcoded DEFAULT_FIRE_AT (env override MAINTAINER_NONDAILY_AT still wins; the py constant remains the fail-soft fallback). server_cluster/monitor/non_daily.py's re-check anchor (_BACKFILL_HOUR/_BACKFILL_MINUTE) reads THIS value — keep the mirror single-sourced here. This file carries ONLY start_time — is_resident/freq/priority keep resolving from server_cluster/maintainer.json as before the file existed.",
+  "source_ref": "server_cluster/maintainer/non_daily.py DEFAULT_FIRE_AT; server_cluster/monitor/non_daily.py _next_check_at",
+  "updated_at": "2026-12-08T13:23:54.266644+00:00"
+}

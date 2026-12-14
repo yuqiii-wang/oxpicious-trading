@@ -115,10 +115,20 @@ export interface ProcessStatus {
    *  resident / occasionally / on_demand / once) — a Last beat older
    *  than this renders amber (overdue vs the cadence). */
   freqPeriodMs: number | null;
+  /** The service_config's own daily start time "HH:MM" Asia/Shanghai —
+   *  what time of day a due run starts (null = the code fallback 15:30;
+   *  only the daily freq consumes it). */
+  startTime: string | null;
   /** Human-readable timing detail from the same tree entry. */
   schedule: string | null;
   notes: string | null;
   sourceRef: string;
+  /** The tasks whose data must be loaded before this one starts — the
+   *  service_config `dependent_prev_task` (the nightly task engine's
+   *  dependency graph, 2026-12-13): service names, rooted dotted
+   *  prefixes, or bare orchestration tier names. Empty = starts on its
+   *  own verdict. */
+  dependentPrevTask: string[];
   /** The child-REPORTED progress at its last safe checkpoint (Phase 4;
    *  index-decoded labels — null = never reported). A batch step wedged
    *  in one phase with a stale report is the pre-hung-kill caution. */
@@ -126,6 +136,27 @@ export interface ProcessStatus {
   progressState?: string | null;
   progressAt?: string | null;
   progressAgeS?: number | null;
+  /** The chunk-progress repair (2026-12-05): the service's chunked-run
+   *  state (idle | running | interrupted | done | failed — null = never
+   *  ran through the chunk engine), what a chunk key is, and the
+   *  ledger's counts — the Pipeline-processes progress bar's data. */
+  chunkRunState?: string | null;
+  chunkKind?: string | null;
+  chunkStartedAt?: string | null;
+  chunkUpdatedAt?: string | null;
+  chunksTotal?: number;
+  chunksDone?: number;
+  chunksFailed?: number;
+  /** The ledger's data-unit level (2026-12-06): one report period per
+   *  code for the report crawls. `ledgerFinished` answers "is it all
+   *  finished?" off the whole ledger (null = never ran through the
+   *  chunk engine); remaining* are the capped not-done samples. */
+  unitsTotal?: number;
+  unitsDone?: number;
+  unitsFailed?: number;
+  ledgerFinished?: boolean | null;
+  remainingChunks?: string[];
+  remainingUnits?: string[];
   /** The LAST run's resource footprint: cpuPct / rssBytes / vramBytes
    *  are its last sample, peak* its peaks (null = never sampled). */
   res?: ServiceResource | null;
@@ -773,6 +804,206 @@ export interface ServiceRunResponse extends Partial<ServiceRunGuard> {
   message: string;
 }
 
+// ---------------------------------------------------------------------------
+// Maintainer schedule, last-run progress & queue
+// ---------------------------------------------------------------------------
+
+export interface MaintainerLastPassSummary {
+  started_at: string | null;
+  ended_at: string | null;
+  ok: boolean | null;
+  exit_reason: string | null;
+  last_ok_started_at: string | null;
+}
+
+export interface MaintainerJobResult {
+  job: string;
+  started_at: string;
+  duration_s: number;
+  ok: boolean;
+  detail: string;
+  deleted: string[];
+}
+
+export interface MaintainerQueuedJobEntry {
+  job: string;
+  lane: string;
+  priority: number;
+  fire_at: string;
+  due_fire: string;
+  reason: string;
+  enqueued_at: string;
+  state: "queued" | "held" | "running";
+  hold_reason: string | null;
+}
+
+export interface MaintainerJobScheduleStatus {
+  name: string;
+  description: string;
+  scheduled: boolean;
+  fire_at: string | null;
+  lane: string;
+  /** The job's cadence (the service_config freq vocabulary) — daily, or
+   *  weekly for the Saturday gates; the merged schedule panel's
+   *  frequency-filter key alongside the board tasks' freq. */
+  freq: string;
+  priority: number;
+  state: "idle" | "queued" | "held" | "running";
+  running_since: string | null;
+  hold_reason: string | null;
+  queued_for_fire: string | null;
+  queued_reason: string | null;
+  last_due_fire: string | null;
+  past_due: boolean;
+  next_fire_at: string | null;
+  last_run: MaintainerLastPassSummary | null;
+  last_result: MaintainerJobResult | null;
+}
+
+export interface MaintainerQueueSnapshot {
+  checked_at: string;
+  running: MaintainerQueuedJobEntry[];
+  queued: MaintainerQueuedJobEntry[];
+  held: MaintainerQueuedJobEntry[];
+  past_due_count: number;
+}
+
+export interface MaintainerJobsApiResponse {
+  success: true;
+  generatedAt: string;
+  jobs: MaintainerJobScheduleStatus[];
+  queue: MaintainerQueueSnapshot;
+}
+
+export async function fetchMaintainerJobs(): Promise<MaintainerJobsApiResponse> {
+  const res = await fetch("/api/monitor/maintainer/jobs");
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body?.error) detail = body.error;
+    } catch {
+      // keep status text
+    }
+    throw new Error(`maintainer jobs failed: ${detail}`);
+  }
+  return (await res.json()) as MaintainerJobsApiResponse;
+}
+
+/** One stage-completeness item's verdict (the maintainer's
+ *  StageGapOutcome): missing DATES (the expected session wholly
+ *  absent) + missing CODES (under the 0.9 partial-load ratio, or a
+ *  per-code frontier lag past the 1-day stagger slack). */
+export interface MaintainerStageGapOutcome {
+  item: string;
+  stage: string;
+  tier: string;
+  state: "complete" | "gaps" | "check_failed";
+  missing_dates: number;
+  missing_codes: number;
+  sample: Array<{
+    date: string | null;
+    code: string | null;
+    detail: string | null;
+  }>;
+  notes: string | null;
+}
+
+/** The stage data-completeness reading (the nightly chain's run-order
+ *  face): the stage gates' data phase / the daily check / a manual
+ *  check persisted it; the merged panel shows it beside progress. */
+export interface MaintainerStageCompleteness {
+  present: boolean;
+  checkedAt: string | null;
+  totalGapItems: number;
+  outcomes: MaintainerStageGapOutcome[];
+}
+
+/** The persisted reading — GET /api/monitor/maintainer/stage-completeness. */
+export async function fetchStageCompleteness(): Promise<MaintainerStageCompleteness> {
+  const res = await fetch("/api/monitor/maintainer/stage-completeness");
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body?.error) detail = body.error;
+    } catch {
+      // keep status text
+    }
+    throw new Error(`stage completeness failed: ${detail}`);
+  }
+  const body = (await res.json()) as MaintainerStageCompleteness & {
+    checked_at: string | null;
+    total_gap_items: number;
+  };
+  return {
+    present: body.present,
+    checkedAt: body.checked_at,
+    totalGapItems: body.total_gap_items,
+    outcomes: body.outcomes,
+  };
+}
+
+/** Re-read every stage's gap views live — POST
+ *  /api/monitor/maintainer/stage-completeness/check (bounded by the
+ *  reader's own statement timeout + budget; can take minutes). */
+export async function checkStageCompleteness(): Promise<MaintainerStageCompleteness> {
+  const res = await fetch("/api/monitor/maintainer/stage-completeness/check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body?.error) detail = body.error;
+    } catch {
+      // keep status text
+    }
+    throw new Error(`stage completeness check failed: ${detail}`);
+  }
+  const body = (await res.json()) as MaintainerStageCompleteness & {
+    checked_at: string | null;
+    total_gap_items: number;
+  };
+  return {
+    present: body.present,
+    checkedAt: body.checked_at,
+    totalGapItems: body.total_gap_items,
+    outcomes: body.outcomes,
+  };
+}
+
+export async function runMaintainerJob(
+  name: string,
+  body?: { force?: boolean; tiers?: string[]; gates?: boolean },
+): Promise<{ success: true; generatedAt: string; result: MaintainerJobResult }> {
+  const res = await fetch(
+    `/api/monitor/maintainer/jobs/${encodeURIComponent(name)}/run`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    },
+  );
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = (await res.json()) as { error?: string };
+      if (errBody?.error) detail = errBody.error;
+    } catch {
+      // keep status text
+    }
+    throw new Error(`run ${name} failed: ${detail}`);
+  }
+  return (await res.json()) as {
+    success: true;
+    generatedAt: string;
+    result: MaintainerJobResult;
+  };
+}
+
 /** Trigger one manual run of `python -m <service> [args...]` (fire-and-
  *  forget — the POST resolves at spawn time; heartbeat / service_audit
  *  carry the run from there). A raw fetch, NOT fetchJson: this POST
@@ -813,7 +1044,7 @@ export interface OrchestrationRunResponse {
 /** Spawn ONE orchestration tier's whole step list — the monitor area's
  *  serial tier runner over scripts/orchestration/<file> (fire-and-forget;
  *  the tier's steps heartbeat onto Pipeline processes as they start; the
- *  maintainer's nightly chain drives the same runner at 16:00 China
+ *  maintainer's nightly chain drives the same runner at 21:00 China
  *  time on trading days). Raw fetch, same no-cache rule as runService. */
 export async function runOrchestrationTier(
   file: string,
@@ -1387,6 +1618,9 @@ export interface DbInstanceVitals {
   replicationState: number | null;
   replicationStateLabel: string | null;
   replayBacklogBytes: number | null;
+  /** PG's replay-lag estimate in ms — populated on the PRIMARY row only
+   *  (replica-side time measures are idle-unsafe and banned). */
+  replayLagMs: number | null;
   walDirBytes: number | null;
   cpuPct: number | null;
   memPct: number | null;
@@ -1398,6 +1632,7 @@ export interface DbInstanceTrendPoint {
   activeConnections: number | null;
   cacheHitRatio: number | null;
   replayBacklogBytes: number | null;
+  replayLagMs: number | null;
 }
 
 export interface DbInstancesResponse {
@@ -1546,6 +1781,10 @@ export interface DbSqlEntry {
   queryid: string | null;
   roles: string[];
   instances: string[];
+  /** db_stmt_kind code: 0 read | 1 write | 99 other — the write-vs-read
+   *  kind the sampler classified from the leading keyword. */
+  stmtKind: number;
+  stmtKindLabel: string;
   callCount: number;
   totalExecMs: number;
   avgExecMs: number;
@@ -1655,13 +1894,50 @@ export interface OrchestrationBoardTask {
   missingCount: number;
   /** The pre-check's session lists (null under the calendar rule). */
   missingDetail: OrchestrationPreCheckDetail | null;
+  /** The service's last successful exit — LIVE from the audit trail
+   *  (monitor.service_audit), not the arrangement row's arrange-time
+   *  snapshot, so the row aligns with its run trend. */
   lastSuccessAt: string | null;
-  /** The calendar boundary the freq rule keys on — for a pre-checked
-   *  row a reference only (NULL = no boundary: never succeeded / always
-   *  / occasionally / on_demand / once). */
+  /** The LIVE next calendar boundary — recomputed at every board poll
+   *  from the live last success + the service_config freq/start_time
+   *  (the arranger's Shanghai-calendar rule, TS mirror), so a run that
+   *  landed after the last arrangement pass still moves the window
+   *  (NULL = no boundary: never succeeded / no own config / occasionally
+   *  / on_demand / once). */
   dueAt: string | null;
   arrangedAt: string | null;
   successSinceArranged: boolean;
+  /** The audit trail's newest NON-normal exit (null = none on record). */
+  lastFailureAt: string | null;
+  /** The task's newest audit outcome is a FAILURE — it stays in the
+   *  to-run queue (Status column: failed) until a run exits normally. */
+  failed: boolean;
+  /** The nightly task engine's live evaluation (the maintainer's GET
+   *  /task-plan?face=queue over the service_config dependent_prev_task
+   *  graph, 2026-12-13): what the task WAITS ON and why it is not
+   *  starting — read through the TO-RUN QUEUE's own rule, so a
+   *  dependency whose persisting gap the arranger scheduled (cleared
+   *  for the queue) counts as loaded. Absent when the maintainer is
+   *  unreachable or the task is outside the nightly chain's graph. */
+  taskPlan?: {
+    /** running | ready | waiting | not_due | resident | not_daily */
+    state: string;
+    /** 0 daily download | 1 other daily / pass tier | 2 never started. */
+    band: number;
+    dependentPrevTask: string[];
+    /** The dependencies whose data is not loaded yet. */
+    waitingOn: string[];
+    reason: string;
+    /** A repair row — due on missing-data evidence: the arranger stored
+     *  it at repair priority and the queue runs it first (2026-12-13). */
+    missingData?: boolean;
+    /** Every dependency the graph resolved for this task — the entries
+     *  plus the tier `after` ordering, resolved into service names. */
+    dependsOn?: string[];
+    /** The arrangement row's next scheduled start (null = no
+     *  boundary). */
+    dueAt?: string | null;
+  };
   /** Live-heartbeat join — present only in the running section. */
   pid: number | null;
   startedAt: string | null;
@@ -1673,6 +1949,29 @@ export interface OrchestrationBoardTask {
   ndMissingCount: number | null;
   ndAttempts: number | null;
   ndNextCheckAt: string | null;
+  /** The chunk-progress repair (2026-12-05): the chunked-run state
+   *  (idle | running | interrupted | done | failed — null = never ran
+   *  through the chunk engine) + the ledger's counts, the queue rows'
+   *  progress-bar data. */
+  ndRunState: string | null;
+  ndChunkKind: string | null;
+  ndChunksTotal: number;
+  ndChunksDone: number;
+  ndChunksFailed: number;
+  /** The ledger's data-unit level (2026-12-06): one report period per
+   *  code for the report crawls — the fine grain of "what is done, what
+   *  remains". */
+  ndUnitsTotal: number;
+  ndUnitsDone: number;
+  ndUnitsFailed: number;
+  /** "Is it all finished?" — every ledger row (chunks and units) done.
+   *  Null = the task never ran through the chunk engine. */
+  ndLedgerFinished: boolean | null;
+  /** What remains, failed first, capped (25 per level): the not-done
+   *  chunks at the resume grain, the not-done units ('<parent>/<unit>')
+   *  at the data grain. */
+  ndRemainingChunks: string[];
+  ndRemainingUnits: string[];
   /** p95 run duration in seconds — the duration 95% of the service's
    *  last 20 completed normal-exit runs finished within (null = no
    *  completed run on record). */
@@ -1683,6 +1982,12 @@ export interface OrchestrationBoardTask {
   /** service_config cadence enrichment. */
   schedule: string | null;
   sourceRef: string | null;
+  /** The tasks whose data must be loaded before this one starts — the
+   *  service_config `dependent_prev_task` (the nightly task engine's
+   *  dependency graph, 2026-12-13). Static from the config tree, shown
+   *  on the expanded row whatever the maintainer's live verdict
+   *  (`taskPlan`) says. */
+  dependentPrevTask: string[];
   /** Why the task sits in its section: the queue — the pre-check reading
    *  that made it due (null when the calendar rule decided); no-need —
    *  what holds it (null in the running section). */
@@ -1709,6 +2014,12 @@ export interface OrchestrationArrangeResponse extends OrchestrationBoardResponse
     byBasis: Record<string, number>;
     /** Services whose pre-check probe errored — arranged due fail-open. */
     checkFailedServices: string[];
+    /** Due on missing data — stored at repair priority (the queue runs
+     *  them first; 2026-12-13). */
+    repaired: string[];
+    /** Gaps that persisted through a clean run — their due status is
+     *  cleared until the next scheduled start (2026-12-13). */
+    scheduled: string[];
   };
 }
 
@@ -1725,6 +2036,56 @@ export async function fetchOrchestrationBoard(): Promise<OrchestrationBoardRespo
   return (await res.json()) as OrchestrationBoardResponse;
 }
 
+/** One task of the nightly task engine's TASK PLAN (GET
+ *  /api/monitor/orchestration/task-plan — the dependency graph over
+ *  service_config dependent_prev_task, read through the to-run queue's
+ *  own rule). */
+export interface OrchestrationTaskPlanTask {
+  service: string;
+  tier: string;
+  steps: string[];
+  /** 0 daily download | 1 other daily / pass tier | 2 never started. */
+  band: number;
+  priority: number;
+  /** The service_config dependent_prev_task entries, as written. */
+  dependentPrevTask: string[];
+  /** Every dependency the graph resolved — entries + the tier `after`
+   *  ordering, resolved into service names. */
+  dependsOn: string[];
+  /** The arrangement row's next scheduled start (null = no boundary). */
+  dueAt: string | null;
+  /** A repair row — due on missing-data evidence (repair priority). */
+  missingData: boolean;
+  /** running | ready | waiting | not_due | resident | not_daily */
+  state: string;
+  /** The dependencies whose data is not loaded yet. */
+  waitingOn: string[];
+  reason: string;
+}
+
+/** The task plan (the queue face): every task of the daily chain and
+ *  its dependency closure, in start order. */
+export interface OrchestrationTaskPlan {
+  success: true;
+  generatedAt: string;
+  tiers: string[];
+  face: string;
+  tasks: OrchestrationTaskPlanTask[];
+}
+
+/** The nightly task engine's live task plan, through the to-run
+ *  queue's rule — the board row expansion's dependency-chain face
+ *  (each node colored by its live state). */
+export async function fetchOrchestrationTaskPlan(): Promise<OrchestrationTaskPlan> {
+  const res = await fetch("/api/monitor/orchestration/task-plan", {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(`orchestration task plan fetch failed (HTTP ${res.status})`);
+  }
+  return (await res.json()) as OrchestrationTaskPlan;
+}
+
 /** One arrangement pass over every tier file NOW (the page's Arrange now
  *  action — the freq rule plus the data pre-check, what the nightly
  *  chain's per-tier arrange side applies), then the refreshed board. */
@@ -1733,8 +2094,7 @@ export async function arrangeOrchestration(): Promise<OrchestrationArrangeRespon
     method: "POST",
   });
   if (!res.ok) {
-    // The server's own message (e.g. a chain pass is running — the
-    // arrange would collide with its per-tier arrange).
+    // The server's own message (an unreachable monitor area).
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(
       body?.error ?? `orchestration arrange failed (HTTP ${res.status})`,
@@ -1765,6 +2125,11 @@ export interface NonDailyRerun {
   submitted: boolean;
   exitCode: number | null;
   stateAfter: string | null;
+  /** The spawn picked up an interrupted run (its chunk ledger keeps
+   *  the done items); chunksDoneAtDrive = the done credit it starts
+   *  from. An in-flight repair is NOT re-driven (submitted false). */
+  resumed: boolean;
+  chunksDoneAtDrive: number;
 }
 
 export interface NonDailyBackfillResponse {

@@ -1,10 +1,12 @@
-﻿/**
+/**
  * Futures page — futures curve visualization (CFFEX + the offshore
  * China-A50 families: CN = SGX FTSE A50, MCA = HKEX MSCI A50 Connect).
  *
- *  • Product selector (CFFEX IC/IF/IH/IM index, T/TF/TL/TS bond, plus the
- *    offshore CN/MCA index futures)
- *  • Top plot: multi-line ECharts (one line per contract)
+ * Uses the shared classification nav kit (SecNavShell + useSecNav, `futures`
+ * scope): venue (All / CFFEX / HKEX / SGX) × contract type (股指期货 /
+ * 国债期货) → product chips + CodeSearchBar + Refresh.
+ *
+ *  • Multi-line ECharts (one line per contract)
  *      - Blue gradient for active qualifying contracts (nearer = darker)
  *      - Ghost very-light-grey for matured contracts
  *  • Future/History toggle (additive — history shows matured in clearer grey)
@@ -12,25 +14,24 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Box,
-  FormControl,
-  InputLabel,
-  MenuItem,
-  Select,
   Stack,
   ToggleButton,
   ToggleButtonGroup,
   Typography,
 } from "@mui/material";
-import type { SelectChangeEvent } from "@mui/material";
-import RefreshButton from "@/components/RefreshButton";
+import {
+  SecNavShell,
+  useSecNav,
+  createFuturesThemesSource,
+  venueForFuturesProduct,
+  type SecNavThemesSource,
+} from "@/shared/components/sec-nav";
 import { BaseChart, useChartThemeMode } from "@/shared/charts/base-chart";
 import {
-  fetchFuturesProducts,
   fetchFuturesCombined,
   invalidateCacheForPrefix,
 } from "@/lib/api-client";
 import type {
-  FuturesProduct,
   FuturesCombinedResponse,
   FuturesRow,
 } from "@shared/types";
@@ -38,31 +39,44 @@ import { buildFuturesChartOption, type ZoomRange } from "./chartOption";
 
 type ViewMode = "future" | "history";
 
-// Default product — the most liquid index future
-const DEFAULT_PRODUCT = "IF";
+const FUTURES_THEMES_SOURCES: { futures: SecNavThemesSource } = {
+  futures: createFuturesThemesSource(),
+};
 
 export default function FuturesPage() {
   const themeMode = useChartThemeMode();
-  const [products, setProducts] = useState<FuturesProduct[]>([]);
-  const [product, setProduct] = useState<string>(DEFAULT_PRODUCT);
+
+  const nav = useSecNav({
+    themesSources: FUTURES_THEMES_SOURCES,
+    defaultSecType: "futures",
+    dataLabel: "futures",
+    partialSearch: true,
+    onInvalidateCache: () => invalidateCacheForPrefix("/api/futures/"),
+  });
+
+  const product = nav.searchCode ?? "";
+  const refreshKey = nav.refreshKey;
+
   const [data, setData] = useState<FuturesCombinedResponse | null>(null);
-  // Starts true: the combined fetch fires on mount, so the first paint shows
-  // the BaseChart spinner (not a misleading "no data" placeholder).
+  // Starts true: the initial product resolves once the nav products load and
+  // immediately fires the combined fetch, avoiding a misleading empty flash.
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("future");
-  const [refreshKey, setRefreshKey] = useState(0);
   const [zoomRange, setZoomRange] = useState<ZoomRange | undefined>(undefined);
 
-  // Load products list
+  // Reset zoom window when switching futures product
   useEffect(() => {
-    fetchFuturesProducts()
-      .then((r) => setProducts(r.products))
-      .catch((e: Error) => setError(e.message));
-  }, [refreshKey]);
+    setZoomRange(undefined);
+  }, [product]);
 
   // Load combined data for the selected product
   useEffect(() => {
+    if (!product) {
+      setData(null);
+      setLoading(nav.loading);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -80,22 +94,13 @@ export default function FuturesPage() {
     return () => {
       cancelled = true;
     };
-  }, [product, refreshKey]);
-
-  const handleProductChange = (e: SelectChangeEvent<string>) => {
-    setProduct(e.target.value);
-  };
+  }, [product, refreshKey, nav.loading]);
 
   const handleViewModeChange = (
     _e: React.MouseEvent<HTMLElement>,
     value: ViewMode | null,
   ) => {
     if (value !== null) setViewMode(value);
-  };
-
-  const handleRefresh = () => {
-    invalidateCacheForPrefix("/api/futures/");
-    setRefreshKey((k) => k + 1);
   };
 
   const chartOption = useMemo(() => {
@@ -118,9 +123,12 @@ export default function FuturesPage() {
     }
   };
 
-  const onEvents = useMemo(() => ({
-    dataZoom: handleDataZoom,
-  }), []);
+  const onEvents = useMemo(
+    () => ({
+      dataZoom: handleDataZoom,
+    }),
+    [],
+  );
 
   const summary = useMemo(() => {
     if (!data) return null;
@@ -136,95 +144,73 @@ export default function FuturesPage() {
     };
   }, [data]);
 
-  const productLabel =
-    products.find((p) => p.product_code === product)?.name ?? product;
+  const productLabel = product
+    ? (nav.findItemName(product) ?? data?.product_name ?? product)
+    : "—";
+  const venue = product ? venueForFuturesProduct(product) : "";
   const underlyingLabel =
     data?.underlying_name && data?.underlying_code
-      ? `underlying ${data.underlying_code} (${data.underlying_name})`
+      ? ` · underlying ${data.underlying_code} (${data.underlying_name})`
       : "";
+  const subtitle = (
+    <>
+      {product ? `${product} ${productLabel}` : "—"}
+      {venue ? ` · ${venue}` : ""}
+      {data ? ` · ${data.contract_type === "bond" ? "bond" : "index"} future` : ""}
+      {underlyingLabel}
+    </>
+  );
 
   return (
-    <Stack spacing={2}>
-      <Box
-        sx={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          gap: 2,
-          flexWrap: "wrap",
-        }}
-      >
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700 }}>
-            Futures
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {productLabel} · {data?.contract_type === "bond" ? "bond" : "index"} future{" "}
-            {underlyingLabel}
-          </Typography>
-        </Box>
-        <RefreshButton
-          onClick={handleRefresh}
-          loading={loading}
-          label="Refresh"
-          tooltip="Refresh futures data (bypass cache)"
-        />
-      </Box>
-
-      <Box
-        sx={{
-          display: "flex",
-          gap: 2,
-          flexWrap: "wrap",
-          alignItems: "center",
-        }}
-      >
-        <FormControl size="small" sx={{ minWidth: 200 }}>
-          <InputLabel id="futures-product-label">Product</InputLabel>
-          <Select
-            labelId="futures-product-label"
-            value={product}
-            label="Product"
-            onChange={handleProductChange}
-          >
-            {products.map((p) => (
-              <MenuItem key={p.product_code} value={p.product_code}>
-                {p.product_code} · {p.name}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-
-        <ToggleButtonGroup
-          value={viewMode}
-          exclusive
-          onChange={handleViewModeChange}
-          size="small"
+    <SecNavShell
+      nav={nav}
+      title="Futures"
+      subtitle={subtitle}
+      secTypes={["futures"]}
+      refreshTooltip="Refresh futures data (bypass cache)"
+      errorPrefix="futures products"
+      hideContentWhileLoading={false}
+    >
+      <Stack spacing={2}>
+        <Box
+          sx={{
+            display: "flex",
+            gap: 2,
+            flexWrap: "wrap",
+            alignItems: "center",
+          }}
         >
-          <ToggleButton value="future">Future</ToggleButton>
-          <ToggleButton value="history">History</ToggleButton>
-        </ToggleButtonGroup>
-      </Box>
+          <ToggleButtonGroup
+            value={viewMode}
+            exclusive
+            onChange={handleViewModeChange}
+            size="small"
+          >
+            <ToggleButton value="future">Future</ToggleButton>
+            <ToggleButton value="history">History</ToggleButton>
+          </ToggleButtonGroup>
 
-      {summary && chartOption && (
-        <Typography variant="caption" color="text.secondary">
-          {summary.active} active · {summary.matured} matured ·{" "}
-          {summary.nDays} trading days · {summary.d0} → {summary.d1} ·{" "}
-          {summary.contractType}
-        </Typography>
-      )}
+          {summary && chartOption && (
+            <Typography variant="caption" color="text.secondary">
+              {summary.active} active · {summary.matured} matured ·{" "}
+              {summary.nDays} trading days · {summary.d0} → {summary.d1} ·{" "}
+              {summary.contractType}
+            </Typography>
+          )}
+        </Box>
 
-      <BaseChart
-        variant="bare"
-        option={chartOption}
-        height={520}
-        minHeight={360}
-        loading={loading}
-        error={error ? `Failed to load futures data: ${error}` : null}
-        emptyText="No futures data"
-        onEvents={onEvents}
-      />
-    </Stack>
+        <BaseChart
+          variant="bare"
+          option={chartOption}
+          height={520}
+          minHeight={360}
+          loading={loading}
+          error={error ? `Failed to load futures data: ${error}` : null}
+          emptyText="No futures data"
+          onEvents={onEvents}
+        />
+      </Stack>
+    </SecNavShell>
   );
 }
 

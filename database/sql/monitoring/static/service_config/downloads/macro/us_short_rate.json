@@ -1,0 +1,15 @@
+{
+  "service": "downloads.macro.us_short_rate",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "15:30",
+  "dependent_prev_task": [],
+  "priority": 170,
+  "schedule": "every A-share trading date, in the 21:00 nightly chain (downloads_daily step 37, src_host nyfed)",
+  "notes": "US overnight rates daily incremental (NY Fed last/30.json SOFR -> FRED SOFR+IORB 20d tails) -> temps/us_short_rate/*_daily_*.csv; full 2018+ archive lives in downloads_once (downloads.macro.us_short_rate.archive); SOFR publishes T+1 ~08:00 ET.",
+  "source_ref": "scripts/orchestration/downloads_daily.json",
+  "updated_at": "2026-12-13T03:30:08.074712+00:00"
+}

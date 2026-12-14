@@ -23,5 +23,9 @@ class TencentLlmAskProvider(ZhipuLlmAskProvider):
     name = "tencent"
     API_KEY_ENV_VARS = ("HUNYUAN_API_KEY", "TENCENT_HUNYUAN_API_KEY",
                         "TOKENHUB_API_KEY")
+    # The fallback CHAIN ends here: tencent is the terminal fallback
+    # (zhipu -> tencent) — no self-fallback inherited from the zhipu
+    # class; an exhausted tencent fails the ask outright.
+    FALLBACK_PROVIDER_NAME = None
 
     CHAT_URL = "https://tokenhub.tencentmaas.com/v1/chat/completions"

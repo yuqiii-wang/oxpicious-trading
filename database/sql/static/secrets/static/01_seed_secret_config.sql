@@ -1,6 +1,6 @@
 -- ----------------------------------------------------------------------------
 --  Seed — static.secret_config initial population (fresh-install source
---  of record; re-appliable). SEVEN structural rows. The THREE local-host
+--  of record; re-appliable). EIGHT structural rows. The FOUR local-host
 --  rows (llm/dummy, jev/local, tokenization/local) embed their API key
 --  INLINE: the KNOWN DUMMY value `lmh-dummy` (plaintext documented
 --  right here — it is NOT a secret; the resident host checks that the
@@ -36,6 +36,16 @@
 --                 the resident host's segment URL — its
 --                 StructBERT word segmenter (the ChineseWordSegmenter
 --                 host-first lane) / lmh-dummy embedded
+--    ocr         / local (ext_llm_provider)  / paddleocr-vl-1.6
+--                 / general / IS_DEFAULT — the family's one default /
+--                 the resident host's /v1/ocr URL — its PaddleOCR-VL
+--                 image transcriber (the news image lane) / lmh-dummy
+--                 embedded
+--    pdf_parse   / local (ext_llm_provider)  / pdf-extract-kit-1.0
+--                 / general / IS_DEFAULT — the family's one default /
+--                 the resident host's /v1/pdf/parse URL — its
+--                 PDF-Extract-Kit parsing model (the PDF→Markdown
+--                 lane's layout + table engine) / lmh-dummy embedded
 --    web_search / zhipu (ext_http_source)   / search_pro    / pro
 --                 / IS_DEFAULT — the family's one default /
 --                 web_search URL / KEYLESS (real key)
@@ -46,10 +56,12 @@
 --  unique index uq_secret_config_default allows one per family; the
 --  general lanes resolve their family's default first): llm → the
 --  tencent chat row, web_search → the zhipu search_pro engine,
---  jev / tokenization / ocr → the resident local-model host's rows.
+--  jev / tokenization / ocr / pdf_parse → the resident local-model
+--  host's rows.
 --
 --  provider joins static.label_dim per the SELECTED-DOMAIN contract:
---  'ext_llm_provider' for the llm / jev / tokenization rows,
+--  'ext_llm_provider' for the llm / jev / tokenization / ocr /
+--  pdf_parse rows,
 --  'ext_http_source' for the web_search rows. sub_type joins
 --  'secret_sub_type' the same way (glm flash + the dummy + the local
 --  models + zhihu content search are the general tier; the zhipu
@@ -248,6 +260,42 @@ SELECT st.code, ld.code, sd.code, 'paddleocr-vl-1.6', NULL,
 FROM static.label_dim st, static.label_dim ld, static.label_dim sd,
      static.label_dim im, static.label_dim om
 WHERE st.domain = 'secret_type' AND st.label = 'ocr'
+  AND ld.domain = 'ext_llm_provider' AND ld.label = 'local'
+  AND sd.domain = 'secret_sub_type' AND sd.label = 'general'
+  AND im.domain = 'llm_modality' AND im.label = 'image'
+  AND om.domain = 'llm_modality' AND om.label = 'text'
+ON CONFLICT (secret_type, provider, COALESCE(model_name, '')) DO NOTHING;
+
+-- The resident local-model host's PDF-parsing model — PDF-Extract-Kit
+-- 1.0 (pdf-extract-kit-1.0 per host_config.json, POST /v1/pdf/parse:
+-- page / table-crop images in, the PP-DocLayoutV2 layout blocks or the
+-- StructEqTable table text out). Typed pdf_parse (NOT llm) — a
+-- model-serving credential like ocr; the PDF→Markdown pipeline's
+-- layout + table lane (_common/pdf_to_md, the pymupdf4llm_llm mode).
+-- input_modality image (IMAGES ONLY in), output text; the family's
+-- is_default row. Same KNOWN DUMMY lmh-dummy key story as the ocr row
+-- above — embedded in the INSERT below.
+INSERT INTO static.secret_config
+    (secret_type, provider, sub_type, model_name, context_length,
+     input_modality, output_modality, api_url,
+     api_key_enc, api_key_hint, is_active, is_default, notes)
+SELECT st.code, ld.code, sd.code, 'pdf-extract-kit-1.0', NULL,
+       im.code, om.code,
+       'http://127.0.0.1:8767/v1/pdf/parse',
+       'v1:dxz8FPC5ahDXh3VA.RyvWUbpS93ch+/Pm3b2y4rZxCmYFxKeiCw==',
+       '••••••••ummy', TRUE, TRUE,
+       'seed — the resident local-model host''s PDF-Extract-Kit '
+       'parsing model (server_cluster.llm, pdf-extract-kit-1.0, '
+       'POST /v1/pdf/parse; typed pdf_parse, not llm — a model-serving '
+       'credential; input_modality image: IMAGES ONLY in, output text; '
+       'the PDF→Markdown pipeline''s layout + table lane '
+       '(_common/pdf_to_md); the family''s is_default row; the endpoint '
+       'enforces the Bearer like every serving route — the lmh-dummy '
+       'api key is embedded in this seed (encrypted at rest), the host '
+       'accepts any non-empty Bearer while its auth_token is null)'
+FROM static.label_dim st, static.label_dim ld, static.label_dim sd,
+     static.label_dim im, static.label_dim om
+WHERE st.domain = 'secret_type' AND st.label = 'pdf_parse'
   AND ld.domain = 'ext_llm_provider' AND ld.label = 'local'
   AND sd.domain = 'secret_sub_type' AND sd.label = 'general'
   AND im.domain = 'llm_modality' AND im.label = 'image'

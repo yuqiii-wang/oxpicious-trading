@@ -133,6 +133,14 @@ bulk_upsert(conn, "stats.my_table", rows, key_columns=["date", "code"])
   missing label is fixed in SQL, by adding the row to its domain's
   INSERT file under `database/sql/static/label_dim/` (plus the other
   mirrors — `db-smallint-type-codes`), never by inlining a CASE map.
+  CASE WHEN is avoided ALTOGETHER in every query (user-directed
+  2026-12-06 — bad for performance; the conventions skill's Database
+  section is authoritative): a needed conditional distinction is a
+  DESIGN-time fix, never a query-time one — the DDL gains a
+  distinguishing / partitioning column (smallint type code per
+  `db-smallint-type-codes`) and the owning Python pipeline computes
+  and stores the segregated data, so queries filter on the plain
+  column.
 - Row contracts are class-first pydantic (`oxpicious-dev-conventions`):
   what a pipeline writes crosses module boundaries as typed `BaseModel`
   carriers and converts at the write boundary via `model_dump()` into

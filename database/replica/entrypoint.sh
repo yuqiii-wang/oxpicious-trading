@@ -38,6 +38,14 @@ echo "hot_standby = on" >> "$PGDATA/postgresql.conf"
 # postgresql.conf on a re-seed.
 echo "hot_standby_feedback = on" >> "$PGDATA/postgresql.conf"
 
+# Lock-conflict grace window (2026-12-09): hot_standby_feedback prevents
+# snapshot conflicts (confl_snapshot) but not AccessExclusiveLock replay
+# conflicts (confl_lock — autovacuum page truncation / DDL). The 30s
+# default cancelled multi-10s analytical fetches; 120s gives legitimate
+# reads headroom while the 64MB WAL lag-gate still routes reads to the
+# primary if replay backs up behind a paused conflict.
+echo "max_standby_streaming_delay = 120s" >> "$PGDATA/postgresql.conf"
+
 # pg_stat_statements on the standby: the extension's catalog row replicates
 # from the primary, but the MODULE is preloaded per-server — without this
 # the view errors "must be loaded via shared_preload_libraries" here and

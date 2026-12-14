@@ -14,6 +14,13 @@ unreachable. This module carries the client side of that face:
   instance is reported back, never duplicated). Returns the pid or
   None (refused / unreachable / bad answer — the caller records the
   failure row and moves on; ensure-up never raises).
+* :func:`recycle_via_maintainer` — the workload watch's action leg
+  (2026-12-08): ask the maintainer's high-workload recycle face (POST
+  ``/processes/{service}/recycle``) to kill a continuously-high
+  process, rest it two minutes and bring it back. Returns the response
+  body (``ok`` / ``action`` / the scheduled restart) or None (refused /
+  unreachable / bad answer — the caller notes the failure on its alert
+  row; the watch never raises).
 * :func:`restart_via_maintainer` — DEPRECATED 2026-11-21, no callers
   left (the supervisors spawn in process): kept through the
   observation window, then deleted together with the
@@ -75,6 +82,26 @@ def emergency_start_via_maintainer(service: str) -> int | None:
         logger.warning("%s: emergency maintainer start failed (%r)",
                        service, exc)  # the caller owns the fallback row
         return None
+
+
+def recycle_via_maintainer(service: str, payload: dict[str, Any]) -> dict | None:
+    """POST one high-workload recycle to the maintainer (kill → two
+    minutes → restart; the maintainer's kill leg runs in the request, so
+    the timeout bounds the stop grace). Returns the response body (ok /
+    action / killed_pid / restart_due_s) or None when the maintainer
+    refused / is unreachable / answered badly — the workload watch owns
+    the fallback (its alert row notes the outcome); never raises."""
+    base = _maintainer_base_url()
+    if base is None:
+        return None
+    url = f"{base}/processes/{service}/recycle"
+    try:
+        doc = post_json(url, json_body=payload, timeout_s=_REQUEST_TIMEOUT_S)
+    except (InternalRequestError, ValueError) as exc:  # noqa: BLE001 —
+        logger.warning("%s: maintainer recycle failed (%r)",
+                       service, exc)
+        return None
+    return doc if isinstance(doc, dict) else None
 
 
 def restart_via_maintainer(service: str) -> int | None:

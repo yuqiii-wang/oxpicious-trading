@@ -383,7 +383,11 @@ class PriceVsAmtStep(TableStep):
                 codes = [run.code_filter]
             if not codes:
                 continue
-            src = await fetch_price_vs_amt_source(run.conn, st, codes)
+            # SOURCE read (stats.* price/amount via the registry source
+            # view) — rides the run's lag-gated read conn; own-target
+            # probes above stay on the write conn.
+            src = await fetch_price_vs_amt_source(
+                run.read_conn or run.conn, st, codes)
             if src.empty:
                 logger.info(f"    [{st}] no source rows; skipped")
                 continue

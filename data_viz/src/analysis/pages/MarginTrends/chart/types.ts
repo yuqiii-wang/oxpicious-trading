@@ -14,9 +14,7 @@ import type { MarketRegime } from "@shared/types";
  *  fwd1/5/20 — FORWARD % returns (close→close) over the next 1/5/20 rows,
  *              measured FROM this date; null at the series tail
  *  vol20     — trailing 20-bar sample std of ret (%); null with <5 values
- *  buyShare  — rz_buy / trading_amount (fraction). For index attribution a
- *              scale-offset share (weighted-AVG rz_buy vs whole-index
- *              turnover) — valid for RANK-based regime bucketing only.
+ *  buyShare  — rz_buy / trading_amount (fraction)
  *  tercile   — per-code buyShare rank tercile: 0 drained / 1 mid / 2 hyped;
  *              -1 unknown (null share or too few share days) */
 export interface DerivedPoint {
@@ -78,11 +76,15 @@ export const VOL_SUFFIX = " · Vol20d";
 /** Member-change dot overlay on the margin line (normalized industry rows):
  *  one dot per date whose n_members differs from the previous date. */
 export const MEMBERS_SUFFIX = " · MembersΔ";
+/** Legend name of the EMA6 overlay line (normalized industry mode /
+ *  exchange scope) — the DISPLAYED curve's 6-day EMA: it rides the main
+ *  curve's own y-axis (follows the Balance | Buy toggle), member-change
+ *  dates skipped, the line breaks there. */
+export const EMA6_NAME = "EMA6";
 
-/** RZ-buy-share display unit: ‱ (per-ten-thousand, U+2031). Index attribution
- *  shares are scale-offset (weighted-AVG constituent rz_buy vs WHOLE-index
- *  turnover) and run ~0.4–1.0‱ — % needed 3+ decimals to show anything; ETF
- *  true shares are ~500–1500‱. 2 decimals in ‱ = 6 in %. */
+/** RZ-buy-share display unit: ‱ (per-ten-thousand, U+2031) — shares run
+ *  ~500–1500‱ and % needed 3+ decimals to show anything; 2 decimals in ‱
+ *  = 6 in %. */
 export const SHARE_UNIT = "‱";
 
 /** Format a share FRACTION (0..1) in ‱ with `decimals` places; "—" for null. */

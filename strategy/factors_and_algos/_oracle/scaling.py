@@ -9,11 +9,12 @@ leg, each ramped 2% floor / 10% full) to the replayed
 ``signal_confidence`` the engine sizes from (BUY qty = confidence,
 SELL exits conf/100 of the book). Its four shared knobs
 (``grade_power`` / ``grade_floor`` / ``null_conf`` / ``exit_mode``)
-are the replay's TUNABLE surface — declared FLAT on
-``OracleSignalAlgo.TUNABLE_SPACE`` and optimized by the EXISTING
-trainer (``_optm_engine`` — the Omega/Calmar NestedTrainer every
-regular signal family uses) since the 2026-11-21 demise of the
-dedicated oracle optimizer. The nested ``conf_scale`` group survives
+are the replay's parametric surface — declared FLAT on
+``OracleSignalAlgo.TUNABLE_SPACE`` and set only by a hand-authored
+``algo_configs`` row: nothing optimizes the oracle (the dedicated
+optimizer is DEMISED since 2026-11-21, and the kernel trainer
+``_kernel.train`` rejects oracle since 2026-12-12). The nested
+``conf_scale`` group survives
 only as a LEGACY row shape (stale ``algo_configs`` rows /
 ``--params-json``) that this module still parses, with group
 precedence over the flat keys.
@@ -63,9 +64,9 @@ PARAMS_KEY = "conf_scale"
 class ConfidenceScaleCfg(BaseModel):
     """The scaling knobs — interpretable, no search spaces in the group.
 
-    Ranges bound what a params dict may legally carry (the trainer's
-    ``TUNABLE_SPACE`` mirrors them exactly, so a tuned value always
-    validates; a stale or hand-edited row outside them fails validation
+    Ranges bound what a params dict may legally carry (``TUNABLE_SPACE``
+    mirrors them exactly, so a value taken from it always validates; a
+    stale or hand-edited row outside them fails validation
     and falls back to identity — the ``snap_categorical_params``
     tolerance convention).
 
@@ -153,16 +154,15 @@ class ConfidenceScale:
     def from_params(cls, params: dict) -> "ConfidenceScale":
         """Tolerant load from a params dict (stale rows never crash).
 
-        Precedence (2026-11-21, the dedicated-optimizer demise):
+        Precedence:
 
             params["conf_scale"] (the LEGACY nested group — stale
                 ``algo_configs`` rows / old ``--params-json`` payloads;
-                nothing writes it anymore — the trainer upserts the
-                flat keys)
+                nothing writes it anymore)
             > the FLAT top-level knobs (the current surface:
                 ``grade_power`` / ``grade_floor`` / ``null_conf`` /
-                ``exit_mode`` — ``DEFAULT_PARAMS`` carries them and
-                ``TUNABLE_SPACE`` tunes them)
+                ``exit_mode`` — ``DEFAULT_PARAMS`` carries them; a
+                hand-authored row may set them, nothing tunes them)
             > the cfg defaults (= identity)
 
         The flat keys merge over the parsed cfg per key; a value

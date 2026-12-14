@@ -178,6 +178,11 @@ export interface ExpandedTableProps<T> {
    *  blocks, nested detail tables. The caller owns the expansion state
    *  (onRowClick toggle) exactly like the inline variant. */
   expandedContent?: (row: T) => ReactNode;
+  /** Horizontal cell padding (theme spacing units) of EVERY header and
+   *  body cell — for a wide table of many narrow columns (a matrix, a
+   *  per-family weight table) that must fit its container. Unset = the
+   *  shared look every existing caller has. */
+  cellPx?: number;
 }
 
 /** Top header-row height (px) — fixed so the sub-header row's sticky top
@@ -186,16 +191,19 @@ const HEAD_ROW_H = 28;
 
 /** Header/body cell sx for one column — the column's alignment plus the
  *  fixed width hint (kept off group colSpan cells, which size to the sum
- *  of their sub-columns). Module scope: shared by the header and the
- *  memoized body rows without identity churn. */
+ *  of their sub-columns), plus the table's optional cell padding. Module
+ *  scope: shared by the header and the memoized body rows without
+ *  identity churn. */
 function colSx<T>(
   c: ExpandedTableColumn<T>,
   base: Record<string, unknown>,
+  cellPx?: number,
 ): Record<string, unknown> {
   return {
     ...base,
     textAlign: c.align ?? "left",
     ...(c.width != null ? { width: c.width } : {}),
+    ...(cellPx != null ? { px: cellPx } : {}),
   };
 }
 
@@ -231,6 +239,8 @@ interface BodyRowProps<T> {
   idx: number;
   /** false = unified background (no zebra alternation). */
   zebra: boolean;
+  /** the table's optional cell padding (undefined = the shared default). */
+  cellPx?: number;
   onRowClick?: (row: T) => void;
 }
 
@@ -246,7 +256,7 @@ const unifiedBodyRowSx = {
  *  instead of the whole 100+ row body (the tint render measured ~0.9 s
  *  on the Recent Movements forecast table, 2026-09). All props stay
  *  identity-stable for untouched rows (memoized columns in callers). */
-function BodyRowImpl<T>({ row, rowKey, columns, valueByKey, selected, idx, zebra, onRowClick }: BodyRowProps<T>) {
+function BodyRowImpl<T>({ row, rowKey, columns, valueByKey, selected, idx, zebra, cellPx, onRowClick }: BodyRowProps<T>) {
   return (
     <TableRow
       data-row-key={rowKey}
@@ -258,7 +268,7 @@ function BodyRowImpl<T>({ row, rowKey, columns, valueByKey, selected, idx, zebra
       }}
     >
       {columns.map((c) => (
-        <TableCell key={c.key} sx={colSx(c, expandedTableBodyCellSx)}>
+        <TableCell key={c.key} sx={colSx(c, expandedTableBodyCellSx, cellPx)}>
           {cellText(c, row, valueByKey)}
         </TableCell>
       ))}
@@ -287,6 +297,7 @@ export function ExpandedTableImpl<T>({
   expandedRowKey,
   onExpandedRowClick,
   expandedContent,
+  cellPx,
 }: ExpandedTableProps<T>) {
   // Filters are opt-in via enableFilters (default false — "explicitly said
   // to set up filter args from backend"). Column defs alone are not enough.
@@ -411,7 +422,7 @@ export function ExpandedTableImpl<T>({
                     sx={colSx(run.cols[0], {
                       ...headSx,
                       ...(layered ? { position: "sticky", top: 0 } : {}),
-                    })}
+                    }, cellPx)}
                     rowSpan={layered ? 2 : undefined}
                   >
                     {headContent(run.cols[0], defByKey.get(run.cols[0].key))}
@@ -433,7 +444,7 @@ export function ExpandedTableImpl<T>({
                   run.group == null
                     ? []
                     : run.cols.map((c) => (
-                        <TableCell key={c.key} sx={colSx(c, subSx)}>
+                        <TableCell key={c.key} sx={colSx(c, subSx, cellPx)}>
                           {headContent(c, defByKey.get(c.key))}
                         </TableCell>
                       )),
@@ -469,6 +480,7 @@ export function ExpandedTableImpl<T>({
                       selected={selectedRowKey != null && key === selectedRowKey}
                       idx={idx}
                       zebra={zebra}
+                      cellPx={cellPx}
                       onRowClick={onRowClick}
                     />
                     {extra?.map((er, ei) => (
@@ -485,7 +497,7 @@ export function ExpandedTableImpl<T>({
                         }}
                       >
                         {columns.map((c) => (
-                          <TableCell key={c.key} sx={colSx(c, expandedTableBodyCellSx)}>
+                          <TableCell key={c.key} sx={colSx(c, expandedTableBodyCellSx, cellPx)}>
                             {cellText(c, er, valueByKey)}
                           </TableCell>
                         ))}

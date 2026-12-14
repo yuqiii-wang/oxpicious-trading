@@ -1,0 +1,7 @@
+{
+  "view": "server_cluster/maintainer/daily_check/strategy/singleton_trading_stock",
+  "params": {
+    "strategy_name": "oracle_ft10"
+  },
+  "notes": "strategy_daily step 6 (important stocks oracle replay): active strategy_identity end_date per covered important stock vs stats.stock_basic_stats frontier (1-day slack)."
+}

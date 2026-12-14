@@ -144,7 +144,7 @@ interface DbStockDividendRow extends QueryResultRow {
   record_date: string | null;
   dividend_per_share_pre_tax: number | null;
   dividend_per_share_post_tax: number | null;
-  total_dividend_wan: number | null;
+  total_dividend: number | null;
   pre_close_price: number | null;
   open_price: number | null;
 }
@@ -159,7 +159,7 @@ function mapDividendRow(r: DbStockDividendRow): StockDividend {
     record_date: r.record_date ? formatDate(r.record_date) : null,
     dividend_per_share_pre_tax: toNum(r.dividend_per_share_pre_tax),
     dividend_per_share_post_tax: toNum(r.dividend_per_share_post_tax),
-    total_dividend_wan: toNum(r.total_dividend_wan),
+    total_dividend: toNum(r.total_dividend),
     pre_close_price: toNum(r.pre_close_price),
     open_price: toNum(r.open_price),
   };

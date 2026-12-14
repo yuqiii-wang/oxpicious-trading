@@ -9,18 +9,18 @@
  *     bars + 20d vol line bottom)
  *   • one HypedVsDrainedChart per selected security (capped at 3)
  */
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Box, Typography } from "@mui/material";
 import type { ECharts } from "echarts";
 import { BaseChart, useChartThemeMode } from "@/shared/charts/base-chart";
-import type { MarginSecurity, MarginUnderlyingEntry } from "@shared/types";
+import type { MarginSecurity } from "@shared/types";
 import { INSIGHT_PAGES, useAiAskAddon, type AiAskSpec } from "@/shared/ai-ask";
 import { useDocs } from "@/shared/docs";
 import { useMarginData } from "../hooks/useMarginData";
 import { pivotSeriesData, deriveAnalytics } from "../chart/derive";
 import { buildTrendChartOption } from "../chart/trendChartOption";
-import type { MarginAttribution } from "../constants";
-import { SERIES_OPTIONS } from "../constants";
+import type { MarginAttribution, MarginCategory, RfMode } from "../constants";
+import { CATEGORY_LABELS, GAP_DEFAULT_WINDOW, SERIES_OPTIONS } from "../constants";
 import type { MarginValueMode } from "../constants";
 import { MarginTrendControls } from "./MarginTrendControls";
 import { HypedVsDrainedChart } from "./HypedVsDrainedChart";
@@ -31,32 +31,66 @@ const MAX_REGIME_CHARTS = 3;
 export interface MarginTrendsChartsProps {
   industryId: string;
   attribution: MarginAttribution;
-  /** When set, show only this single security (single-item mode). */
-  selectedItemCode?: string | null;
   /** Exchange attribution: the mapped broad-market underlying code for the
    *  daily-return / hyped-vs-drained views (refetches on change). */
   underlyingCode?: string | null;
-  /** Options + change handler for the underlying dropdown in the controls
-   *  row; render it only when all three underlying props are given. */
-  underlyingOptions?: MarginUnderlyingEntry[];
-  onUnderlyingChange?: (code: string) => void;
+  /** Bumped on Refresh to refetch the active series. */
+  refreshKey?: number;
 }
 
 export function MarginTrendsCharts({
   industryId,
   attribution,
-  selectedItemCode,
   underlyingCode,
-  underlyingOptions,
-  onUnderlyingChange,
+  refreshKey = 0,
 }: MarginTrendsChartsProps) {
   const themeMode = useChartThemeMode();
-  const isSingleItemMode = !!selectedItemCode;
   // Raw | Normalized value mode — only rendered (and only effective) for
   // the industry attribution, the only one backed by
   // analysis.margin_industry_stats' *_norm member-average columns.
   const [valueMode, setValueMode] = useState<MarginValueMode>("raw");
   const normalized = valueMode === "normalized" && attribution === "industry";
+  // Margin category (2026-12-12): which member side the industry curve
+  // plots — All (combined SUM(stock+etf), default) | ETF | Stock
+  // (composition-union stock side). Industry attribution only.
+  const [category, setCategory] = useState<MarginCategory>("all");
+  // The Roof/Floor + EMA6 overlay group rides BOTH scopes that have a
+  // single displayed curve to smooth: industry with the Normalized toggle
+  // on (the member-average curve) AND the exchange scope DIRECTLY (the
+  // official totals curve — no normalized mode there, user-directed
+  // 2026-12-12). The overlay sql views are computed on the COMBINED
+  // industry curve only, so the ETF / Stock categories leave the group
+  // off.
+  const overlaysOn = attribution === "exchange"
+    || (normalized && category === "all");
+  // Roof/Floor overlay slot (the ma-spread RoofFloor section's model):
+  // ONE window (trading rows) + which row owns it — the Trendlines
+  // rendering (the rolling max/min lines) or the Gaps rendering (the
+  // band-offset gap plot). Default = the Gaps rendering on 120 rows
+  // (today's default overlay). Clicking the active chip turns the
+  // overlay off. Served normalized-only with member-change dates
+  // excluded (the lines break at the member-change dots).
+  const [rfState, setRfState] = useState<{
+    window: number | null;
+    mode: RfMode;
+  }>({ window: GAP_DEFAULT_WINDOW, mode: "gaps" });
+  // EMA6 overlay button — the third overlay of the same exclusive group:
+  // turning it on frees the Roof/Floor slot (the slot's mode is kept for
+  // the next Roof/Floor pick).
+  const [ema6On, setEma6On] = useState(false);
+
+  const handleRfWindowClick = useCallback((w: number, mode: RfMode) => {
+    setRfState((prev) =>
+      prev.mode === mode && prev.window === w
+        ? { window: null, mode: prev.mode }
+        : { window: w, mode },
+    );
+    setEma6On(false);
+  }, []);
+  const handleEma6Toggle = useCallback(() => {
+    setEma6On((prev) => !prev);
+    setRfState((prev) => ({ window: null, mode: prev.mode }));
+  }, []);
 
   const {
     seriesData,
@@ -67,30 +101,30 @@ export function MarginTrendsCharts({
     setSeries,
     selectedCodes,
     setSelectedCodes,
-  } = useMarginData(industryId, attribution, selectedItemCode, underlyingCode, normalized);
+  } = useMarginData(
+    industryId,
+    attribution,
+    underlyingCode,
+    normalized,
+    refreshKey,
+    category,
+  );
 
   const displaySecurities = useMemo<MarginSecurity[]>(() => {
     if (!seriesData) return [];
-    if (isSingleItemMode && selectedItemCode) {
-      return seriesData.securities.filter((s) => s.code === selectedItemCode);
-    }
     return seriesData.securities;
-  }, [seriesData, isSingleItemMode, selectedItemCode]);
+  }, [seriesData]);
 
   // ---- Derivation: pivots (margin lines) + analytics (regimes) ----------
   // Pivots + member dots come from the DISPLAYED response; the
   // hyped-vs-drained analytics (returns / vol / buy-share terciles) ALWAYS
   // derive from the RAW response, so they stay identical across the
   // Raw | Normalized toggle.
-  const targetCodes = useMemo(
-    () => (isSingleItemMode && selectedItemCode ? new Set([selectedItemCode]) : null),
-    [isSingleItemMode, selectedItemCode],
-  );
   const seriesPivot = useMemo(
     () => (seriesData && seriesData.rows.length > 0
-      ? pivotSeriesData(seriesData, series, targetCodes)
+      ? pivotSeriesData(seriesData, series, null)
       : null),
-    [seriesData, series, targetCodes],
+    [seriesData, series],
   );
   const analyticsSource = rawSeriesData ?? seriesData;
   const analytics = useMemo(
@@ -110,15 +144,16 @@ export function MarginTrendsCharts({
           attribution,
           series,
           themeMode,
-          isSingleItemMode,
-          selectedItemCode,
           normalized,
+          overlaysOn,
+          rfWindow: overlaysOn ? rfState.window : null,
+          rfMode: rfState.mode,
+          ema6On: overlaysOn && ema6On,
         })
       : null),
     [
       seriesData, seriesPivot, analytics, displaySecurities, selectedCodes,
-      attribution, series, themeMode, isSingleItemMode, selectedItemCode,
-      normalized,
+      attribution, series, themeMode, normalized, overlaysOn, rfState, ema6On,
     ],
   );
 
@@ -142,11 +177,26 @@ export function MarginTrendsCharts({
       state: {
         attribution,
         series: series === "balance" ? "RZ balance" : "RZ buy",
-        value_mode: normalized ? "normalized (member-avg)" : "raw (SUM)",
+        category:
+          attribution === "industry"
+            ? category
+            : undefined,
+        value_mode:
+          attribution === "exchange"
+            ? "raw (official exchange total)"
+            : normalized
+              ? "normalized (member-avg)"
+              : "raw (SUM)",
+        roof_floor: overlaysOn
+          ? (rfState.window != null
+              ? `${rfState.mode === "trend" ? "trendlines" : "gaps"} (${rfState.window}d)`
+              : "off")
+          : "n/a",
+        ema6: overlaysOn ? (ema6On ? "on" : "off") : "n/a",
       },
       notes: docs.notes("ui.margin.trends"),
     }),
-    [docs, industryId, attribution, series, normalized],
+    [docs, industryId, attribution, series, category, normalized, overlaysOn, rfState, ema6On],
   );
   const trendsAiAskAddon = useAiAskAddon({
     title: "Margin trend composite",
@@ -165,13 +215,17 @@ export function MarginTrendsCharts({
         seriesOptions={SERIES_OPTIONS}
         valueMode={attribution === "industry" ? valueMode : undefined}
         onValueModeChange={attribution === "industry" ? setValueMode : undefined}
+        category={attribution === "industry" ? category : undefined}
+        onCategoryChange={attribution === "industry" ? setCategory : undefined}
+        rfWindow={overlaysOn ? rfState.window : undefined}
+        rfMode={rfState.mode}
+        onRfWindowClick={overlaysOn ? handleRfWindowClick : undefined}
+        ema6On={overlaysOn ? ema6On : undefined}
+        onEma6Toggle={overlaysOn ? handleEma6Toggle : undefined}
         securities={displaySecurities}
         selectedSecurities={selectedSecs}
         onSelectedChange={(secs) => setSelectedCodes(secs.map((s) => s.code))}
-        underlyingOptions={underlyingOptions}
-        underlyingCode={underlyingCode}
-        onUnderlyingChange={onUnderlyingChange}
-        showAutocomplete={!isSingleItemMode && !!seriesData
+        showAutocomplete={!!seriesData
           && seriesData.rows.length > 0
           // One "security" (the exchange itself) leaves nothing to highlight.
           && seriesData.securities.length > 1}
@@ -210,23 +264,16 @@ export function MarginTrendsCharts({
                 </Typography>
               )}
               {" — "}
-              {attribution === "index"
-                ? "Index"
-                : attribution === "etf"
-                  ? "ETF"
-                  : attribution === "exchange"
-                    ? "Exchange (official market-wide total)"
-                    : normalized
-                      ? "Industry (member-avg stock+ETF)"
-                      : "Industry (SUM stock+ETF)"}{" "}
+              {attribution === "exchange"
+                ? "Exchange (official market-wide total)"
+                : category === "all"
+                  ? (normalized
+                    ? "Industry (member-avg stock+ETF)"
+                    : "Industry (SUM stock+ETF)")
+                  : `${CATEGORY_LABELS[category]}${normalized ? " (member-avg)" : ""}`}{" "}
               RONGZI {series === "balance" ? "RZ Balance (rongzi outstanding)" : "RZ Buy (rongzi daily buy flow)"}{" "}
               + Daily Returns
-              {isSingleItemMode && selectedItemCode && (
-                <Typography component="span" variant="body2" color="text.secondary" sx={{ ml: 1 }}>
-                  · {selectedItemCode}
-                </Typography>
-              )}
-              {!isSingleItemMode && selectedCodes.length > 0 && (
+              {selectedCodes.length > 0 && (
                 <Typography component="span" variant="body2" color="text.secondary" sx={{ ml: 1 }}>
                   ({seriesData.securities.length} securities; {selectedCodes.length} selected)
                 </Typography>
@@ -235,7 +282,15 @@ export function MarginTrendsCharts({
             <Typography variant="caption" color="text.secondary">
               {`Bar shade = margin intensity (RZ-buy share of turnover tercile:
               faint LOW → saturated HIGH); dashed line = trailing 20d return
-              vol.${seriesData.rows.some((r) => r.n_members != null) ? " Dots = member-count change (the population behind the industry averages shifted)." : ""}`}
+              vol.${seriesData.rows.some((r) => r.n_members != null) ? " Dots = member-count change (the population behind the industry averages shifted)." : ""}${
+                overlaysOn && rfState.window != null && rfState.mode === "gaps"
+                  ? ` Gap Low/High(${rfState.window}d) lines (right axis) = the curve's distance from its trailing ${rfState.window}-row rolling min/max — the ma-spread Roof/Floor Gaps logic${normalized ? ", member-change dates excluded (the lines break at the dots)" : ""}.`
+                  : ""
+              }${
+                overlaysOn && rfState.window != null && rfState.mode === "trend"
+                  ? ` Roof/Floor(${rfState.window}d) lines = the trailing ${rfState.window}-row rolling max/min of the displayed curve${normalized ? " (derived from the gaps payload — member-change dates excluded, the lines break at the dots)" : ""}.`
+                  : ""
+              }${overlaysOn && ema6On ? ` EMA6 = the balance curve's 6-day EMA drawn together with the main curve on the same y-axis (balance only${normalized ? "; member-change dates skipped" : ""}).` : ""}`}
             </Typography>
           </Box>
         )}

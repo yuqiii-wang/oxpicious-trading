@@ -26,6 +26,11 @@ class ZhipuLlmAskProvider(BaseLlmAskProvider):
     name = "zhipu"
     API_KEY_ENV_VARS = ("GLM_ONLINE_SEARCH_KEY", "ZHIPU_API_KEY",
                         "BIGMODEL_API_KEY")
+    # Balance exhaustion (user-directed 2026-12-06 "if zhipu is used up,
+    # try TENCENT"): asks re-dispatch to the TokenHub chat provider,
+    # which resolves its OWN model from the secrets registry (the
+    # hy4-flash default row) — the glm model name never crosses over.
+    FALLBACK_PROVIDER_NAME = "tencent"
 
     CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
     # No DEFAULT_MODEL constant (2026-11-27): the model resolves from

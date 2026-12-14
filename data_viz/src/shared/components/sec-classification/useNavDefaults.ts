@@ -23,9 +23,10 @@
 import { useEffect, useRef } from "react";
 import type { SectorNode, StrategyNode } from "@shared/types";
 import { DEFAULTS_BY_KIND } from "./constants";
+import type { NavItemKind } from "./navScope";
 
 export interface NavDefaultsArgs {
-  itemKind?: "Index" | "ETF" | "Stock" | "Industry" | "Debt";
+  itemKind?: NavItemKind;
   multiSelect: boolean;
   multiSelectItems: boolean;
   sectors: SectorNode[];

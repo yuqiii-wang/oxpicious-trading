@@ -34,6 +34,11 @@ from analysis.analysis_signals.fetch.inputs import fetch_boll_inputs
 from analysis.trends import REENTRY_EXIT_DAYS
 
 _WINDOW = 20  # the Bollinger classic
+
+# the degenerate-σ floor of the z division (the live tier's
+# BOLL_SIGMA_FLOOR value — a flat adjusted-close window has σ = 0
+# exactly; see the guard in run())
+_BOLL_SIGMA_FLOOR = 1e-12
 _K_LABELS = {2.0: "boll20_2std", 2.5: "boll20_2p5std", 3.0: "boll20_3std"}
 
 
@@ -53,7 +58,8 @@ class BollBandEntry(RuleEntry):
     OHLCV_BOOST = True
 
     async def fetch_frame(self) -> pd.DataFrame:
-        return await fetch_boll_inputs(self.conn, self.sec_type, self.codes)
+        return await fetch_boll_inputs(self.read_conn, self.sec_type,
+                                       self.codes)
 
     def run(self, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:
         rules: list[dict] = []
@@ -69,7 +75,15 @@ class BollBandEntry(RuleEntry):
             frame, keys, "price", _WINDOW, min_periods=_WINDOW,
             agg="std", ddof=0,
         )
-        frame["boll_z"] = (frame["price"] - sma) / sigma
+        # degenerate-σ guard (the live tier's BOLL_SIGMA_FLOOR
+        # convention — 2026-12-08, the ETF-universe widening): a FLAT
+        # adjusted-close window (money-market ETFs step ~never) has
+        # σ = 0 exactly and the raw division writes an infinite z,
+        # which history_signals' NUMERIC(16,6) rejects (the run dies
+        # mid-family); a NaN z masks the row out of every band instead
+        frame["boll_z"] = (frame["price"] - sma) / sigma.where(
+            sigma > _BOLL_SIGMA_FLOOR,
+        )
         z = frame["boll_z"].astype("float64")
 
         # nested widest-first carving, deepest claim first: 3σ ⊃ 2.5σ ⊃ 2σ

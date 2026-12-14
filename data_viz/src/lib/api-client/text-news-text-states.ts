@@ -1,6 +1,6 @@
 /**
  * Analysis Text — News Text States (新闻文本状态).
- * The chart/nav/event endpoints behind
+ * The chart / mapping-stats endpoints behind
  * /analysis/text/news-text-states. text.news_text_daily is built
  * by text.news_text_daily (the nightly analysis_daily tier); the
  * text schema is recomputed offline by the Python pipeline, so the
@@ -8,88 +8,39 @@
  */
 import { fetchJson } from "./_cache";
 import type {
+  NewsTextMappingStatsResponse,
   NewsTextStatesChartResponse,
-  NewsTextStatesDisagreementResponse,
-  NewsTextStatesEventsResponse,
-  NewsTextStatesRecentLevelsResponse,
-  NewsTextStatesScopesResponse,
-  NewsTextStatesStrongNegEventsResponse,
 } from "@shared/types";
 
-/** Scopes with rows (market kinds + industries + the sector rollup) —
- *  the page selector source. */
-export function fetchNewsTextStatesScopes(
-): Promise<NewsTextStatesScopesResponse> {
-  return fetchJson<NewsTextStatesScopesResponse>(
-    "/api/text/news-text-states/scopes",
-  );
-}
+const BASE = "/api/text/news-text-states";
 
-/** One scope's daily state panel + close context. Defaults to the
- *  market_all scope (kind 0, code '000001'); kind 2 = industry, kind 3
- *  = sector. */
+/** One source class's daily mood series + the index close / return and
+ *  the trailing same-day correlation. sourceClass = the
+ *  'news_source_class' code (0 all / 1 social / 2 official / 3 web);
+ *  omitted = all. */
 export function fetchNewsTextStatesChart(
-  scopeKind?: number,
-  scopeCode?: string,
+  sourceClass?: number,
 ): Promise<NewsTextStatesChartResponse> {
   const params = new URLSearchParams();
-  if (scopeKind != null) params.set("scope_kind", String(scopeKind));
-  if (scopeCode) params.set("scope_code", scopeCode);
+  if (sourceClass != null) params.set("source_class", String(sourceClass));
   const qs = params.toString();
   return fetchJson<NewsTextStatesChartResponse>(
-    `/api/text/news-text-states/chart${qs ? `?${qs}` : ""}`,
+    `${BASE}/chart${qs ? `?${qs}` : ""}`,
   );
 }
 
-/** Recent industry event days across industries (newest first). */
-export function fetchNewsTextStatesEvents(
-  limit?: number,
-): Promise<NewsTextStatesEventsResponse> {
+/** How well one source class's mood tracks the index: its correlation
+ *  with the same-day and the next day's return, on every day with a
+ *  reading and on the days with >= reliableMin scored articles. */
+export function fetchNewsTextMappingStats(
+  sourceClass?: number,
+  reliableMin?: number,
+): Promise<NewsTextMappingStatsResponse> {
   const params = new URLSearchParams();
-  if (limit != null) params.set("limit", String(limit));
+  if (sourceClass != null) params.set("source_class", String(sourceClass));
+  if (reliableMin != null) params.set("reliable_min", String(reliableMin));
   const qs = params.toString();
-  return fetchJson<NewsTextStatesEventsResponse>(
-    `/api/text/news-text-states/events${qs ? `?${qs}` : ""}`,
-  );
-}
-
-/** Daily lexicon-vs-LLM disagreement counts (the ambiguity flag). */
-export function fetchNewsTextStatesDisagreement(
-  windowDays?: number,
-): Promise<NewsTextStatesDisagreementResponse> {
-  const params = new URLSearchParams();
-  if (windowDays != null) params.set("window_days", String(windowDays));
-  const qs = params.toString();
-  return fetchJson<NewsTextStatesDisagreementResponse>(
-    `/api/text/news-text-states/disagreement${qs ? `?${qs}` : ""}`,
-  );
-}
-
-/** Recent strong-negative industry event days (level ≤ −1.5 — the
- *  validated reversal-event cut). */
-export function fetchNewsTextStatesStrongNegEvents(
-  windowDays?: number,
-  limit?: number,
-): Promise<NewsTextStatesStrongNegEventsResponse> {
-  const params = new URLSearchParams();
-  if (windowDays != null) params.set("window_days", String(windowDays));
-  if (limit != null) params.set("limit", String(limit));
-  const qs = params.toString();
-  return fetchJson<NewsTextStatesStrongNegEventsResponse>(
-    `/api/text/news-text-states/strong-neg-events${qs ? `?${qs}` : ""}`,
-  );
-}
-
-/** The cross-section: per industry/sector scope its latest event-day
- *  reading in the window (the bar overview's source; scopes with no
- *  event day in the window are absent). */
-export function fetchNewsTextStatesRecentLevels(
-  windowDays?: number,
-): Promise<NewsTextStatesRecentLevelsResponse> {
-  const params = new URLSearchParams();
-  if (windowDays != null) params.set("window_days", String(windowDays));
-  const qs = params.toString();
-  return fetchJson<NewsTextStatesRecentLevelsResponse>(
-    `/api/text/news-text-states/recent-levels${qs ? `?${qs}` : ""}`,
+  return fetchJson<NewsTextMappingStatsResponse>(
+    `${BASE}/mapping-stats${qs ? `?${qs}` : ""}`,
   );
 }

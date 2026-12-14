@@ -1,11 +1,16 @@
 /**
  * Orchestration page — the ARRANGEMENT BOARD (monitor.
  * orchestration_task_state via GET /api/monitor/orchestration/board):
- * what the maintainer arranged to RUN vs SKIP, in three sections —
- * live running services (the heartbeat-live join), the to-run queue
- * (arranged due, priority-desc, the next chain pass's charge), and the
- * recently-no-need services (the freq window holds / once done / ran
- * since arranged, most-recent first with the reason).
+ * what the maintainer arranged to RUN vs SKIP, in two board sections —
+ * live running services (the heartbeat-live join) and the to-run queue
+ * (arranged due, priority-desc, the next chain pass's charge) — plus
+ * the MERGED maintainer module (MaintainerSchedulePanel, 2026-12-08:
+ * the former MaintainerJobsPanel + the board's "Recently no need"
+ * section as one table): the maintainer's own schedule & queue rows
+ * and the recently-no-need services (the freq window holds / once
+ * done / ran since arranged, most-recent first with the reason),
+ * filtered together by the freq vocabulary (daily / weekly / monthly
+ * / quarterly / semiannually / annually / once).
  *
  * The arrangement is the monitor area's OrchestrationArranger
  * (server_cluster/monitor/arrangement.py): each service's
@@ -27,9 +32,10 @@
  * board shows the reading (the queue's why-due chip, the no-need
  * reason) with the sessions in the tooltip.
  *
- * Every row expands into the monitor-scope shared ServiceRunTrend (the
- * service's daily run-count curve; click a day for its run list, a run
- * click opens its log in the page-level LogViewerDialog).
+ * Every board row — and every no-need service row in the merged panel —
+ * expands into the monitor-scope shared ServiceRunTrend (the service's
+ * daily run-count curve; click a day for its run list, a run click
+ * opens its log in the page-level LogViewerDialog).
  *
  * Actions (all with spinners — an arrange/evaluate pass is quick, a
  * backfill drive can be minutes): Refresh reloads the board; Arrange
@@ -69,9 +75,15 @@ import LogViewerDialog, {
 import {
   arrangeOrchestration,
   backfillNonDailyTasks,
+  checkStageCompleteness,
   evaluateNonDailyTasks,
+  fetchMaintainerJobs,
   fetchOrchestrationBoard,
   fetchRunLog,
+  fetchStageCompleteness,
+  runMaintainerJob,
+  type MaintainerJobsApiResponse,
+  type MaintainerStageCompleteness,
   type OrchestrationBoardResponse,
   type OrchestrationBoardTask,
   type RunLog,
@@ -80,6 +92,7 @@ import {
 import { formatFetchError } from "@/lib/api-client/_retry";
 import { useNowTick } from "@/monitor/hooks";
 import BoardRow, { type BoardSection } from "./BoardRow";
+import MaintainerSchedulePanel from "./MaintainerSchedulePanel";
 
 /** Board auto-refresh cadence (the running section is a live-heartbeat
  *  join; the verdicts change with every arrange pass). */
@@ -111,11 +124,16 @@ function preCheckSummary(
 
 export default function OrchestrationPage() {
   const [board, setBoard] = useState<OrchestrationBoardResponse | null>(null);
+  const [maintainer, setMaintainer] = useState<MaintainerJobsApiResponse | null>(null);
+  const [stageCompleteness, setStageCompleteness] =
+    useState<MaintainerStageCompleteness | null>(null);
+  const [maintainerError, setMaintainerError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [arranging, setArranging] = useState(false);
   const [evaluating, setEvaluating] = useState(false);
   const [driving, setDriving] = useState(false);
+  const [checkingGaps, setCheckingGaps] = useState(false);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [tierFilter, setTierFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -125,14 +143,67 @@ export default function OrchestrationPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setMaintainerError(null);
+    const [boardRes, maintRes, gapsRes] = await Promise.allSettled([
+      fetchOrchestrationBoard(),
+      fetchMaintainerJobs(),
+      fetchStageCompleteness(),
+    ]);
+    if (boardRes.status === "fulfilled") {
+      setBoard(boardRes.value);
+    } else {
+      setError(formatFetchError(boardRes.reason));
+    }
+    if (maintRes.status === "fulfilled") {
+      setMaintainer(maintRes.value);
+    } else {
+      setMaintainerError(formatFetchError(maintRes.reason));
+    }
+    if (gapsRes.status === "fulfilled") {
+      setStageCompleteness(gapsRes.value);
+    } else {
+      // The reading is optional chrome — its absence only means the
+      // maintainer predates the feature or is unreachable; the panel
+      // shows a zero chip rather than a page error.
+      setStageCompleteness(null);
+      setMaintainerError(formatFetchError(gapsRes.reason));
+    }
+    setLoading(false);
+  }, []);
+
+  const onCheckGaps = useCallback(async () => {
+    setCheckingGaps(true);
+    setActionNote(null);
+    setError(null);
     try {
-      setBoard(await fetchOrchestrationBoard());
+      const res = await checkStageCompleteness();
+      setStageCompleteness(res);
+      setActionNote(
+        `stage completeness: ${res.totalGapItems} gap item(s) of ${res.outcomes.length} — read ${res.checkedAt ?? "now"}`,
+      );
     } catch (err) {
       setError(formatFetchError(err));
     } finally {
-      setLoading(false);
+      setCheckingGaps(false);
     }
   }, []);
+
+  const onRunMaintainerJob = useCallback(
+    async (name: string) => {
+      setActionNote(null);
+      setError(null);
+      try {
+        const res = await runMaintainerJob(name);
+        setActionNote(
+          `${res.result.job}: ${res.result.ok ? "ok" : "failed"} — ${res.result.detail}`,
+        );
+        await load();
+      } catch (err) {
+        setError(formatFetchError(err));
+      }
+    },
+    [load],
+  );
 
   useEffect(() => {
     void load();
@@ -153,8 +224,10 @@ export default function OrchestrationPage() {
         queue: res.queue,
         noNeed: res.noNeed,
       });
+      const repaired = res.arranged.repaired?.length ?? 0;
+      const scheduled = res.arranged.scheduled?.length ?? 0;
       setActionNote(
-        `arrange: ${res.arranged.services} service(s) over ${res.arranged.tiers} tier(s) — ${res.arranged.due} due, ${res.arranged.notDue} not due · pre-check: ${preCheckSummary(res.arranged.byBasis, res.arranged.checkFailedServices)}`,
+        `arrange: ${res.arranged.services} service(s) over ${res.arranged.tiers} tier(s) — ${res.arranged.due} due${repaired > 0 ? ` (${repaired} on missing data — repair priority)` : ""}, ${res.arranged.notDue} not due${scheduled > 0 ? ` (${scheduled} persisting gap(s) scheduled to their next start)` : ""} · pre-check: ${preCheckSummary(res.arranged.byBasis, res.arranged.checkFailedServices)}`,
       );
     } catch (err) {
       setError(formatFetchError(err));
@@ -247,7 +320,9 @@ export default function OrchestrationPage() {
       ? []
       : [...board.running, ...board.queue, ...board.noNeed];
     // Tier dropdown options: distinct tiers over the FILTERED rows, each
-    // with its row count (the filter narrows all three sections).
+    // with its row count (the filter narrows the two board sections and
+    // the merged panel's no-need service rows; maintainer jobs belong to
+    // no tier and show only when the tier filter is empty).
     const counts = new Map<string, number>();
     for (const t of all) {
       if (matches(t)) counts.set(t.tier, (counts.get(t.tier) ?? 0) + 1);
@@ -285,7 +360,7 @@ export default function OrchestrationPage() {
         <Chip
           size="small"
           variant="outlined"
-          color={section === "running" ? "success" : section === "queue" ? "primary" : "default"}
+          color={section === "running" ? "success" : "primary"}
           label={`${tasks.length}`}
         />
         <Typography variant="caption" color="text.secondary">
@@ -466,22 +541,33 @@ export default function OrchestrationPage() {
         "Live running",
         "heartbeat-live services of the arrangement universe",
         sections.running,
-        ["Service", "Tier", "Freq", "p95 run", "Last run", "PID", "Started", "Last beat"],
+        ["Service", "Tier", "Freq", "p95 run", "Last run", "PID", "Started", "Last beat", "Progress"],
       )}
+
       {sectionPaper(
         "queue",
         "To-run queue",
         "arranged due — the next chain pass's charge, priority first (why: the data pre-check's reading, or the calendar boundary)",
         sections.queue,
-        ["Service", "Tier", "#", "Freq", "p95 run", "Last run", "P", "Last success", "Why due", "Non-daily"],
+        ["Service", "Tier", "#", "Freq", "p95 run", "Last run", "P", "Last success", "Why due", "Status", "Non-daily"],
       )}
-      {sectionPaper(
-        "noNeed",
-        "Recently no need",
-        "data present / csv staged or awaited (pre-check), the freq window holds, once done, or ran since arranged",
-        sections.noNeed,
-        ["Service", "Tier", "Freq", "p95 run", "Last run", "Last success", "Next due", "Reason"],
-      )}
+
+      <MaintainerSchedulePanel
+        data={maintainer}
+        noNeed={sections.noNeed}
+        stageCompleteness={stageCompleteness}
+        checkingGaps={checkingGaps}
+        onCheckGaps={onCheckGaps}
+        loading={loading}
+        error={maintainerError}
+        nowMs={nowMs}
+        onRunJob={onRunMaintainerJob}
+        onOpenLog={openLog}
+        expanded={expanded}
+        onToggleService={toggle}
+        search={search}
+        tierFilter={tierFilter}
+      />
 
       <LogViewerDialog
         open={logRun != null}

@@ -1,0 +1,14 @@
+{
+  "service": "downloads.macro.us_short_rate.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-time setup/backfill; no recurring schedule (re-run on demand)",
+  "notes": "One-time full-history (2018+) US overnight-rates archive (NY Fed SOFR per-year search spans -> FRED SOFR/IORB per-year CSVs into temps/us_short_rate/); daily updates run via downloads.macro.us_short_rate.",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-13T03:29:19.267947+00:00"
+}

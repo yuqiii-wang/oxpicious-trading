@@ -12,8 +12,8 @@
  *     and other container fields inline as compact JSON.
  *   • a container (object or array) whose every child is an object with
  *     only scalar/array fields flattens to one plain row per child —
- *     catalog "industries" → one row per industry code, the owners list
- *     → one row per owner; the flatten recurses, so nested flat
+ *     catalog "industries" → one row per industry code, the issuers list
+ *     → one row per issuer; the flatten recurses, so nested flat
  *     containers are plain too.
  *   • any other container → one terminal row rendered inline as
  *     formatted JSON (bullet list / key-value pairs).

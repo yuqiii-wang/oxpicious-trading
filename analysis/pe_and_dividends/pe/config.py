@@ -142,3 +142,53 @@ PE_PCT_STREAKS_DESCRIPTION = (
     "sides). Internal step of analysis.pe_and_dividends "
     "(pe/pct_streaks.py)."
 )
+
+
+# ============================================================================
+#  analysis.pe_ratio — PE ratio vs the SSE Composite benchmark (000001)
+#
+#  Per-(sec_type, code, date) ratio of the code's RAW pe to the benchmark's
+#  RAW pe on the same date (internal step pe/ratio.py — the pct_bands /
+#  pct_streaks sibling; see the module for the semantics and the
+#  incremental contract). A row exists only where BOTH legs have a
+#  strictly positive pe on the date — benchmark-free days (the benchmark
+#  index's own weekly CSIndex cadence) yield no ratio row for any
+#  security.
+# ============================================================================
+
+ANALYSIS_NAME_PE_RATIO = "pe_ratio"
+PE_RATIO_TABLE = "analysis.pe_ratio"
+PE_RATIO_NAME = "pe_ratio"
+
+# The benchmark every ratio divides by: the SSE Composite's own RAW pe
+# series in analysis.pe (sec_type index). A business DEFINITION of the
+# table — not a run scope (the benchmark_market DEFAULT precedent of
+# analysis.pair_pct_change_ratios); the table stores it per row via the
+# benchmark_code / benchmark_sec_type DDL DEFAULTs, which the writer
+# never inserts (a future second benchmark needs no schema change).
+PE_RATIO_BENCHMARK_SEC_TYPE = "index"
+PE_RATIO_BENCHMARK_CODE = "000001"
+
+# All output column names of analysis.pe_ratio the writer inserts, in
+# table order (the benchmark_* columns stay DEFAULT-filled and are
+# deliberately absent — the DB fills them). Must stay in sync with the
+# CREATE TABLE in database/sql/analysis/pe_ratio.sql.
+PE_RATIO_COLUMNS = ("sec_type", "code", "date", "pe_ratio")
+
+PE_RATIO_DESCRIPTION = (
+    "Per-(sec_type, code, date) PE ratio of a security against its "
+    "benchmark: pe(code, date) / pe(benchmark, date), both legs the RAW "
+    "analysis.pe values. > 1 = valued richer than the benchmark (SSE "
+    "Composite 000001) on that date; < 1 = cheaper; scale-free, so it "
+    "compares relative valuation LEVELS across securities of different "
+    "raw-PE magnitude. Rows exist only where BOTH legs have a strictly "
+    "positive pe on the date — benchmark-free days (the benchmark "
+    "index's weekly CSIndex cadence) yield no ratio row for any "
+    "security. Past ratios are historical facts, so rows are incremental "
+    "by the (sec_type, code, date) PK (missing-date detection collapsed "
+    "to DISTINCT dates, benchmark-intersected so unfillable dates never "
+    "re-flag); --force / single-code purges + rebuilds the scope. Rides "
+    "the pe stage — index/industry rows trail the daily frontier by the "
+    "same weekly CSIndex cadence as analysis.pe itself. Internal step of "
+    "analysis.pe_and_dividends (pe/ratio.py)."
+)

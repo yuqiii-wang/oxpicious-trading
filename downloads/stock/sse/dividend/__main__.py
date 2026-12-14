@@ -117,6 +117,8 @@ from downloads._common.exchanges.sse import (
     _parse_jsonp,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 # --- Endpoint constants -----------------------------------------------------
 SERVICE = "downloads.stock.sse.dividend"
 
@@ -578,61 +580,82 @@ class SseStockDividendDownload(DownloadJob):
         rows_fetched = 0
         rows_empty = 0
 
-        for idx, (code, name) in enumerate(stocks):
-            if dividend_proxy.is_blocked(SSE_DIVIDEND_URL):
-                logger.warning(
-                    "  [host-blocked] query.sse.com.cn blocked, stopping"
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # stock — a killed / preempted run resumes past its done stocks
+        # (a fresh CSV re-skips via the freshness check either way)
+        _names = dict(stocks)
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code",
+            chunks=[code for code, _name in stocks],
+        ))
+
+        try:
+            for idx, code in enumerate(resume.todo):
+                name = _names.get(code, "")
+                progress.chunk_started(code)
+                if dividend_proxy.is_blocked(SSE_DIVIDEND_URL):
+                    logger.warning(
+                        "  [host-blocked] query.sse.com.cn blocked, stopping"
+                    )
+                    stocks_failed += len(stocks) - idx
+                    progress.chunk_failed(code, "host blocked")
+                    break
+
+                if (idx + 1) % 25 == 0 or idx == 0:
+                    logger.info(
+                        "Stock %d/%d: %s %s", idx + 1, len(stocks), code, name,
+                    )
+
+                out_file = archive_dir / f"{code}_dividend_{today_suffix}.csv"
+
+                # Fetch all dividend rows (iterates board variants internally).
+                raw_rows, board_label = _fetch_all_dividend_rows(
+                    sess, code, dividend_proxy
                 )
-                stocks_failed += len(stocks) - idx
-                break
 
-            if (idx + 1) % 25 == 0 or idx == 0:
-                logger.info(
-                    "Stock %d/%d: %s %s", idx + 1, len(stocks), code, name,
-                )
-
-            out_file = archive_dir / f"{code}_dividend_{today_suffix}.csv"
-
-            # Fetch all dividend rows (iterates board variants internally).
-            raw_rows, board_label = _fetch_all_dividend_rows(
-                sess, code, dividend_proxy
-            )
-
-            if not raw_rows:
-                logger.info(
-                    "  -> %s dividend: no data (tried A_MAIN/A_STAR/B_MAIN)",
-                    code,
-                )
-                rows_empty += 1
-                # Write an empty marker file so the freshness check skips it
-                # next time. This avoids re-fetching stocks with no dividend history.
-                if not out_file.exists():
-                    _write_dividend_csv(out_file, [])
-                continue
-
-            # Parse rows to the CSV schema.
-            parsed_rows = [
-                _parse_dividend_row(r, code) for r in raw_rows
-            ]
-            # Dedupe by 除息交易日 — the API occasionally returns duplicate
-            # rows when a stock has both A and B boards; keep the first.
-            seen_dates: set = set()
-            deduped_rows: List[Dict[str, Any]] = []
-            for r in parsed_rows:
-                key = (r.get("除息交易日"), r.get("股权登记日"))
-                if key in seen_dates:
+                if not raw_rows:
+                    logger.info(
+                        "  -> %s dividend: no data (tried A_MAIN/A_STAR/B_MAIN)",
+                        code,
+                    )
+                    rows_empty += 1
+                    # Write an empty marker file so the freshness check skips it
+                    # next time. This avoids re-fetching stocks with no dividend history.
+                    if not out_file.exists():
+                        _write_dividend_csv(out_file, [])
+                    progress.chunk_done(code)
                     continue
-                seen_dates.add(key)
-                deduped_rows.append(r)
 
-            _write_dividend_csv(out_file, deduped_rows)
-            rows_fetched += len(deduped_rows)
-            stocks_done += 1
+                # Parse rows to the CSV schema.
+                parsed_rows = [
+                    _parse_dividend_row(r, code) for r in raw_rows
+                ]
+                # Dedupe by 除息交易日 — the API occasionally returns duplicate
+                # rows when a stock has both A and B boards; keep the first.
+                seen_dates: set = set()
+                deduped_rows: List[Dict[str, Any]] = []
+                for r in parsed_rows:
+                    key = (r.get("除息交易日"), r.get("股权登记日"))
+                    if key in seen_dates:
+                        continue
+                    seen_dates.add(key)
+                    deduped_rows.append(r)
 
-            logger.info(
-                "  -> %s dividend [%s]: %d rows -> %s",
-                code, board_label, len(deduped_rows), out_file.name,
-            )
+                _write_dividend_csv(out_file, deduped_rows)
+                rows_fetched += len(deduped_rows)
+                stocks_done += 1
+                progress.chunk_done(code)
+
+                logger.info(
+                    "  -> %s dividend [%s]: %d rows -> %s",
+                    code, board_label, len(deduped_rows), out_file.name,
+                )
+
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stocks_failed == 0)
 
         logger.info(
             "Done SSE dividend download. stocks_done=%d stocks_failed=%d "

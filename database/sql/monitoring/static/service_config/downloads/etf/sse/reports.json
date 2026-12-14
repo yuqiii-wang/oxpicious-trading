@@ -1,0 +1,14 @@
+{
+  "service": "downloads.etf.sse.reports",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "semiannually",
+  "dependent_prev_task": [],
+  "priority": 30,
+  "schedule": "twice-a-year pass (H1/FY cadence — SSE funds publish no quarterly reports; the runner 90-day markers make off-cycle re-runs cheap)",
+  "notes": "IMPORTANT SS ETFs only (importance rank <= 1 intersect active sec_classification etf); moved quarterly -> semiannually 2026-12-03 (SSE fund reports are H1/FY only); 180s anti-bot cadence per PDF.",
+  "source_ref": "scripts/orchestration/downloads_semiannually.json",
+  "updated_at": "2026-12-13T03:29:18.804335+00:00"
+}

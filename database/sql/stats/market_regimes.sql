@@ -133,6 +133,17 @@ CREATE TABLE stats.market_regimes (
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p07
 SELECT public.create_hash_partitions('stats', 'market_regimes', 8);
 
+-- sec_type-led read path (2026-12-09, monitor.sql_audit): EVERY reader
+-- filters sec_type (the mov_ave momentum step fetch, the analysis_signals
+-- regimes fetch, the drift-audit stored-states read and the post-write
+-- spans canonical check — audit: 5.7–17s per call, ~2,800s cum.) but the
+-- PK leads with `code`, so each read was a parallel seq scan of all 8
+-- partitions + a Sort for ORDER BY (code, date). (sec_type, code, date)
+-- matches the WHERE + the ORDER BY of every reader in the family —
+-- ordered index scans, no Sort.
+CREATE INDEX IF NOT EXISTS idx_market_regimes_sec_type_code_date
+    ON stats.market_regimes (sec_type, code, date);
+
 COMMENT ON TABLE  stats.market_regimes IS 'Daily market-REGIME state registry: one row per (sec_type, code, trading date) classifying the day into ONE of four exhaustive regimes — hot (vol_z > vol_bar AND amt_z > amt_bar: elevated volatility WITH volume expansion, the retired boolean "hyped"), panic (vol_z > vol_bar AND amt_z <= amt_bar: elevated volatility WITHOUT volume expansion — exhaustion/unwind, invisible to the old AND-gated hype boolean), quiet (vol_z <= vol_bar AND amt_z > amt_bar: volume expansion without price movement) or calm (everything else). vol_z = z of the code''s EWMA realized return-volatility (sqrt(EWMA(ret_1d^2, span=20))) vs its own trailing 252-row moments, amt_z = z of log(trading_amount) vs its own trailing 252-row moments — BOTH legs shifted 1 row (no look-ahead; the px_vol log_level convention — unlike the retired stats.mov_ave_market_hypes centered ±10y look-ahead percentile base). Days without state yet (first 60 rows) carry regime=''calm'' with NULL evidence. The parameter columns record the build''s calibration. Replaces stats.mov_ave_market_hypes (dropped); built by builds.market_regimes — INCREMENTAL by default: each code is recomputed from a warm-start window of its own history and only its missing rows are written; the stored rows are audited against the recompute every run and a code that no longer reproduces is rebuilt whole from its full history (--force keeps the wholesale scope rebuild — the margin_changes
 precedent). Derived shading table: stats.market_regime_spans,
 advanced with the states by the same build.';

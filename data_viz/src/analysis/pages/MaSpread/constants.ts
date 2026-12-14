@@ -33,6 +33,18 @@ export const RSI_SHADE_BASE_OPACITY = 0.18;
 export const ROOF_FLOOR_WINDOWS = [60, 120, 252, 504, 756, 1260] as const;
 
 /**
+ * Chip label of a roof/floor window — the sub-year windows in trading
+ * days, the multi-year ones in years (504/756/1260 ≈ 2y/3y/5y). Shared
+ * by the Trendlines and Gaps rows so both button rows read alike.
+ */
+export function roofFloorWindowLabel(w: number): string {
+  if (w === 504) return "2y";
+  if (w === 756) return "3y";
+  if (w === 1260) return "5y";
+  return `${w}d`;
+}
+
+/**
  * Chip labels of the Roof/Floor section's Est-levels method picker — one
  * chip per estimate method of analysis.mov_ave_spreads_roof_floor_
  * estimates (ROOF_FLOOR_ESTIMATE_METHODS in shared/types; median = the
@@ -88,6 +100,26 @@ export const RSI_WINDOWS = [3, 6, 10, 14, 20, 60] as const;
 export const RSI_TOP_PCTS = [0.01, 0.02, 0.03, 0.05, 0.1] as const;
 
 /**
+ * The period counter's request key — the pct and the windows' FILL
+ *  order (both are part of the incremental period count, so either
+ *  change refetches).
+ */
+export function rsiPeriodsKey(pct: number, windows: readonly number[]): string {
+  return `${pct}|${windows.join(",")}`;
+}
+
+/**
+ * The windows the period counter runs over, in FILL order: the picked
+ *  days in the order they were PICKED — the first window's periods take
+ *  their dates, each later one contributes only on the OTHER dates
+ *  ("once periods have covered some dates, should check other rsi for
+ *  others"); no day picked = the registry order.
+ */
+export function rsiPeriodFillWindows(rsiDays: readonly number[]): number[] {
+  return rsiDays.length > 0 ? [...rsiDays] : [...RSI_WINDOWS];
+}
+
+/**
  * The Momentum section's term buttons — the two fixed-anchor lookbacks
  * (5/20 trading days) plus the three ADAPTIVE terms whose lookback n is
  * derived per (code, market regime) from the regime slice's median
@@ -122,6 +154,66 @@ export const MOMENTUM_VALUE_KEYS: Record<
   short: "momentum_short",
   mid: "momentum_mid",
   long: "momentum_long",
+};
+
+/**
+ * The Money-Flow Bases section's pick keys — the base statistics the
+ * four money-flow signal families (VWAP / MFI / CMF / A-D) are computed
+ * from, served by the "money_flow" extras group and drawn as curves in
+ * the section's companion chart (see chartOption/moneyFlowBases):
+ * tp the typical price, turnover the trading amount, signedFlow MFI's
+ * raw ±turnover, mfm the money-flow multiplier, mfv the money-flow
+ * volume (the stored ad_mfv), adLine the running Σ MFV. Multi-pick.
+ */
+export const MONEY_FLOW_BASES = ["tp", "turnover", "signedFlow", "mfm", "mfv", "adLine"] as const;
+export type MoneyFlowBase = (typeof MONEY_FLOW_BASES)[number];
+
+/** base → the money_flow row's value column. */
+export const MONEY_FLOW_BASE_VALUE_KEYS: Record<
+  MoneyFlowBase,
+  "tp" | "turnover" | "signed_flow" | "mfm" | "ad_mfv" | "ad_line"
+> = {
+  tp: "tp",
+  turnover: "turnover",
+  signedFlow: "signed_flow",
+  mfm: "mfm",
+  mfv: "ad_mfv",
+  adLine: "ad_line",
+};
+
+/** Chip labels of the base picks. */
+export const MONEY_FLOW_BASE_LABELS: Record<MoneyFlowBase, string> = {
+  tp: "TP",
+  turnover: "Turnover",
+  signedFlow: "Signed flow",
+  mfm: "MFM",
+  mfv: "MFV",
+  adLine: "A/D line",
+};
+
+/** The axis a base curve rides: "price" (left, price units — TP only),
+ *  "flow" (right, 亿 — the turnover-based flows), "mfm" (offset right,
+ *  the −1..+1 multiplier). The chart builds only the axes its picks
+ *  need. */
+export const MONEY_FLOW_BASE_AXIS: Record<MoneyFlowBase, "price" | "flow" | "mfm"> = {
+  tp: "price",
+  turnover: "flow",
+  signedFlow: "flow",
+  mfm: "mfm",
+  mfv: "flow",
+  adLine: "flow",
+};
+
+/** The bases' curve colors — one MUTED_PALETTE token per pick (distinct
+ *  within the group; the A/D line green = accumulation, the signed flow
+ *  purple against the turnover orange it splits). */
+export const MONEY_FLOW_BASE_COLORS: Record<MoneyFlowBase, string> = {
+  tp: MUTED_PALETTE[0],
+  turnover: MUTED_PALETTE[1],
+  signedFlow: MUTED_PALETTE[6],
+  mfm: MUTED_PALETTE[5],
+  mfv: MUTED_PALETTE[3],
+  adLine: MUTED_PALETTE[2],
 };
 
 /** Adaptive term → the momentum row's effective-lookback column. */

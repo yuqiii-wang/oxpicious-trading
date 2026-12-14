@@ -134,6 +134,106 @@ SHORT — the repair lane's pause window is run latency).
    docstring) — validate a new question shape against obvious-anchor
    probes (the calibration-obvious block in
    `temp_scripts/self_test_jev.py`) before trusting it in a lane.
+6. **A judgment-laden proposition reads COMPRESSED — calibrate ITS gate,
+   never reuse the 0.5 noise floor.** The news market-stimulus read
+   (`llm_agents.news_digestions.jev_digest` →
+   `text.news_digestions.is_stimulus`, 2026-12-07; probes
+   `temp_scripts/probe_stimulus_wording.py` on 221 hand-labeled
+   articles, `probe_stimulus_heldout.py` on 370 held-out ones): real
+   stimulus reads a median ~0.4, ceremonial items (statesmen's
+   meetings, greetings, party-building) ~0.09–0.22 — the RANKING is
+   excellent (AUC 0.97 stimulus vs ceremonial) but 0.5 kept only a
+   third of the stimulus, so the gate is 0.23 (51/55 stimulus kept,
+   1/31 non-stimulus through; on the held-out set the highest purely
+   ceremonial read was 0.217). The same probes measured the WORDING: a
+   POSITIVE enumeration of the concrete content classes ("包含…实质性
+   内容：具体的政策措施、经济数据发布、监管处罚或批准、公司重大
+   经营或财务变化、价格的重大变动、…技术或产品事件") outranks every
+   alternative — a negated exclusion list ("…而不是礼节性会晤出访…",
+   AUC 0.95), a bare "可能刺激市场…引发股价…变动" (13/31 ceremonial
+   through at the same gate), and a separate "is it merely ceremonial"
+   veto read (adds nothing); likewise a "该文仅是对行情的复盘" veto
+   (`probe_stimulus_recap_veto.py` — it does recognize pure diaries,
+   0.78–0.81, but on top of the gate removes only 5 more gray rows of
+   35: the gate itself already drops ~9 of 10 daily-recap posts). The
+   state's `task` framing is a weak
+   lever: a stimulus-specific task looked better on the anchor sample
+   (+0.02 AUC) but not on the held-out one, so the read rides the
+   sentiment request's own state. Pattern-labeled validation sets are
+   noisy by design — read the disagreements before trusting their pass
+   rates (the held-out "misses" were mostly 大涨/新股 title matches on
+   market diaries).
+7. **A RELEVANCE read is a different shape from a catalyst read — and
+   it must judge from the text, not from the tag it checks.** The news
+   market-relevance and industry-relevance reads (`is_market`,
+   `is_industry`, 2026-12-07; probes `temp_scripts/
+   probe_market_wording*.py` / `probe_market_heldout.py` /
+   `probe_industry_wording.py` / `probe_industry_heldout.py` /
+   `probe_industry_round3.py`; the industry set: 349 anchors — 322
+   hand-labeled articles + 31 written for the registers the corpus is
+   thin on — plus six held-out title-pattern bands):
+   * name BOTH registers in the proposition (official news AND
+     forum / Q&A discussion — either alone under-read the other's
+     material) and enumerate the content classes; the short bare
+     propositions under-read their subject (industry positive median
+     0.54 vs 0.77). Gates: market 0.40, industry 0.40.
+   * drop the article's industry TAG from the industry read's state
+     (`VerdictRead.drop_state_fields`, blanked to "" — the state an
+     untagged article naturally has; a MISSING key is a different
+     state). The tag is the classifier's guess, the very thing the read
+     checks: with it in the state a short market flash read 0.68
+     "industry" (0.19 blanked), and blanking it lifted the anchor AUC
+     0.975 → 0.983. Each question is its own forward, so the tag-less
+     read's second request costs a round trip, never a forward.
+   * wording a register in is what admits it: deep ENGINEERING Q&A
+     (人形机器人设计, 昇腾推理优化) crossed the industry gate only
+     through "技术进展" + "从业者" (0.29–0.38 → 0.35–0.46) at no cost on
+     the reject side; a broader variant ("行业分析 … 技术社区") bought
+     +3 anchors for 6x the macro leakage. The read cannot tell a
+     sector-subject piece from an index-led recap that ENUMERATES
+     sectors by vocabulary — it correctly reads the latter ~0.1–0.3,
+     and title-pattern "sector" bands are full of them.
+   * final: industry anchors 84/101 kept, 5/184 non-industry through;
+     held-out tech forum Q&A 117/120, real-economy industry news 35/41,
+     market-wide recaps 9/120 through, macro 1/103.
+8. **A KEYWORD pre-filter does not pay in front of these verdicts
+   (measured 2026-12-07, NOT shipped).** Against the full corpus's
+   stimulus verdicts (`temp_scripts/kw_gate_economics.py`,
+   `kw_title_gates.py`, `kw_gate_ceiling.py`): the body-level keyword
+   taxonomy (`static.keyword_maps`) passes 99% of articles (nothing to
+   save) while its category presence drops 13–23% of the positives;
+   the broadest TITLE vocabulary keeps 82% of the stimulus while still
+   sending 90% of rows (and misses content-bearing articles whose
+   stored title is a placeholder); and the best gate the taxonomy can
+   express — mined greedily with the verdicts as the answer key —
+   reaches only 80% recall at 58% of rows still read (ceiling 84%: 13%
+   of positives carry no keyword row at all). Positives and negatives
+   share the vocabulary (a recap and an industry piece both say
+   银行/半导体); what separates them is framing — the judgement
+   itself. A hard keyword gate can only skip reads by silently dropping
+   true positives, and a jev read costs ~0.13 s of local GPU. Scope of
+   the rule: FRAMING judgements over a finance-only corpus. A keyword
+   gate does fit a read that is only meaningful when its vocabulary is
+   present — the funding-inflow and policy-importance reads gate that
+   way on `static.keyword_maps` categories (a below-gate row keeps its
+   NULL by design).
+9. **The GATED reads shipped with their own measured gates
+   (2026-12-07, `probe_funding_importance_gates.py` — the recent-window
+   gate-matched sample — and `probe_gates_anchor.py` — real historical
+   anchors).** The FUNDING read (noul, `is_funding`): gate-matched
+   recent articles that carry no inflow event (recaps / 晨报 the
+   vocabulary admits) read ≤ 0.251 while the real inflow anchors read
+   above (险资举牌 0.641, 吸引增量资金入市 0.392) — gate 0.35, inside
+   the measured 0.25–0.39 gap. KNOWN MISS: a 大基金减持 (OUTflow)
+   discussion read 0.803 — the read keys on the inflow FRAMING more
+   than the flow's direction; the raw p_funding is stored so a
+   recalibration is a re-gate, never a re-read. The IMPORTANCE read
+   (score over [普通, 部委级, 中央级]): 国务院常务会议-class anchors
+   read 1.70–1.90, ministry policy items ~0.7–1.3, recaps / routine
+   trivia ≤ 0.86 — round() would tier the recaps 部委级, so
+   `importance_rank_of` maps by thresholds (≥ 1.5 → 2 central,
+   ≥ 1.0 → 1 ministry, else 0) instead of rounding; a recalibration
+   re-maps the stored importance_score without re-reading.
 
 ## The deep-agent decision submodule
 
@@ -208,3 +308,30 @@ inside the harness ("code filters first, the model judges only what passes"):
   stubs), `temp_scripts/probe_jev_decision_live.py` (real-model
   verdicts). Model-independent host checks:
   `verify_lm_host_segmentation.py` / `verify_lm_host_stream.py`.
+- The request path runs through the host's request scheduler since
+  2026-12-03 (`server_cluster/llm/batching/`): each question is ONE
+  item on the model's `systemone` lane, run under the model lock by
+  `answer_locked` (a batch of one) or `answer_many_locked` (several
+  questions in one padded forward); the router answers when all of the
+  request's items are done. Default `systemone.max_batch = 1` in
+  `host_config.json` — KEEP IT unless every threshold is re-validated:
+  a batched bf16 forward is not bit-identical (measured 2026-12-03,
+  side instance: |Δp| up to 0.0075 on text reads, and the vision chart
+  anchor reads 0.5000 in a 2-row batch vs 0.5039 single — against the
+  0.5 floor). Single-item reads are bit-identical to the pre-scheduler
+  path (all 20 self-test payloads equal the baseline). Checks:
+  `verify_lm_host_batching.py` (the policy + the routes on stubs —
+  must end `BATCHING VERIFICATION PASSED`),
+  `probe_live_ocr_batching.py` (the live OCR lane under load),
+  `probe_side_batching.py` (the opt-in lanes on real weights, side
+  instance); after a serving change compare every self-test payload
+  against `self_test_jev_out_baseline.json` (strip the `seconds`
+  field).
+- Editing `server_cluster/**` restarts EVERY cluster server, not just
+  the host (one code fingerprint covers the tree), and the third
+  restart inside 15 min puts a server into a 10-minute crash-loop
+  backoff — down (2026-12-03: six servers dark for ~3 min). Land host
+  edits in ONE batch, run `temp_scripts/check_lm_host_tree.sh` (the
+  importability gate) before the supervisor's pass, and if the guard
+  trips: `POST http://127.0.0.1:8773/residents/ensure-up` (the Fleet
+  page's Ensure up — explicit intent clears the backoff).

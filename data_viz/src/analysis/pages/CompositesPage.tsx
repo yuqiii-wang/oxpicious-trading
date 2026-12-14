@@ -6,41 +6,45 @@
  * COMPOSITE_ANALYSES array below.
  *
  * The AI / news-corpus items that used to live here moved to the Text tab
- * (TextPage.tsx, /analysis/text/<slug>) — 2026-11-29.
+ * (TextPage.tsx, /analysis/text/<slug>) — 2026-11-29. The Macro
+ * transmission card moved here from the Commons tab — 2026-12-06. The
+ * Signal Rules Audit moved to the Signals tab
+ * (/analysis/signals/signal-rules-audit) — 2026-12-13.
  */
-import { Box, Card, CardActionArea, CardContent, Typography } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 import { useNavigate } from "react-router-dom";
 import { Layers } from "@mui/icons-material";
+import AnalysisCard from "@/shared/components/analysis-card/AnalysisCard";
 
 interface CompositeAnalysis {
   /** Slug used in the URL: /analysis/composites/<slug>. */
   slug: string;
   /** Display title. */
   title: string;
-  /** Short description of what the analysis computes. */
+  /** One-sentence description of what the analysis computes. */
   description: string;
+  /** A few keyword tags. */
+  tags: string[];
 }
 
 export const COMPOSITE_ANALYSES: CompositeAnalysis[] = [
   {
+    slug: "macro",
+    title: "Macro — US / global → CN transmission (外盘传导)",
+    description:
+      "How much of the overnight S&P 500 move each CN index prices at " +
+      "open/close, beside the US→CN rates, gold and OMO policy-rate " +
+      "pass-throughs.",
+    tags: ["S&P 500", "pass-through", "OMO"],
+  },
+  {
     slug: "opposite-industry-correlations",
     title: "Opposite Industry Correlations",
     description:
-      "Industry MA trends with the broad-market benchmark removed, auditing " +
-      "raw vs benchmark-removed correlation and the opposite score over " +
+      "Industry MA trends with the broad-market benchmark removed, " +
+      "auditing raw vs removed correlation and the opposite score over " +
       "20/60/252-day windows.",
-  },
-  {
-    slug: "signal-rules-audit",
-    title: "Signal Rules Audit (信号规则审计)",
-    description:
-      "The signal rules audit over the standalone families' history: " +
-      "per year per family — signal-day counts, buy/sell split, " +
-      "universe share; per year per ORDERED family pair — the overlap " +
-      "(of A's signal days, the fraction B also fired on) judged " +
-      "against the chance expectation (lift) with Jaccard and the " +
-      "same/opposite-action conflict splits. The heatmap is the " +
-      "co-firing matrix; the pair table ranks genuine co-movers.",
+    tags: ["industry", "benchmark-removed", "opposite score"],
   },
 ];
 
@@ -82,24 +86,14 @@ export default function CompositesPage() {
           }}
         >
           {COMPOSITE_ANALYSES.map((a) => (
-            <Card key={a.slug} variant="outlined" sx={{ height: "100%" }}>
-              <CardActionArea
-                onClick={() => navigate(`/analysis/composites/${a.slug}`)}
-                sx={{ height: "100%" }}
-              >
-                <CardContent sx={{ height: "100%", display: "flex", flexDirection: "column", gap: 1 }}>
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                    <Layers fontSize="small" color="primary" />
-                    <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                      {a.title}
-                    </Typography>
-                  </Box>
-                  <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>
-                    {a.description}
-                  </Typography>
-                </CardContent>
-              </CardActionArea>
-            </Card>
+            <AnalysisCard
+              key={a.slug}
+              icon={<Layers fontSize="small" color="primary" />}
+              title={a.title}
+              description={a.description}
+              tags={a.tags}
+              onOpen={() => navigate(`/analysis/composites/${a.slug}`)}
+            />
           ))}
         </Box>
       )}

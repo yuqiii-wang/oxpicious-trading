@@ -14,11 +14,11 @@ This overlay runs AFTER classify_etfs / unmatched-funds / sec_info retry
 
   * an active ETF that entered ``etfs`` through any keyword path (CSV
     inheritance, v_etf_margin name classification, sec_info retry) keeps
-    its name/parent/owner and gets its PRIMARY pair overwritten to
+    its name/parent/issuer and gets its PRIMARY pair overwritten to
     (ACTIVE, <industry by style>) with is_industry_not_strategy=FALSE;
   * an active ETF absent from ``etfs`` entirely (too new for the CSV and
     for v_etf_margin — e.g. the 2026-10 SSE 581xxx 主动管理型ETF first
-    batch) is ADDED with the registry's name/exchange/owner/aum and an
+    batch) is ADDED with the registry's name/exchange/issuer/aum and an
     empty parent — the following create_dummy_indices then gives it a
     DUMMY_ACTIVE_* parent so every ETF keeps a non-empty parent.
 
@@ -35,8 +35,9 @@ from database.sec_statics.active_funds_store import (
     STYLE_ENHANCED_INDEX,
     VENUE_ETF,
     ActiveFund,
-    active_funds_by_owner,
+    active_funds_by_issuer,
 )
+from builds._commons.units import YUAN_PER_YI
 
 import logging
 logger = logging.getLogger(__name__)
@@ -53,20 +54,20 @@ STYLE_TO_INDUSTRY: Dict[str, str] = {
 class ActiveFundClassifier:
     """Overlay the active-funds registry onto the ``etfs`` state dict.
 
-    ``funds_by_owner`` is injectable ({owner_id: [funds]} — tests or a
-    narrowed selection); the default loads every owner file via
-    :func:`active_funds_by_owner`.  Only ``venue=etf`` entries
+    ``funds_by_issuer`` is injectable ({issuer_id: [funds]} — tests or a
+    narrowed selection); the default loads every issuer file via
+    :func:`active_funds_by_issuer`.  Only ``venue=etf`` entries
     participate; the OTC entries of the registry are curated reference
     data with no classification consumer.
     """
 
     def __init__(
         self,
-        funds_by_owner: Optional[Dict[str, List[ActiveFund]]] = None,
+        funds_by_issuer: Optional[Dict[str, List[ActiveFund]]] = None,
     ) -> None:
-        self._funds_by_owner: Dict[str, List[ActiveFund]] = (
-            funds_by_owner if funds_by_owner is not None
-            else active_funds_by_owner())
+        self._funds_by_issuer: Dict[str, List[ActiveFund]] = (
+            funds_by_issuer if funds_by_issuer is not None
+            else active_funds_by_issuer())
 
     def _industry_of(self, fund: ActiveFund) -> Optional[str]:
         """Theme industry for one fund's style; None when unmappable."""
@@ -77,10 +78,10 @@ class ActiveFundClassifier:
         return industry
 
     def _listed_funds(self) -> List[Tuple[str, ActiveFund]]:
-        """(owner_id, fund) for every venue=etf registry entry."""
+        """(issuer_id, fund) for every venue=etf registry entry."""
         out: List[Tuple[str, ActiveFund]] = []
-        for owner_id, funds in sorted(self._funds_by_owner.items()):
-            out.extend((owner_id, f) for f in funds if f.venue == VENUE_ETF)
+        for issuer_id, funds in sorted(self._funds_by_issuer.items()):
+            out.extend((issuer_id, f) for f in funds if f.venue == VENUE_ETF)
         return out
 
     def classify(self, etfs: Dict[str, Any], verbose: bool = True) -> Dict[str, Any]:
@@ -90,7 +91,7 @@ class ActiveFundClassifier:
         n_overridden = 0
         n_added = 0
 
-        for owner_id, fund in self._listed_funds():
+        for issuer_id, fund in self._listed_funds():
             industry_id = self._industry_of(fund)
             if industry_id is None:
                 continue
@@ -102,13 +103,14 @@ class ActiveFundClassifier:
                 existing["is_industry_not_strategy"] = False
                 # name/exchange/parent stay as the keyword path produced
                 # them (exchange trading names are the UI convention for
-                # listed ETFs); owner/aum are FILLED from the registry
+                # listed ETFs); issuer/aum are FILLED from the registry
                 # when the unmatched-funds path left them unset (it
-                # matches owners only via the CSV/alias paths).
-                if not existing.get("owner_id"):
-                    existing["owner_id"] = owner_id
-                if existing.get("aum_yi") is None and fund.aum_yi is not None:
-                    existing["aum_yi"] = fund.aum_yi
+                # matches issuers only via the CSV/alias paths).
+                if not existing.get("issuer_id"):
+                    existing["issuer_id"] = issuer_id
+                if existing.get("aum") is None and fund.aum_yi is not None:
+                    # registry aum_yi is 亿元 — scale to the DB's yuan
+                    existing["aum"] = fund.aum_yi * YUAN_PER_YI
                 n_overridden += 1
                 continue
 
@@ -127,14 +129,15 @@ class ActiveFundClassifier:
                 "sector_id": ACTIVE_SECTOR_ID,
                 "industry_id": industry_id,
                 "is_industry_not_strategy": False,
-                "aum_yi": fund.aum_yi,
-                "owner_id": owner_id,
+                "aum": None if fund.aum_yi is None
+                       else fund.aum_yi * YUAN_PER_YI,
+                "issuer_id": issuer_id,
             }
             n_added += 1
 
         if verbose:
             n_otc = sum(
-                1 for funds in self._funds_by_owner.values()
+                1 for funds in self._funds_by_issuer.values()
                 for f in funds if f.venue != VENUE_ETF)
             logger.info("    [ACTIVE] %d listed active ETFs tagged %s "
                         "(%d overridden, %d added; %d OTC registry funds not "

@@ -15,7 +15,7 @@ import {
   type StrategySelection,
 } from "@/lib/api-client";
 import type {
-  MaSpreadSecType,
+  StrategySecType,
   RunHistoryItem,
   StrategyBacktestResponse,
   StrategyRiskResponse,
@@ -42,14 +42,14 @@ export interface StrategyDataControls {
   /** Invalidate strategy caches + refetch everything for (code, secType)
    *   — used after a REMOTE process (process-id-tag poll) finishes.
    *   Resets the run selection (a finished run produces a NEW latest run). */
-  reload: (code: string, secType: MaSpreadSecType) => void;
+  reload: (code: string, secType: StrategySecType) => void;
   /** Display a historical run (seq_id) or the latest (null). */
   selectRun: (seqId: number | null) => void;
 }
 
 export function useStrategyData(
   searchCode: string | null,
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   selection: StrategySelection,
   faultTolerance: number,
 ): StrategyDataState & StrategyDataControls {
@@ -76,7 +76,7 @@ export function useStrategyData(
 
   useEffect(() => { backtestRef.current = displayBacktest; }, [displayBacktest]);
 
-  const loadFromDb = useCallback((code: string, secType: MaSpreadSecType) => {
+  const loadFromDb = useCallback((code: string, secType: StrategySecType) => {
     invalidateCacheForPrefix("/api/strategy/singleton/backtest");
     invalidateCacheForPrefix("/api/strategy/singleton/risks");
     invalidateCacheForPrefix("/api/strategy/singleton/run-history");
@@ -133,7 +133,7 @@ export function useStrategyData(
     if (searchCode) loadFromDb(searchCode, secType);
   }, [loadFromDb, searchCode, secType]);
 
-  const reload = useCallback((code: string, secType: MaSpreadSecType) => {
+  const reload = useCallback((code: string, secType: StrategySecType) => {
     // A finished run produces a NEW latest run — drop any historical
     // selection so the fresh run is what displays.
     seqRef.current = null;

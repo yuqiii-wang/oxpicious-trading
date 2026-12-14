@@ -26,6 +26,7 @@ from ._shared import (
     PATTERN_TABLE,
     PX_VOL_TABLE,
     amt_ratio_fragments,
+    fetch_lateral_input_rows,
     finalize_input_frame,
 )
 
@@ -61,7 +62,8 @@ async def fetch_momentum_inputs(
         f"ln(1.0 + m.momentum_{axis}::float8) AS logret_{axis}"
         for axis in MOMENTUM_AXES
     )
-    amt_select, amt_joins = amt_ratio_fragments(sec_type)
+    amt_select, amt_joins = amt_ratio_fragments(
+        sec_type, amount_alias="b")
     # analysis/analysis_signals/fetch/inputs/_momentum/momentum_inputs
     view = render_sql_view(
         "analysis/analysis_signals/fetch/inputs/_momentum/momentum_inputs",
@@ -78,7 +80,7 @@ async def fetch_momentum_inputs(
         amt_joins=frag(amt_joins),
         ohl_est_filter=frag(ohl_est_filter),
     )
-    rows = await conn.fetch(view.sql, *view.params)
+    rows = await fetch_lateral_input_rows(conn, view.sql, codes, (since,))
     if not rows:
         return pd.DataFrame(columns=_INPUT_COLUMNS)
     # Column-materialized ctor; the shared finalize step does the

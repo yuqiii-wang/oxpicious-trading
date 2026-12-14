@@ -6,6 +6,7 @@ import { wrapAsync, strParam, dateParam } from "../lib/http.js";
 import {
   getUsTreasuryDaily,
   getUsIndexDaily,
+  getUsShortRateDaily,
 } from "../services/market/usmacro.service.js";
 
 const router = Router();
@@ -28,6 +29,16 @@ router.get("/index", wrapAsync(async (req: Request, res: Response) => {
     end_date: dateParam(req, "end_date", { strict: true }),
   };
   const data = await getUsIndexDaily(query);
+  res.json(data);
+}));
+
+/** US overnight rates — SOFR + IORB (date-grain, v_us_short_rate_daily). */
+router.get("/rates", wrapAsync(async (req: Request, res: Response) => {
+  const query = {
+    start_date: dateParam(req, "start_date", { strict: true }),
+    end_date: dateParam(req, "end_date", { strict: true }),
+  };
+  const data = await getUsShortRateDaily(query);
   res.json(data);
 }));
 

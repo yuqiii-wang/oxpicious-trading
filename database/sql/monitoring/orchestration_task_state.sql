@@ -29,7 +29,7 @@
 --  row here (a resident riding a tier step still spawns every pass —
 --  it just dedupes onto the live process via the max_parallel claim).
 --
---  THE DATA PRE-CHECK (the 16:00 chain's run / don't-run gate, 2026-11-
+--  THE DATA PRE-CHECK (the nightly chain's run / don't-run gate, 2026-11-
 --  24): a service that declares one in the static tree
 --  database/sql/monitoring/static/orchestration_pre_checks/<dotted.
 --  service>.json is arranged by its DATA instead of the calendar — the
@@ -71,6 +71,20 @@
 --  window: never succeeded, or a no-period freq — occasionally /
 --  on_demand — or once).
 --
+--  THE GAP MEMORY + THE REPAIR PRIORITY (2026-12-13, user-directed "the
+--  maintainer can re-prioritize tasks and clear due status, etc, and
+--  re-arrange to pick up tasks from to run queue"): a row that is due on
+--  MISSING data (db_missing / csv_present / csv_missing) carries a
+--  per-gap ledger under missing_detail -> 'gap' (when this gap — the
+--  reading's evidence, hashed — was first arranged due, and whether it
+--  has PERSISTED through a clean run). Once the task exited normally
+--  since then with the gap unchanged and no dependency repaired its
+--  data since that exit, the row is SCHEDULED: not due again before its
+--  due_at — cleared for the to-run queue and the 10-minute queue
+--  driver, while the chain passes (nightly, 07:15 backfill) still retry
+--  it. And while such a row IS due, ``priority`` carries a repair bonus
+--  over the service_config rank: the queue runs repairs first.
+--
 --  Applied via monitoring/00_init.sql.
 -- ============================================================================
 
@@ -97,13 +111,13 @@ COMMENT ON COLUMN monitor.orchestration_task_state.service             IS 'The t
 COMMENT ON COLUMN monitor.orchestration_task_state.tier                IS 'The orchestration tier file stem the step belongs to (downloads_daily, analysis_daily, ...).';
 COMMENT ON COLUMN monitor.orchestration_task_state.step                IS 'The step''s numeric key within its tier file (display order context for the board).';
 COMMENT ON COLUMN monitor.orchestration_task_state.freq                IS 'The effective freq from the service_config static tree (the value the arrangement was computed with — the own file''s, else the default.json fallback''s).';
-COMMENT ON COLUMN monitor.orchestration_task_state.priority            IS 'The service''s service_config priority (the orchestration give-way rank; the queue section sorts by it — downloads outrank non-downloads, then frequency).';
+COMMENT ON COLUMN monitor.orchestration_task_state.priority IS 'The QUEUE priority: the service''s service_config priority plus the arranger''s repair bonus (REPAIR_PRIORITY_BONUS in server_cluster/monitor/arrangement.py) while the row is due on missing data — repairs run first, then downloads outrank non-downloads, then frequency. The board''s to-run queue sorts by it and the task engine starts by it. The give-way rank itself is read off service_config by the runner, never off this column (2026-12-13).';
 COMMENT ON COLUMN monitor.orchestration_task_state.state               IS 'Arrangement verdict — SMALLINT label code (static.label_dim ''orchestration_plan_state''): 0 = unknown (never arranged), 1 = due (run it in the arranged pass — the freq window re-opened, or the data pre-check found work), 2 = not_due (the freq window holds, once + a success ever, or the pre-check found no work — the pass skips the step).';
 COMMENT ON COLUMN monitor.orchestration_task_state.basis               IS 'The evidence behind the verdict — SMALLINT label code (static.label_dim ''orchestration_plan_basis''): 0 = calendar (no data pre-check declared — the freq-calendar rule decided), 1 = data_present (every expected session is in the service''s data table), 2 = db_missing (a session is absent from that table and no source-csv stage applies — the service runs to produce it), 3 = csv_present (absent from the table but its source csv is downloaded — a download skips, its build loads), 4 = csv_missing (absent and not downloaded either — a download runs, a build waits for it), 5 = check_failed (the pre-check itself errored — the service runs fail-open).';
 COMMENT ON COLUMN monitor.orchestration_task_state.missing_count        IS 'How many expected sessions the data pre-check found absent from the service''s data table — the sessions the verdict turns on (to fetch / to load / absent). 0 = none, or the calendar rule decided.';
-COMMENT ON COLUMN monitor.orchestration_task_state.missing_detail       IS 'The data pre-check''s session lists as JSON: the probed window, the absent sessions split by whether their source csv is staged, or the error for check_failed. NULL when the calendar rule decided.';
+COMMENT ON COLUMN monitor.orchestration_task_state.missing_detail IS 'The data pre-check''s session lists as JSON: the probed window, the absent sessions split by whether their source csv is staged, or the error for check_failed. NULL when the calendar rule decided. A row due on missing data also carries the arranger''s per-gap ledger under "gap" (first_arranged / signature / scheduled — the gap memory: the due status is cleared for the queue once the gap persisted through a clean run, 2026-12-13).';
 COMMENT ON COLUMN monitor.orchestration_task_state.last_success_at     IS 'The arrangement''s input snapshot: the service''s last normal-exit ended_at from monitor.service_audit at arrange time.';
-COMMENT ON COLUMN monitor.orchestration_task_state.due_at              IS 'When the freq window re-opens (last_success_at + period). NULL = no window to wait out: never succeeded (due now), or a no-period freq (occasionally / on_demand), or once (satisfied by any success — the state column carries the verdict). Residents (is_resident) hold no row here at all.';
+COMMENT ON COLUMN monitor.orchestration_task_state.due_at              IS 'When the freq window re-opens (last_success_at + period; for daily, the service''s own service_config start_time "HH:MM" Asia/Shanghai on the re-open date). NULL = no window to wait out: never succeeded (due now), or a no-period freq (occasionally / on_demand), or once (satisfied by any success — the state column carries the verdict). Residents (is_resident) hold no row here at all.';
 COMMENT ON COLUMN monitor.orchestration_task_state.arranged_at         IS 'When the arranger wrote this verdict (the board''s success-since-arranged demotion keys off it).';
 
 -- The board's queue scan: due rows awaiting their pass.

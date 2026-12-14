@@ -3,7 +3,7 @@
  */
 import { Router, type Request, type Response } from "express";
 import { wrapAsync, dateParam } from "../lib/http.js";
-import { getMacroDaily } from "../services/market/macro.service.js";
+import { getMacroDaily, listMacroThemes } from "../services/market/macro.service.js";
 
 const router = Router();
 
@@ -14,6 +14,13 @@ router.get("/", wrapAsync(async (req: Request, res: Response) => {
   };
   const data = await getMacroDaily(query);
   res.json(data);
+}));
+
+/** GET /api/macro/themes — the classification nav's macro-mode tree
+ *  (L1 macro scope → L2 asset class → the series items), off
+ *  stats.macro_classification. */
+router.get("/themes", wrapAsync(async (_req: Request, res: Response) => {
+  res.json(await listMacroThemes());
 }));
 
 export default router;

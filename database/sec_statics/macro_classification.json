@@ -1,0 +1,97 @@
+{
+  "comment": "Hand-curated US + Global + CN Macro classification — the authoritative source of record for stats.macro_classification (built by builds.classification). catalog maps L1 macro scope -> L2 asset class (order = display order); items maps L3 series code -> its classification + backing stats table (macro_source: macro_daily | us_index | us_treasury | us_short_rate | debt_omo | debt_repo | debt_outright_repo | debt_mlf | debt_lpr | pboc_afre_flow | pboc_afre_stock | pboc_official_reserve | pboc_depository_corp_survey | pboc_overseas_rmb_assets) + display unit. Adding a series = one item entry here (+ its catalog placement), then re-run builds.classification. The 'ust' code is synthetic: it names the whole stats.us_treasury yield curve (one row per tenor per day). The 'sofr'/'iorb' codes name the US overnight-rate series of stats.us_short_rate. The CN (中国宏观) items are what the PBoC DOES and PUBLISHES — never a market-traded price: (a) the policy side (administered rates + open-market operations; the 'cn macro' head-tag vocabulary of the stats.debt_* DDL banners) and (b) the PBoC's monthly STATISTICS (社会融资规模, money & credit, official reserve assets, overseas RMB holdings — the stats.pboc_* month-end tables, since 2026-12-05). Each CN code IS its source column, defined once in stats.v_cn_macro_series (one branch per series over the date-grain PBoC tables stats.debt_omo / debt_repo / debt_outright_repo / debt_mlf / debt_lpr and the month-end tables stats.pboc_afre_flow / pboc_afre_stock / pboc_official_reserve / pboc_depository_corp_survey / pboc_overseas_rmb_assets).",
+  "catalog": {
+    "US": {
+      "label": "美国宏观",
+      "industries": {
+        "US_RATES": { "label": "美债利率", "slug": "us_rates" },
+        "US_EQUITY": { "label": "美股指数", "slug": "us_equity" },
+        "US_FX": { "label": "美元汇率", "slug": "us_fx" }
+      }
+    },
+    "GLOBAL": {
+      "label": "全球宏观",
+      "industries": {
+        "PRECIOUS_METAL": { "label": "贵金属", "slug": "precious_metal" },
+        "ENERGY": { "label": "能源", "slug": "energy" },
+        "CRYPTO": { "label": "加密货币", "slug": "crypto" }
+      }
+    },
+    "CN": {
+      "label": "中国宏观",
+      "industries": {
+        "CN_POLICY_RATE": { "label": "政策利率", "slug": "cn_policy_rate" },
+        "CN_LIQUIDITY": { "label": "流动性投放", "slug": "cn_liquidity" },
+        "CN_SOCIAL_FINANCING": { "label": "社会融资", "slug": "cn_social_financing" },
+        "CN_MONEY_CREDIT": { "label": "货币信贷", "slug": "cn_money_credit" },
+        "CN_OFFICIAL_RESERVE": { "label": "官方储备", "slug": "cn_official_reserve" },
+        "CN_FOREIGN_HOLDING": { "label": "境外人民币资产", "slug": "cn_foreign_holding" }
+      }
+    }
+  },
+  "items": {
+    "ust": { "name": "美国国债收益率曲线", "sector_id": "US", "industry_id": "US_RATES", "macro_source": "us_treasury", "unit": "%" },
+    "sofr": { "name": "担保隔夜融资利率SOFR", "sector_id": "US", "industry_id": "US_RATES", "macro_source": "us_short_rate", "unit": "%" },
+    "iorb": { "name": "准备金利率IORB", "sector_id": "US", "industry_id": "US_RATES", "macro_source": "us_short_rate", "unit": "%" },
+    "SPX": { "name": "标普500", "sector_id": "US", "industry_id": "US_EQUITY", "macro_source": "us_index", "unit": "pts" },
+    "IXIC": { "name": "纳斯达克综合", "sector_id": "US", "industry_id": "US_EQUITY", "macro_source": "us_index", "unit": "pts" },
+    "DJI": { "name": "道琼斯工业", "sector_id": "US", "industry_id": "US_EQUITY", "macro_source": "us_index", "unit": "pts" },
+    "DXY": { "name": "美元指数", "sector_id": "US", "industry_id": "US_FX", "macro_source": "us_index", "unit": "pts" },
+    "Au99.99": { "name": "上海金99.99", "sector_id": "GLOBAL", "industry_id": "PRECIOUS_METAL", "macro_source": "macro_daily", "unit": "CNY/克" },
+    "Ag99.99": { "name": "上海银99.99", "sector_id": "GLOBAL", "industry_id": "PRECIOUS_METAL", "macro_source": "macro_daily", "unit": "CNY/kg" },
+    "GC": { "name": "COMEX黄金主力连续", "sector_id": "GLOBAL", "industry_id": "PRECIOUS_METAL", "macro_source": "macro_daily", "unit": "USD/ozt" },
+    "SI": { "name": "COMEX白银主力连续", "sector_id": "GLOBAL", "industry_id": "PRECIOUS_METAL", "macro_source": "macro_daily", "unit": "USD/ozt" },
+    "NG": { "name": "NYMEX天然气主力连续", "sector_id": "GLOBAL", "industry_id": "ENERGY", "macro_source": "macro_daily", "unit": "USD/MMBtu" },
+    "CL": { "name": "NYMEX原油WTI主力连续", "sector_id": "GLOBAL", "industry_id": "ENERGY", "macro_source": "macro_daily", "unit": "USD/bbl" },
+    "BTC": { "name": "比特币", "sector_id": "GLOBAL", "industry_id": "CRYPTO", "macro_source": "macro_daily", "unit": "USD" },
+    "ETH": { "name": "以太坊", "sector_id": "GLOBAL", "industry_id": "CRYPTO", "macro_source": "macro_daily", "unit": "USD" },
+    "omo_rate": { "name": "OMO 7天逆回购利率", "sector_id": "CN", "industry_id": "CN_POLICY_RATE", "macro_source": "debt_omo", "unit": "%" },
+    "omo_rate_1d": { "name": "OMO隔夜逆回购利率", "sector_id": "CN", "industry_id": "CN_POLICY_RATE", "macro_source": "debt_omo", "unit": "%" },
+    "mlf_rate": { "name": "MLF中期借贷便利利率", "sector_id": "CN", "industry_id": "CN_POLICY_RATE", "macro_source": "debt_mlf", "unit": "%" },
+    "lpr_1y": { "name": "LPR 1年期", "sector_id": "CN", "industry_id": "CN_POLICY_RATE", "macro_source": "debt_lpr", "unit": "%" },
+    "lpr_5y": { "name": "LPR 5年期以上", "sector_id": "CN", "industry_id": "CN_POLICY_RATE", "macro_source": "debt_lpr", "unit": "%" },
+    "omo_quantity": { "name": "OMO 7天逆回购操作量", "sector_id": "CN", "industry_id": "CN_LIQUIDITY", "macro_source": "debt_omo", "unit": "亿元" },
+    "omo_quantity_1d": { "name": "OMO隔夜逆回购操作量", "sector_id": "CN", "industry_id": "CN_LIQUIDITY", "macro_source": "debt_omo", "unit": "亿元" },
+    "repo_net_injection": { "name": "逆回购净投放", "sector_id": "CN", "industry_id": "CN_LIQUIDITY", "macro_source": "debt_repo", "unit": "亿元" },
+    "repo_cumulative": { "name": "逆回购余额", "sector_id": "CN", "industry_id": "CN_LIQUIDITY", "macro_source": "debt_repo", "unit": "亿元" },
+    "outright_repo_quantity": { "name": "买断式逆回购操作量", "sector_id": "CN", "industry_id": "CN_LIQUIDITY", "macro_source": "debt_outright_repo", "unit": "亿元" },
+    "mlf_quantity": { "name": "MLF操作量", "sector_id": "CN", "industry_id": "CN_LIQUIDITY", "macro_source": "debt_mlf", "unit": "亿元" },
+    "afre_flow": { "name": "社会融资规模增量", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_rmb_loans": { "name": "社融增量·人民币贷款", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_fx_loans": { "name": "社融增量·外币贷款", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_entrusted_loans": { "name": "社融增量·委托贷款", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_trust_loans": { "name": "社融增量·信托贷款", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_undiscounted_ba": { "name": "社融增量·未贴现银行承兑汇票", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_corporate_bonds": { "name": "社融增量·企业债券", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_government_bonds": { "name": "社融增量·政府债券", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_equity_financing": { "name": "社融增量·股票融资", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_abs": { "name": "社融增量·资产支持证券", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_loans_written_off": { "name": "社融增量·贷款核销", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_flow", "unit": "亿元" },
+    "afre_stock": { "name": "社会融资规模存量", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_stock", "unit": "万亿元" },
+    "afre_stock_growth_pct": { "name": "社融存量同比增速", "sector_id": "CN", "industry_id": "CN_SOCIAL_FINANCING", "macro_source": "pboc_afre_stock", "unit": "%" },
+    "m2": { "name": "M2 货币和准货币", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "m1": { "name": "M1 货币", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "m0": { "name": "M0 流通中货币", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "m2_yoy_pct": { "name": "M2 同比增速", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "%" },
+    "m1_yoy_pct": { "name": "M1 同比增速", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "%" },
+    "m0_yoy_pct": { "name": "M0 同比增速", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "%" },
+    "quasi_money": { "name": "准货币", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "domestic_credit": { "name": "国内信贷", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "claims_on_government": { "name": "对政府债权（净）", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "claims_on_nonfin_sectors": { "name": "对非金融部门债权", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "claims_on_other_fin_sectors": { "name": "对其他金融部门债权", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "net_foreign_assets": { "name": "国外净资产", "sector_id": "CN", "industry_id": "CN_MONEY_CREDIT", "macro_source": "pboc_depository_corp_survey", "unit": "亿元" },
+    "reserve_fx": { "name": "外汇储备", "sector_id": "CN", "industry_id": "CN_OFFICIAL_RESERVE", "macro_source": "pboc_official_reserve", "unit": "亿美元" },
+    "reserve_gold": { "name": "黄金储备（市值）", "sector_id": "CN", "industry_id": "CN_OFFICIAL_RESERVE", "macro_source": "pboc_official_reserve", "unit": "亿美元" },
+    "reserve_gold_10k_oz": { "name": "黄金储备（万盎司）", "sector_id": "CN", "industry_id": "CN_OFFICIAL_RESERVE", "macro_source": "pboc_official_reserve", "unit": "万盎司" },
+    "reserve_imf_position": { "name": "基金组织储备头寸", "sector_id": "CN", "industry_id": "CN_OFFICIAL_RESERVE", "macro_source": "pboc_official_reserve", "unit": "亿美元" },
+    "reserve_sdr_holdings": { "name": "特别提款权", "sector_id": "CN", "industry_id": "CN_OFFICIAL_RESERVE", "macro_source": "pboc_official_reserve", "unit": "亿美元" },
+    "reserve_other": { "name": "其他储备资产", "sector_id": "CN", "industry_id": "CN_OFFICIAL_RESERVE", "macro_source": "pboc_official_reserve", "unit": "亿美元" },
+    "reserve_total": { "name": "官方储备资产合计", "sector_id": "CN", "industry_id": "CN_OFFICIAL_RESERVE", "macro_source": "pboc_official_reserve", "unit": "亿美元" },
+    "overseas_equities": { "name": "境外持有境内股票", "sector_id": "CN", "industry_id": "CN_FOREIGN_HOLDING", "macro_source": "pboc_overseas_rmb_assets", "unit": "亿元" },
+    "overseas_bonds": { "name": "境外持有境内债券", "sector_id": "CN", "industry_id": "CN_FOREIGN_HOLDING", "macro_source": "pboc_overseas_rmb_assets", "unit": "亿元" },
+    "overseas_loans": { "name": "境外持有境内贷款", "sector_id": "CN", "industry_id": "CN_FOREIGN_HOLDING", "macro_source": "pboc_overseas_rmb_assets", "unit": "亿元" },
+    "overseas_deposits": { "name": "境外持有境内存款", "sector_id": "CN", "industry_id": "CN_FOREIGN_HOLDING", "macro_source": "pboc_overseas_rmb_assets", "unit": "亿元" },
+    "overseas_total": { "name": "境外持有境内人民币资产合计", "sector_id": "CN", "industry_id": "CN_FOREIGN_HOLDING", "macro_source": "pboc_overseas_rmb_assets", "unit": "亿元" }
+  }
+}

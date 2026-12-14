@@ -30,20 +30,19 @@
  *   Index → /api/index/themes + /api/index/strategy-themes
  *   Stock → /api/stock/themes + /api/stock/strategy-themes
  *   Debt  → /api/analysis/debt/themes (the ChinaBond yield-curve tree —
- *     L1 risk class → L2 curve family → the rating curve; 2026-11-30,
- *     user-directed "in analysis signals by short term to run signal
- *     rule for one curve"): picking ONE CURVE in the debt scope runs
- *     the SHORT-TERM SIGNAL RULE on it (DebtCurveSignalPanel — the
- *     pipeline's recent-high determination: Wilder RSI(30) of the
- *     yield vs its shifted-252-row top-2% bar — recently high = BUY
- *     the bond, otherwise SELL), replacing the equity branch's
- *     OHLC/trend panel (curves have no OHLC of their own). Bond
- *     indices / ETFs ride as ordinary index / etf items under sector
- *     债券, as before.
+ *     L1 risk class → L2 curve family → the rating curve): picking ONE CURVE
+ *     in the debt scope runs the Roof/Floor Trendlines signal rules on it
+ *     (DebtCurveSignalPanel — a toggle bar switches between Roof/Floor
+ *     Rejection / Roof/Floor Touch / Trendline Rejection; every type obeys
+ *     the debt axiom: the BUY marker sits at the yield HIGH (the roof), the
+ *     SELL marker at the yield LOW (the floor)), replacing the equity
+ *     branch's OHLC/trend panel (curves have no OHLC of their own). Bond
+ *     indices / ETFs ride as ordinary index / etf items under sector 债券,
+ *     as before.
  */
 import { useEffect, useMemo, useState } from "react";
-import { Box, Chip, Typography } from "@mui/material";
-import { SecNavShell, useSecNav, DEBT_NAV_SOURCE } from "@/shared/components/sec-nav";
+import { Box, Chip, CircularProgress, Typography } from "@mui/material";
+import { SecNavShell, useSecNav, DEBT_NAV_SOURCE, defaultDebtTenor } from "@/shared/components/sec-nav";
 import type { SecNavSecType, SecNavThemesSource } from "@/shared/components/sec-nav";
 import { ChipRow } from "@/shared/components/sec-classification/ChipRow";
 import { useChartData } from "@/shared/charts/base-chart";
@@ -134,10 +133,11 @@ export default function RecentMovementsPage() {
   useEffect(() => {
     setPickedTenor(null);
   }, [nav.searchCode]);
-  const effTenor =
-    pickedTenor ?? (curveTenors.includes("10y") ? "10y" : curveTenors[0]);
+  const effTenor = pickedTenor ?? defaultDebtTenor(curveTenors);
   const tenorRow =
-    isDebt && curveTenors.length > 0 ? (
+    isDebt &&
+    nav.searchCode != null &&
+    (curveTenors.length > 0 || registry.loading) ? (
       <ChipRow label="Tenor" chipSize="small">
         {curveTenors.map((t) => (
           <Chip
@@ -151,21 +151,27 @@ export default function RecentMovementsPage() {
             sx={{ fontSize: "0.7rem", height: 22 }}
           />
         ))}
+        {registry.loading && (
+          <CircularProgress size={16} sx={{ alignSelf: "center", ml: 0.5 }} />
+        )}
       </ChipRow>
     ) : undefined;
 
   return (
     <SecNavShell
       nav={nav}
-      title="Short-Term Tech"
+      title="Short-Term Movs"
       backPath="/analysis/signals"
       backLabel="back to signals"
       subtitle="Per-security recent price-movement signals — pick a security via
             the classification nav or code search to see its signal-marked
             price trend (buy/sell markers over the full signal history).
-            In the Debt scope the pick is a yield CURVE: the short-term
-            signal rule runs on it (recently-high-yield buy / sell); the
-            tenor rides the nav's Tenor row."
+            In the Debt scope the pick is a yield CURVE: the curve signal
+            rules run on it with a signal-type toggle bar (Roof/Floor
+            Rejection / Roof/Floor Touch / Trendline Rejection / Policy
+            Bound / Stock-Bond See-Saw — each type's own BUY/SELL triggers
+            are the RULES above the chart); the tenor rides the nav's
+            Tenor row."
       secTypes={["etf", "index", "stock", "debt"]}
       refreshTooltip="Refresh the classification trees (bypass cache)"
       errorPrefix="classification data"

@@ -20,6 +20,7 @@ from builds.stock._helpers.pe_processing import (
     _read_sse_pe_files,
     _read_archive_trend_files,
     fetch_pe_estimate_candidates,
+    collect_pe_loss_marks,
     estimate_missing_pe_async,
 )
 from builds.stock._helpers.etf_membership import (
@@ -38,7 +39,8 @@ __all__ = [
     # pe_processing
     "PE_ESTIMATE_MAX_MONTHS",
     "_read_sse_pe_files", "_read_archive_trend_files",
-    "fetch_pe_estimate_candidates", "estimate_missing_pe_async",
+    "fetch_pe_estimate_candidates", "collect_pe_loss_marks",
+    "estimate_missing_pe_async",
     # etf_membership
     "ETF_WEIGHT_THRESHOLD", "compute_is_in_index_or_etf_async",
 ]

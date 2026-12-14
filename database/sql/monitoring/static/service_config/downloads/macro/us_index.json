@@ -1,0 +1,15 @@
+{
+  "service": "downloads.macro.us_index",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "15:30",
+  "dependent_prev_task": [],
+  "priority": 170,
+  "schedule": "every A-share trading date, in the 21:00 nightly chain (downloads_daily step 34, src_host tencent)",
+  "notes": "US equity index daily incremental (tencent 10-day settled tail -> sina 1-day quote -> sina kline tail) -> temps/us_index/*_daily_*.csv; full 2020+ archive lives in downloads_once (downloads.macro.us_index.archive).",
+  "source_ref": "scripts/orchestration/downloads_daily.json",
+  "updated_at": "2026-12-13T03:30:08.058560+00:00"
+}

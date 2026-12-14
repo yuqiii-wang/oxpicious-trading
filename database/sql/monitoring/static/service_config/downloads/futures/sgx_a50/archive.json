@@ -1,0 +1,14 @@
+{
+  "service": "downloads.futures.sgx_a50.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-time setup/backfill; no recurring schedule (re-run on demand)",
+  "notes": "One-time full-history (2016+) SGX A50 futures archive (eastmoney -> sina CHA50CFD); daily updates run via downloads.futures.sgx_a50.",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-13T03:29:18.961543+00:00"
+}

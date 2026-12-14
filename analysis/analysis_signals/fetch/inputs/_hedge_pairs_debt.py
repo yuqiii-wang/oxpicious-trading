@@ -99,10 +99,9 @@ from _common.build_commons import rec_cols
 from _common.df_utils import (corr_from_running_sums, epoch_col_to_dt64,
                               grouped_rolling_agg, grouped_rolling_quantile,
                               grouped_shift, host_array)
-from _common.labels import (BOND_TENOR_CODE, CREDIT_CURVE_CODE,
-                            SEC_TYPE_CODE)
+from _common.labels import (BOND_TENOR_CODE, BOND_TENOR_STD_MAX_CODE,
+                            CREDIT_CURVE_CODE, SEC_TYPE_CODE)
 from _common.sql_views import frag, render_sql_view
-from analysis.trends.trend_state import _wilder_rsi
 
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.fetch.inputs import _hedge_pairs as hp
@@ -229,7 +228,10 @@ def rsi_level_columns() -> tuple[str, ...]:
     SHIFTED one row (``ybar_h{p}_w{w}`` / ``ybar_l{p}_w{w}``), the
     recently-high / low STATE bools (``yhi{p}_w{w}`` / ``ylo{p}_w{w}``)
     and their state-run ENTRY signals (``yhie{p}_w{w}`` /
-    ``yloe{p}_w{w}``); on a PAIR frame each carries the ``_b`` suffix."""
+    ``yloe{p}_w{w}``); on a PAIR frame each carries the ``_b`` suffix.
+    The VALUES are READ from the analysis.debt_roof_floor_lines lattice
+    (debt_analytics owns the kernel — fetch_yield_rsi below); this
+    tuple is the frame contract only."""
     cols: list[str] = []
     for w in cfg.HP_DEBT_RSI_WINDOWS:
         suf = f"_w{w}"
@@ -241,57 +243,27 @@ def rsi_level_columns() -> tuple[str, ...]:
     return tuple(cols)
 
 
-def attach_yield_rsi(curve: pd.DataFrame) -> pd.DataFrame:
-    """The yield legs' RSI gauges per (code, date), on each curve's OWN
-    calendar — the LOGIC ANCHOR's "recently high / low" determination
-    (2026-11-30, user-directed "if debt yield is recently high should
-    buy, otherwise sell" + "not necessarily rsi, study more …"; the
-    study temp_scripts/hp_debt_recent_state_study_2026-11-30.py — the
-    winner among the measured families: Wilder RSI ON THE YIELD LEVEL,
-    at debt-specific windows 30/25, NOT the equity grid 10/14):
-
-    ``yrsi_w{w}``      the Wilder RSI(window) of the yield level (the
-                       analysis.trends kernel — the mov_rsi contract);
-    ``ybar_h/l{p}``    the RSI's own trailing HP_DEBT_RSI_RANK_WINDOW-row
-                       percentile bars, SHIFTED one row (the family's bar
-                       convention — no look-ahead);
-    ``yhi{p}``/``ylo{p}``   the recently-high / low STATE: the RSI in the
-                       top / bottom tail of its own history (HIGH RSI on
-                       a yield = the yield stretched high = the bond at
-                       its all-year LOW price — the BUY polarity);
-    ``yhie{p}``/``yloe{p}`` the STATE-run's first day (the prior row
-                       outside the state) — the anchor-signal class.
-
-    Whole-frame grouped ops (the kernel + grouped_rolling_quantile +
-    grouped_shift); no look-ahead."""
-    keys = ["code"]
-    out = curve.rename(columns={"yld": "price"})
-    for w in cfg.HP_DEBT_RSI_WINDOWS:
-        suf = f"_w{w}"
-        col = f"yrsi{suf}"
-        out[col] = _wilder_rsi(out, w)
-        out = out.drop(columns=["_trend_delta"])
-        for p in cfg.HP_DEBT_RSI_TAILS:
-            for name, quant in ((f"ybar_h{p}{suf}", 1.0 - p / 100.0),
-                                (f"ybar_l{p}{suf}", p / 100.0)):
-                out[name] = grouped_shift(
-                    out.assign(_raw=grouped_rolling_quantile(
-                        out, keys, col, cfg.HP_DEBT_RSI_RANK_WINDOW,
-                        cfg.HP_DEBT_RSI_RANK_MIN, quant)),
-                    keys, ["_raw"], out_names=["_s"], periods=1,
-                )["_s"]
-            high = (out[col] >= out[f"ybar_h{p}{suf}"]).fillna(False)
-            low = (out[col] <= out[f"ybar_l{p}{suf}"]).fillna(False)
-            out[f"yhi{p}{suf}"] = high
-            out[f"ylo{p}{suf}"] = low
-            for state, ent in ((high, f"yhie{p}{suf}"),
-                               (low, f"yloe{p}{suf}")):
-                prev = grouped_shift(
-                    out.assign(_s=state.astype("float64")), keys,
-                    ["_s"], out_names=["_p"], periods=1,
-                )["_p"]
-                out[ent] = state & (prev.fillna(0.0) == 0.0)
-    return out[["code", "date", *rsi_level_columns()]]
+# the LATTICE's stored column -> the frame contract's column, per
+# (window w x rank tail p): debt_analytics computes the vocabulary on
+# the yield series (analysis.debt_roof_floor_lines — the kernel, the
+# shifted top / bottom rank bars, the recently-high / low states and
+# their 0->1 entry edges); the fetch maps it 1:1
+_LATTICE_TO_FRAME: dict[str, str] = {
+    src: dst
+    for w in cfg.HP_DEBT_RSI_WINDOWS
+    for p in cfg.HP_DEBT_RSI_TAILS
+    for src, dst in (
+        (f"yrsi_bar_h{p}_{w}", f"ybar_h{p}_w{w}"),
+        (f"yrsi_bar_l{p}_{w}", f"ybar_l{p}_w{w}"),
+        (f"recent_high{p}_{w}", f"yhi{p}_w{w}"),
+        (f"recent_low{p}_{w}", f"ylo{p}_w{w}"),
+        (f"recent_high_ent{p}_{w}", f"yhie{p}_w{w}"),
+        (f"recent_low_ent{p}_{w}", f"yloe{p}_w{w}"),
+    )
+}
+_LATTICE_RSI: dict[str, str] = {
+    f"yrsi_{w}": f"yrsi_w{w}" for w in cfg.HP_DEBT_RSI_WINDOWS
+}
 
 
 def seesaw_columns() -> tuple[str, ...]:
@@ -339,12 +311,37 @@ def attach_pair_seesaw(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def tenor_years(token: str) -> float:
-    """A bond_tenor label token → years ('1y' 1.0, '30y' 30.0, '6m' 0.5,
-    '9m' 0.75) — the par-bond maturity of a leg's price image."""
+    """A standard bond_tenor label token → years ('1y' 1.0, '30y' 30.0,
+    '6m' 0.5, '9m' 0.75) — the par-bond maturity of a leg's price image."""
     unit, n = token[-1], float(token[:-1])
     if unit == "y":
         return n
     return n / 12.0 if unit == "m" else n / 365.0
+
+
+def effective_maturity(token: str,
+                       std_tenors: list[str] | tuple[str, ...] | None = None,
+                       ) -> float:
+    """Par-bond maturity (years) for a standard OR composite mean tenor
+    ('all' / 'short' <= 1y / 'long' > 1y). For composite buckets, returns
+    the arithmetic mean of ``tenor_years`` across the curve's published
+    standard tenors in that bucket."""
+    if token not in ("all", "short", "long"):
+        return tenor_years(token)
+    if not std_tenors:
+        raise ValueError(
+            f"effective_maturity({token!r}) requires published standard tenors"
+        )
+    yrs = [tenor_years(t) for t in std_tenors]
+    if token == "short":
+        yrs = [y for y in yrs if y <= 1.0]
+    elif token == "long":
+        yrs = [y for y in yrs if y > 1.0]
+    if not yrs:
+        raise ValueError(
+            f"curve has no standard tenors in composite bucket {token!r}"
+        )
+    return float(sum(yrs) / len(yrs))
 
 
 def par_bond_modified_duration(yld_pct: np.ndarray,
@@ -446,9 +443,11 @@ class DebtPairInputs:
                    calendar (attach_yield_level)
       yield_rsi    (code, date, yrsi_w{w}, ybar_*, yhi*, ylo*, yhie*,
                    yloe*) — the legs' RSI gauges on the yield LEVEL: the
-                   logic-anchor's "recently high / low" determination
-                   (attach_yield_rsi; the wash's recent-high anchor
-                   class + the bond stance read them)
+                   logic-anchor's "recently high / low" determination,
+                   READ from the analysis.debt_roof_floor_lines lattice
+                   (debt_analytics owns the computation — fetch_yield_
+                   rsi; the wash's recent-high anchor class + the bond
+                   stance read them)
       yield_leg    (code, date, price) — the legs' price images
       yield_comp   yield_leg + the family's RSI / bar gauges + the trend
                    gauges — each yield leg's own per-curve gauges; kept OUT
@@ -463,6 +462,12 @@ class DebtPairInputs:
     """
 
     def __init__(self, conn, legs: list[DebtYieldLeg] | None = None) -> None:
+        """``conn`` — this class is a PURE FETCH holder (every read is
+        SRC: the base stats table, the debt curves, the classification,
+        analysis.debt_equity_premium, the debt_analytics lattice); the
+        callers pass the lag-gated READ connection
+        (RuleEntry.read_conn / amain's read_conn), never the pipeline's
+        write conn."""
         self.conn = conn
         self.legs: list[DebtYieldLeg] = (
             legs if legs is not None
@@ -558,6 +563,20 @@ class DebtPairInputs:
                 np.array([p[1] for p in pairs], dtype="float64"))
         return out
 
+    async def _fetch_std_tenors(self) -> dict[str, list[str]]:
+        """Published standard tenors (codes <= BOND_TENOR_STD_MAX_CODE) per
+        ChinaBond curve — used to compute the exact effective mean maturity
+        of composite mean legs ('all' / 'short' / 'long')."""
+        view = render_sql_view(
+            _VIEW_ROOT + "debt_std_tenors",
+            std_max_code=BOND_TENOR_STD_MAX_CODE,
+        )
+        rows = await self.conn.fetch(view.sql, *view.params)
+        out: dict[str, list[str]] = {}
+        for r in rows:
+            out.setdefault(str(r["curve"]), []).append(str(r["tenor"]))
+        return out
+
     async def _fetch_yield_levels(
             self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
         """Every yield leg's LEVEL: {leg code: (epoch, yld)} — the
@@ -584,6 +603,42 @@ class DebtPairInputs:
         df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
         return df
 
+    async def _fetch_yield_rsi(self) -> pd.DataFrame:
+        """The yield legs' RSI DETERMINATION gauges per (code, date),
+        READ from the analysis.debt_roof_floor_lines lattice —
+        debt_analytics owns the Wilder-RSI kernel, the shifted rank
+        bars, the recently-high / low states and their entry edges
+        (2026-12-02, user-directed "debt signal should check from
+        analysis debt data rather than ad-hoc computation from
+        somewhere else"; the lattice spans windows 30/25/6 x tails 2/5
+        both sides — rsi6 present since the same day, user-directed
+        "rsi 6 should also be present"). The nightlies order
+        debt_analytics (analysis_daily step 9) BEFORE this pipeline
+        (step 10), so the lattice is current at read time. The lattice
+        columns map 1:1 onto the frame contract (_LATTICE_TO_FRAME);
+        the state / entry smallints land as pure bools (a NULL warm-up
+        row reads False — the stored contract), the RSI / bar columns
+        as float64."""
+        view = render_sql_view(_VIEW_ROOT + "debt_yield_rsi")
+        rows = await self.conn.fetch(view.sql, *view.params)
+        cols = ["curve", "tenor", "date",
+                *_LATTICE_RSI, *_LATTICE_TO_FRAME]
+        if not rows:
+            return pd.DataFrame(columns=cols)
+        df = pd.DataFrame(rec_cols(rows), columns=cols)
+        df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
+        token = {v: k for k, v in BOND_TENOR_CODE.items()}
+        df["code"] = df["curve"] + "_" + df["tenor"].map(token)
+        df = df.rename(columns={**_LATTICE_RSI, **_LATTICE_TO_FRAME})
+        for col in _LATTICE_TO_FRAME.values():
+            if col.startswith(("yhi", "ylo")):   # yhi/ylo/yhie/yloe
+                df[col] = df[col].fillna(0).eq(1)
+            else:                                # yrsi / ybar floats
+                df[col] = df[col].astype("float64")
+        for col in _LATTICE_RSI.values():
+            df[col] = df[col].astype("float64")
+        return df[["code", "date", *rsi_level_columns()]]
+
     # -- build --------------------------------------------------------------
     async def build(self) -> bool:
         """Resolve the universe and build every frame; False when the
@@ -595,6 +650,7 @@ class DebtPairInputs:
         codes = [p["leg_a"] for p in pairs]
         self.index_legs = await self._fetch_index_closes(sorted(set(codes)))
         levels = await self._fetch_yield_levels()
+        std_tenors = await self._fetch_std_tenors()
         self.premium = await self._fetch_premium(sorted(set(codes)))
         if self.index_legs.empty or not levels:
             logger.warning("[hedge_pairs] debt mode: a leg carries no "
@@ -616,11 +672,12 @@ class DebtPairInputs:
             epochs, yld = level
             ok = np.isfinite(yld)
             epochs, yld = host_array(epochs[ok]), host_array(yld[ok])
-            price = bond_price_image(yld, maturity=leg.maturity)
+            maturity = effective_maturity(leg.tenor, std_tenors.get(leg.curve))
+            price = bond_price_image(yld, maturity=maturity)
             price_parts.append(_epoch_frame(leg.code, epochs, price, "price"))
             curve_parts.append(_epoch_frame(leg.code, epochs, yld, "yld"))
             d_mod = float(par_bond_modified_duration(
-                yld[len(yld) - 1:], leg.maturity)[0])
+                yld[len(yld) - 1:], maturity)[0])
             built.append(leg.code)
             summary.append(f"{leg.code} {len(yld)} rows, last "
                            f"{yld[-1]:.4f}% (D_mod {d_mod:.2f}), image "
@@ -657,7 +714,10 @@ class DebtPairInputs:
         # the legs' RSI gauges on the yield LEVEL — the logic-anchor's
         # "recently high / low" determination (the same (leg B, date)
         # join; the wash's recent-high anchor class + the bond stance)
-        self.yield_rsi = attach_yield_rsi(self.curve)
+        # — READ from the analysis.debt_roof_floor_lines lattice
+        # (debt_analytics owns the computation; the nightly orders it
+        # step 9 before this pipeline's step 10)
+        self.yield_rsi = await self._fetch_yield_rsi()
         self.yield_comp = attach_component_rsi(self.yield_leg).merge(
             self.yield_trend, on=["code", "date"], how="left") \
             .sort_values(sort_keys).reset_index(drop=True)
@@ -675,7 +735,8 @@ async def resolve_hedge_debt_pairs(conn) -> list[dict]:
 
 __all__ = ["DebtPairInputs", "DebtYieldLeg", "resolve_hedge_debt_pairs",
            "bond_price_image", "par_bond_modified_duration", "tenor_years",
-           "attach_yield_trend", "attach_yield_level", "attach_yield_rsi",
-           "attach_pair_seesaw", "yield_z_token", "yield_trend_columns",
+           "effective_maturity",
+           "attach_yield_trend", "attach_yield_level",
+           "yield_z_token", "yield_trend_columns",
            "level_columns", "rsi_level_columns", "seesaw_columns",
            "ERP_CONTEXT_COLUMNS"]

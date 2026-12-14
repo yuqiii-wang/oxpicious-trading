@@ -96,12 +96,11 @@ export interface TradingSignal {
    *  (pre-migration rows, live-only days). */
   is_typical: boolean | null;
   /** TRUE = the condition FIRED and the owning strategy's gate
-   *  explicitly DECLINED it (options_wall's VRP-rejected put breaches
-   *  — the 2026-10-12 no-action design): the NO-ACTION record, rendered
-   *  as the grey diamond marker / the neutral NO ACTION chip, never a
-   *  buy/sell triangle. FALSE = the actionable record. History rows
-   *  derive it from the action code (action = wait — the history
-   *  table's is_rejection column was dropped 2026-10-14). */
+   *  explicitly DECLINED it (the 2026-10-12 no-action design): the
+   *  NO-ACTION record, rendered as the grey diamond marker / the neutral
+   *  NO ACTION chip, never a buy/sell triangle. FALSE = the actionable
+   *  record. History rows derive it from the action code (action = wait
+   *  — the history table's is_rejection column was dropped 2026-10-14). */
   is_rejection: boolean;
   /** TRUE = the NO-ACTION OVERLAY mark (2026-11-18,
    *  analysis_signals.no_action_signals): a day-level negative-confidence
@@ -404,8 +403,8 @@ export interface SignalRuleParams {
    *  the 2026-10-20 combined-tier move the VERDICT no longer merges
    *  in — it is the row's is_valid, and the starvation haircut is
    *  recomputed by readers as min(measure.n_episodes / sample_floor,
-   *  1)). ungated marks the observational populations (the
-   *  options_wall VRP-fail twin) — never a trading row. */
+   *  1)). ungated marks the observational populations — never a
+   *  trading row. */
   gate?: {
     metric?: string;
     min_pct?: number | null;
@@ -528,148 +527,6 @@ export function fetchSignalRules(
 }
 
 // ---------------------------------------------------------------------------
-//  Signal AMPLIFICATION — the amplifier pair (2026-11-18; the 2026-11-20
-//  two-level amplifier axis: parent type ohlcv/margin + per-type sub
-//  types): signal_amplification_rules (the per-(code, family) binding
-//  config) + signal_amplification_history (the ORIGINAL RECORD KEEPER —
-//  one row per amplifier day). The Signal Amplification page's surfaces.
-// ---------------------------------------------------------------------------
-
-/** One bound amplifier inside the rules row's config. */
-export interface SignalAmplifierBinding {
-  /** The PARENT TYPE code (signal_amplifier_type: 0 ohlcv / 1 margin). */
-  amplifier_type: number;
-  /** The parent type label (ohlcv / margin). */
-  amplifier_label: string;
-  /** The specific pattern's code — signal_amplifier when ohlcv,
-   *  signal_amplifier_margin when margin. */
-  sub_type: number;
-  /** The specific pattern's label (e.g. flush_washout, margin_washout). */
-  sub_label: string;
-  /** The side amplified: buy / sell. */
-  action_label: string;
-  base_bp: number;
-  depth_factor: number;
-  depth_cap: number;
-  bar_def?: Record<string, unknown>;
-}
-
-/** The measured evidence block per amplifier on a rules row's config —
- *  nested per the two-level axis: evidence[str(amplifier_type)][str(sub_type)]. */
-export interface SignalAmplificationEvidence {
-  n: number;
-  base_dir_ave_pct: number | null;
-  amp_dir_ave_pct: number | null;
-  delta_pct: number | null;
-  hit_pct: number | null;
-  is_valid: boolean;
-}
-
-/** One binding-config row (analysis_signals.signal_amplification_rules)
- *  — which amplifiers amplify one family on one code. */
-export interface SignalAmplificationRule {
-  code: string;
-  sec_type: string;
-  /** The AMPLIFIED family (decoded signal_type label). */
-  signal_type: string;
-  rule_params: {
-    amplifiers: SignalAmplifierBinding[];
-    cap_bp: number;
-    /** Nested {str(parent type code): {str(sub code): evidence}}. */
-    evidence: Record<string, Record<string, SignalAmplificationEvidence>>;
-    [key: string]: unknown;
-  };
-  is_valid: boolean;
-  rule_entry: string;
-  created_at: string;
-}
-
-export interface SignalAmplificationRulesResponse {
-  sec_type: string;
-  code: string;
-  rules: SignalAmplificationRule[];
-}
-
-/** The code's amplification binding configs (the page's rules panel). */
-export function fetchSignalAmplificationRules(
-  secType: string,
-  code: string,
-): Promise<SignalAmplificationRulesResponse> {
-  const params = new URLSearchParams({ sec_type: secType, code });
-  return fetchJson<SignalAmplificationRulesResponse>(
-    `/api/live-data/trading-signals/amplification-rules?${params.toString()}`,
-  );
-}
-
-/** One per-bound-family result on an amplifier day's record. */
-export interface SignalAmplificationBindingResult {
-  signal_type: number;
-  signal_label: string;
-  action_label: string;
-  base_bp: number;
-  /** The depth-scaled, capped strength applied that day (negative =
-   *  a discount amplifier e.g. dry_rebound). */
-  amplify_bp: number;
-  /** A bound-family history_signals event exists on this code/date. */
-  fired: boolean;
-  fired_n: number;
-}
-
-/** One amplifier-day record (analysis_signals.
- *  signal_amplification_history) — the ORIGINAL RECORD KEEPER's row. */
-export interface SignalAmplificationRecord {
-  code: string;
-  sec_type: string;
-  /** The amplifier PARENT TYPE (decoded signal_amplifier_type label:
-   *  ohlcv / margin). */
-  amplifier_type: string;
-  /** The amplifier's specific pattern (decoded per-parent sub label,
-   *  e.g. flush_washout / margin_washout). */
-  sub_type: string;
-  /** 'YYYY-MM-DD' — the amplifier day. */
-  date: string;
-  gap_pct: number | null;
-  wick_pct: number | null;
-  amt_ratio: number | null;
-  close_pos: number | null;
-  /** The margin amplifiers' qualifying fact: the balance vs its own
-   *  trailing quantile bar (NULL for the ohlcv amplifiers). */
-  margin_vs_bar: number | null;
-  depth: number | null;
-  bindings: SignalAmplificationBindingResult[];
-  amplifier_params: {
-    bar_def?: Record<string, unknown>;
-    facts?: Record<string, number | null>;
-    [key: string]: unknown;
-  };
-}
-
-export interface SignalAmplificationHistoryResponse {
-  sec_type: string;
-  code: string;
-  amplifier_type: string | null;
-  since: string | null;
-  records: SignalAmplificationRecord[];
-}
-
-/** The code's amplifier days, newest first (the page's records table;
- *  optionally narrowed by the two-level amplifier axis — a PARENT type
- *  label (ohlcv / margin) or a SUB label — and/or a since date). */
-export function fetchSignalAmplificationHistory(
-  secType: string,
-  code: string,
-  amplifierType?: string | null,
-  since?: string | null,
-): Promise<SignalAmplificationHistoryResponse> {
-  const params = new URLSearchParams({ sec_type: secType, code });
-  if (amplifierType) params.set("amplifier_type", amplifierType);
-  if (since) params.set("since", since);
-  return fetchJson<SignalAmplificationHistoryResponse>(
-    `/api/live-data/trading-signals/amplification-history?${params.toString()}`,
-  );
-}
-
-// ---------------------------------------------------------------------------
 //  Signal PORTFOLIOS — the portfolio tier (2026-10-18, refactored to
 //  per-sub-type groups): portfolio_signal_rules holds one row per
 //  (code, portfolio_type, signal_sub_type) whose signal_rule_ids
@@ -723,6 +580,27 @@ export function fetchSignalPortfolios(
   if (portfolioType) params.set("portfolio_type", portfolioType);
   return fetchJson<SignalPortfoliosResponse>(
     `/api/live-data/trading-signals/portfolios?${params.toString()}`,
+  );
+}
+
+export interface SignalPortfolioCodesResponse {
+  sec_type: string;
+  /** The DISTINCT managed codes (one per pair — a code running both
+   *  portfolio rules lists once; the census's one-row-per-rule shape
+   *  duplicated it). */
+  codes: string[];
+}
+
+/** The managed PORTFOLIO codes of a sec_type — the LIGHT roster read
+ *  (codes only, no per-row census probes) for the portfolio-signal
+ *  component's no-match empty-state hint; the heavy census fetch
+ *  (fetchSignalPortfolios) stays for genuine census consumers. */
+export function fetchSignalPortfolioCodes(
+  secType: string,
+): Promise<SignalPortfolioCodesResponse> {
+  const params = new URLSearchParams({ sec_type: secType });
+  return fetchJson<SignalPortfolioCodesResponse>(
+    `/api/live-data/trading-signals/portfolio-codes?${params.toString()}`,
   );
 }
 

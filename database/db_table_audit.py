@@ -51,9 +51,13 @@ DEFERRED-PARTITION TRIGGER (the 2026-11-27 news-partition study): the
 news article tables stay plain while they are small — their partition
 design of record (RANGE by date) lives in the ``text.news`` DDL banner.
 Each primary pass checks their live row count / total size against
-PARTITION_TRIGGER_ROWS / PARTITION_TRIGGER_BYTES (both are already in
-every snapshot); a table crossing either bound gets one deduped
-``monitor.caution_log`` row — the cue to run that migration.
+PARTITION_TRIGGER_ROWS / PARTITION_TRIGGER_BYTES (both are in every
+snapshot — size on the refresh cadence of _SIZE_REFRESH_PASSES, cached
+in between: the exact pg_total_relation_size walk is the sampler's
+dominant cost, ~1h/day against 1,739 relations, and a partition-
+migration cue is not hour-sensitive); a table crossing either bound
+gets one deduped ``monitor.caution_log`` row — the cue to run that
+migration.
 
 Run:
 
@@ -115,6 +119,20 @@ PARTITION_TRIGGER_TABLES: frozenset = frozenset({
 # and treat the instance as skipped this pass.
 _CONNECT_TIMEOUT_S = 5
 
+# Statement timeout on the sampling connection (the counters query is
+# milliseconds; a hung statement must fail the pass, not wedge the loop).
+_STATEMENT_TIMEOUT_S = 15
+
+# pg_total_relation_size() walks each table's files through the Docker
+# Desktop bind mount (~4.8ms/table — monitor.sql_audit: 84,092s of sampler
+# time over 24 days, ~1h/day, was almost entirely this walk across 1,739
+# relations; the counters query itself is 6-8ms). Exact sizes are sampled
+# every _SIZE_REFRESH_PASSES-th pass (hourly at the 300s cadence) and the
+# cached value rides every row in between — the size trend stays
+# continuous, only up to an hour stale (the deferred-partition trigger
+# likewise fires at most a refresh interval late).
+_SIZE_REFRESH_PASSES = 12
+
 _RETENTION_AUDIT_SQL = """
 DELETE FROM monitor.db_table_audit
 WHERE checked_at < now() - make_interval(days => %s)
@@ -141,15 +159,20 @@ INSERT INTO monitor.db_table_alert
 VALUES (%s, %s, %s, %s, %s, %s, %s)
 """
 
-# One round trip per instance: every user table's cumulative counters +
-# total relation size. pg_stat_user_tables already excludes system
-# schemas; order is irrelevant (rows are keyed by (schema, name) in
-# memory).
+# One round trip per instance: every user table's cumulative counters.
+# pg_stat_user_tables already excludes system schemas; order is irrelevant
+# (rows are keyed by (schema, name) in memory). The total-relation-size leg
+# lives in _SIZES_SQL on the refresh cadence (see _SIZE_REFRESH_PASSES).
 _STATS_SQL = """
 SELECT schemaname, relname,
        seq_scan, seq_tup_read, idx_scan, idx_tup_fetch,
        n_tup_ins, n_tup_upd, n_tup_del,
-       n_live_tup, n_dead_tup,
+       n_live_tup, n_dead_tup
+FROM pg_stat_user_tables
+"""
+
+_SIZES_SQL = """
+SELECT schemaname, relname,
        pg_total_relation_size(format('%I.%I', schemaname, relname))
 FROM pg_stat_user_tables
 """
@@ -253,13 +276,23 @@ class DbTableAuditSampler:
         # (schema, table) of candidate tables currently over the deferred-
         # partition trigger — the caution fires once per crossing.
         self._partition_triggered: set[tuple[str, str]] = set()
+        # Pass counter for the size-refresh cadence, and per instance the
+        # last exact size measurement {(schema, table) -> bytes} — rides
+        # every row between refresh passes (see _SIZE_REFRESH_PASSES).
+        self._pass_count = 0
+        self._size_cache: dict[str, dict[tuple[str, str], int]] = {}
 
     # -- sampling -----------------------------------------------------------
 
-    def _fetch_snapshots(self, instance: str) -> Optional[list[TableSnapshot]]:
+    def _fetch_snapshots(
+        self, instance: str, refresh_sizes: bool,
+    ) -> Optional[list[TableSnapshot]]:
         """One round trip against the instance -> its tables' counters, or
         None when unreachable (previous state is KEPT so the next pass's
-        window spans the gap)."""
+        window spans the gap). On a refresh pass the exact per-table sizes
+        are measured (and cached); every other pass fills the size column
+        from the cache — the pg_total_relation_size walk is the sampler's
+        dominant cost and moves in hour-scale steps."""
         params = _instance_params(instance)
         if not params:
             logger.info("[skip] %s: SUPABASE_REPLICA_HOST unset — no replica configured", instance)
@@ -267,20 +300,28 @@ class DbTableAuditSampler:
         try:
             conn = _connect(params)
             try:
+                conn.execute(f"SET statement_timeout = '{_STATEMENT_TIMEOUT_S}s'")
                 with conn.cursor() as cur:
                     cur.execute(_STATS_SQL)
                     rows = cur.fetchall()
+                    if refresh_sizes:
+                        cur.execute(_SIZES_SQL)
+                        self._size_cache[instance] = {
+                            (r[0], r[1]): r[2] for r in cur.fetchall()
+                        }
             finally:
                 conn.close()
         except Exception as e:  # noqa: BLE001 — the sampler must outlive its target
             logger.error("[ALERT] %s: snapshot failed (%s: %s) — instance skipped this pass",
                          instance, type(e).__name__, str(e)[:200])
             return None
+        sizes = self._size_cache.get(instance, {})
         return [TableSnapshot(
             table_schema=r[0], table_name=r[1],
             seq_scan=r[2], seq_tup_read=r[3], idx_scan=r[4], idx_tup_fetch=r[5],
             n_tup_ins=r[6], n_tup_upd=r[7], n_tup_del=r[8],
-            n_live_tup=r[9], n_dead_tup=r[10], table_size_bytes=r[11],
+            n_live_tup=r[9], n_dead_tup=r[10],
+            table_size_bytes=sizes.get((r[0], r[1]), 0),
         ) for r in rows]
 
     def _check_partition_triggers(
@@ -423,7 +464,8 @@ class DbTableAuditSampler:
             new_windows: dict[tuple[str, str], float] = {}
             seen_total = 0
             for instance in DB_INSTANCE_CODE:
-                snapshots = self._fetch_snapshots(instance)
+                refresh_sizes = self._pass_count % _SIZE_REFRESH_PASSES == 0
+                snapshots = self._fetch_snapshots(instance, refresh_sizes)
                 if snapshots is None:
                     continue
                 self._check_partition_triggers(instance, snapshots)
@@ -459,8 +501,10 @@ class DbTableAuditSampler:
             finally:
                 conn.close()
             self._flags = new_flags
-            logger.info("[ok] pass: %d audit rows across %d tables seen, %d alert(s)",
-                        len(audit_rows), seen_total, len(alerts))
+            self._pass_count += 1
+            logger.info("[ok] pass: %d audit rows across %d tables seen, %d alert(s)%s",
+                        len(audit_rows), seen_total, len(alerts),
+                        ", sizes refreshed" if refresh_sizes else "")
         except Exception as e:  # noqa: BLE001 — the sampler must outlive its target
             logger.error("[ALERT] pass failed (%s: %s) — rows for this pass lost; "
                          "will retry next interval", type(e).__name__, e)

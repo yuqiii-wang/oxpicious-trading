@@ -58,7 +58,7 @@ SHARES_PER_QTY = 100.0
 # The trainer evaluates at the SAME value so trained params are graded
 # under production conditions (annotation skipped there via
 # ``ft_annotate=False``). NOT stored in trained algo_configs rows — a
-# standing assumption, not a config (``_optm_engine/persist._STRIP_KEYS``).
+# standing assumption, not a config (``_kernel.train/persist._STRIP_KEYS``).
 DEFAULT_FAULT_TOLERANCE = 10.0
 
 # ---------------------------------------------------------------------------

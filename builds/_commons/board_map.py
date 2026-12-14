@@ -41,37 +41,55 @@ from typing import Any, List, Optional
 
 logger = logging.getLogger("board_map")
 
-# Latest-board-per-stock with the prefix fallback. DISTINCT ON over the
-# (code, date) PK keeps this an index scan; the fallback reads the code
-# suffix — stats.stock_identity.exchange always equals the suffix
-# (verified 0 mismatches), so NULL-exchange rows are covered too.
-# board is the static.label_dim SMALLINT code (0 MAIN / 1 STAR / 2 GEM /
-# 3 BSE — the label-code contract); the prefix fallback CASE emits codes.
+# Latest-board-per-stock with the prefix fallback. The code set is
+# enumerated by the recursive loose-index-scan (the stock_identity PK
+# leads with code — one index descent per distinct code; PG has no
+# native skip scan) and each code's board is a per-code LATERAL top-1
+# (ORDER BY date DESC LIMIT 1 — one runtime-pruned PK range per code).
+# The former `DISTINCT ON (code) ... ORDER BY code, date DESC` shape
+# MergeAppend'd the FULL 7.8M-row (code, date DESC) index of all 16
+# partitions per call (monitor.sql_audit 099f1379 — 19.6s avg x 75
+# calls; the rewrite measures 0.53s vs 7.05s on live data, row-for-row
+# identical — temp_scripts/sql_audit_study/fix_probes2_20261209.py P3).
+# The fallback reads the code suffix — stats.stock_identity.exchange
+# always equals the suffix (verified 0 mismatches), so NULL-exchange
+# rows are covered too. board is the static.label_dim SMALLINT code
+# (0 MAIN / 1 STAR / 2 GEM / 3 BSE — the label-code contract); the
+# prefix fallback CASE emits codes.
 _STOCK_BOARD_DROP_SQL = "DROP TABLE IF EXISTS tmp_stock_board;"
 
 _STOCK_BOARD_BUILD_SQL = """
 CREATE TEMP TABLE tmp_stock_board AS
-WITH latest AS (
-    SELECT DISTINCT ON (code)
-           code, board
-      FROM stats.stock_identity
-     ORDER BY code, date DESC
+WITH RECURSIVE codes AS (
+    (SELECT code FROM stats.stock_identity ORDER BY code LIMIT 1)
+    UNION ALL
+    SELECT n.code
+    FROM codes c
+    CROSS JOIN LATERAL (
+        SELECT s.code FROM stats.stock_identity s
+        WHERE s.code > c.code
+        ORDER BY s.code LIMIT 1
+    ) n
 )
-SELECT code,
+SELECT c.code,
        COALESCE(
-           board::smallint,
+           (SELECT si.board::smallint
+              FROM stats.stock_identity si
+             WHERE si.code = c.code
+             ORDER BY si.date DESC
+             LIMIT 1),
            CASE
-               WHEN code LIKE '%.SS' AND LEFT(code, 3) IN ('688', '689')
+               WHEN c.code LIKE '%.SS' AND LEFT(c.code, 3) IN ('688', '689')
                     THEN 1
-               WHEN code LIKE '%.SZ' AND LEFT(code, 2) = '30'
+               WHEN c.code LIKE '%.SZ' AND LEFT(c.code, 2) = '30'
                     THEN 2
-               WHEN code LIKE '%.BJ'
+               WHEN c.code LIKE '%.BJ'
                     THEN 3
-               WHEN code LIKE '%.SS' OR code LIKE '%.SZ'
+               WHEN c.code LIKE '%.SS' OR c.code LIKE '%.SZ'
                     THEN 0
            END
        ) AS board
-  FROM latest
+  FROM codes c
 """
 
 

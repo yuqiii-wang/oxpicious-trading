@@ -97,3 +97,23 @@ async def job_stop(request: Request, tag: str) -> StopResponse:
     if not stopped:
         logger.info("stop asked for tag %r — no active run", tag)
     return StopResponse(tag=tag, stopped=stopped)
+
+
+@router.get("/jobs/spawn")
+async def job_spawn(request: Request, pid: int = Query(
+        description="The child process's pid.")) -> dict:
+    """How pid ``pid`` was spawned — the spawn ledger's tag / module /
+    args / log path (2026-12-08). The maintainer's high-workload recycle
+    fetches this BEFORE killing a job child, so its delayed restart leg
+    can replay the ORIGINAL invocation (``POST /jobs/run`` with the same
+    module + args + tag); the sweep that reaps the killed run drops the
+    ledger entry ~5s after the death, which is why the read happens at
+    request time, not at restart time. 404 for an unknown pid (an
+    adopted run, a swept entry, a foreign pid)."""
+    entry = get_registry(request).spawn_record(pid)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"no spawn record for pid {pid} in the "
+                   f"{get_config(request).area} area's ledger")
+    return entry.model_dump()

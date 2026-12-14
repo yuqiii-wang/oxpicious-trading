@@ -18,8 +18,7 @@
  * composites' base semantics). The benchmark draws dashed behind the
  * two main lines (reference-curve look).
  *
- * The portfolio's signal-history markers (`signalEvents` — the
- * vol-index in-signal precedent): each leg draws ITS OWN member
+ * The portfolio's signal-history markers (`signalEvents`): each leg draws ITS OWN member
  * action at the event date (the spread sub's one-buy-one-sell puts a
  * sell ▼ on the leader leg, the trio's both-legs buy unchanged; a leg
  * without a member falls back to the event's own action), buy/sell
@@ -71,8 +70,7 @@ export interface PairCurvesOptions {
   title?: string;
 }
 
-/** One portfolio signal-history event for the marker layer (the
- *  vol-index VolIndexSignalEvent shape): wait/rejection events draw
+/** One portfolio signal-history event for the marker layer: wait/rejection events draw
  *  the grey diamond INSTEAD of a triangle. ``members`` carries the
  *  event's member records' per-leg actions — the spread sub's one-buy-
  *  one-sell renders its SELL leg's ▼ from the member's own action
@@ -166,7 +164,7 @@ function pairSignalMarkerSeries(
   // THE global shared action-marker layer, one call per leg (the
   // class names stay shared so the legend toggles the whole class;
   // this family's no-action word is "Wait" — the grey diamond; no
-  // white ring, z 6 — the plain Short-Term Tech look above the curves)
+  // white ring, z 6 — the plain Short-Term Movs look above the curves)
   const names = MARKER_CLASS_NAMES;
   const legEvents = (legCode: string) =>
     events.map((ev) => {

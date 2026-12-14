@@ -31,11 +31,12 @@ from pydantic import BaseModel, ConfigDict, field_validator
 # runs that carry no UI table picks (daemon/CLI/test runs): the study
 # stores, never the operational ones (llm / monitor / static / live —
 # which the shared readonly_analytics role CAN read; the gate is what
-# keeps agent SQL out of them). analysis_signals joined 2026-11-18 —
-# the SIGNAL AMPLIFICATION tier (signal_amplification_rules/_history)
-# joined the study corpus beside analysis (the replayed-history tables
-# were already reachable through the strategy tier's own reads; the
-# agent's kg_search surfaces the new tables and the gate must follow).
+# keeps agent SQL out of them). analysis_signals joined 2026-11-18
+# (the replayed-history tables were already reachable through the
+# strategy tier's own reads; the agent's kg_search surfaces the
+# schema's tables and the gate must follow — the signal-amplification
+# tables that motivated the join were removed 2026-12-09, the schema
+# itself stays).
 DEFAULT_STANDING_SCHEMAS: Tuple[str, ...] = (
     "analysis", "analysis_signals", "strategy", "stats", "text",
     "multi_media",

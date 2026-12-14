@@ -2,28 +2,17 @@
  * RunControls — the action bar for the singleton strategy page.
  *
  * Renders:
- *  - The MODE toggle (2026-11-19): Signals (the analysis signal-family
- *    tags) | Oracle (the HINDSIGHT mode — only analysis.oracle_signals
- *    pivot actions at the oracle's own 20d favorable-move grade, both
- *    legs; the
- *    tags input is replaced by the oracle descriptor chip in that
- *    mode)
- *  - SignalTagsInput (the analysis signal-family TAG selector — no
- *    weights; options loaded from the analysis signals tier; signals
- *    mode only)
- *  - Run Strategy SPLIT button (RunSplitButton — main = the full force
- *    run with the PK pre-check; side down-triangle = "Run — incremental
- *    only", the nightly job's mode, 2026-12-01), spinner while a run
- *    is in flight
- *  - Train Model SPLIT button (main = nested trainer; side down-triangle
- *    opens Model Configs (DB) / Training Logs — see TrainSplitButton)
- *  - Status REFRESH button — polls the backend process status on demand
- *    (the auto-check underneath runs at 60s idle / 5s active)
- *  - Status alerts (submitted / error) — NO backend command or
- *    completion internals: submission says "task submitted — running
- *    in backend"; errors surface the ACTUAL error detail (the API's
- *    error message / the process's stderr tail). Completion is the
- *    refreshed results themselves (2026-11-18, user-directed).
+ *  - The MODE toggle (Signals | Oracle)
+ *  - SignalTagsInput (data-driven analysis signal-family TAG selector;
+ *    signals mode only)
+ *  - RunHistorySelect (active/historical run selector)
+ *  - Train Model SPLIT button (main = train convolution kernels + final
+ *    run through the code trend with the finished model config params;
+ *    side down-triangle opens Model Configs (DB) / Training Logs)
+ *  - Refresh button right after Train Model (reuses shared RefreshButton) —
+ *    triggers the incremental strategy run (force=false, extending the
+ *    live run in place for missing / changed dates)
+ *  - Status alerts (submitted / running / error)
  *
  * Fault tolerance is PINNED at 10% (2026-11-17, user-directed) — no UI
  * control; the constant rides the page state (see SingletonStrategyPage).
@@ -39,8 +28,7 @@ import {
 import RefreshButton from "@/components/RefreshButton";
 import { SignalTagsInput } from "../_common";
 import { selectionToStrategyName, type StrategySelection } from "@/lib/api-client";
-import type { MaSpreadSecType, RunHistoryItem } from "@shared/types";
-import { RunSplitButton } from "./RunSplitButton";
+import type { StrategySecType, RunHistoryItem } from "@shared/types";
 import { TrainSplitButton } from "./TrainSplitButton";
 import { RunHistorySelect } from "./RunHistorySelect";
 
@@ -50,15 +38,9 @@ import { RunHistorySelect } from "./RunHistorySelect";
  *  grade, both legs). */
 export type StrategyMode = "signals" | "oracle";
 
-/** Which way the in-flight / just-submitted run was asked for — the
- *  main button's full force run, or the ▼ arrow's incremental-only run
- *  (the nightly job's mode). Words the in-progress alert only; both
- *  share the one run-tag status poll. */
-export type RunMode = "full" | "incremental";
-
 export interface RunControlsProps {
   searchCode: string;
-  secType: MaSpreadSecType;
+  secType: StrategySecType;
   selection: StrategySelection;
   onSelectionChange: (s: StrategySelection) => void;
   /** The active mode (the page owns it; oracle forces the effective
@@ -70,28 +52,22 @@ export interface RunControlsProps {
   runHistory: RunHistoryItem[];
   selectedSeqId: number | null;
   onSelectRun: (seqId: number | null) => void;
+  /** True while the incremental strategy run is in flight. */
   running: boolean;
-  /** True when the status poll confirms the run process is live
-   *  (switches the run alert from "submitted" to "process running"). */
+  /** True when the status poll confirms the incremental run process is live. */
   remoteRunning: boolean;
-  checkingPk: boolean;
   runError: string | null;
-  onRunClick: () => void;
-  /** The ▼ arrow's "Run — incremental only": the live run extended in
-   *  place (force=false), no PK pre-check. */
+  /** Refresh button click — incremental strategy run (force=false),
+   *  extending the live run in place for missing / changed dates. */
   onRunIncrementalClick: () => void;
-  /** Which way the in-flight / just-submitted run was asked for —
-   *  words the in-progress alert. */
-  runMode: RunMode;
   training: boolean;
   /** True when the status poll confirms the training process is live. */
   remoteTraining: boolean;
   trainError: string | null;
   onTrainClick: () => void;
-  /** Manual backend-status check (the hook's refresh) + its in-flight
-   *  flag — the auto-check runs at 60s idle / 5s active underneath. */
-  statusRefreshing: boolean;
-  onRefreshStatus: () => void;
+  /** Optional policy guard disabling Run/Train (e.g. non-important stock). */
+  runDisabled?: boolean;
+  runDisabledReason?: string | null;
 }
 
 export function RunControls(props: RunControlsProps) {
@@ -107,21 +83,25 @@ export function RunControls(props: RunControlsProps) {
     onSelectRun,
     running,
     remoteRunning,
-    checkingPk,
     runError,
-    onRunClick,
     onRunIncrementalClick,
-    runMode,
     training,
     remoteTraining,
     trainError,
     onTrainClick,
-    statusRefreshing,
-    onRefreshStatus,
+    runDisabled = false,
+    runDisabledReason = null,
   } = props;
 
   const busy = running || training;
+  const actionsDisabled = busy || runDisabled;
   const oracle = mode === "oracle";
+  const trainNotApplicable = oracle || selection.length < 2;
+  const trainNotApplicableReason = oracle
+    ? "Oracle mode is a hindsight reference replay and cannot be trained; use Refresh to update it incrementally"
+    : selection.length < 2
+      ? "Select at least 2 signal families to train convolution kernels; use Refresh to run a single family"
+      : undefined;
 
   return (
     <Box sx={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
@@ -163,30 +143,31 @@ export function RunControls(props: RunControlsProps) {
         onSelect={onSelectRun}
         disabled={busy}
       />
-      <RunSplitButton
-        running={running}
-        checkingPk={checkingPk}
-        disabled={busy}
-        onRunClick={onRunClick}
-        onRunIncrementalClick={onRunIncrementalClick}
-      />
       <TrainSplitButton
         training={training}
-        disabled={busy}
+        disabled={actionsDisabled}
+        trainDisabled={trainNotApplicable}
+        trainDisabledReason={trainNotApplicableReason}
         onTrainClick={onTrainClick}
         code={searchCode}
         secType={secType}
         strategyName={selectionToStrategyName(oracle ? ["oracle"] : selection)}
       />
-      {/* Backend-status check — manual, on top of the 60s-idle / 5s-
-          active auto-check (spins while a status fetch is in flight). */}
+      {/* Incremental strategy run — extends the code's live run in place
+          (force=false, the daily task's mode) right after Train Model. */}
       <RefreshButton
-        onClick={onRefreshStatus}
-        loading={statusRefreshing}
-        tooltip="Refresh backend status"
-        label="Status"
+        onClick={onRunIncrementalClick}
+        loading={running}
+        disabled={actionsDisabled}
+        tooltip="Incremental strategy run — extend the live run in place for missing / changed dates"
+        label="Refresh"
       />
-      {selectedSeqId != null && !running && (
+      {runDisabled && runDisabledReason && (
+        <Alert severity="warning" sx={{ py: 0 }}>
+          {runDisabledReason}
+        </Alert>
+      )}
+      {selectedSeqId != null && !running && !training && (
         <Alert severity="warning" sx={{ py: 0, flex: 1 }}>
           Viewing a historical run — pick “Latest” in the Run selector to return to the
           active one.
@@ -197,26 +178,18 @@ export function RunControls(props: RunControlsProps) {
           {runError}
         </Alert>
       )}
-      {/* ONE in-progress alert per lane: "submitted" until the status
-          poll confirms the process, then "process running" wording —
-          named for the way it was asked for (the ▼ arrow's incremental
-          run vs the main button's full run). */}
       {running && (
         <Alert severity="info" sx={{ py: 0, flex: 1 }}>
-          {runMode === "incremental"
-            ? remoteRunning
-              ? "Incremental run process running — extending the live run…"
-              : "Incremental run submitted — extending the live run in backend… this may take a moment."
-            : remoteRunning
-              ? "Strategy process running — waiting for it to finish…"
-              : "Task submitted — running in backend… this may take a moment."}
+          {remoteRunning
+            ? "Incremental run process running — extending the live run…"
+            : "Incremental run submitted — extending the live run in backend… this may take a moment."}
         </Alert>
       )}
       {training && (
         <Alert severity="info" sx={{ py: 0, flex: 1 }}>
           {remoteTraining
-            ? "Training process running — waiting for it to finish…"
-            : "Task submitted — training running in backend… this may take a few minutes."}
+            ? "Training process running (with final code-trend run) — waiting for it to finish…"
+            : "Task submitted — training model and running code trend in backend… this may take a moment."}
         </Alert>
       )}
       {trainError && !training && (

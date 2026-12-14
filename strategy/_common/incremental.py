@@ -305,11 +305,21 @@ class IncrementalPlanner:
                 for r in await self._conn.fetch(risk_view.sql, *risk_view.params)
             }
 
-        bars_view = render_sql_view(
-            "strategy/incremental/code_bars",
-            bars_table=frag(SEC_TYPE_BASIC_STATS_TABLE[self._sec_type]),
-            codes=list(codes), horizon=self._horizon,
-        )
+        if self._sec_type == "debt":
+            from strategy._common.debt_series import split_debt_filter_args
+
+            sorted_codes, curves, tenors = split_debt_filter_args(codes)
+            bars_view = render_sql_view(
+                "strategy/incremental/debt_code_bars",
+                codes=sorted_codes, curves=curves, tenors=tenors,
+                horizon=self._horizon,
+            )
+        else:
+            bars_view = render_sql_view(
+                "strategy/incremental/code_bars",
+                bars_table=frag(SEC_TYPE_BASIC_STATS_TABLE[self._sec_type]),
+                codes=list(codes), horizon=self._horizon,
+            )
         bars_rows = await self._conn.fetch(bars_view.sql, *bars_view.params)
         bars_by_code: Dict[str, CodeBars] = {
             r["code"]: CodeBars(code=r["code"], first_date=r["first_date"],
@@ -413,6 +423,9 @@ class StoredRunLoader:
         for r in await self._conn.fetch(dec_view.sql, *dec_view.params):
             out[int(r["seq_id"])].decisions.append(
                 StoredDecision.model_validate(dict(r)))
+        # LATERAL-per-seq view: one PK probe of strategy_daily per member —
+        # the deduped ids set above is required (a duplicate member would
+        # duplicate that seq's rows).
         daily_view = render_sql_view("strategy/incremental/stored_daily_closes",
                                      seq_ids=ids)
         for r in await self._conn.fetch(daily_view.sql, *daily_view.params):

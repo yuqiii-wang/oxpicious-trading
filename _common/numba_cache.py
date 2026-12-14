@@ -23,10 +23,18 @@ wires the supported persistence path:
      happens before compute instead of mid-pipeline. Empty registry
      (the state until the first kernel lands) = logged no-op.
 
-CONVENTION (enforced mechanically by :func:`cached_njit`, not by review):
+CONVENTION (enforced mechanically by :func:`cached_njit` /
+:func:`cached_cuda_jit`, not by review):
 
 - every ``@njit`` kernel in this repo is declared ``@cached_njit`` (or
   ``@cached_njit(parallel=True, ...)``) — ``cache=True`` is mandatory;
+- every ``@cuda.jit`` kernel is declared ``@cached_cuda_jit`` the same
+  way — CUDA supports the disk cache since numba 0.57 (verified on
+  numba 0.61.2 / RTX 5090 sm_120, 2026-12-02 probe:
+  ``temp_scripts/probe_numba_cuda_cache.py``); its cache entries are
+  ADDITIONALLY keyed by the GPU's compute capability, so they load only
+  on the same GPU generation that built them (the CPU cache's
+  CPU-feature key, mirrored);
 - after defining kernels, register one warm entry per kernel so
   ``bootstrap_runtime`` compiles it at startup;
 - never ``import numba`` before ``bootstrap_runtime()`` / ``activate()``
@@ -47,12 +55,19 @@ from __future__ import annotations
 import logging
 import os
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, ClassVar
 
 from pydantic import BaseModel
 
-__all__ = ["NumbaCache", "PrewarmEntry", "cached_njit"]
+__all__ = [
+    "NumbaCache",
+    "PrewarmEntry",
+    "cached_njit",
+    "cached_cuda_jit",
+    "cuda_is_available",
+]
 
 
 class PrewarmEntry(BaseModel):
@@ -76,6 +91,8 @@ class NumbaCache:
     """
 
     _REGISTRY: ClassVar[list[PrewarmEntry]] = []
+    _REGISTERED: ClassVar[set[str]] = set()
+    _WARMED: ClassVar[set[str]] = set()
 
     @classmethod
     def cache_dir(cls) -> Path:
@@ -100,67 +117,69 @@ class NumbaCache:
 
         Call at module level right after the kernel definitions; the
         callable runs in ``prewarm`` (best-effort, never fatal).
+        Deduplicated by ``desc`` so re-imports are idempotent.
         """
+        if desc in cls._REGISTERED:
+            return
+        cls._REGISTERED.add(desc)
         cls._REGISTRY.append(PrewarmEntry(desc=desc, warm=warm))
 
     @classmethod
     def prewarm(cls, logger: logging.Logger | None = None) -> None:
-        """Compile the registered kernels once, before compute.
+        """Compile the registered (not-yet-warmed) kernels once, before
+        compute.
 
-        Empty registry → debug no-op (the steady state until the first
-        kernel lands; costs one log line). Otherwise lazily imports
-        numba (first JIT context — under cudf.pandas it is already
-        loaded by cudf itself), runs each warm callable, and logs a
-        per-entry + summary timing to stdout and the daily service log
-        (via :mod:`_common.log_setup`). Best-effort by contract: a
-        failing entry is logged, never raised.
+        Incremental & idempotent: tracks warmed entry descriptions in
+        ``_WARMED``, so domain entry points (e.g. strategy training) can
+        import domain kernel modules after ``bootstrap_runtime()`` and
+        call ``NumbaCache.prewarm()`` again to warm ONLY the newly
+        registered kernels without re-running already-warmed entries.
+        Empty / all-warmed registry → silent no-op. Best-effort by
+        contract: a failing entry is reported, never raised. The
+        ``logger`` parameter is retained for API compatibility.
         """
-        log = logger or logging.getLogger(__name__)
-        if not cls._REGISTRY:
-            log.debug("numba prewarm: no kernels registered (no-op)")
+        del logger  # retained param; see docstring — stdout prints only
+        pending = [e for e in cls._REGISTRY if e.desc not in cls._WARMED]
+        if not pending:
             return
         try:
             import numba
         except Exception as exc:
-            log.warning(
-                "numba prewarm: skipped (numba import failed: %s: %s)",
-                type(exc).__name__,
-                exc,
+            print(
+                f"[numba prewarm] skipped (numba import failed: "
+                f"{type(exc).__name__}: {exc})", flush=True,
             )
             return
 
-        log.info(
-            "numba prewarm: warming %d kernels (NUMBA_CACHE_DIR=%s)",
-            len(cls._REGISTRY),
-            os.environ.get("NUMBA_CACHE_DIR", "<unset>"),
+        print(
+            f"[numba prewarm] warming {len(pending)} kernels "
+            f"(NUMBA_CACHE_DIR={os.environ.get('NUMBA_CACHE_DIR', '<unset>')})",
+            flush=True,
         )
         ok = failed = 0
         started = time.perf_counter()
-        for entry in cls._REGISTRY:
+        for entry in pending:
             t0 = time.perf_counter()
             try:
                 entry.warm()
             except Exception as exc:
                 failed += 1
-                log.warning(
-                    "numba prewarm: FAILED %s (%s: %s)",
-                    entry.desc,
-                    type(exc).__name__,
-                    exc,
+                print(
+                    f"[numba prewarm] FAILED {entry.desc} "
+                    f"({type(exc).__name__}: {exc})", flush=True,
                 )
             else:
                 ok += 1
-                log.info(
-                    "numba prewarm: %s in %.1f ms",
-                    entry.desc,
-                    (time.perf_counter() - t0) * 1000.0,
+                cls._WARMED.add(entry.desc)
+                print(
+                    f"[numba prewarm] {entry.desc} in "
+                    f"{(time.perf_counter() - t0) * 1000.0:.1f} ms",
+                    flush=True,
                 )
-        log.info(
-            "numba prewarm: done — %d ok, %d failed in %.1f s (numba %s)",
-            ok,
-            failed,
-            time.perf_counter() - started,
-            numba.__version__,
+        print(
+            f"[numba prewarm] done — {ok} ok, {failed} failed in "
+            f"{time.perf_counter() - started:.1f} s (numba {numba.__version__})",
+            flush=True,
         )
 
 
@@ -191,5 +210,57 @@ def cached_njit(*dargs, **dkwargs):
     def wrap(fn):
         dkwargs.setdefault("cache", True)
         return njit(*dargs, **dkwargs)(fn)
+
+    return wrap
+
+
+@lru_cache(maxsize=1)
+def cuda_is_available() -> bool:
+    """Cached, never-raising probe of numba CUDA availability.
+
+    Guards every CUDA warm callable and dispatcher branch (the repo's
+    GPU stack exists only under Linux/WSL — see
+    ``_common.df_utils._detector``; native Windows short-circuits to
+    CPU). Cached: the CUDA context is process-stable.
+    """
+    try:
+        from numba import cuda
+
+        return bool(cuda.is_available())
+    except Exception:
+        return False
+
+
+def cached_cuda_jit(*dargs, **dkwargs):
+    """``numba.cuda.jit`` pass-through that always enables the disk cache.
+
+    Both forms work::
+
+        @cached_cuda_jit
+        def _kernel(x, out): ...          # launched as _kernel[grid, block](...)
+
+        @cached_cuda_jit(device=True, inline="always")
+        def _helper(a, n, k): ...         # inlined device helper
+
+    ``cache=True`` is forced (setdefault) — the same convention as
+    :func:`cached_njit`, so CUDA kernels persist their compiled cubins
+    under ``NUMBA_CACHE_DIR`` and a fresh process loads them instead of
+    re-running NVVM (the GPU twin of the per-process JIT burst). Cache
+    entries are keyed by compute capability as well — same-GPU-generation
+    reuse, mirroring the CPU cache's feature key. Device helpers that
+    are inlined into a cached kernel need no ``cache`` of their own (the
+    kernel's cubin already contains them); standalone device dispatchers
+    MAY pass ``cache=True`` explicitly. The forwarding args are
+    deliberately untyped — numba's own dynamic ``cuda.jit`` surface.
+    """
+    from numba import cuda
+
+    if len(dargs) == 1 and callable(dargs[0]) and not dkwargs:
+        # bare form: @cached_cuda_jit
+        return cuda.jit(cache=True)(dargs[0])
+
+    def wrap(fn):
+        dkwargs.setdefault("cache", True)
+        return cuda.jit(*dargs, **dkwargs)(fn)
 
     return wrap

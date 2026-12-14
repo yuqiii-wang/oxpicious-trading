@@ -66,7 +66,7 @@ function parseSecretEntry(body: unknown): SecretConfigSave {
     modelName = b.modelName.trim();
   }
   if ((secretType === "llm" || secretType === "jev" ||
-       secretType === "ocr") &&
+       secretType === "ocr" || secretType === "pdf_parse") &&
       (modelName == null || modelName === "")) {
     throw new HttpError(400, "INVALID_PARAM",
       `modelName is required for ${secretType} rows (the request payload needs the model id)`);

@@ -22,10 +22,19 @@ Series history, delete py since Roof/Floor Trendlines have covered")
 is folded into the lines rows as the RULE columns: the trailing-range
 position (``range_pos_252`` — 0 = the year low, 1 = the year high), the
 bp distance to each extreme, and the recent-high determination per RSI
-window (``yrsi_30`` / ``yrsi_25`` — Wilder RSI of the YIELD at the
-debt-specific windows 30 primary / 25 secondary — each with its shifted
-trailing-row top-2% bar ``yrsi_bar_<w>`` and the state
-``recent_high_<w>`` = the RSI at/above its bar). The rule columns are
+window (``yrsi_30`` / ``yrsi_25`` / ``yrsi_6`` — Wilder RSI of the YIELD at
+the debt-specific windows 30 primary / 25 secondary / 6 the fastest
+(2026-12-02, user-directed "rsi 6 should also be present") — each with
+its shifted trailing-row top-2% bar ``yrsi_bar_<w>`` and the state
+``recent_high_<w>`` = the RSI at/above its bar). 2026-12-02 (user-directed
+"debt signal should check from analysis debt data rather than ad-hoc
+computation from somewhere else"): the lines also carry the DETERMINATION
+LATTICE — per (window x tail) the shifted top / bottom rank bars
+(``yrsi_bar_h{p}_<w>`` / ``yrsi_bar_l{p}_<w>``), the recently-high / low
+states (``recent_high{p}_<w>`` / ``recent_low{p}_<w>``) and their 0→1
+entry edges (``recent_high_ent{p}_<w>`` / ``recent_low_ent{p}_<w>``) —
+the vocabulary the hedge_pairs debt rules READ from here instead of
+recomputing the kernel. The rule columns are
 PERIOD-INVARIANT (one value per series per session, repeated across the
 six window rows exactly like ``yield_pct``).
 
@@ -81,13 +90,18 @@ temp_scripts/hp_debt_recent_state_study_2026-11-30.py): the WILDER RSI
 of the YIELD LEVEL (the shared ``analysis.trends`` kernel — the
 mov_rsi contract, ewm alpha=1/w, adjust=False, ignore_na=True, GPU-first
 grouped ewm) at each config window (30 primary / 25 secondary — the
-hedge_pairs HP_DEBT_RSI_WINDOWS, deliberately NOT the equity grid),
+hedge_pairs HP_DEBT_RSI_WINDOWS, deliberately NOT the equity grid; 6
+joined 2026-12-02, user-directed "rsi 6 should also be present"),
 its own trailing-252-row 98th-percentile bar SHIFTED one row (min 120 —
 the family's point-in-time bar convention, no look-ahead), and the
 STATE ``recent_high_<w>`` = the RSI at/above its bar — the yield
 stretched HIGH = the bond at its year-LOW price = BUY the bond;
 otherwise SELL. The BUY entry is the state's 0→1 edge, the sell EXIT
-the 1→0 edge (derived at read time from consecutive rows). The range
+the 1→0 edge — STORED since 2026-12-02 (the lattice's
+``recent_high_ent{p}_<w>`` / ``recent_low_ent{p}_<w>`` columns; the
+lattice spans both rank tails 2/5 and both sides, the mirror of the
+hedge_pairs debt rules' determination vocabulary, which reads these
+columns instead of recomputing the kernel). The range
 legs ride the same rows: ``range_pos_252`` over the trailing-252
 published observations (0 = the year low, 1 = the year high; NULL on a
 degenerate flat window) and the bp distances to the extremes — the
@@ -140,6 +154,7 @@ from analysis.debt_analytics import config
 from analysis.debt_analytics.data_definitions import (
     ROOF_FLOOR_ESTIMATES_OUT_COLUMNS,
     ROOF_FLOOR_LINES_OUT_COLUMNS,
+    RSI_RANKS_OUT_COLUMNS,
 )
 from analysis.mov_ave_spread._common.ohlc_vector import (
     compute_group_anchors_all_windows,
@@ -239,14 +254,19 @@ class RoofFloorStep:
         self.curve = curve
         self.credit = credit
 
-    def build(self) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """Compute both panels over the shared registry (empty frames in
-        the tables' column order when no source rows exist)."""
+    def build(self) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Compute all three panels over the shared registry (empty
+        frames in the tables' column order when no source rows exist):
+        the anchor lines, the level estimates, and the yield-RSI history
+        ranks (``analysis.debt_rsi_ranks`` — the RSI panel's ordinal
+        history ranks, the mov_ave_rsi_ranks semantics on the yield
+        series)."""
         obs, keys = build_yield_observation_frame(
             self.cfg, self.curve, self.credit)
         if obs.empty:
             return (pd.DataFrame(columns=ROOF_FLOOR_LINES_OUT_COLUMNS),
-                    pd.DataFrame(columns=ROOF_FLOOR_ESTIMATES_OUT_COLUMNS))
+                    pd.DataFrame(columns=ROOF_FLOOR_ESTIMATES_OUT_COLUMNS),
+                    pd.DataFrame(columns=RSI_RANKS_OUT_COLUMNS))
         # The kernel's stand-in frame: [sec_type, code, date, price,
         # high, low] with high = low = price (a yield has no intraday
         # range) and the int16 series stand-in as code. obs is already
@@ -259,17 +279,32 @@ class RoofFloorStep:
         # off the same stand-in frame (the estimates kernel then adds
         # its own wide columns; both slice explicitly, never positionally).
         df = self._rule_panel(df)
+        rsi_ranks = self._rsi_ranks_panel(df, keys)
         return (self._lines_panel(df, keys),
-                self._estimates_panel(df, keys))
+                self._estimates_panel(df, keys),
+                rsi_ranks)
 
     # -- the short-term signal rule panel -----------------------------------
 
     def rule_columns(self) -> list[str]:
         """The rule's output column names in table order: the range legs
-        + one (RSI, bar, state) triple per config RSI window."""
+        + one (RSI, bar, state) triple per config RSI window (the UI
+        overlay's contract — the primary top-2% bar's high side) + the
+        DETERMINATION LATTICE per (window x tail): the shifted top /
+        bottom rank bars, the recently-high / low states and their
+        entry edges — the vocabulary the hedge_pairs debt rules read
+        from this table (2026-12-02, user-directed "debt signal should
+        check from analysis debt data rather than ad-hoc computation
+        from somewhere else")."""
         cols = ["range_pos_252", "dist_high_252_bp", "dist_low_252_bp"]
         for w in self.cfg.curve_rule_rsi_windows:
             cols += [f"yrsi_{w}", f"yrsi_bar_{w}", f"recent_high_{w}"]
+            for p in self.cfg.curve_rule_rsi_tails:
+                cols += [
+                    f"yrsi_bar_h{p}_{w}", f"yrsi_bar_l{p}_{w}",
+                    f"recent_high{p}_{w}", f"recent_low{p}_{w}",
+                    f"recent_high_ent{p}_{w}", f"recent_low_ent{p}_{w}",
+                ]
         return cols
 
     def _rule_panel(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -279,11 +314,15 @@ class RoofFloorStep:
         whole-frame compute, the former movements panel's rule section
         verbatim): the trailing-range position + bp distances over the
         config's range window of published observations, then per RSI
-        window the Wilder RSI of the YIELD, its shifted-252-row top-2%
-        bar, and the recent-high state (see the module docstring — BUY
-        the bond while the state reads 1). Rows before a window's
-        warm-up carry NULL / 0 (the stored contract: a NaN bar keeps
-        the state off)."""
+        window the Wilder RSI of the YIELD and the DETERMINATION
+        LATTICE — per (window x tail) the shifted top / bottom rank
+        bars, the recently-high / low states and their 0->1 entry edges
+        (see the module docstring — BUY the bond while the recent-high
+        state reads 1; the entries are the anchor-signal classes the
+        debt rules read) — plus the legacy per-window triple (the
+        primary top-2% bar's high side, the UI overlay's contract).
+        Rows before a window's warm-up carry NULL / 0 (the stored
+        contract: a NaN bar keeps the state off)."""
         win = self.cfg.curve_rule_range_window
 
         # ---- Trailing-range legs over the last `win` published
@@ -305,32 +344,129 @@ class RoofFloorStep:
 
         # ---- Per RSI window: the kernel expects the code/price key pair
         # (already the stand-in frame's names — the int code IS the group
-        # key); the bar rides the shared grouped_rolling_quantile (CPU
+        # key); the bars ride the shared grouped_rolling_quantile (CPU
         # fallback — the accepted convention, one signature) SHIFTED one
-        # row (point-in-time, no look-ahead).
+        # row (point-in-time, no look-ahead) — top AND bottom per tail.
         rank_win = self.cfg.curve_rule_rsi_rank_window
         rank_min = self.cfg.curve_rule_rsi_rank_min
-        tail = self.cfg.curve_rule_rsi_tail_pct
+        tails = self.cfg.curve_rule_rsi_tails
+        primary_tail = self.cfg.curve_rule_rsi_tail_pct
         for w in self.cfg.curve_rule_rsi_windows:
-            rsi, bar_raw, bar = f"yrsi_{w}", f"_bar_raw_{w}", f"yrsi_bar_{w}"
+            rsi = f"yrsi_{w}"
             df[rsi] = _wilder_rsi(df, w)
             df = df.drop(columns=["_trend_delta"])
-            df = df.assign(**{
-                bar_raw: grouped_rolling_quantile(
-                    df, "code", rsi, rank_win, rank_min,
-                    1.0 - tail / 100.0),
-            })
-            df[bar] = grouped_shift(
-                df, "code", [bar_raw], out_names=[bar], periods=1
-            )[bar]
-            # BUY the bond while the RSI reads its top-2% bar; NaN bars
-            # (the bar's warm-up) keep the state off (0).
-            state = (df[rsi] >= df[bar]).fillna(False)
-            df[f"recent_high_{w}"] = (
-                df[bar].notna().astype("int64") * state.astype("int64"))
-            df = df.drop(columns=[bar_raw])
+            for p in tails:
+                bar_h_raw = f"_bar_h_raw{p}_{w}"
+                bar_l_raw = f"_bar_l_raw{p}_{w}"
+                bar_h = f"yrsi_bar_h{p}_{w}"
+                bar_l = f"yrsi_bar_l{p}_{w}"
+                df = df.assign(**{
+                    bar_h_raw: grouped_rolling_quantile(
+                        df, "code", rsi, rank_win, rank_min,
+                        1.0 - p / 100.0),
+                    bar_l_raw: grouped_rolling_quantile(
+                        df, "code", rsi, rank_win, rank_min,
+                        p / 100.0),
+                })
+                df[[bar_h, bar_l]] = grouped_shift(
+                    df, "code", [bar_h_raw, bar_l_raw],
+                    out_names=[bar_h, bar_l], periods=1,
+                )[[bar_h, bar_l]]
+                # The states both sides; NaN bars (the warm-up) keep
+                # the states off (0).
+                known = df[bar_h].notna() & df[bar_l].notna()
+                high = (df[rsi] >= df[bar_h]).fillna(False)
+                low = (df[rsi] <= df[bar_l]).fillna(False)
+                high_col = f"recent_high{p}_{w}"
+                low_col = f"recent_low{p}_{w}"
+                df[high_col] = known.astype("int64") * high.astype("int64")
+                df[low_col] = known.astype("int64") * low.astype("int64")
+                # The ENTRY edges — the states' 0->1 transitions (the
+                # prior stored state off, or the warm-up before it).
+                # The shift's temp columns ride the assign() copy — the
+                # compute frame never carries them.
+                known_i = known.astype("int64")
+                for state_col, ent_col in (
+                        (high_col, f"recent_high_ent{p}_{w}"),
+                        (low_col, f"recent_low_ent{p}_{w}")):
+                    prev = grouped_shift(
+                        df.assign(**{f"_ps{p}_{w}": df[state_col]}),
+                        "code", [f"_ps{p}_{w}"],
+                        out_names=[f"_pp{p}_{w}"], periods=1,
+                    )[f"_pp{p}_{w}"]
+                    ent = (df[state_col] == 1) & (prev.fillna(0) == 0)
+                    df[ent_col] = known_i * ent.astype("int64")
+            # The LEGACY triple — the primary tail's high side (the UI
+            # overlay's contract; aliases of the lattice's columns).
+            df[f"yrsi_bar_{w}"] = df[f"yrsi_bar_h{primary_tail}_{w}"]
+            df[f"recent_high_{w}"] = df[f"recent_high{primary_tail}_{w}"]
         df.drop(columns=["_roll_high", "_roll_low"], inplace=True)
         return df
+
+    # -- the yield-RSI history ranks panel ------------------------------------
+
+    def _rsi_ranks_panel(self, df: pd.DataFrame,
+                         keys: list[tuple[str, int]]) -> pd.DataFrame:
+        """The yield-RSI HISTORY RANKS frame (analysis.debt_rsi_ranks):
+        per series per session, the ordinal rank of each config RSI
+        window's yield-RSI within the series' own full non-null history —
+        rank 1 = highest, N = lowest, earlier session breaks ties, dense
+        1..N (the analysis.mov_ave_rsi_ranks semantics on the yield
+        registry; the UI's top/bottom pct split cuts at
+        ceil(pct/2 * MAX(rank)) per window).
+
+        Formulated as sort + cumcount (the rsi_ranks step's GPU layout:
+        cuDF's groupby.rank rejects NaN-bearing columns) — one frame
+        sort per window (groups contiguous, values descending, date
+        ascending among ties, NaN last) + one GPU-native cumcount + a
+        where(notna) mask. Ranks stay float64 in the compute frame (NaN
+        = unranked); the integer/NULL split happens at the write
+        boundary via the emit frame below (host-pure object arrays)."""
+        real_pd = getattr(pd, "_fsproxy_slow", pd)
+        rsi_cols = [f"yrsi_{w}" for w in self.cfg.curve_rule_rsi_windows]
+        base = df[["code", "date", *rsi_cols]].copy()
+        rank_cols: list[str] = []
+        for w, rsi in zip(self.cfg.curve_rule_rsi_windows, rsi_cols):
+            out_col = f"rank_yrsi_{w}"
+            rank_cols.append(out_col)
+            ordered = base.sort_values(
+                ["code", rsi, "date"],
+                ascending=[True, False, True],
+                na_position="last",
+            )
+            rk = ordered.groupby("code", sort=False).cumcount() + 1
+            # float64 BEFORE the where (the rsi_ranks step's rule: an
+            # int64-with-NULLs column logs a cast fallback on every
+            # later to_numpy).
+            base[out_col] = rk.astype("float64").where(ordered[rsi].notna())
+
+        # ---- emit boundary: identity join + COPY-safe object columns --
+        # Both `base` and `lookup` use the proxied pd.DataFrame ctor (no
+        # REAL/proxied merge mismatch), then unwrap once into the REAL
+        # emit frame with Python int / None for COPY safety.
+        lookup = pd.DataFrame({
+            "code": np.arange(len(keys), dtype=np.int16),
+            "curve": [k[0] for k in keys],
+            "tenor": np.asarray([k[1] for k in keys], dtype=np.int16),
+        })
+        out = base[["code", "date", *rank_cols]].merge(
+            lookup, on="code", how="inner")
+        out = out.sort_values(
+            ["curve", "tenor", "date"]).reset_index(drop=True)
+        emit: dict[str, np.ndarray] = {
+            "curve": host_array(out["curve"].to_numpy()),
+            "tenor": host_array(out["tenor"].to_numpy()),
+            "date": host_array(out["date"].to_numpy()),
+        }
+        for col in rank_cols:
+            arr = host_array(
+                out[col].to_numpy(dtype="float64", na_value=np.nan))
+            obj = np.empty(arr.size, dtype=object)
+            valid = np.isfinite(arr)
+            obj[valid] = arr[valid].astype("int64")
+            obj[~valid] = None
+            emit[col] = obj
+        return real_pd.DataFrame(emit, columns=RSI_RANKS_OUT_COLUMNS)
 
     # -- the anchor lines panel ---------------------------------------------
 

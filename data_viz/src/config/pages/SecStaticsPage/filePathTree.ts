@@ -3,7 +3,7 @@
  * directory tree the Security Classification page renders as an expandable
  * table: one dir row per real directory under database/sec_statics/ (e.g.
  * "sec_classification/indices/CONS"), file rows as leaves, insertion order
- * preserved so the API's rules → owners → meta → catalog → indices sort
+ * preserved so the API's rules → issuers → meta → catalog → indices sort
  * becomes the tree's natural top-to-bottom order.
  *
  * Dir rows carry subtree aggregates (file count / total bytes / latest

@@ -358,7 +358,10 @@ export default function RiskPanel({
   const aiAskSpec = useMemo<AiAskSpec>(
     () => ({
       intro: docs.text("ui.strategy.risk"),
-      instruments: risks.code ? [{ code: risks.code, assetClass: risks.sec_type }] : [],
+      instruments:
+        risks.code && risks.sec_type !== "debt"
+          ? [{ code: risks.code, assetClass: risks.sec_type }]
+          : [],
       series: docs.series("ui.strategy.risk"),
       state: {
         period_type: periodType,

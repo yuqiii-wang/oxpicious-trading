@@ -103,8 +103,8 @@ CREATE SEQUENCE analysis_signals.signal_rule_id_seq;
 CREATE TABLE analysis_signals.signal_rules (
     code            TEXT         NOT NULL,  -- ticker (etf "510050" / index "000300" / stock)
     sec_type        SMALLINT     NOT NULL,  -- label code (static.label_dim 'sec_type'): 0=etf 1=index 2=stock
-    signal_type     SMALLINT     NOT NULL,  -- label code (static.label_dim 'signal_type'): 0=mov_rsi 1=bollinger 2=ma_cross 3=options_wall 4=options_vix 5=momentum — the detection family
-    signal_sub_type SMALLINT     NOT NULL,  -- the family config grid as its static.label_dim ('signal_sub_type') SMALLINT code (e.g. 401 'rsi14_2pct' / 801 'boll20_2p5std' / 2401 'ma120_g5pct' / 4100 'ow_put_025pct' / 4300 'ovix_spike')
+    signal_type     SMALLINT     NOT NULL,  -- label code (static.label_dim 'signal_type'): 0=mov_rsi 1=bollinger 2=ma_cross 5=momentum (3/4 the retired options families) — the detection family
+    signal_sub_type SMALLINT     NOT NULL,  -- the family config grid as its static.label_dim ('signal_sub_type') SMALLINT code (e.g. 401 'rsi14_2pct' / 801 'boll20_2p5std' / 2401 'ma120_g5pct')
     trend           SMALLINT     NOT NULL,  -- label code (static.label_dim 'trend'): 0 top | 1 bottom | 2 rise | 3 fall | 4 all (POOLED — the sparse non-trend-split families' stamp) | 5 unknown — the code's own trend classification in force for the cell (rise/fall = the RSI re-entry episodes since 2026-10-15)
     regime_state    SMALLINT     NOT NULL DEFAULT 0,  -- label code (static.label_dim 'regime'): 0 calm / 1 hot / 2 panic / 3 quiet / 4 all (pooled — regime-free families stamp 4)
     action          SMALLINT     NOT NULL,  -- label code (static.label_dim 'action'): 0 buy | 1 sell | 2 wait — the rule's conclusion (2 = observational only since 2026-10-19: the ungated VRP-declined twin; the sample-STARVED wait era ended — under-floor cells now TRADE their real action at the starvation confidence scale gate.conf_scale = min(n/floor, 1) on the performance snapshot's gate digest)
@@ -130,6 +130,16 @@ SELECT public.create_hash_partitions('analysis_signals', 'signal_rules', 16);
 -- Family-first lookup (which cells exist for a family's universe).
 CREATE INDEX IF NOT EXISTS idx_signal_rules_family
     ON analysis_signals.signal_rules (sec_type, signal_type);
+
+-- Portfolio-roster join key (2026-12-08): portfolio_signal_rules'
+-- signal_rule_ids BIGINT[] arrays join back to the rule rows through
+-- signal_rule_id = ANY(ids) — the roster view's per-portfolio n_valid
+-- count evaluated that lookup with NO supporting index, full-scanning
+-- all 16 partitions once per portfolio row (monitor.sql_audit: 204s
+-- avg per Hedge-Pairs page load). INCLUDE (is_valid) keeps the count
+-- index-only.
+CREATE INDEX IF NOT EXISTS idx_signal_rules_rule_id
+    ON analysis_signals.signal_rules (signal_rule_id) INCLUDE (is_valid);
 
 COMMENT ON TABLE analysis_signals.signal_rules IS 'Signal rules — the CONSTANT rule tier (replaces the retired signal_thresholds / signal_curves, 2026-10-14; measured items split out to history_signal_performance 2026-10-19). One row per (code, config, trend, regime, action) cell; history_signals is populated by REPLAYING these rules (the day''s own trend/regime select the cell). rule_entry names the RuleEntry engine subclass that runs the row; rule_params carry the CONSTANT rule definition (bar def, K, reentry flags, gate bars, confidence scale) — they differ per PK by design (trend asymmetry); the MEASURED evidence of each run lives in analysis_signals.history_signal_performance as dated daily snapshots. The family knowledge document lives ONE row per family in static.signal_rules_docs, seeded from database/sql/static/signal_rules/ — the rules API joins it per family at the read boundary.';
 COMMENT ON COLUMN analysis_signals.signal_rules.is_valid IS 'The per-cell GATE VERDICT (2026-10-16), a PK member since 2026-11-18: TRUE iff the cell''s measured future returns (the sign-aligned dir_ave blend) cleared its side''s dir_ave bar — buy >= 0.25%, sell >= 0%. The sample floor is NOT part of the verdict since 2026-10-19: a cell under its floor trades at the starvation confidence scale (min(n / floor, 1), recomputed by readers from the latest snapshot''s n_episodes + this rule''s gate.sample_floor). FALSE comes in two independent kinds: observational (the ungated VRP twin, action wait — never trades, never fires live; negative-future-return evidence is DISCOURAGED and measured-out cells do not emit at all), and since 2026-11-16 the REJECT tier''s verdict (engines/reject.py, REAL action: the cell''s best candidate measured below the deep-negative bar) — that row carries the negative confidence independently (negative-bp history + live rows), which is why the flag joined the PK: the negative verdict never shares a positive row''s identity.';

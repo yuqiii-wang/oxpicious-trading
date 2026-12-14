@@ -167,8 +167,8 @@ def build_pboc_omo_df(start_date=None, end_date=None, verbose=True):
                 logger.info(f"    [PBOC-OMO] omo_rate range: "
                       f"{df['omo_rate'].min():.4f}% → {df['omo_rate'].max():.4f}%")
             if df["omo_quantity"].notna().any():
-                logger.info(f"    [PBOC-OMO] omo_quantity range: "
-                      f"{df['omo_quantity'].min():g} → {df['omo_quantity'].max():g} 亿元")
+                logger.info(f"    [PBOC-OMO] omo_quantity range (yuan): "
+                      f"{df['omo_quantity'].min():g} → {df['omo_quantity'].max():g}")
             n_on = int(df["omo_quantity_1d"].notna().sum())
             if n_on:
                 logger.info(f"    [PBOC-OMO] overnight ops: {n_on} days, "
@@ -239,9 +239,9 @@ def build_pboc_outright_repo_df(start_date=None, end_date=None, verbose=True):
             logger.info(f"    [PBOC-OUTRIGHT] {len(df)} outright-repo announcements, "
                   f"{py_date_scalar(df['date'].min())} → {py_date_scalar(df['date'].max())}")
             if df["outright_repo_quantity"].notna().any():
-                logger.info(f"    [PBOC-OUTRIGHT] quantity range: "
+                logger.info(f"    [PBOC-OUTRIGHT] quantity range (yuan): "
                       f"{df['outright_repo_quantity'].min():g} → "
-                      f"{df['outright_repo_quantity'].max():g} 亿元")
+                      f"{df['outright_repo_quantity'].max():g}")
         else:
             logger.info(f"    [PBOC-OUTRIGHT] no records in range")
     return df
@@ -304,9 +304,9 @@ def build_pboc_mlf_df(start_date=None, end_date=None, verbose=True):
             logger.info(f"    [PBOC-MLF] {len(df)} MLF announcements, "
                   f"{py_date_scalar(df['date'].min())} → {py_date_scalar(df['date'].max())}")
             if df["mlf_quantity"].notna().any():
-                logger.info(f"    [PBOC-MLF] quantity range: "
+                logger.info(f"    [PBOC-MLF] quantity range (yuan): "
                       f"{df['mlf_quantity'].min():g} → "
-                      f"{df['mlf_quantity'].max():g} 亿元")
+                      f"{df['mlf_quantity'].max():g}")
         else:
             logger.info(f"    [PBOC-MLF] no records in range")
     return df

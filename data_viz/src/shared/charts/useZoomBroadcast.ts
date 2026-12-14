@@ -14,12 +14,41 @@
  * and re-dispatches {start, end} to the sibling instances with
  * escapeConnect: true (the window already reached the connect group from
  * its source; without the flag the dispatch re-propagates through the
- * group and echoes). The zoomSyncing flag stops the pair echo; windowRef
- * re-applies the live window when a footer plot mounts (it has no slider
- * state of its own to restore).
+ * group and echoes). Two guards stop a pair echo: the zoomSyncing flag for
+ * the sibling's own event, and showsZoomWindow for a sibling that already
+ * shows the window (see there — that second guard is what keeps a
+ * connect-forwarded window from echoing back to its source and recursing).
+ * windowRef re-applies the live window when a footer plot mounts (it has no
+ * slider state of its own to restore).
  */
 import { useCallback, useRef } from "react";
 import type * as echarts from "echarts";
+
+/** True when the chart already shows exactly this dataZoom window — every
+ *  component on the same percent start/end. A sibling in that state gets no
+ *  re-send: the dispatch would be redundant at best, and when THIS plot
+ *  received the window through the page's connect group the sibling is the
+ *  zoom's SOURCE — echoing back makes it fan the window out again. The pair
+ *  then ping-pongs and the fan-out recurses until the stack overflows
+ *  (ECharts 5.6: the source's own brushSelect fan-out re-marks the group
+ *  "updated" while the zoom's fan-out is still in flight, so the footer's
+ *  pending guard passes again). Observed 2026-12-04 on the Macro page's
+ *  Global boxes: a slider drag froze the page until a RangeError, then left
+ *  the group's connect status stuck "pending" (cross-chart sync dead). */
+export function showsZoomWindow(
+  inst: echarts.ECharts,
+  start: number,
+  end: number,
+): boolean {
+  const live = (
+    inst.getOption() as { dataZoom?: Array<{ start?: number; end?: number }> } | undefined
+  )?.dataZoom;
+  if (!live || live.length === 0) return false;
+  // Percent windows are floats — the tolerance sits far below a pixel.
+  const near = (a: number | undefined, b: number): boolean =>
+    typeof a === "number" && Math.abs(a - b) < 1e-6;
+  return live.every((dz) => near(dz.start, start) && near(dz.end, end));
+}
 
 export interface ZoomBroadcast {
   /** Pass per plot: `onReady={chartOnReady(idx)}` — idx 0 is the main
@@ -56,14 +85,14 @@ export function useZoomBroadcast(plotCount: number): ZoomBroadcast {
       zoomSyncing.current = true;
       try {
         chartRefs.current.forEach((inst, j) => {
-          if (j !== idx && inst != null && !inst.isDisposed()) {
-            inst.dispatchAction({
-              type: "dataZoom",
-              start: dz.start,
-              end: dz.end,
-              escapeConnect: true,
-            });
-          }
+          if (j === idx || inst == null || inst.isDisposed()) return;
+          if (showsZoomWindow(inst, dz.start, dz.end)) return;
+          inst.dispatchAction({
+            type: "dataZoom",
+            start: dz.start,
+            end: dz.end,
+            escapeConnect: true,
+          });
         });
       } finally {
         zoomSyncing.current = false;

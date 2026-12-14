@@ -34,10 +34,10 @@ import {
   type StrategySelection,
 } from "@/lib/api-client";
 import { fmtDate } from "@/shared/datetime";
-import type { MaSpreadSecType } from "@shared/types";
+import type { StrategySecType } from "@shared/types";
 
 interface SignalTagsInputProps {
-  secType: MaSpreadSecType;
+  secType: StrategySecType;
   selection: StrategySelection;
   onChange: (selection: StrategySelection) => void;
   disabled?: boolean;
@@ -52,13 +52,18 @@ export default function SignalTagsInput({
   const [families, setFamilies] = useState<SignalFamilyInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // "Select all by default": false until the user edits the tags — every
-  // option-set load before that adopts the whole family list.
+  // "Select all by default": resets whenever secType switches so changing
+  // between index / stock / debt adopts the new scope's recorded families.
   const userTouchedRef = useRef(false);
+  const prevSecTypeRef = useRef<StrategySecType>(secType);
 
   // Tag options are data-driven from the analysis signals tier; they
   // follow the sec_type (a family appears once its events exist there).
   useEffect(() => {
+    if (prevSecTypeRef.current !== secType) {
+      prevSecTypeRef.current = secType;
+      userTouchedRef.current = false;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);

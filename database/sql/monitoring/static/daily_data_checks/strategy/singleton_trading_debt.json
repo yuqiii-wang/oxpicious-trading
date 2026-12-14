@@ -1,0 +1,7 @@
+{
+  "view": "server_cluster/maintainer/daily_check/strategy/singleton_trading_debt",
+  "params": {
+    "strategy_name": "portfolio:debt_rf_reject+debt_rf_touch+debt_rf_trendline_reject_ft10"
+  },
+  "notes": "strategy_daily step 7 (debt Roof/Floor Trendlines portfolio): active strategy_identity end_date per covered debt curve×tenor series vs analysis.debt_roof_floor_lines frontier (1-day slack)."
+}

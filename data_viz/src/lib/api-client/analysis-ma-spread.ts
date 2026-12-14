@@ -9,6 +9,8 @@ import type {
   MovAveSpreadChartSharedResponse,
   MovAveSpreadExtrasResponse,
   MovAveSpreadMetric,
+  MovAveSpreadMoneyFlowGroup,
+  MovAveSpreadRsiPeriodsResponse,
   MaSpreadSecType,
 } from "@shared/types";
 
@@ -136,5 +138,45 @@ export function fetchMovAveSpreadExtras(
   const qs = params.toString();
   return fetchJson<MovAveSpreadExtrasResponse>(
     `/api/analysis/mov-ave-spread/extras${qs ? `?${qs}` : ""}`,
+  );
+}
+
+/** The code's money-flow indicator series (VWAP / MFI / CMF / A-D over
+ *  analysis.mov_ave_money_flow — the whole history, the UI slices via
+ *  dataZoom) + the per-family availability verdict: which of the four
+ *  families the security's OHLCV inputs can compute and, for the rest,
+ *  why (the Short-Term Movs signal pick's disabled buttons). The
+ *  "money_flow" extras group on its own — one request serves the pick
+ *  state and every family's trigger-source chart. Resolves undefined
+ *  while the server build predates the group. */
+export async function fetchMovAveSpreadMoneyFlow(
+  code: string,
+  secType: MaSpreadSecType,
+): Promise<MovAveSpreadMoneyFlowGroup | undefined> {
+  const resp = await fetchMovAveSpreadExtras(code, secType, ["money_flow"]);
+  return resp.moneyFlow;
+}
+
+/** The code's RSI history-rank PERIODS under the incremental period
+ *  counter — the RSI Trends section's "periods" unit mode. The pct is a
+ *  target in period units against the code's business-day count (the
+ *  counter widens the day threshold 5% at a time until both sides reach
+ *  it); `windows` is the picked windows in FILL order (the first
+ *  window's periods take their dates, the later ones fill the others).
+ *  pct and fill order are part of the count, so either change
+ *  refetches. */
+export function fetchMovAveSpreadRsiPeriods(
+  code: string,
+  secType: MaSpreadSecType,
+  pct: number,
+  windows: readonly number[],
+): Promise<MovAveSpreadRsiPeriodsResponse> {
+  const params = new URLSearchParams();
+  if (code) params.set("code", code);
+  if (secType) params.set("sec_type", secType);
+  params.set("pct", String(pct));
+  params.set("windows", windows.join(","));
+  return fetchJson<MovAveSpreadRsiPeriodsResponse>(
+    `/api/analysis/mov-ave-spread/rsi-periods?${params.toString()}`,
   );
 }

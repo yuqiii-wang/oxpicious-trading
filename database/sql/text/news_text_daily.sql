@@ -1,163 +1,141 @@
 -- ============================================================================
---  Table: text.news_text_daily — the daily news-text metric panel
---  (sentiment state + flow flags per scope, the assistant-info layer)
+--  Table: text.news_text_daily — the daily news-text sentiment panel
 --
---  ONE row per (date, scope): the daily news-text metrics the 2026-11-21
---  feasibility study validated on the repo's own corpus. Scopes
---  (static.label_dim 'news_scope_kind'):
---    0 market_all   — every digested NON-FAKE article that day
---                     (fake-news verdicts on text.news_digestions
---                     excluded — 2026-11-22), aligned to the
---                     SSE Composite (000001) trading calendar;
---    1 market_recap — the BROAD_SSE-tagged broad-market recap subset,
---                     the same calendar;
---    2 industry     — per-industry EVENT-DAY rows (scope_code =
---                     industry_id; a row exists only on days the
---                     industry is substantially CO-MENTIONED — the
---                     2026-11-22 attribution rework: an article
---                     attributes to every catalog industry whose
---                     keywords it matches with >= 4 total matched
---                     chars, not just its single primary tag, so
---                     niche industries like 高端制造/ADVMFG populate
---                     from the same corpus; the daily-index grain
---                     stays infeasible, the validated event-study
---                     framing instead);
---    3 sector       — per-sector EVENT-DAY rows (scope_code = the L1
---                     parent sector_id, the classification catalog's
---                     industry->sector map): the same co-mention
---                     event-day aggregates rolled UP the taxonomy —
---                     one article counts once per sector however many
---                     member industries it mentions — a sector pools
---                     its member industries' coverage, so its event
---                     days run denser. BROAD_SSE mentions count
---                     toward the BROAD sector (their catalog parent;
---                     recap PRIMARIES are excluded upstream).
---  Market-kind rows carry the full metric set (trailing z / ewm /
---  abnormal-flow); industry- and sector-kind rows carry the event-day
---  aggregates only (levels + counts, the curve columns NULL,
---  low_coverage true unless >= 3 scored articles).
+--  ONE row per (date, scope_kind, scope_code, source_class): the
+--  market's daily news mood and how it maps to the SSE Composite
+--  (000001), read from the digested articles ABOUT the market.
 --
---  Validated reading (2026-11-21/22 study, 2023+ window):
---    * sent_level / sent_z have NO short-horizon directional alpha —
---      state/context, never a direction call;
---    * sent_ema10 is CONTRARIAN at the monthly tail (after top-20%
---      sentiment months +0.33% vs after bottom-20% +1.54% next month);
---    * flow_af is the most consistent risk flag (negative forward IC
---      at 1-10d in every scope/year).
---  Forward returns and regime flags are deliberately NOT stored —
---  derive them by joining stats.v_index_daily on (scope_code, date).
+--  Produced scope (static.label_dim 'news_scope_kind' code 0):
+--    0 market — the articles the digestion flags is_market = true
+--               (about the market), non-fake (is_fake_news false) and
+--               from a non-blocked origin (text.news_providers.
+--               is_blocked false), rolled FORWARD to the SSE Composite
+--               trading calendar. Codes 1 market_recap / 2 industry /
+--               3 sector are LEGACY rows of the 2026-11 panel — no
+--               longer produced since 2026-12-12, kept unread.
+--
+--  Source classes (static.label_dim 'news_source_class'), one row each
+--  per trading day — the market link is NOT the same across classes
+--  (2026-12-12 study, 2023+ same-day r with the index return): it lives
+--  in the SOCIAL class (0.66, 55% of the articles), is weak on the WEB
+--  class (0.14, 15%) and absent on the OFFICIAL class (0.02, 29%), so
+--  the classes are stored apart and never blended into one number:
+--    0 all      — every class together
+--    1 social   — provider_type social_media
+--    2 official — provider_type prc_gov
+--    3 web      — provider_type web / ai_digest / other
+--
+--  What the panel measures (2026-12-12 study on this corpus, 2023+):
+--    * sent_level is a COINCIDENT reader of the market — it co-moves
+--      with the SAME-DAY index return (r 0.61 over all classes, 0.69 on
+--      the social class) and has no relation to the next day's (|r| <
+--      0.05 at 1-20d). A mood reading, never a direction call; about a
+--      quarter of its variance echoes the previous days' returns.
+--    * the reading is only as good as the day's sample: same-day r is
+--      0.02 on days with 1-3 scored articles, 0.17 at 4-7, ~0.45 from 8
+--      — read n_scored next to the level.
+--    * kw_tone_z (the keyword cross-check) co-moves the same day
+--      (r 0.56) and carries no forward relation either.
+--  Index returns are NOT stored — join stats.v_index_daily on
+--  (scope_code, date).
 --
 --  Writer: text.news_text_daily (incremental by missing date with a
---  15-day grace tail; --force truncates + full rebuild). ALL INSERTs
---  are in Python — no INSERT SQL in this file.
+--  15-day grace tail; --force purges scope_kind 0 and rebuilds it — the
+--  legacy rows of the other kinds stay). ALL INSERTs are in Python — no
+--  INSERT SQL in this file.
 -- ============================================================================
 -- kg entity (ns0 db_semantics_tables reads the payload below):
--- description: Each day's news-text metric panel per scope — market sentiment state (level, trailing z, ewm halflife 3/10), abnormal news flow flag, and per-industry / per-sector event-day aggregates.
--- tags: news sentiment, 新闻情绪, market sentiment, 市场情绪, news flow, 新闻流量, abnormal coverage, 异常报道量, text metrics, 文本指标, sentiment index, 情绪指数, sector sentiment, 板块情绪, contrarian, 反向, reference, 参考
+-- description: Each day's news mood about the market per source class (all / social media / official / web) — the LLM-read sentiment level, its trailing z and ewm lines, and the keyword tone cross-check — a same-day reading of the index, not a forecast.
+-- tags: news sentiment, 新闻情绪, market sentiment, 市场情绪, investor mood, 情绪状态, social media sentiment, 社交媒体情绪, official media tone, 官媒基调, text metrics, 文本指标, sentiment index, 情绪指数, same-day reading, reference, 参考
 
 
 CREATE TABLE IF NOT EXISTS text.news_text_daily (
-    date         DATE                   NOT NULL,  -- trading day the metrics speak for (weekend articles roll to the next trading day)
-    scope_kind   SMALLINT               NOT NULL,  -- label code (static.label_dim 'news_scope_kind'): 0=market_all 1=market_recap 2=industry 3=sector
-    scope_code   TEXT                   NOT NULL,  -- kind 0/1: the SSE Composite index code '000001'; kind 2: the industry_id (stats.sec_classification); kind 3: the L1 sector_id (text.news.sector_id)
-    n_articles   INTEGER                NOT NULL,  -- articles in scope that day (market kinds: all, incl. undigested/fake — the coverage basis flow_af reads; industry/sector kinds: the scored co-mention count)
-    n_scored     INTEGER                NOT NULL,  -- digested non-fake articles entering the sentiment aggregates
-    sent_level   DOUBLE PRECISION,                 -- lexicon-blended mean sentiment [-5,+5]; NULL only when n_scored = 0 (a day with no scored articles)
-    sent_z       DOUBLE PRECISION,                 -- (level - trailing-60d mean)/std, min 10 obs — market kinds only
-    sent_ema3    DOUBLE PRECISION,                 -- ewm(sent_z, halflife 3, ignore_na) — the shock line
-    sent_ema10   DOUBLE PRECISION,                 -- ewm(sent_z, halflife 10, ignore_na) — the persistent line (validated contrarian tail)
-    sent_delta   DOUBLE PRECISION,                 -- level day-over-day change (the CFSD paper's "change" predictor)
-    flow_af      DOUBLE PRECISION,                 -- (n_articles - trailing-63d median)/IQR, min 15 obs — the validated abnormal-coverage risk flag
-    flow_pos     INTEGER                NOT NULL DEFAULT 0,  -- articles blended-scored > +1
-    flow_neg     INTEGER                NOT NULL DEFAULT 0,  -- articles blended-scored < -1 (a flag, never bucketed)
-    disp_origin  DOUBLE PRECISION,                 -- std across per-origin mean scores that day; NULL when < 2 origins covered the scope
-    disp_z       DOUBLE PRECISION,                 -- (disp_origin - trailing-60d mean)/std, moments SHIFTED 1 row, min 20 obs — market kinds only (2026-11-22: the measured dispersion-confirmation axis)
-    lex_tone_z   DOUBLE PRECISION,                 -- px-tone keyword z (kw_market up-family minus down-family mentions, trailing-60d z) — market kinds only
-    low_coverage BOOLEAN                NOT NULL DEFAULT false,  -- TRUE when n_scored < 3 — UI renders the day greyed, never as a reading
-    CONSTRAINT pk_news_text_daily PRIMARY KEY (date, scope_kind, scope_code)
+    date          DATE                   NOT NULL,  -- trading day the row speaks for (weekend/holiday articles roll forward to the next trading day)
+    scope_kind    SMALLINT               NOT NULL,  -- label code (static.label_dim 'news_scope_kind'): 0=market (produced); 1 market_recap / 2 industry / 3 sector = legacy rows, no longer produced
+    scope_code    TEXT                   NOT NULL,  -- the scope's return index: '000001' (SSE Composite)
+    source_class  SMALLINT               NOT NULL,  -- label code (static.label_dim 'news_source_class'): 0=all 1=social 2=official 3=web
+    n_scored      INTEGER                NOT NULL,  -- scored articles (about the market, non-fake, non-blocked origin) entering the level
+    sent_level    DOUBLE PRECISION,                 -- mean LLM sentiment_level [-5,+5] of the day's scored articles; NULL when n_scored = 0
+    sent_z        DOUBLE PRECISION,                 -- (level - trailing-60-trading-day mean)/std, min 10 obs; a flat history reads 0
+    sent_ema3     DOUBLE PRECISION,                 -- ewm(sent_z, halflife 3, ignore_na) — the shock line
+    sent_ema10    DOUBLE PRECISION,                 -- ewm(sent_z, halflife 10, ignore_na) — the persistent line
+    sent_delta    DOUBLE PRECISION,                 -- level day-over-day change
+    kw_tone_z     DOUBLE PRECISION,                 -- keyword tone z — only the (scope 0, source_class 0) rows carry it; NULL elsewhere
+    CONSTRAINT pk_news_text_daily PRIMARY KEY (date, scope_kind, scope_code, source_class)
 );
 
-CREATE INDEX IF NOT EXISTS idx_news_text_daily_scope
-    ON text.news_text_daily (scope_kind, scope_code, date);
-
 COMMENT ON TABLE text.news_text_daily IS
-  'The daily news-text metric panel — per (date, scope): market '
-  'sentiment state (blended level, trailing z, ewm halflife 3/10, '
-  'day change), the abnormal-news-flow risk flag, sign-split article '
-  'counts, origin dispersion, and the lexicon tone cross-check; '
-  'industry-kind rows are event-day aggregates (a row only on days '
-  'the industry is substantially CO-MENTIONED — an article '
-  'attributes to every catalog industry whose keywords it matches '
-  'with >= 4 total matched chars, the 2026-11-22 attribution rework '
-  'that lets niche industries populate), sector-kind rows the same '
-  'aggregates rolled up the taxonomy to the L1 parent sector (one '
-  'article once per sector). The 2026-11-21 feasibility study '
-  'validated the panel on the repo''s own corpus: sentiment levels '
-  'are STATE not direction, sent_ema10 is contrarian at the monthly '
-  'tail, flow_af is the consistent negative-forward-IC risk flag. '
-  'Source of record: the text.news_text_daily pipeline — rows '
-  'land only via its upserts.';
+  'The daily news-text sentiment panel — one row per (trading day, '
+  'scope, source class): the mean LLM sentiment of the articles about '
+  'the market, its trailing z, the ewm halflife-3/10 lines and the day '
+  'change, plus the keyword tone cross-check on the base row. A '
+  'COINCIDENT reader of the index (same-day r 0.61 all classes / 0.69 '
+  'social, 2026-12-12 study) with no forward relation — a mood reading, '
+  'never a direction call. Source of record: the text.news_text_daily '
+  'pipeline — rows land only via its upserts.';
 
 COMMENT ON COLUMN text.news_text_daily.date IS
   'The trading day the row speaks for. Articles publish on calendar '
   'dates; a weekend/holiday article rolls FORWARD to the next SSE '
   'trading day (its information is first tradable there — T+1 '
-  'compatible). Industry rows keep the same roll.';
+  'compatible).';
 
 COMMENT ON COLUMN text.news_text_daily.scope_kind IS
   'The scope family, as its static.label_dim (''news_scope_kind'') '
-  'SMALLINT code: 0=market_all (every digested NON-FAKE article that '
-  'day vs the SSE Composite), 1=market_recap (the BROAD_SSE-tagged recap '
-  'subset, the source class split the CFSD paper keeps), 2=industry '
-  '(event-day rows per industry_id — substantial keyword '
-  'co-mentions), 3=sector (event-day rows per L1 sector_id — the '
-  'co-mention aggregates rolled up the taxonomy).';
+  'SMALLINT code: 0 = the market scope (the digested articles ABOUT the '
+  'market — is_market true, non-fake, non-blocked origin — vs the SSE '
+  'Composite). 1 market_recap / 2 industry / 3 sector are LEGACY rows '
+  'of the 2026-11 panel, no longer produced since 2026-12-12.';
 
 COMMENT ON COLUMN text.news_text_daily.scope_code IS
-  'The scope identity: ''000001'' (SSE Composite) for the market '
-  'kinds — forward returns join stats.v_index_daily on it — the '
-  'canonical industry_id (stats.sec_classification) for kind 2, or '
-  'the L1 parent sector_id (the classification catalog''s '
-  'industry->sector map, e.g. FIN/BROAD) for '
-  'kind 3 (identity columns stay TEXT — the standing exception).';
+  'The scope''s return index: ''000001'' (SSE Composite) — index '
+  'returns join stats.v_index_daily on it (identity columns stay TEXT '
+  '— the standing exception).';
+
+COMMENT ON COLUMN text.news_text_daily.source_class IS
+  'The source class, as its static.label_dim (''news_source_class'') '
+  'SMALLINT code: 0 = all, 1 = social (provider_type social_media), '
+  '2 = official (provider_type prc_gov), 3 = web (provider_type web / '
+  'ai_digest / other). The market link differs by class — same-day r '
+  '0.66 social / 0.14 web / 0.02 official (2023+) — so each class has '
+  'its own row and the classes are never blended.';
+
+COMMENT ON COLUMN text.news_text_daily.n_scored IS
+  'The scored articles the level rests on. THE reliability key: '
+  'same-day r with the index return is 0.02 on days with 1-3 scored '
+  'articles, 0.17 at 4-7 and ~0.45 from 8 (2023+) — read the level '
+  'together with this count.';
 
 COMMENT ON COLUMN text.news_text_daily.sent_level IS
-  'The lexicon-blended mean sentiment: per article s = 0.7*LLM + '
-  '0.3*lexicon (lexicon side absent -> LLM alone), a disagreeing '
-  'article (text.news_lexicon_scores.disagrees) weighted 0.5. Computes '
-  'from ONE scored article (LEVEL_MIN_SCORED — the 2026-11-22 fill '
-  'study: the former n>=3 guard blanked a third of the recap scope); '
-  'NULL only on a day with zero scored articles. Thin days carry the '
-  'low_coverage flag (n_scored < 3) — UI greys them. STATE, not a '
-  'direction call.';
+  'The mean LLM sentiment_level [-5,+5] of the day''s scored articles '
+  '(text.news_digestions.sentiment_level — the jev digestion; the '
+  'lexicon blend and the disagreement down-weighting were dropped '
+  '2026-12-12: the lexicon adds no market information next to the LLM '
+  'read). NULL only on a day with zero scored articles. A same-day '
+  'reading of the market — state, not a direction call.';
+
+COMMENT ON COLUMN text.news_text_daily.sent_z IS
+  '(level - trailing-60-trading-day mean) / std with the day inside '
+  'its own window, min 10 obs; a flat trailing history reads NEUTRAL '
+  '0, not a hole.';
+
+COMMENT ON COLUMN text.news_text_daily.sent_ema3 IS
+  'The shock line: ewm of sent_z with halflife 3 trading days (NaN '
+  'days skipped).';
 
 COMMENT ON COLUMN text.news_text_daily.sent_ema10 IS
-  'The persistent sentiment line: ewm of sent_z with halflife 10 '
-  'trading days (NaN days skipped). The validated CONTRARIAN tail — '
-  'after top-20% ema10 months the index averaged +0.33% the next '
-  'month vs +1.54% after bottom-20% months (2023+ study) — read it '
-  'as stretched-mood context, never as a momentum signal.';
+  'The persistent mood line: ewm of sent_z with halflife 10 trading '
+  'days (NaN days skipped). Its own history is narrow (sd ~0.3): read '
+  'it against its OWN quantiles, not the ±0.5 / ±1 z cuts.';
 
-COMMENT ON COLUMN text.news_text_daily.disp_z IS
-  'The origin-dispersion STATE, z-space: (disp_origin - trailing-60-'
-  'trading-day mean)/std with the moments SHIFTED one row (the trigger '
-  'day''s own dispersion never sets its own bar — unlike sent_z, whose '
-  'state convention keeps the day in its own window; the interaction '
-  'studies measured this form, min 20 obs). The 2026-11-22 improvement '
-  'study''s strongest CONFIRMATION axis (Isakin-2023 disagreement): the '
-  'sentiment shock with abnormally HIGH cross-origin disagreement '
-  '(disp_z >= 1) carried +1.74% blend / excess +1.46pp / t=6.87 vs the '
-  'shock alone at +0.59% — the sources fighting each other marks the '
-  'washout, not dilutes it. Market kinds only.';
+COMMENT ON COLUMN text.news_text_daily.sent_delta IS
+  'The level''s day-over-day change (NULL after a day with no reading).';
 
-COMMENT ON COLUMN text.news_text_daily.flow_af IS
-  'The abnormal-news-flow flag: (n_articles - trailing-63-trading-day '
-  'median) / IQR of the same window (min 40 obs). Validated as the '
-  'panel''s most consistent risk finding: high abnormal coverage '
-  'precedes LOWER forward returns at 1-10d horizons in every scope '
-  'and year studied (2023+, IC -0.05 .. -0.08).';
-
-COMMENT ON COLUMN text.news_text_daily.low_coverage IS
-  'TRUE when n_scored < 3 — the day''s reading is THIN (computed but '
-  'noisy; the level no longer blanks on it, the 2026-11-22 fill '
-  'study). Consumers render these days greyed.';
+COMMENT ON COLUMN text.news_text_daily.kw_tone_z IS
+  'The keyword tone cross-check: sign(t) * log1p(|t|) of t = up-family '
+  'minus down-family kw_market mentions (px_up / sharp_up / rebound vs '
+  'px_dn / sharp_dn / pullback / break_dn), mentions of non-trading '
+  'days rolled forward like the articles, trailing-60-trading-day z '
+  '(min 10 obs). An independent of-the-words cross-check on the LLM '
+  'read — same-day r 0.56 with the index return, no forward relation. '
+  'Only the (scope 0, source_class 0) rows carry it.';

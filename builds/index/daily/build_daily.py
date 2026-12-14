@@ -318,8 +318,14 @@ class DailyFrameBuilder:
             s = safe_to_numeric(combined[col])
             return s.isna() | (s == 0)
 
+        # "close-only" means a REAL close: a close<=0 row is a source's
+        # no-quote padding (see loaders.load_sse_index_history), never a
+        # bar to estimate OHLC for — without the >0 guard it would be
+        # synthesized into open=prev_close / high=low=0 junk and written
+        # (2026-10-19: 000867/000869).
+        close_real = safe_to_numeric(combined["close"])
         need = _absent("open") & _absent("high") & _absent("low") \
-            & combined["close"].notna()
+            & close_real.notna() & (close_real > 0)
         prev_close = combined.groupby("code", sort=False)["close"].shift(1)
 
         combined["is_ohl_estimated"] = need

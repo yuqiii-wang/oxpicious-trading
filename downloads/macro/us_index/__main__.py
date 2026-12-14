@@ -1,47 +1,28 @@
-"""Download the US equity index daily bars — the stats.us_index data
-source (one data, one source task: the three carried indices come only
-from the eastmoney push2his kline API).
+"""Download the US equity index daily bars (SPX / IXIC / DJI) — daily
+incremental mode by default (lightweight 1-day / recent-tail fetch with
+automatic multi-source failover; full 2020+ archive lives in
+``downloads.macro.us_index.archive`` under ``downloads_once``).
 
-Source (FULL history per index, ONE GET per index-year window):
+Daily incremental source chain (distinct from the Sina archive):
+  1. ``tencent_daily`` (primary)  — Tencent 10-day settled tail (~1.8 KB)
+     → cumulative merge into ``temps/us_index/tencent_daily_<code>.csv``
+  2. ``sina_quote`` (fallback #1) — Sina 1-day batch quote (1 GET, 800 B)
+     → cumulative merge into ``temps/us_index/sina_daily_<code>.csv``
+  3. ``sina_tail`` (fallback #2)  — last N bars of Sina daily kline
+     → cumulative merge into ``temps/us_index/sina_daily_<code>.csv``
 
-  eastmoney global-index daily klines
-  (push2his.eastmoney.com /api/qt/stock/kline/get, no auth):
-    100.SPX → SPX  (标普500, S&P 500)
-    100.NDX → IXIC (纳斯达克, NASDAQ COMPOSITE — the composite, NOT the
-             NDX 100)
-    100.DJIA → DJI (道琼斯, Dow Jones Industrial Average)
-  OHLC + composite volume as published. Russell 2000 is NOT on the
-  eastmoney global board (full fs=m:100 list probed 2026-11-28) and no
-  other host is reachable from this deployment — RUT is deferred, the
-  schema accepts it when a source appears.
-
-Each run overwrites one full-history CSV per index in ``temps/us_index/``
-(year windows are merged per code; re-runs simply refresh the files;
-the incremental/--force semantics live in the ``builds.us_macro``
-upsert):
-
-  eastmoney_spx.csv  eastmoney_ixic.csv  eastmoney_dji.csv
-
-CSV schema (``date, open, high, low, close, volume`` — one row per
-trading day, ascending, dates ISO ``YYYY-MM-DD``). change/change_pct
-are NOT stored here — they are computed in ``builds.us_macro``.
-
-Anti-bot pacing: the service's external_request_config row sets the
-base sleep (5 s, ~21 year-requests per run) through the shared
-AntiBotProxy.
-
-The entry point is the :class:`UsIndexKlinesDownload` DownloadJob.
+Pass ``--full`` (or run ``python -m downloads.macro.us_index.archive``)
+to fetch full 2020+ history across ``sina → tencent → eastmoney``.
 
 Usage:
   python -m downloads.macro.us_index
-  python -m downloads.macro.us_index --start-year 2020
-  python -m downloads.macro.us_index --sleep-sec 10 --out-root /tmp/alt
+  python -m downloads.macro.us_index --source sina_quote --sleep-sec 2
+  python -m downloads.macro.us_index --full
 """
 from __future__ import annotations
 
 import argparse
-from datetime import date
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 import pandas as pd
 
@@ -54,10 +35,14 @@ from downloads._common import (
 )
 from downloads.macro.us_index._endpoints import (
     CSV_COLUMNS,
+    DAILY_SOURCE_NAMES,
+    DEFAULT_DAILY_DAYS,
     DEFAULT_START_YEAR,
-    EASTMONEY_SYMBOLS,
+    INDEX_CODES,
+    SOURCE_BY_NAME,
     UsIndexEndpoints,
-    kline_payload_to_csv_rows,
+    UsIndexSource,
+    merge_rows_into_csv,
 )
 
 logger = setup_logger("macro_us_index")
@@ -68,13 +53,12 @@ CSV_ENCODING = "utf-8-sig"
 
 
 class UsIndexKlinesDownload(DownloadJob):
-    """DownloadJob for the US index kline fetch cycle — one full-history
-    GET per index-year over eastmoney; pacing / out_root stay per-call
-    arguments."""
+    """DownloadJob for the US equity index daily incremental fetch (with
+    ``--full`` archive mode and automatic multi-source failover)."""
 
-    description = ("Download US equity index daily klines (eastmoney "
-                   "push2his: S&P 500 / NASDAQ Composite / Dow Jones, "
-                   "full history per index).")
+    description = ("Download US equity index daily bars (incremental "
+                   "tencent_daily → sina_quote → sina_tail; --full for "
+                   "2020+ archive).")
     component = "macro_us_index"
     service = SERVICE
 
@@ -86,7 +70,24 @@ class UsIndexKlinesDownload(DownloadJob):
                                  f"(default: external_request_config JSON for {SERVICE})")
         parser.add_argument("--start-year", type=int,
                             default=DEFAULT_START_YEAR,
-                            help=f"First year to fetch (default: {DEFAULT_START_YEAR})")
+                            help=f"First year to keep (default: {DEFAULT_START_YEAR})")
+        parser.add_argument("--days", type=int, default=DEFAULT_DAILY_DAYS,
+                            help=f"Recent daily-bar tail for incremental mode (default: {DEFAULT_DAILY_DAYS})")
+        parser.add_argument("--full", action="store_true",
+                            help="Run full-history archive mode instead of daily incremental")
+        parser.add_argument("--source", type=str, default=None,
+                            choices=sorted(set(DAILY_SOURCE_NAMES) | set(SOURCE_BY_NAME)),
+                            help="Pin a single source instead of automatic failover")
+
+    @staticmethod
+    def _ordered_candidates(
+        sources: List[UsIndexSource],
+        failed_sources: Set[str],
+    ) -> List[UsIndexSource]:
+        """Try sources that have not failed yet in this run first."""
+        healthy = [s for s in sources if s.name not in failed_sources]
+        unhealthy = [s for s in sources if s.name in failed_sources]
+        return healthy + unhealthy
 
     def download_us_index_klines(
         self,
@@ -94,52 +95,96 @@ class UsIndexKlinesDownload(DownloadJob):
         out_root: Optional[str] = None,
         sleep_sec: Optional[float] = None,
         start_year: int = DEFAULT_START_YEAR,
+        source: Optional[str] = None,
+        full: bool = False,
+        days: int = DEFAULT_DAILY_DAYS,
     ) -> Dict[str, object]:
         out_dir = resolve_out_dir("", "us_index", out_root)
         session = build_default_session()
         endpoints = UsIndexEndpoints()
+        # Infer archive mode if caller pinned an archive-only source name.
+        use_full = full or (source in SOURCE_BY_NAME)
+        sources = (
+            endpoints.resolve_sources(source)
+            if use_full
+            else endpoints.resolve_daily_sources(source, days=days)
+        )
         proxy = endpoints.build_proxy(SERVICE, sleep_sec)
         stats = RunStats()
+        failed_sources: Set[str] = set()
+        used_sources: Dict[str, str] = {}
 
-        current_year = date.today().year
-        years: List[int] = list(range(start_year, current_year + 1))
-        for job in EASTMONEY_SYMBOLS:
-            code, secid, stem = job["code"], job["secid"], job["csv_stem"]
-            merged: Dict[str, Dict[str, object]] = {}
-            for year in years:
-                payload = endpoints.fetch_year_klines(
-                    session, proxy, secid, year, SERVICE, logger=logger)
-                for row in (kline_payload_to_csv_rows(payload)
-                            if payload else []):
-                    merged[row["date"]] = row
-            rows = [merged[d] for d in sorted(merged)]
-            if not rows:
-                logger.warning("[%s] no rows parsed — %s not written",
-                               code, stem)
+        for code in INDEX_CODES:
+            candidates = self._ordered_candidates(sources, failed_sources)
+            saved = False
+            for idx, src in enumerate(candidates):
+                try:
+                    rows = src.fetch(
+                        session, proxy, code, start_year, SERVICE,
+                        logger=logger,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "[%s] source '%s' raised %s: %s",
+                        code, src.name, type(exc).__name__, exc,
+                    )
+                    rows = []
+
+                if rows:
+                    stem = src.csv_stem(code)
+                    out_path = out_dir / f"{stem}.csv"
+                    if use_full:
+                        frame = pd.DataFrame(rows, columns=CSV_COLUMNS)
+                        frame.to_csv(out_path, index=False, encoding=CSV_ENCODING)
+                        final_rows = rows
+                    else:
+                        final_rows = merge_rows_into_csv(
+                            out_path, rows, CSV_COLUMNS, encoding=CSV_ENCODING)
+                    stats.downloaded += 1
+                    stats.files.append(str(out_path))
+                    used_sources[code] = src.name
+                    logger.info(
+                        "[%s] saved %s via '%s' (+%d fetched, %d total: %s → %s)",
+                        code, out_path.name, src.name, len(rows),
+                        len(final_rows), final_rows[0]["date"],
+                        final_rows[-1]["date"],
+                    )
+                    saved = True
+                    break
+
+                failed_sources.add(src.name)
+                if idx + 1 < len(candidates):
+                    nxt = candidates[idx + 1].name
+                    logger.warning(
+                        "[%s] source '%s' failed — switching to fallback '%s'",
+                        code, src.name, nxt,
+                    )
+
+            if not saved:
+                logger.warning(
+                    "[%s] all sources failed (%s) — no CSV written",
+                    code, ", ".join(s.name for s in candidates),
+                )
                 stats.empty += 1
-                continue
-
-            out_path = out_dir / f"{stem}.csv"
-            frame = pd.DataFrame(rows, columns=CSV_COLUMNS)
-            frame.to_csv(out_path, index=False, encoding=CSV_ENCODING)
-            stats.downloaded += 1
-            stats.files.append(str(out_path))
-            logger.info("[%s] saved %s (%d rows, %s → %s)", code,
-                        out_path.name, len(rows), rows[0]["date"],
-                        rows[-1]["date"])
 
         if stats.empty:
             logger.warning("[us_index] %d index(es) produced no rows",
                            stats.empty)
-        return stats.to_dict(out_dir=str(out_dir),
-                             instruments=len(EASTMONEY_SYMBOLS)
-                             - stats.empty)
+        return stats.to_dict(
+            out_dir=str(out_dir),
+            mode="full" if use_full else "daily",
+            instruments=len(INDEX_CODES) - stats.empty,
+            sources=used_sources,
+        )
 
     def run(self) -> None:
         self.download_us_index_klines(
             out_root=self.args.out_root,
             sleep_sec=self.args.sleep_sec,
             start_year=self.args.start_year,
+            source=self.args.source,
+            full=self.args.full,
+            days=self.args.days,
         )
 
 

@@ -403,3 +403,48 @@ async def pe_stage_due(conn, sec_type: str) -> bool:
             "stage as due", sec_type, type(exc).__name__, exc)
         return True
     return bool(row["due"])
+
+
+# ---------------------------------------------------------------------------
+# pe-stage per-key missing-date probe (all sec_types)
+# ---------------------------------------------------------------------------
+# The PER-KEY complement of date-grain missing-date detection: a date that
+# already holds SOME analysis.pe rows (written while its source basic-stats
+# date was still partial) is never a "missing date" again under date-grain
+# detection, so the absent keys stay missing forever (2026-12-07, caution
+# 19708). The probe asks which dates carry (code, date) keys the stage's
+# fetch WOULD write (active code, close non-null, source pe strictly
+# positive — the compute's own invalid-value rule) that analysis.pe does
+# NOT hold; the incremental upsert then fills exactly those keys.
+_PE_MISSING_DATES_VIEWS = {
+    "index": "analysis/pe_and_dividends/_common/fetch/pe_missing_dates_index",
+    "etf": "analysis/pe_and_dividends/_common/fetch/pe_missing_dates_etf",
+    "stock": "analysis/pe_and_dividends/_common/fetch/pe_missing_dates_stock",
+    "industry": "analysis/pe_and_dividends/_common/fetch/pe_missing_dates_industry",
+}
+
+
+async def fetch_pe_missing_dates(
+    conn, sec_type: str,
+) -> dict[datetime.date, int]:
+    """Dates whose (code, date) keys are missing from analysis.pe.
+
+    Returns ``{date: n_missing_keys}`` over the SAME expected-row
+    semantics the stage's fetch + compute produce (active code, close
+    non-null, source pe strictly positive), anti-joined against
+    analysis.pe's PK — so a targeted date's recompute writes exactly the
+    missing keys (conflict-overwrite on the present ones is idempotent),
+    and a fully-caught-up sec_type returns an empty dict instead of
+    re-flagging dates whose keys the fetch can never write (delisted /
+    suspended codes stay outside the active-universe window).
+
+    The active-universe cutoff is the SAME recent-trading-day window
+    :func:`fetch_active_codes` resolves, so the probe's expected set and
+    the fetch's code list cannot drift apart.
+    """
+    cutoff = recent_trading_day_cutoff(RECENT_TRADING_DAYS)
+    view = render_sql_view(
+        _PE_MISSING_DATES_VIEWS[sec_type], cutoff=cutoff)
+    rows = await conn.fetch(view.sql, *view.params)
+    return {r["date"]: int(r["n_missing"]) for r in rows}
+

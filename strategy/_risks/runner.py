@@ -110,6 +110,9 @@ class RiskInputLoader:
             row = dict(r)
             inputs.decisions.setdefault(int(row.pop("seq_id")), []).append(row)
 
+        # LATERAL-per-seq view: one PK probe of strategy_daily per member —
+        # the deduped seq_ids set above is required (a duplicate member
+        # would duplicate that seq's rows).
         view = render_sql_view("strategy/risks/runner_daily_unrealized",
                                seq_ids=seq_ids)
         for r in await self._conn.fetch(view.sql, *view.params):
@@ -138,17 +141,41 @@ class RiskInputLoader:
             spans.setdefault(key)
         if spans:
             keys = list(spans)
-            view = render_sql_view(
-                "strategy/risks/runner_close_prices",
-                bars_table=frag(SEC_TYPE_BASIC_STATS_TABLE[sec_type]),
-                codes=[k[0] for k in keys],
-                lo=[k[1] for k in keys],
-                hi=[k[2] for k in keys],
-            )
-            for r in await self._conn.fetch(view.sql, *view.params):
-                inputs.close_prices.setdefault(
-                    (r["code"], r["lo"], r["hi"]), []).append(
-                        {"date": r["date"], "close_price": float(r["close_price"])})
+            if sec_type == "debt":
+                from _common.df_utils import host_array, py_date_array
+                from strategy._common.debt_series import DebtSeriesLoader
+
+                needed_codes = sorted({k[0] for k in keys})
+                df_debt = await DebtSeriesLoader(self._conn).fetch_ohlc_df(
+                    needed_codes,
+                )
+                if not df_debt.empty:
+                    d_codes = host_array(df_debt["code"])
+                    d_dates = py_date_array(df_debt["date"])
+                    d_close = host_array(df_debt["close_price"])
+                    by_code: Dict[str, List[Dict[str, Any]]] = {}
+                    for c, dt, px in zip(d_codes, d_dates, d_close):
+                        by_code.setdefault(str(c), []).append(
+                            {"date": dt, "close_price": float(px)}
+                        )
+                    for code_k, lo_k, hi_k in keys:
+                        series = by_code.get(code_k, [])
+                        inputs.close_prices[(code_k, lo_k, hi_k)] = [
+                            pt for pt in series
+                            if lo_k <= pt["date"] <= hi_k
+                        ]
+            else:
+                view = render_sql_view(
+                    "strategy/risks/runner_close_prices",
+                    bars_table=frag(SEC_TYPE_BASIC_STATS_TABLE[sec_type]),
+                    codes=[k[0] for k in keys],
+                    lo=[k[1] for k in keys],
+                    hi=[k[2] for k in keys],
+                )
+                for r in await self._conn.fetch(view.sql, *view.params):
+                    inputs.close_prices.setdefault(
+                        (r["code"], r["lo"], r["hi"]), []).append(
+                            {"date": r["date"], "close_price": float(r["close_price"])})
         return inputs
 
 

@@ -11,9 +11,11 @@ liveness, stats, and the migrated dummy rate-limit controls.
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 from fastapi import APIRouter, Request
 
+from ..batching import BatchingService
 from ..data_definitions.admin import (
     ControlRequest, ControlResponse, HealthResponse, StatsResponse,
 )
@@ -40,12 +42,15 @@ async def health(request: Request) -> HealthResponse:
 async def stats(request: Request) -> StatsResponse:
     manager: ModelManager = request.app.state.manager
     dummy = find_dummy_backend(manager)
+    batching: Optional[BatchingService] = getattr(
+        request.app.state, "batching", None)
     return StatsResponse(
         service=request.app.state.service_name,
         uptime_s=manager.uptime_s,
         per_model=manager.stats_snapshot(),
         dummy_controls=(dummy.controls() if dummy is not None
-                        else _zeroed_controls()))
+                        else _zeroed_controls()),
+        batching=(batching.stats() if batching is not None else None))
 
 
 def _zeroed_controls() -> ControlResponse:

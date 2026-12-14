@@ -94,6 +94,17 @@ CREATE TABLE analysis.mov_ave_spreads_detail_trailing (
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p15
 SELECT public.create_hash_partitions('analysis', 'mov_ave_spreads_detail_trailing', 16);
 
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the shared
+-- date-axis probes (DISTINCT date / MAX(date) —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers) filter sec_type (+ candidate dates), which the code-led PK
+-- cannot serve; each probe was a full scan of this table. The probe is
+-- candidate-bounded (see missing_dates.py), so this index turns it into
+-- a handful of seeks.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_spreads_detail_trailing_sec_type_date
+    ON analysis.mov_ave_spreads_detail_trailing (sec_type, date);
+
 COMMENT ON TABLE  analysis.mov_ave_spreads_detail_trailing              IS 'MA-spread detail trailing stats (SPLIT 2026-11-08 from the former wide mov_ave_spreads_detail, data copied): one row per (code, sec_type, date) with per-gap trailing-252d pct_rank / zscore / stretched verdict (spread_verdict SMALLINT code) for the 12 gaps whose values live in analysis.mov_ave_spreads_detail (same grain and PK — join on (sec_type, code, date)). sec_type ∈ {etf, index, stock, industry}.';
 COMMENT ON COLUMN analysis.mov_ave_spreads_detail_trailing.sec_type   IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry).';
 COMMENT ON COLUMN analysis.mov_ave_spreads_detail_trailing.code         IS 'Ticker. ETFs bare 6-digit (e.g. "510050"); indices bare code (e.g. "000300"); stocks keep their exchange suffix (e.g. "600008.SS").';

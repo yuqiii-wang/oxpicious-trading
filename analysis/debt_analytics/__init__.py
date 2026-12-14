@@ -10,10 +10,11 @@
   see-saw            return against the CGB yield change (股债跷跷板) —
                      rolling correlation / beta per tenor per window,
                      the expanding and the calendar-year correlation.
-  curve pca        — analysis.debt_curve_pca (+ _loadings): the level /
-                     slope / curvature principal components of the
-                     treasury curve's daily changes, point-in-time
-                     loadings, cumulative scores.
+  curve pca        — analysis.debt_curve_pca: the level / slope /
+                     curvature principal components of the treasury
+                     curve's daily changes, point-in-time, cumulative
+                     scores (+ the slope factor's variance share and the
+                     three-factor share).
   carry            — analysis.debt_carry: each CGB tenor's carry over the
                      DR007 fixing, one-year roll-down and their sum.
   ncd vs policy    — analysis.debt_ncd_policy_spread: the 1Y NCD yields

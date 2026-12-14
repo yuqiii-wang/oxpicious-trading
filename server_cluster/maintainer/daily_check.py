@@ -1,8 +1,8 @@
 """server_cluster.maintainer.daily_check — the daily 07:00 morning
 data audit.
 
-The 16:00 nightly chain (monitoring → downloads → builds → analysis →
-strategy) is expected to have loaded the latest trading day into every
+The nightly chain (21:00 fires; monitoring → downloads → builds →
+analysis → strategy) is expected to have loaded the latest trading day into every
 daily data item by the next morning. This job is the morning AFTER's
 audit: it (1) checks the UI API (the data_viz Express health endpoint —
 the surface every browser session rides) and (2) checks EVERY daily
@@ -50,6 +50,7 @@ import logging
 import os
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
@@ -57,9 +58,15 @@ from pydantic import BaseModel, Field
 from _common.caution_log import record_service_error
 from _common.db_commons import get_db_connection_async
 from _common.internal_request import InternalRequestError, get_json
+from _common.service_heartbeat import start_time_in_config
 from _common.sql_views import render_sql_view
 from server_cluster.maintainer.jobs import (MaintenanceJob, MissedFireGuard,
                                             PassAudit)
+from server_cluster.maintainer.stage_completeness import (
+    StageCompletenessConfig, expected_sessions)
+
+if TYPE_CHECKING:
+    from server_cluster.maintainer.pipeline import NightlyPipelineJob
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +101,38 @@ _CAUTION_SERVICE = "server_cluster.maintainer"
 # — a per-code check over the whole stock universe can return thousands
 # of stale rows; the caution carries the first few).
 _DETAIL_SAMPLE = 10
+
+# Statement timeout on the shared check connection (set on acquire, reset
+# on release — it is a POOLED connection). Every check view is a bounded
+# verdict query (seconds); a wedged check must fail its item at this cap
+# instead of hanging the pass — the 2026-12-07 07:00 fire ran one view
+# with a debug EXPLAIN ANALYZE wrapper for 7.8h, wrote no audit row, and
+# wedged the maintainer until the fleet restart.
+_CHECK_STATEMENT_TIMEOUT = "15min"
+
+# Whole-pass wall-clock budget (seconds) — see _check_items.
+_PASS_BUDGET_S = 30 * 60
+
+# The chunk-progress repairs' shared view (NonDailyOps's task_state —
+# the open repairs' run_state + chunk counts for the stale-item
+# annotation).
+_NON_DAILY_STATE_VIEW = "server_cluster/monitor/non_daily/task_state"
+
+
+def _match_repair(item: str,
+                  repairs: list[dict]) -> dict | None:
+    """The repair over an item's service, by dotted-name overlap: the
+    item identity and the repairing service share a stem (item
+    ``analysis.pe_and_dividends`` matches service
+    ``analysis.pe_and_dividends`` and its submodules; a bare-prefix
+    either way counts — the daily items and the non-daily services name
+    the same trees)."""
+    for repair in repairs:
+        service = repair["service"]
+        if item == service or service.startswith(item + ".") \
+                or item.startswith(service + "."):
+            return repair
+    return None
 
 
 class DailyCheckConfig(BaseModel):
@@ -154,6 +193,13 @@ class ItemOutcome(BaseModel):
     notes: str | None = Field(default=None,
                               description="The item config's notes "
                               "(rides the caution detail).")
+    repair: dict | None = Field(default=None,
+                                description="A chunk-progress repair "
+                                "in flight over this item's service "
+                                "({service, run_state, chunks_done, "
+                                "chunks_total}) — staleness may be "
+                                "the repair mid-flight, not a dead "
+                                "pipeline (rides the caution detail).")
 
 
 class DailyDataCheckJob(MaintenanceJob):
@@ -163,15 +209,37 @@ class DailyDataCheckJob(MaintenanceJob):
     shared scheduler's 07:00 pass (next to the fleet bring-up)."""
 
     name = "daily_data_check"
+    audits_self = True
+    audit_service = AUDIT_SERVICE
+    catch_up_priority = 70
     description = ("Daily 07:00 morning data audit: UI API health + "
                    "every daily_data_checks item (data_viz / analysis "
                    "/ strategy) loaded and compared against its data "
                    "frontier; stale items report to monitor.caution_log "
                    "(one deduped row per item).")
 
-    def __init__(self) -> None:
+    def __init__(self, pipeline: NightlyPipelineJob | None = None) -> None:
         super().__init__()
-        self.fire_at = os.environ.get(FIRE_AT_ENV, DEFAULT_FIRE_AT)
+        self._pipeline = pipeline
+        # Fire time: env override → the job's service_config start_time
+        # (server_cluster/maintainer/daily_check.json — the 2026-12-08
+        # migration of the hardcoded DEFAULT_FIRE_AT) → the constant as
+        # the fail-soft fallback.
+        self.fire_at = (os.environ.get(FIRE_AT_ENV)
+                        or start_time_in_config(AUDIT_SERVICE)
+                        or DEFAULT_FIRE_AT)
+
+    def queue_hold(self) -> str | None:
+        """Hold in the queue while the nightly pipeline chain is still
+        running or resuming — auditing daily analysis/strategy tables
+        mid-chain produces false stale cautions until the chain lands."""
+        if self._pipeline is None:
+            return None
+        last = self._pipeline.last_pass()
+        if last.running or (last.exists and last.ended is None):
+            return ("waiting for the nightly pipeline chain to finish "
+                    "before auditing daily data")
+        return None
 
     # ------------------------------------------------------------------
     # the pass
@@ -185,7 +253,21 @@ class DailyDataCheckJob(MaintenanceJob):
         MissedFireGuard(AUDIT_SERVICE, self.fire_at, self.name).check()
         try:
             ui = self._check_ui_api()
-            outcomes = self._check_items(DailyCheckConfig.load_all())
+            # The stage-completeness items ride the same executor
+            # (2026-12-09): the run order's missing-date / missing-code
+            # gap views, the morning audit of what the 21:00 chain's
+            # data phase saw (its reading persisted at gate time; this
+            # pass re-reads the same views and cautions per item).
+            configs = DailyCheckConfig.load_all()
+            session, prev = expected_sessions()
+            configs.extend(
+                DailyCheckConfig(
+                    item=sc.item, view=sc.view, notes=sc.notes,
+                    params={**sc.params,
+                            **({"session": session, "prev": prev}
+                               if sc.needs_session else {})})
+                for sc in StageCompletenessConfig.load_all())
+            outcomes = self._check_items(configs)
         except Exception:
             PassAudit().record(AUDIT_SERVICE, started, False,
                                AUDIT_EXIT_REASON)
@@ -234,21 +316,61 @@ class DailyDataCheckJob(MaintenanceJob):
     # ------------------------------------------------------------------
 
     def _check_items(self, configs: list[DailyCheckConfig]) -> list:
-        return asyncio.run(self._check_items_async(configs))
+        # Wall-clock budget as the LAST resort behind the per-statement
+        # timeout (a healthy pass is ~2 min; the 2026-12-07 pass wedged
+        # 7.8h on one unbounded statement with no audit row — the
+        # statement cap closes that mode, this bounds the whole pass so
+        # even an unforeseen hang ends in a failed, AUDITED pass).
+        return asyncio.run(asyncio.wait_for(
+            self._check_items_async(configs), timeout=_PASS_BUDGET_S))
 
     async def _check_items_async(
             self, configs: list[DailyCheckConfig]) -> list[ItemOutcome]:
         """Run each config's check view and collect its verdict (one
         shared connection; a task's failure is its own check_failed
-        verdict, never the pass's)."""
+        verdict, never the pass's). Stale items whose service has a
+        chunk-progress repair in flight (running | interrupted) carry
+        it in ``repair`` — the staleness may be the repair mid-flight,
+        not a dead pipeline."""
         outcomes: list[ItemOutcome] = []
         conn = await get_db_connection_async()
         try:
-            for cfg in configs:
-                outcomes.append(await self._check_one(conn, cfg))
+            # POOLED connection — scope the timeout to this pass and restore
+            # the pool default on the way out (a cancelled/wedged statement
+            # fails its own check below, never the pass).
+            await conn.execute(
+                f"SET statement_timeout = '{_CHECK_STATEMENT_TIMEOUT}'")
+            try:
+                repairs = await self._open_repairs(conn)
+                for cfg in configs:
+                    outcome = await self._check_one(conn, cfg)
+                    if outcome.state == "stale" and repairs:
+                        outcome.repair = _match_repair(outcome.item, repairs)
+                    outcomes.append(outcome)
+            finally:
+                await conn.execute("RESET statement_timeout")
         finally:
             await conn.close()
         return outcomes
+
+    @staticmethod
+    async def _open_repairs(conn) -> list[dict]:
+        """The chunk-progress repairs in flight (run_state running |
+        interrupted) with their progress — the shared non-daily
+        task_state view (≤ one row per configured task)."""
+        view = render_sql_view(_NON_DAILY_STATE_VIEW)
+        rows = await conn.fetch(view.sql, *view.params)
+        repairs = []
+        for row in rows:
+            if row["run_state"] in (1, 2):  # running | interrupted
+                repairs.append({
+                    "service": str(row["service"]),
+                    "run_state": (str(row["run_state_label"])
+                                  if row["run_state_label"] else None),
+                    "chunks_done": int(row["chunks_done"] or 0),
+                    "chunks_total": int(row["chunks_total"] or 0),
+                })
+        return repairs
 
     @staticmethod
     async def _check_one(conn, cfg: DailyCheckConfig) -> ItemOutcome:
@@ -295,6 +417,7 @@ class DailyDataCheckJob(MaintenanceJob):
                 "stale_count": outcome.stale_count,
                 "rows": outcome.sample,
                 "notes": outcome.notes,
+                "repair_in_progress": outcome.repair,
             },
             service=_CAUTION_SERVICE, severity="error")
 

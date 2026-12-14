@@ -10,7 +10,16 @@
     },
     {
       "table": "analysis.options_vol_index"
+    },
+    {
+      "table": "analysis.options_vol_index_stats"
+    },
+    {
+      "table": "analysis.options_strike_oi_gex"
+    },
+    {
+      "table": "analysis.options_wall_gex_stats"
     }
   ],
-  "notes": "Presence = the session in the spot / bands / vol-index tables (the expiry-keyed satellites stay out)."
+  "notes": "Presence = the session in the spot / bands / vol-index tables plus the 2026-12-09 guide tables (vol-index stats, strike OI/GEX, wall/GEX stats — date-keyed, written by the same sequential pass; the expiry-keyed satellites stay out)."
 }

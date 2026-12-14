@@ -1,0 +1,18 @@
+{
+  "service": "builds.text.debt_news",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "21:00",
+  "dependent_prev_task": [
+    "builds.text"
+  ],
+  "priority": 70,
+  "schedule": "every A-share trading date, in the 21:00 nightly chain — the news_daily tier (step 5, after the builds.text loader)",
+  "notes": "Debt big-move news + Q&A build — a MISSING-DATE build (2026-12-04, user-directed 'the archive is only for downloads; for builds only implement missing date data builds'; until then the ONCE archive task builds.text.debt_news_archive, builds_once step 3). The planner reads the headline debt series' daily moves (stats.v_debt_daily + the two 1y credit legs) — the full event universe — and builds only the event dates whose question is not stored yet; each explanation is REQUESTED through the existing llm qa flow — llm_agents.online_search_summary (zhipu web-search summarize, the ai_daily movers' provider) storing via OnlineSearchSummaryStore into llm.llm_qa (category 'debt', qa_date = the event date, hits as text.news rows + news-group provenance + llm_qa_refs). The 2020-2026 history (55 events) is filled; a nightly run builds only the new event dates and converges provider-timeout gaps. --force purges the category and rebuilds everything.",
+  "source_ref": "scripts/orchestration/news_daily.json",
+  "updated_at": "2026-12-13T03:30:07.583714+00:00",
+  "resource_class": "io"
+}

@@ -18,7 +18,12 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- columns NULL. 4..7 (adj / adv / adv_noun / adv_verb) are the
     -- grammatical modifier component families (大幅/强势/高位/持续) that
     -- compose with the market direction verbs — kept in the token
-    -- streams, never extracted, both target columns NULL.
+    -- streams, never extracted, both target columns NULL. 8 funding /
+    -- 9 official (2026-12-07) are the jev-verdict KEYWORD GATES: a
+    -- title/content match against the family's rows admits the article
+    -- to the funding-inflow / policy-importance jev read
+    -- (llm_agents.news_digestions.jev_digest) — never extracted, both
+    -- target columns NULL.
     ('kw_category_type', 0, 'industry',    0),
     ('kw_category_type', 1, 'market',      1),
     ('kw_category_type', 2, 'broadmarket', 2),
@@ -27,6 +32,8 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('kw_category_type', 5, 'adv',         5),
     ('kw_category_type', 6, 'adv_noun',    6),
     ('kw_category_type', 7, 'adv_verb',    7),
+    ('kw_category_type', 8, 'funding',     8),
+    ('kw_category_type', 9, 'official',    9),
     -- kw_market: the market-state description a keyword evidences
     -- (keyword_maps.category_code when category_type=market).
     -- Family-grouped code order: price direction, extremes, gaps, limits,

@@ -27,11 +27,13 @@ export const portfolioTypeLabel = (t: string): string =>
 /** The portfolio_sub_type display words — WHICH PORTFOLIO RULE a row
  *  is within its type (the 2026-10-25 split: trio wash / spread, the
  *  rule_params.name vocabulary; debt wash = the DEBT mode's rule,
- *  2026-11-29). */
+ *  2026-11-29; debt blowoff = the DEBT mode's blow-off mirror rule,
+ *  2026-12-02). */
 const PORTFOLIO_SUB_TYPE_LABEL: Record<string, string> = {
   trio_wash: "trio wash",
   spread: "spread",
   debt_wash: "debt wash",
+  debt_blowoff: "debt blow-off",
 };
 
 export const portfolioSubLabel = (s: string): string =>
@@ -88,6 +90,7 @@ export const SUB_ORDER = [
   "hp_exit_spread",
   "hp_debt_wash",
   "hp_debt_yield_high",
+  "hp_debt_blowoff",
   "hp_entry_legs_rsi",
   "hp_entry_rsi_legs",
   "hp_entry_wash120_mkt",
@@ -146,6 +149,15 @@ interface SubSpecView {
     seesaw_window?: unknown;
     seesaw_min_corr?: unknown;
     yield_rally_none_rung?: unknown;
+    /** The DEBT blow-off MIRROR's yield-leg selloff bars in σ + its
+     *  MIRRORED LEVEL-VETO ladder in bp — the yield must sit more than
+     *  this BELOW its trailing `level_window`-row high (the yield
+     *  pressing its year high is the turn rule's territory); the
+     *  loosest at-least selloff rung flag (2026-12-02, the
+     *  both-directions rule). */
+    yield_selloff_zs?: unknown;
+    level_high_bps?: unknown;
+    yield_selloff_none_rung?: unknown;
     /** The DEBT high-yield turn: the year-high band + the HIGH streak it
      *  closes (2026-11-30). */
     band_pct?: unknown;
@@ -358,6 +370,30 @@ export function portfolioTriggerLines(
       // the bond as the yield turns back below its year-high band
       const band = Number(c.band_pct ?? 5);
       text = `${subjects ?? "the yield leg + the index"} — the yield back below its trailing ${Number(c.level_window ?? 252)}-row ${band}% / ${100 - band}% band high after ≥ ${Number(c.high_streak_min_run ?? 5)} rows above it · BUY the bond`;
+    } else if (c.kind === "debt_yield_spike_blowoff") {
+      // the hedge_pairs DEBT mode's blow-off MIRROR (2026-12-02, the
+      // both-directions rule): SELL the index at its RSI blow-off top
+      // tail within the anchor window of a yield-SPIKE signal class (a
+      // selloff rung or the recently-low entry); the bond leg's stance
+      // follows the same recent-high determination (BOUGHT at the
+      // selloff events)
+      const w = typeof c.anchor_window === "number" ? c.anchor_window : 5;
+      const zs = Array.isArray(c.yield_selloff_zs)
+        ? (c.yield_selloff_zs as number[]).map((z) => `${z}σ`).join("/")
+        : null;
+      const bps = Array.isArray(c.level_high_bps)
+        ? (c.level_high_bps as number[]).map((x) => `${x}bp`).join("/")
+        : null;
+      const stance = (c.bond_stance ?? {}) as {
+        rsi_window?: number;
+        rsi_tail?: number;
+        within?: number;
+      };
+      const rw = typeof stance.rsi_window === "number"
+        ? stance.rsi_window : 30;
+      const rp = typeof stance.rsi_tail === "number" ? stance.rsi_tail : 2;
+      const sw = typeof stance.within === "number" ? stance.within : w;
+      text = `${subjects ?? "the index + the bond leg"} — the index in its own RSI blow-off top tail within ≤${w} trading rows of the yield's signal (a selloff rung${zs != null ? ` ${zs}` : ""} or the yield's level RSI(${rw}) bottom-${rp}% recently-low entry)${tails != null ? ` · tails ${tails}` : ""}, the yield more than ${bps ?? "?"} below its trailing-year high (not pressing it) and the ${c.seesaw_window ?? 120}-row see-saw corr > ${c.seesaw_min_corr ?? 0} · the forecast stamps once both signals have triggered · the bond BOUGHT when its yield is recently high (the RSI(${rw}) top-${rp}% state within ${sw} rows), SOLD otherwise`;
     } else if (c.kind === "hp_entry_legs_rsi") {
       const tails = pctList(c.tail_pct);
       text = `market + both legs' RSI capitulation pair within ≤${w}d${
@@ -408,6 +444,7 @@ const SUB_EVENT_CLASS: Record<string, PortfolioEventClass> = {
   hp_exit_spread: "Exit",
   hp_debt_wash: "Entry",
   hp_debt_yield_high: "Entry",
+  hp_debt_blowoff: "Exit",
   hp_entry_legs_rsi: "Entry",
   hp_entry_rsi_legs: "Entry",
   hp_entry_wash120_mkt: "Entry",

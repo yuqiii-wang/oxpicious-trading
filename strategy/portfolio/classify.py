@@ -162,10 +162,19 @@ class PortfolioClassifier:
     async def classified_today(self, sec_types: tuple[str, ...]) -> set[str]:
         """The sec_types whose classification is already current today (the
         singleton run hook re-runs classification once per day per
-        sec_type unless --force)."""
+        sec_type unless --force).
+
+        The guard reads ``classified_date`` — the date the classification
+        was COMPUTED, written by every upsert. It read ``max(updated_at)``
+        before 2026-12-14, but the shared bulk upsert's DO UPDATE sets
+        only the row payload's columns and the payload carries no
+        ``updated_at``, so that column kept its insert-time default and
+        the guard never passed: all 3,825 rows were re-classified on
+        every singleton invocation (13-14 s each; ``classified_date``
+        current, ``updated_at`` four days stale — the 2026-12-14 probe)."""
         rows = await self.conn.fetch(
             """
-            SELECT sec_type, max(updated_at)::date AS d
+            SELECT sec_type, max(classified_date) AS d
             FROM strategy.portfolio_classification
             WHERE mode = $1 AND sec_type = ANY($2)
             GROUP BY sec_type

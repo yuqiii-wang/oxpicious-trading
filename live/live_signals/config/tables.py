@@ -32,6 +32,12 @@ SIGNAL_PERFORMANCE_TABLE = (
 # RSI indicator source (daily rows, one per sec_type/code/date).
 RSI_TABLE = "analysis.mov_ave_rsi"
 
+# Money-flow indicator source (the ma-spread pipeline's money_flow
+# step — daily rows, one per sec_type/code/date): the mfi / vwap
+# families' current value source (the stored day-close columns) and
+# the mfi ADAPTIVE tail bars' input series.
+MF_TABLE = "analysis.mov_ave_money_flow"
+
 # The signal rules tier's per-(code, date) TREND classification
 # (analysis.trends.trend_state.attach_trend, written by the
 # analysis_signals pipeline) — the live check reads the latest row
@@ -73,6 +79,7 @@ __all__ = [
     "LIVE_SIGNALS_TABLE",
     "SIGNAL_PERFORMANCE_TABLE",
     "RSI_TABLE",
+    "MF_TABLE",
     "TREND_DAYS_TABLE",
     "LIVE_SIGNAL_COLUMNS",
     "LIVE_SIGNAL_PK",

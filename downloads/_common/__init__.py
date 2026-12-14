@@ -61,6 +61,7 @@ from downloads._common.net import (
     AntiBotProxy,
     HostStatus,
     HostStatusTracker,
+    RequestTally,
     antibot_config_for,
     build_default_session,
     build_headers_with_referer,
@@ -155,10 +156,29 @@ from downloads._common.plans import (
 # --- cross-process single-instance locks -------------------------------------
 from downloads._common.locking import single_instance_lock
 
-# --- scheduled-run cadence gates (weekly PE sweeps) ---------------------------
-from downloads._common.gating import days_since_last_normal_exit
+# --- scheduled-run cadence gates (weekly PE sweeps) + the throttle ---
+# backoff (T+1 after a source-throttled run)
+from downloads._common.gating import (
+    ThrottleBackoff,
+    ThrottleVerdict,
+    china_today,
+    days_since_last_normal_exit,
+    note_backoff_hold,
+    note_throttled_exit,
+)
 
 # --- entry-point lifecycle (the downloads.* DataPipeline counterpart) --------
 from downloads._common.job import DownloadJob
+
+# --- PDF → Markdown (the shared _common.pdf_to_md re-export) ------------------
+# One converter, four modes (markitdown | pymupdf4llm | pymupdf4llm_llm |
+# hybrid — the DEFAULT); the report downloaders produce the .md beside each
+# PDF.
+from downloads._common.pdf_to_md import (
+    DEFAULT_MODE,
+    PdfToMarkdown,
+    PdfToMdConfig,
+    PdfToMdMode,
+)
 
 __all__ = [name for name in dir() if not name.startswith("_")]

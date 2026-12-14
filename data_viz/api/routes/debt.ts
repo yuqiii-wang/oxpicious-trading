@@ -6,6 +6,7 @@ import { wrapAsync, strParam, dateParam } from "../lib/http.js";
 import {
   getDebtDaily,
   getDebtCreditDaily,
+  getDebtCdsDaily,
   getPbocOmaAnnouncements,
 } from "../services/market/debt.service.js";
 
@@ -29,6 +30,17 @@ router.get("/credit", wrapAsync(async (req: Request, res: Response) => {
     end_date: dateParam(req, "end_date", { strict: true }),
   };
   const data = await getDebtCreditDaily(query);
+  res.json(data);
+}));
+
+/** ChinaMoney CDS indexes (LONG grain) — one index's full term structure. */
+router.get("/cds", wrapAsync(async (req: Request, res: Response) => {
+  const query = {
+    index: strParam(req, "index") ?? "high_grade",
+    start_date: dateParam(req, "start_date", { strict: true }),
+    end_date: dateParam(req, "end_date", { strict: true }),
+  };
+  const data = await getDebtCdsDaily(query);
   res.json(data);
 }));
 

@@ -84,13 +84,17 @@ SOURCE_PROVIDER_TYPE: dict[str, int] = {
 OFFICIAL_MEDIA_SOURCE_SUBSTRINGS: tuple[str, ...] = (
     # any government domain — the strongest, cheapest guard
     ".gov.cn",
+    "中国政府网", "发改委网站", "国新办",
     # central television / broadcast (央视网, news.cctv.cn, jingji.cctv.com)
     "cctv", "央视", "cntv",
     # Xinhua (新华网 / 新华社 / its news.cn domain) + the group's
-    # 上海证券报/中国证券网 (cnstock)
+    # 上海证券报/中国证券网 (cnstock), 中国证券报 (中证网), 中国金融信息网,
+    # 经济参考报
     "xinhuanet", "新华网", "新华社", ".news.cn", "cnstock",
-    # People's Daily family
+    "中证网", "中国金融信息网", "经济参考报",
+    # People's Daily + Economic Daily family
     ".people.com.cn", "人民网", "人民日报",
+    "经济日报", "中国经济网",
     # Guangming / CNR / China News / China Daily / China.com.cn / CRI
     ".gmw.cn", "光明网", "光明日报",
     ".cnr.cn", "央广", "中央人民广播",

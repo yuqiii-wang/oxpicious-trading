@@ -99,7 +99,6 @@ export const ASK_INSIGHT_BY_ITEM: Record<string, InsightPageIdentity> = {
   "text/market-sentiment-news": INSIGHT_PAGES.marketNews,
   "signals/recent-movements": INSIGHT_PAGES.signalCodeTrend,
   "signals/hedge-pairs": INSIGHT_PAGES.hedgePairCurves,
-  "signals/options": INSIGHT_PAGES.optionsSignals,
 };
 
 /** All leaf keys, flattened — the "select all" universe. */

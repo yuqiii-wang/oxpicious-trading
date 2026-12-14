@@ -1,0 +1,15 @@
+{
+  "service": "downloads.macro.usd_index",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "15:30",
+  "dependent_prev_task": [],
+  "priority": 170,
+  "schedule": "every A-share trading date, in the 21:00 nightly chain (downloads_daily step 35, src_host sina)",
+  "notes": "US Dollar Index daily incremental (sina 1-day DINIW quote -> frankfurter 14-day range -> sina 6-pair FX quote) -> temps/us_index/*_daily_dxy.csv; full 2020+ archive lives in downloads_once (downloads.macro.usd_index.archive).",
+  "source_ref": "scripts/orchestration/downloads_daily.json",
+  "updated_at": "2026-12-13T03:30:08.092995+00:00"
+}

@@ -57,7 +57,7 @@ GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA strategy TO postgres;
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS strategy.algo_configs (
     sec_type        TEXT          NOT NULL DEFAULT 'index'
-        CHECK (sec_type IN ('index', 'etf', 'stock')),
+        CHECK (sec_type IN ('index', 'etf', 'stock', 'debt')),
     sec_code        TEXT          NOT NULL,
     strategy_name   TEXT          NOT NULL,
     start_date      DATE          NOT NULL,
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS strategy.algo_configs (
     updated_at      TIMESTAMPTZ   NOT NULL DEFAULT now(),
     -- TRUE = the algo's DEFAULT_PARAMS row (reserved wide range
     -- 1900-01-01..9999-12-31, never overwritten by training); FALSE = a
-    -- trained row written by _optm_engine persist.
+    -- trained row written by the kernel trainer (_kernel.train.persist).
     is_default      BOOLEAN       NOT NULL DEFAULT FALSE,
 
     CONSTRAINT pk_algo_configs
@@ -97,7 +97,7 @@ COMMENT ON COLUMN strategy.algo_configs.sec_code IS
 COMMENT ON COLUMN strategy.algo_configs.strategy_name IS
     'Strategy package name (e.g. singleton_trading) — the consumer of this algo config.';
 COMMENT ON COLUMN strategy.algo_configs.params IS
-    'Algo-specific param overrides (JSONB). Merged over the algo DEFAULT_PARAMS via factors_and_algos.<algo>.build_params. May also carry trading-layer keys (buy_notional, min_holding_period, ...) that pass through to the engine. params_version: 1 = legacy flat shape (missing tag reads as 1), 2 = adds the optional nested "comb" object — the measured MIXED-mode signal-combination stack, schema strategy.factors_and_algos._comb.config.CombParams, consumed only by portfolio strategy_names and tolerant of absent comb in old rows; 3 (2026-11-17/18) = the comb object''s full group inventory: regime gate / adaptive weights / evidence sizing / vol state / equity guard / breadth + adhoc_actions (the self-proposed trim) + reject (the reject tier''s family-local same-side self-suppression, default OFF) + no_action (the no-action overlay''s family-local suppression of MARKED FIRED days, default OFF — the reject tier''s day-level mirror). The reject / no_action groups are availability-gated trainer axes: explored only when the fetched frames carry the tier''s evidence rows. 4 (2026-11-18) = adds the comb''s optional "amplifier" group (the SIGNAL AMPLIFICATION evidence sizing — the amplifier tier''s per-day Σ amplify_bp for the family+side from analysis_signals.signal_amplification_history bindings scaling that family''s own signed signal, clamped to the U3 band; default ON, user-directed; old v3 rows coerce to the default).';
+    'Algo-specific param overrides (JSONB). Merged over the algo DEFAULT_PARAMS via factors_and_algos.<algo>.build_params. May also carry trading-layer keys (buy_notional, min_holding_period, ...) that pass through to the engine. params_version: 1 = legacy flat shape (missing tag reads as 1); 2..6 = the REMOVED weight-matrix comb lineage (a nested "comb" block — schema strategy.factors_and_algos._comb.config, deleted 2026-12-12; a stale row''s comb block is ignored and resolves to the default kernel); 7 (2026-12-12) = the CONVOLUTION KERNELS block {"kernel": {gate: {family: weight}, history: [{lag, weights} (t-1..t-5)], amplify}} — the gate kernel fires the action, an agreeing history amplifies it, a disagreeing gate nullifies the history (schema strategy.factors_and_algos._kernel.config.KernelParams, consumed by portfolio strategy_names through resolve_kernel; absent/invalid kernel block = the neutral kernel: the naive gate, history off); 8 (2026-12-13) = the v7 block PLUS the TODAY-KERNEL blocks inside "kernel" — valuation / risk / position: confidence scalers that read today only (cheap valuation, low risk and a low position encourage the BUY and discourage the SELL, the opposite states the other way; inert at weight 0). A kernel whose today kernels are all inert serializes WITHOUT those blocks and stamps 7 again — the unchanged v7 payload, so an untrained portfolio''s config fingerprint does not move.';
 COMMENT ON CONSTRAINT chk_algo_configs_date_order ON strategy.algo_configs IS
     'end_date must be >= start_date (date range must be well-formed).';
 
@@ -115,4 +115,4 @@ UPDATE strategy.algo_configs
    AND NOT is_default;
 
 COMMENT ON COLUMN strategy.algo_configs.is_default IS
-    'TRUE = the algo DEFAULT_PARAMS row (reserved wide range 1900-01-01..9999-12-31, never overwritten by training). FALSE = a trained row [train_date, 9999-12-31] written by _optm_engine; the loader picks the latest start_date.';
+    'TRUE = the algo DEFAULT_PARAMS row (reserved wide range 1900-01-01..9999-12-31, never overwritten by training). FALSE = a trained row [train_date, 9999-12-31] written by the kernel trainer (_kernel.train.persist); the loader picks the latest start_date.';

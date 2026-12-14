@@ -1,0 +1,10 @@
+{
+  "service": "downloads.bond.cds",
+  "kind": "fetch",
+  "tables": [
+    {
+      "table": "stats.debt_cds"
+    }
+  ],
+  "notes": "ChinaMoney CDS index family (CFETS-SHCH CDS指数) history (per-index month-chunk JSON+CSV files, long grain date x cds_index x tenor). DB slice only: stats.debt_cds — the downloader's OWN data table, not stats.debt_calendar (the family calendar any source advances). A session the table lacks queues the step; the downloader's content gate (downloads/_common ChunkCoverage, keyed on stats.debt_calendar sessions) then requests only the month chunks that owe a date. Index closes publish after the interbank close (EOD_EXPECT_HOUR 17), so the nightly chain may legitimately leave the day's session for the next run."
+}

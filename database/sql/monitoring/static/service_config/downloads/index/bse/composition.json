@@ -5,9 +5,10 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "quarterly",
+  "dependent_prev_task": [],
   "priority": 140,
   "schedule": "calendar-quarterly pass (cron-scheduled; in-runner quarterly-refresh guard: cached quarter < yesterday's quarter)",
   "notes": "北证50/北证专精特新 composition via the CSI co-published closeweight autofile; writes into temps/csi_index_composition so builds.index.composition ingests it.",
   "source_ref": "scripts/orchestration/downloads_quarterly.json",
-  "updated_at": "2026-11-20T15:25:15.716730+00:00"
+  "updated_at": "2026-12-13T03:29:18.988346+00:00"
 }

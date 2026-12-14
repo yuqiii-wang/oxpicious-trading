@@ -1,6 +1,6 @@
 /**
  * Run / Train strategy scripts — submits the Python backtest and the
- * nested trainer to the server-cluster STRATEGIST (strategy.* module
+ * weight-matrix trainer to the server-cluster STRATEGIST (strategy.* module
  * prefix → 127.0.0.1:8772) via the shared py-runner service and returns
  * at the cluster ACCEPT (2026-11-18 async submit — a 50-trial training
  * must not hold the HTTP request open for its whole runtime). No
@@ -11,7 +11,7 @@
  * the same process-id-tag.
  */
 import { submitPythonModule, type SubmitScriptResult } from "../infra/py-runner.service.js";
-import type { MaSpreadSecType } from "../../../shared/types.js";
+import type { StrategySecType } from "../../../shared/types.js";
 import {
   DEFAULT_FAULT_TOLERANCE,
   DEFAULT_STRATEGY_NAME,
@@ -50,7 +50,7 @@ export async function runStrategyScript(
   force: boolean = true,
   processIdTag?: string,
 ): Promise<RunStrategyResult> {
-  const secType = (rawSecType as MaSpreadSecType) ?? "index";
+  const secType = (rawSecType as StrategySecType) ?? "index";
   const code = rawCode.trim();
   // serializedAlgo is either an algo name ("macd") or a serialized selection
   // ("macd,mov_rsi") — both are understood by Python's
@@ -70,58 +70,52 @@ export async function runStrategyScript(
 }
 
 /**
- * Train Model — submit the nested trainer
- * (`python -m strategy.factors_and_algos._optm_engine`) to the cluster
+ * Train Model — submit the kernel trainer
+ * (`python -m strategy.factors_and_algos._kernel.train`) to the cluster
  * strategist.
  *
- * BINARY (`serializedAlgo` is one family, e.g. "macd"): the 5-step plan —
- * (1) Set A signal params (conf threshold + algo tunable space) run an
- * in-memory TPE study maximizing the Omega ratio of per-exit returns
- * (hard constraint: >55% positive monthly PnL); (2) top-K distinct Set A
- * candidates; (3) analytical Kelly sizing per candidate (f*=μ/σ², capped
- * at 20%, ×0.25 fractional); (4) per candidate a vanilla grid over the
- * Set B execution params maximizes the Calmar ratio on the out-of-sample
- * split (hard constraint: max drawdown ≤ 25%); (5) the best combo under
- * the DD cap is selected.
+ * `serializedAlgo` must be a ≥2-family selection, e.g. "macd,mov_rsi"
+ * (Python rejects a single family and oracle — the kernels combine
+ * families, and a single family's flat replay saturates the confidence).
+ * The trainer optimizes ONE param: the CONVOLUTION KERNELS over the
+ * portfolio's signal families — one gate kernel at t, five history 1-D
+ * kernels at t-1..t-5, the amplification factor (weights 0 / 0.5 / 1 / 2;
+ * the neutral kernel — naive gate, history off — is the production
+ * default). Steps: baselines (gate-only naive / full-naive, in-sample
+ * Calmar) → coordinate sweeps → an out-of-sample Calmar grade → the
+ * train gate, where the winner must strictly beat the gate-only baseline
+ * on the UNTOUCHED span. On a pass the trained row (the kernel block +
+ * the fixed keys) is upserted into strategy.algo_configs under the
+ * ft-less config name ("portfolio:…"), so the NEXT "Run Strategy" run
+ * uses it at ANY fault tolerance; on a fail the current config stays.
  *
- * MIXED (`serializedAlgo` is a selection, e.g. "macd,mov_rsi"): step 1
- * is REPLACED by the exhaustive Set C comb grid — the curated search
- * over the portfolio's weight rules (adaptive family weights × regime
- * gate × vol-state × blend threshold), graded by Calmar on IS with the
- * official risk score as tiebreaker. The trained row (comb block +
- * Set B keys, params_version 3) is upserted into strategy.algo_configs
- * under the ft-less config name (the family name, or "portfolio:…"),
- * so the NEXT "Run Strategy" run uses it at ANY fault tolerance.
- *
- * The trainer's FINAL STEP (2026-11-18, user-directed) is the trained
- * strategy's own run: the Python trainer spawns the run-once CLI
- * (`strategy.singleton_trading` — this file's `runStrategyScript`
- * command surface) for the same (algo, sec-type, codes) with --force at
- * the pinned default fault tolerance, so a finished training leaves a
- * real run-history record with no browser open. One job covers train +
- * run (the run tag never becomes active — the train tag covers the
- * whole thing); the submission resolves at the cluster accept, the
- * outcome is polled via the process-status endpoints.
+ * The trainer's FINAL STEP (2026-12-14, user-directed) is a real strategy
+ * run through the code trend with the finished active model config params:
+ * the Python trainer spawns `strategy.singleton_trading` with `--force` at
+ * the pinned default fault tolerance for the same (algo, sec-type, codes)
+ * — using the newly upserted trained kernels on a gate PASS, or the
+ * retained active config on a gate FAIL — so a finished Train Model always
+ * updates the code trend. One job covers train + final run under the train
+ * tag; the UI's Refresh button after Train Model runs the separate
+ * incremental strategy task (`force=false`).
  */
 export async function runTrainingScript(
   rawCode: string,
   rawSecType: string | undefined | null,
   serializedAlgo: string = DEFAULT_STRATEGY_NAME,
-  trials: number = 50,
   processIdTag?: string,
 ): Promise<RunStrategyResult> {
-  const secType = (rawSecType as MaSpreadSecType) ?? "index";
+  const secType = (rawSecType as StrategySecType) ?? "index";
   const code = rawCode.trim();
-  // The FULL serialized selection goes to the trainer verbatim — a
-  // single family trains binary mode, a comma list trains the mixed
-  // portfolio (Set C comb grid). Python parses + validates the names.
+  // The FULL serialized selection goes to the trainer verbatim — the
+  // comma list names the signal families the kernels are built over.
+  // Python parses + validates the names.
   const args = [
     "--algo", serializedAlgo,
     "--sec-type", secType,
     "--codes", code,
-    "--trials", String(Math.max(1, Math.min(500, Number(trials) || 50))),
   ];
-  return submitPythonModule("strategy.factors_and_algos._optm_engine", args, {
+  return submitPythonModule("strategy.factors_and_algos._kernel.train", args, {
     processIdTag:
       processIdTag?.trim() || `singleton-train:${secType}:${code}:${serializedAlgo}`,
   });

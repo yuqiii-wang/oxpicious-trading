@@ -48,11 +48,12 @@ interface FuturesChartsProps {
   product: string;
   combinedData: FuturesCombinedResponse;
   viewMode: "future" | "history";
+  refreshKey?: number;
 }
 
-export function FuturesCharts({ product, combinedData, viewMode }: FuturesChartsProps) {
+export function FuturesCharts({ product, combinedData, viewMode, refreshKey = 0 }: FuturesChartsProps) {
   const themeMode = useChartThemeMode();
-  const { extData, loadingExt, errorExt, gapMap, corrMap } = useFuturesExt(product);
+  const { extData, loadingExt, errorExt, gapMap, corrMap } = useFuturesExt(product, refreshKey);
 
   // Chart instances for manual cross-chart tooltip sync
   const priceChartRef = useRef<echarts.ECharts | null>(null);

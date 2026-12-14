@@ -7,5 +7,7 @@
       "pattern": "sse_trend_index_{date}.csv"
     }
   ],
-  "notes": "SSE-native index EOD snapshot (~200 codes). csv stage alone: the same index codes are loaded by other sources, so no DB slice isolates this download. The file is final only when written at/after the close (the downloader's own _fetched_after_close rule — a today-file written pre-close is an intraday snapshot)."
+  "lookback": 1,
+  "notes": "SSE-native index EOD snapshot (~200 codes). csv stage alone: the same index codes are loaded by other sources, so no DB slice isolates this download. The file is final only when written at/after the close (the downloader's own _fetched_after_close rule — a today-file written pre-close is an intraday snapshot). LOOKBACK 1 (2026-12-13, user-directed): the SSE EOD snapshot endpoint serves TODAY's snapshot only - a session older than the latest closed one can never be fetched, so the 5-session default turned the unrepairable 2026-12-08 wedge hole into a permanently-due row (csv_missing) until the window slid past it. The latest closed session is the only one this source can serve; deeper holes stay the 07:00 daily check's domain.",
+  "updated_at": "2026-12-13T04:33:18.740049+00:00"
 }

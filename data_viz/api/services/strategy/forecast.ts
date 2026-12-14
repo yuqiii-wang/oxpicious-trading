@@ -23,7 +23,7 @@ import {
 import type {
   ForecastNextDayResponse,
   ForecastNextDayRow,
-  MaSpreadSecType,
+  StrategySecType,
 } from "../../../shared/types.js";
 
 // The SELECT lives in the sql view
@@ -44,30 +44,38 @@ const IDENTITY_TABLE: Record<string, string> = {
  * ladder when `code` is given, else every code's latest anchor.
  */
 export async function fetchForecast(
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   code: string | null,
   anchorDate: string | null,
 ): Promise<ForecastNextDayResponse> {
   // the stored vocabularies are SMALLINT label codes — decode SQL-side
   // through static.label_dim (never CASE), the filter carries the code
-  const rows = await querySqlView<ForecastNextDayRow>(
-    "strategy/forecast/forecast",
-    {
-      direction_decode: sqlFrag(
-        labelDecodeSql("forecast_direction", "f.direction")),
-      signal_type_decode: sqlFrag(
-        labelDecodeSql("signal_type", "f.signal_type")),
-      sub_type_decode: sqlFrag(
-        labelDecodeSql("signal_sub_type", "f.signal_sub_type")),
-      action_decode: sqlFrag(labelDecodeSql("action", "f.action")),
-      trend_decode: sqlFrag(labelDecodeSql("trend", "f.trend_state")),
-      regime_decode: sqlFrag(labelDecodeSql("regime", "f.regime_state")),
-      sec_type: sqlFrag(String(LABEL_CODE.sec_type[secType])),
-      identity_table: sqlFrag(IDENTITY_TABLE[secType]),
-      code,
-      anchor_date: anchorDate,
-    },
-  );
+  const commonArgs = {
+    direction_decode: sqlFrag(
+      labelDecodeSql("forecast_direction", "f.direction")),
+    signal_type_decode: sqlFrag(
+      labelDecodeSql("signal_type", "f.signal_type")),
+    sub_type_decode: sqlFrag(
+      labelDecodeSql("signal_sub_type", "f.signal_sub_type")),
+    action_decode: sqlFrag(labelDecodeSql("action", "f.action")),
+    trend_decode: sqlFrag(labelDecodeSql("trend", "f.trend_state")),
+    regime_decode: sqlFrag(labelDecodeSql("regime", "f.regime_state")),
+    sec_type: sqlFrag(String(LABEL_CODE.sec_type[secType])),
+    code,
+    anchor_date: anchorDate,
+  };
+  const rows = secType === "debt"
+    ? await querySqlView<ForecastNextDayRow>(
+        "strategy/forecast/forecast_debt",
+        commonArgs,
+      )
+    : await querySqlView<ForecastNextDayRow>(
+        "strategy/forecast/forecast",
+        {
+          ...commonArgs,
+          identity_table: sqlFrag(IDENTITY_TABLE[secType]),
+        },
+      );
   return {
     sec_type: secType,
     code,
@@ -79,19 +87,20 @@ export async function fetchForecast(
 /**
  * Run Forecast — submit the forecast pipeline
  * (`python -m strategy.forecast_next_day`) to the cluster strategist.
- * The module is incremental (codes whose registered anchor matches the
- * OHLCV horizon are skipped) and AUTO-LINKS to the strategy run (it
- * spawns the nightly portfolio CLI itself when the latest active run
- * is behind the bar horizon). Returns at the cluster accept; poll
- * process-status under the returned tag.
+ * Stock runs are scoped strictly to curated important stocks
+ * (`--codes important`).
  */
 export async function runForecastScript(
-  secType: MaSpreadSecType,
+  secType: StrategySecType,
   processIdTag?: string,
 ): Promise<SubmitScriptResult> {
+  const args = ["--sec-type", secType];
+  if (secType === "stock") {
+    args.push("--codes", "important");
+  }
   return submitPythonModule(
     "strategy.forecast_next_day",
-    ["--sec-type", secType],
+    args,
     {
       processIdTag:
         processIdTag?.trim() || `forecast-run:${secType}`,

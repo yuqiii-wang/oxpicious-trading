@@ -73,20 +73,24 @@ COMPUTED_TEMP_TABLE = "tmp_attr_computed"
 # Rolling windows (in trading days). Each window W produces a column
 # benchmark_non_this_industry_rolling_{W}days_price computed as
 # 100 × exp(sum(ln(1+r))) over ROWS BETWEEN (W-1) PRECEDING AND CURRENT ROW.
-# 120d (~6 months) is the UI DEFAULT for the BenchmarkPriceChart shade
-# overlay AND for analysis.industry_hypes_and_drains. Added in tandem with
-# the industry_hypes_and_drains feature.
-ROLLING_WINDOWS = [5, 20, 60, 120, 252, 504]
+# 60d is the ONLY materialized window (2026-12-12 consolidation): it is the
+# only one a reader consumes (the BenchmarkPriceChart shade overlay; the
+# former 5/20/120/252/504 columns had none — the hypes & drains build
+# compounds its own periods from the 1-day non_this_industry_price, not
+# from these columns).
+ROLLING_WINDOWS = [60]
 
 # Incremental lookback cap for the merged broad-market INSERT (B-A5
 # candidate, implemented 2026-08-30): TRADING-DAY-PRECISE history bound
 # replacing the former 800-calendar-day interval (~545 trading days).
 #
-# The longest rolling window (504 trading days) needs 504 prior window
-# rows per (industry, benchmark) partition plus one LAG(close) row;
-# 510 adds grid margin for benchmark suspension gaps. The bound is
-# resolved by fetch_incremental_lookback_date() (queries.py) from the
-# broad benchmarks' own trading calendar and passed as a plain $2::date
+# Sized to the LONGEST staged window: the rolling window (60 trading days
+# since the 2026-12-12 consolidation; formerly 504, which is why this was
+# 510) needs that many prior window rows per (industry, benchmark)
+# partition plus one LAG(close) row, plus grid margin for benchmark
+# suspension gaps. The bound is resolved by
+# fetch_incremental_lookback_date() (queries.py) from the broad
+# benchmarks' own trading calendar and passed as a plain $2::date
 # parameter (plan-time constant — a scalar subquery was measured to be
 # re-evaluated per outer row under the nested-loop plan this query's
 # tiny CTE estimates produce). LOOKBACK_EXTRA_CALENDAR_DAYS shifts the
@@ -96,7 +100,7 @@ ROLLING_WINDOWS = [5, 20, 60, 120, 252, 504]
 #
 # The heavy CTEs are AS MATERIALIZED so they are computed ONCE and
 # hash-joined, never re-scanned per outer row.
-LOOKBACK_TRADING_DAYS = 510
+LOOKBACK_TRADING_DAYS = 70
 LOOKBACK_EXTRA_CALENDAR_DAYS = 45
 
 

@@ -12,17 +12,26 @@
  *     for the chip tooltip. Scoped by everything EXCEPT the source
  *     itself.
  *
- *   GET /api/news/calendar?sector_id=&industry_id=&industry_ids=&search=&start=&end=
+ *   GET /api/news/calendar?sector_id=&industry_id=&industry_ids=&search=&start=&end=&is_stimulus=&is_market=&is_industry=&is_funding=&important=
  *     Per-day news counts for the date bar's dots; co-filtered by the
  *     classification scope + keyword search so the bar reacts to the nav.
  *     industry_ids (comma-joined, present-even-empty) is the explicit-set
  *     scope used by the composites page's multi-select / ranked-industries
  *     scopes — same semantics as the AI routes'.
  *
- *   GET /api/news/items?sector_id=&industry_id=&industry_ids=&search=&search_mode=&date=&limit=&offset=
+ *   GET /api/news/items?sector_id=&industry_id=&industry_ids=&search=&search_mode=&date=&limit=&offset=&is_stimulus=&is_market=&is_industry=&is_funding=&important=
  *     One page of articles for the same filters (+ optional single-day pick).
  *     search_mode=any ORs the whitespace terms (tokenized question search)
- *     instead of the default AND.
+ *     instead of the default AND. The `is_<key>` params filter on the
+ *     jev verdicts (text.news_digestions.is_<key>, one per
+ *     NEWS_VERDICT_KEYS: is_stimulus = concrete market-stimulating content,
+ *     is_market = about the market incl. investor discussions, is_industry
+ *     = a specific industry / sector is the subject, is_funding = explicit
+ *     new capital about to flow — keyword-gated reads); true keeps only the
+ *     flagged articles, false/absent leaves that verdict unfiltered, and
+ *     several ON at once AND together. `important=true` keeps only the
+ *     articles carrying a policy-importance rank >= 1
+ *     (text.news_digestions.importance_rank: ministry/central).
  *
  *   GET /api/news/tokenize?text_b64=
  *     Naive tokenization of a question into news-taxonomy keywords
@@ -70,7 +79,7 @@ import {
 import { segmentSearchTerms } from "../services/infra/search-query.service.js";
 import { runPythonModule, submitPythonModule } from "../services/infra/py-runner.service.js";
 import { LABEL_CODE } from "../services/infra/label-codes.js";
-import type { NewsSearchItem } from "../../shared/types.js";
+import { NEWS_VERDICT_KEYS, type NewsSearchItem, type NewsVerdictKey } from "../../shared/types.js";
 
 /** Word cap for the /search-tokens fallback list — enough OR terms for
  *  recall, small enough for the UI's Local chip to stay readable. */
@@ -112,6 +121,17 @@ function exclusions(req: Request): { includeFake: boolean; includeBlocked: boole
   return {
     includeFake: boolParam(req, "include_fake") ?? false,
     includeBlocked: boolParam(req, "include_blocked") ?? false,
+  };
+}
+
+/** Jev-verdict filter params — one optional boolean per REGISTERED verdict
+ *  (`is_<key>` = text.news_digestions.is_<key>; NEWS_VERDICT_KEYS is the
+ *  closed list, so an unknown `is_*` param is simply never read). Each
+ *  true keeps only the articles that verdict flagged; false/absent leaves
+ *  it unfiltered; several verdicts AND together (the service's clause). */
+function verdictParams(req: Request): { verdicts: NewsVerdictKey[] } {
+  return {
+    verdicts: NEWS_VERDICT_KEYS.filter((key) => boolParam(req, `is_${key}`) ?? false),
   };
 }
 
@@ -208,6 +228,8 @@ router.get("/calendar", wrapAsync(async (req: Request, res: Response) => {
       source: str(req.query.source) ?? null,
       author: str(req.query.author) ?? null,
       bigFluctuationOnly: boolParam(req, "is_big_fluctuation") ?? false,
+      importanceOnly: boolParam(req, "important") ?? false,
+      ...verdictParams(req),
       start: str(req.query.start) ?? null,
       end: str(req.query.end) ?? null,
       ...registryTypeParams(req),
@@ -229,6 +251,8 @@ router.get("/items", wrapAsync(async (req: Request, res: Response) => {
       // filter, not a missing param (the News Audit origin expansion).
       author: strKeepEmpty(req.query.author) ?? null,
       bigFluctuationOnly: boolParam(req, "is_big_fluctuation") ?? false,
+      importanceOnly: boolParam(req, "important") ?? false,
+      ...verdictParams(req),
       ...registryTypeParams(req),
       date: str(req.query.date) ?? null,
       dateFrom: str(req.query.date_from) ?? null,

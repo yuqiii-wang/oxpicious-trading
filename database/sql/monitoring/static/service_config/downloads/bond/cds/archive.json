@@ -1,0 +1,14 @@
+{
+  "service": "downloads.bond.cds.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-time setup/backfill; no recurring schedule (re-run on demand)",
+  "notes": "One-time full-depth CDS index archive (CFETS-SHCH CDS指数, 2025-12-03 anchor) — five indexes x month chunks via the paged CDSIndexHis endpoint (one calendar month per request, ~50 rows per page); daily updates run via downloads.bond.cds. --force re-walks the whole window by overwrite (the temps-backfill repair path).",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-13T03:29:18.562226+00:00"
+}

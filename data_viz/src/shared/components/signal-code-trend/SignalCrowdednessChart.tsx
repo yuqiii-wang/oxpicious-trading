@@ -1,6 +1,6 @@
 /**
  * SignalCrowdednessChart — the crowdedness FAMILY's chart on the
- * Short-Term Tech signals surfaces: the crowdedness CURVE chart (close
+ * Short-Term Movs signals surfaces: the crowdedness CURVE chart (close
  * + trading amount + the crowdedness_score / crowdedness_score_ma5
  * curves from analysis.market_crowdedness via
  * /api/analysis/market-crowdedness/chart) with the family's signal

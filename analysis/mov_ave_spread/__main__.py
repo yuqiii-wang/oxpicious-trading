@@ -95,6 +95,16 @@ Pipeline
      analysis.mov_ave_high_low_pct_streaks (see
      high_low_pct_streaks.py). Episodes SHIFT with new data, so they
      are rebuilt WHOLESALE per sec_type (margin_changes precedent).
+  12. INTERNAL STEP: compute the volume-weighted MONEY-FLOW indicators
+     (rolling 20/60-row + month-anchored VWAP with its sigma band, the
+     Money Flow Index 6/10/14/20, the Chaikin Money Flow 10/20/50, the
+     A/D money flow volume + the Chaikin oscillator; each row stamped
+     with the OHLCV input mode it carries) from the SAME source data
+     -> analysis.mov_ave_money_flow (see steps/money_flow.py). Windows
+     are counted in VALID rows (a row without an indicator's inputs is
+     skipped); VWAP / MFI need turnover only, CMF / A-D also the
+     published high/low. The value source of the analysis_signals
+     money-flow families (vwap / mfi / cmf / ad).
 
 Every internal step is a :class:`TableStep
 <analysis.mov_ave_spread._common.steps.TableStep>` subclass under
@@ -142,6 +152,16 @@ Default (incremental) mode:
   identity dates); deep-history backlog dates are deferred and logged.
   --backfill targets EVERY missing date — the one-time convergence for
   a table newer than the history it covers (slow by design).
+
+--steps mode:
+  Run only the named internal steps (comma-separated ``detail_name`s,
+  e.g. ``--steps mov_ave_money_flow``; default: all of them) — the
+  scoped fill of ONE step's table (a newly added step's first
+  history fill: ``--steps <name> --backfill``). The core detail /
+  trailing tables are still kept up to date, and the run stays on the
+  incremental / --backfill path: not combinable with --force or --code
+  (both rebuild the WHOLE family for their scope — a step subset there
+  would delete rows no selected step writes back).
 """
 from __future__ import annotations
 
@@ -172,6 +192,7 @@ from analysis.mov_ave_spread.config import (
     HIGH_LOW_PCT_STREAKS_TABLE,
     HIGH_LOW_PCT_TABLE,
     HOLIDAY_TABLE,
+    MONEY_FLOW_TABLE,
     OHLC_GAPS_TABLE,
     OHLC_TABLE,
     PAIRS,
@@ -205,6 +226,7 @@ from analysis.mov_ave_spread.steps import (
     HighLowPctStreaksStep,
     HolidayStep,
     MomentumStep,
+    MoneyFlowStep,
     OhlcGapsStep,
     OhlcStep,
     PriceVsAmtStep,
@@ -223,7 +245,7 @@ logger = setup_logging("mov_ave_spread")
 
 
 class MovAveSpreadAnalysis(DataAnalysis):
-    title = "ANALYZE MA-SPREADS (ETF + INDEX + STOCK + INDUSTRY)"
+    title = "ANALYZE MA-SPREADS (ETF + INDEX + STOCK + INDUSTRY + MACRO)"
     sec_types = tuple(SEC_TYPES)
     component = "mov_ave_spread"
 
@@ -242,7 +264,10 @@ class MovAveSpreadAnalysis(DataAnalysis):
         PriceVsAmtStep(),
         HighLowPctStep(),
         HighLowPctStreaksStep(),
+        MoneyFlowStep(),
     )
+    # The steps THIS run drives — STEPS narrowed by --steps (apply_args).
+    steps: tuple[TableStep, ...] = STEPS
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
@@ -257,12 +282,42 @@ class MovAveSpreadAnalysis(DataAnalysis):
                  f"{INCREMENTAL_RECENT_DATES} identity "
                  "dates) and defers backlog dates.",
         )
+        parser.add_argument(
+            "--steps", default=None,
+            help="Run only these internal steps (comma-separated "
+                 "detail_name; default: all): "
+                 + ", ".join(s.detail_name for s in self.STEPS)
+                 + ". Incremental / --backfill runs only — not with "
+                 "--force or --code.",
+        )
 
     def apply_args(self) -> None:
         if self.args.code and self.args.force:
             logger.error("ERROR: --code and --force are mutually exclusive.")
             sys.exit(2)
+        self._apply_steps_arg()
         self.pool_size = max(1, self.args.max_concurrent)
+
+    def _apply_steps_arg(self) -> None:
+        """Narrow ``self.steps`` to the --steps subset (kept in STEPS
+        order); reject the combination with the two whole-family rebuild
+        modes and unknown names."""
+        raw = (self.args.steps or "").strip()
+        if not raw:
+            return
+        if self.args.force or self.args.code:
+            logger.error("ERROR: --steps is not combinable with --force "
+                         "or --code (both rebuild the whole family).")
+            sys.exit(2)
+        wanted = [s.strip() for s in raw.split(",") if s.strip()]
+        known = {s.detail_name for s in self.STEPS}
+        unknown = [n for n in wanted if n not in known]
+        if unknown or not wanted:
+            logger.error(f"ERROR: unknown --steps {unknown}; valid names: "
+                         f"{sorted(known)}")
+            sys.exit(2)
+        picked = set(wanted)
+        self.steps = tuple(s for s in self.STEPS if s.detail_name in picked)
 
     def header_fields(self) -> dict:
         return {
@@ -270,6 +325,11 @@ class MovAveSpreadAnalysis(DataAnalysis):
             "trailing_table": TRAILING_TABLE,
             "pairs": f"{len(PAIRS)} (5 Price/MA + 4 MA5/MA + 3 senior inter-MA)",
             "sec_types": ", ".join(self.resolve_sec_types()),
+            "steps": (
+                "all"
+                if self.steps is self.STEPS
+                else ",".join(s.detail_name for s in self.steps)
+            ),
             "mode": (
                 f"SINGLE-CODE {self.args.code} (full recompute for this security)"
                 if self.args.code else
@@ -291,6 +351,7 @@ class MovAveSpreadAnalysis(DataAnalysis):
         return StepRun(
             conn=self.conn,
             pool=self.pool,
+            read_conn=self.read_conn,
             force=force,
             max_concurrent=self.pool_size,
             code_filter=code_filter,
@@ -304,11 +365,12 @@ class MovAveSpreadAnalysis(DataAnalysis):
         core_target_dates: frozenset | None = None,
     ) -> None:
         """Run every internal step on the fetched source DataFrame, in
-        STEPS order (was: the 14-call run_* list, written twice)."""
+        STEPS order (was: the 14-call run_* list, written twice) — the
+        run's own step set (``--steps`` may narrow it)."""
         run = self._make_step_run(
             force=force, code_filter=code_filter,
             core_target_dates=core_target_dates)
-        for step in self.STEPS:
+        for step in self.steps:
             await step.execute(run, df, sec_type=st)
 
     async def _insert_core_table(
@@ -418,7 +480,8 @@ class MovAveSpreadAnalysis(DataAnalysis):
         # ---- Fetch FULL source data for this sec_type ----------------------
         logger.info(f"\n  [{st}] Fetching FULL per-(code, date) price + MAs "
               f"from stats schema...")
-        df = await fetch_source_data(self.conn, st, target_dates=None)
+        # SRC read (stats views only) — rides the lag-gated read conn
+        df = await fetch_source_data(self.read_conn, st, target_dates=None)
         logger.info(f"  [{st}]   {len(df):,} (code, date) source rows")
         if df.empty:
             logger.info(f"  [{st}]   no source data; skipping.")
@@ -549,7 +612,7 @@ class MovAveSpreadAnalysis(DataAnalysis):
             EMA_DETAIL_TABLE,
             OHLC_TABLE, OHLC_GAPS_TABLE, ESTIMATE_TABLE,
             REBOUND_TABLE, TRADING_AMT_TABLE,
-            TRADING_AMT_RATIOS_TABLE,
+            TRADING_AMT_RATIOS_TABLE, MONEY_FLOW_TABLE,
             PRICE_VS_AMT_TABLE, HIGH_LOW_PCT_TABLE,
             HIGH_LOW_PCT_STREAKS_TABLE, MOMENTUM_TABLE,
             TREND_EPISODE_DAYS_TABLE,
@@ -564,7 +627,8 @@ class MovAveSpreadAnalysis(DataAnalysis):
         # ---- Step 2: fetch the code's FULL source history --------------------
         logger.info(f"  [{st}] Fetching FULL per-(code, date) price + MAs "
               f"for {code}...")
-        df = await fetch_source_data(self.conn, st, target_dates=None,
+        # SRC read (stats views only) — rides the lag-gated read conn
+        df = await fetch_source_data(self.read_conn, st, target_dates=None,
                                      code_filter=code)
         logger.info(f"  [{st}]   {len(df):,} (code, date) source rows")
         if df.empty:
@@ -644,7 +708,7 @@ class MovAveSpreadAnalysis(DataAnalysis):
             # compute ALL dates (no filtering) in force mode.
             target_dates_per_st: dict = {st: set() for st in sec_types}
             pending_per_st: dict = {
-                st: {step: False for step in self.STEPS if step.in_skip_gate}
+                st: {step: False for step in self.steps if step.in_skip_gate}
                 for st in sec_types
             }
             code_gaps_per_st: dict = {st: {} for st in sec_types}
@@ -653,7 +717,7 @@ class MovAveSpreadAnalysis(DataAnalysis):
             logger.info("\n[0/4] Detecting missing dates PER-sec_type "
                         "(etf_identity vs detail[etf], index_identity vs "
                         "detail[index], stock_identity vs detail[stock])...")
-            gate_steps = tuple(s for s in self.STEPS if s.in_skip_gate)
+            gate_steps = tuple(s for s in self.steps if s.in_skip_gate)
             target_dates_per_st: dict = {}
             pending_per_st: dict = {}
             # date -> {code} per sec_type: recent identity bars a code has

@@ -27,6 +27,7 @@ from ._shared import (
     PX_VOL_TABLE,
     RSI_TABLE,
     amt_ratio_fragments,
+    fetch_lateral_input_rows,
     finalize_input_frame,
 )
 
@@ -101,16 +102,14 @@ async def fetch_rsi_inputs(
         f"ted.typical_ep_size_{w}days::float8 AS ep_size_{w}days"
         for w in RSI_WINDOWS
     )
-    amt_select, amt_joins = amt_ratio_fragments(sec_type)
+    amt_select, amt_joins = amt_ratio_fragments(
+        sec_type, amount_alias="b")
     # analysis/analysis_signals/fetch/inputs/_mov_rsi/rsi_inputs — the
-    # r CTE's sec_type filter is the "$3" positional reference (the
-    # original text binds codes as $1 / since as $2 while the CTE stands
-    # first), so it rides verbatim and st_code is bound last
+    # per-code LATERAL frame; codes ride $1 (the req CTE), since $2
     view = render_sql_view(
         "analysis/analysis_signals/fetch/inputs/_mov_rsi/rsi_inputs",
         codes=sorted(codes),
         since=since,
-        r_sec_type=frag("$3"),
         rsi_table=frag(RSI_TABLE),
         price_expr=frag(price_expr),
         rsi_cols=frag(rsi_cols),
@@ -124,7 +123,7 @@ async def fetch_rsi_inputs(
         amt_joins=frag(amt_joins),
         ohl_est_filter=frag(ohl_est_filter),
     )
-    rows = await conn.fetch(view.sql, *view.params, st_code)
+    rows = await fetch_lateral_input_rows(conn, view.sql, codes, (since,))
     if not rows:
         return pd.DataFrame(columns=_INPUT_COLUMNS)
     # Column-materialized ctor; the shared finalize step does the

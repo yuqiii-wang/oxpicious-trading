@@ -2,33 +2,36 @@
 
 Run via ``python -m text.news_text_daily [--force]``.
 
-The daily news-text metric panel — text.news_text_daily (DDL:
-database/sql/text/news_text_daily.sql). Per (date, scope): the
-lexicon-blended sentiment level, trailing-60d z, ewm halflife-3/10
-lines, day change, the abnormal-news-flow flag (median/IQR of daily
-article counts over 63d), sign-split counts, origin dispersion, and
-the kw_market px-tone cross-check on the two market scopes; per
-industry — event-day aggregates only (CO-MENTION attribution since
-2026-11-22: an article counts for every catalog industry whose
-keywords it matches with >= 4 total matched chars — niche industries
-like 高端制造 populate from the same corpus instead of losing every
-article to the primary tag); per sector — the same co-mention
-event-day aggregates rolled up the taxonomy to the L1 parent sector.
+The daily news-text sentiment panel — text.news_text_daily (DDL:
+database/sql/text/news_text_daily.sql). One row per (trading day,
+source class): the mean LLM sentiment of the digested articles ABOUT
+the market (is_market true, non-fake, non-blocked origin) for the class
+(all / social media / official / web), its trailing-60d z, the ewm
+halflife-3/10 lines, the day change, and the kw_market tone cross-check
+on the all-classes row.
 
-VALIDATED READINGS (2026-11-21/22 feasibility study on this corpus,
-2023+ window): sentiment levels are STATE, not a direction call (IC ~0
-at 1-5d); sent_ema10 is CONTRARIAN at the monthly tail (after top-20%
-sentiment months the SSE Composite averaged +0.33% the next month vs
-+1.54% after bottom-20%); flow_af is the panel's most consistent risk
-flag (negative forward IC at 1-10d horizons in every scope and year).
+WHAT IT MEASURES (2026-12-12 study on this corpus, 2023+ — every
+earlier "validated" reading of the 2026-11 panel failed to reproduce
+and was retired):
 
-Orchestration: analysis_daily step, AFTER text.news_lexicon (whose
-disagreement flags drive the blend weights). Reads text.news +
-news_digestions + news_lexicon_scores + text.news_keyword_audit +
-text.news_keywords ⋈ static.keyword_maps (the industry co-mention
-frame) + text.news_coverage_audit + stats.v_index_daily; forward
-returns and regime flags are deliberately NOT stored — join
-stats.v_index_daily on (scope_code, date).
+  * the level is a COINCIDENT reader of the index — same-day r 0.61
+    (all classes) / 0.69 (social) with the SSE Composite's return, and
+    |r| < 0.05 with the NEXT day's at 1-20d. State, never a direction
+    call; about a quarter of its variance echoes the previous days'
+    returns;
+  * the market link is a SOCIAL-MEDIA link — official text does not
+    move with the market (0.02) and the web class barely does (0.14),
+    which is why the classes are stored apart;
+  * the reading is only as good as the day's sample — same-day r is
+    0.02 on days with 1-3 scored articles and ~0.45 from 8.
+
+Orchestration: analysis_daily step, AFTER the news digestion (the
+article scores) and text.news_audit (the article-day coverage probe).
+Reads text.news ⋈ text.news_digestions ⟈ text.news_providers +
+text.news_keyword_audit + text.news_coverage_audit + stats.v_index_daily
+(the calendar); index returns and regime flags are deliberately NOT
+stored — join stats.v_index_daily on (scope_code, date). --force purges
+the market scope and rebuilds it; the legacy scope kinds' rows stay.
 """
 from _common.data_pipeline import bootstrap_runtime
 

@@ -5,9 +5,13 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "daily",
+  "start_time": "21:00",
+  "dependent_prev_task": [
+    "builds.text"
+  ],
   "priority": 70,
-  "schedule": "every A-share trading date, after builds_daily (builds.text digestions) and BEFORE text.news_lexicon / text.news_text_daily in the 16:00 nightly chain (analysis_daily step 15 — since the 2026-11-29 renumber)",
-  "notes": "News audits: (1) the provider registry sync (text.news_providers, the news_type + provider_type classify via text.news_classify.NewsOriginClassifier + manual is_blocked preserved); (2) the 5-day window audits — provider (text.news_provider_audit per origin) and content (text.news_content_audit per industry, incl. the keyword rollup); (3) the DAILY coverage audit (text.news_coverage_audit, the 2026-11-22 coverage migration) — per (trading day, industry_id) article/digested/fake counts with the '000001' whole-market rollup row, weekend articles rolled forward to the next SSE trading day via the shared text._common.calendar_roll core; the coverage basis text.news_text_daily reads (the panel never scans text.news). --coverage {all|providers|content|coverage} selects which audits run (default all). Window audits incremental: complete windows frozen, trailing partial + 15d grace recompute; coverage incremental: article-bearing trading days missing + 15d grace tail, probe loads from the oldest existing day so gaps self-heal; --force truncates + rebuilds.",
+  "schedule": "every A-share trading date, after builds_daily (builds.text digestions) and BEFORE text.news_lexicon / text.news_text_daily in the 21:00 nightly chain (analysis_daily step 15 — since the 2026-11-29 renumber)",
+  "notes": "News audits: (1) the provider registry sync (text.news_providers, the news_type + provider_type classify via text.news_classify.NewsOriginClassifier + manual is_blocked preserved); (2) the 5-day window audits — provider (text.news_provider_audit per origin) and content (text.news_content_audit per industry, incl. the keyword rollup); (3) the DAILY coverage audit (text.news_coverage_audit, the 2026-11-22 coverage migration) — per (trading day, industry_id) article/digested/fake counts with the '000001' whole-market rollup row, weekend articles rolled forward to the next SSE trading day via the shared text._common.calendar_roll core; its whole-market rollup row is the article-day probe text.news_text_daily's incremental target set reads. The registry sync matters to the panel too: it maintains the provider_type + is_blocked the mood's source-class split and origin filter read. --coverage {all|providers|content|coverage} selects which audits run (default all). Window audits incremental: complete windows frozen, trailing partial + 15d grace recompute; coverage incremental: article-bearing trading days missing + 15d grace tail, probe loads from the oldest existing day so gaps self-heal; --force truncates + rebuilds.",
   "source_ref": "scripts/orchestration/analysis_daily.json",
-  "updated_at": "2026-11-22T11:30:00+00:00"
+  "updated_at": "2026-12-13T03:30:08.352523+00:00"
 }

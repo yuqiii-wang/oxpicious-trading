@@ -51,8 +51,8 @@ from __future__ import annotations
 
 # IMPORTANT: this package init is deliberately LAZY (PEP 562 __getattr__).
 #
-# ``python -m strategy.factors_and_algos._optm_engine`` executes THIS
-# __init__ before ``_optm_engine/__main__.py`` gets to run. The old eager
+# ``python -m strategy.factors_and_algos._kernel.train`` executes THIS
+# __init__ before the trainer's ``__main__.py`` gets to run. The old eager
 # imports (registry → macd algo → pandas) meant pandas was already in
 # sys.modules before the GPU decision, so cudf.pandas could never patch
 # the pandas import. Keep this module pandas-free at import time.
@@ -70,7 +70,6 @@ __all__ = [
     "ensure_default_config",
     "AlgoSignalCollector",
     "portfolio_name",
-    "blend_signal_confidence",
     "check_position_aware",
     "run_sub_algos",
     "build_algo_portfolio",
@@ -81,9 +80,8 @@ _REGISTRY_NAMES = {"ALGO_REGISTRY", "ALGO_ABBR", "DEFAULT_ALGO",
 _LOADER_NAMES = {"load_algo_config", "load_config_source", "load_params",
                  "ensure_default_config"}
 _COLLECTOR_NAMES = {"AlgoSignalCollector"}
-_PORTFOLIO_NAMES = {"portfolio_name", "blend_signal_confidence",
-                    "check_position_aware", "run_sub_algos",
-                    "build_algo_portfolio"}
+_PORTFOLIO_NAMES = {"portfolio_name", "check_position_aware",
+                    "run_sub_algos", "build_algo_portfolio"}
 
 
 def __getattr__(name: str):

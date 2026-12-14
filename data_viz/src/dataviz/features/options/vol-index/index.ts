@@ -4,3 +4,4 @@ export {
   buildVolIndexCorrOption,
   volIndexUnderlyingLabel,
 } from "./volIndexOption";
+export { buildVolIndexStatsOption } from "./volIndexStatsOption";

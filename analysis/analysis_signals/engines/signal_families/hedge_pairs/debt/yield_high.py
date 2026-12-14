@@ -38,6 +38,7 @@ import logging
 
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.engines.rule_base import Candidate, RuleEntry
+from analysis.analysis_signals.fetch.inputs._hedge_pairs import bar_suffix
 
 from analysis.analysis_signals.engines.signal_families.hedge_pairs._commons.bar_defs import (
     debt_turn_bar_def,
@@ -69,9 +70,19 @@ class DebtYieldHighMixin(RuleEntry):
         depth scale (a sharper turn, up to the 2x cap)."""
         bar = frame["bhi_b"]
         yld = frame["yld"]
+        # Both legs must carry their witness gauges (matches
+        # _debt_turn_event_members' finite-check on the index leg's RSI and
+        # trailing bar — prevents warm-up events on late-starting indices
+        # like 000688 before its 252-row bar exists).
+        suf = bar_suffix(cfg.HP_LEG_RSI_WINDOWS[0])
+        tail = cfg.HP_DEBT_INDEX_TAIL_MAX
+        leg_a_ready = (
+            frame[f"rsi{suf}_a"].notna()
+            & frame[f"bar_b{tail}{suf}_a"].notna()
+        )
         return [Candidate(
             key="high_turn",
-            mask=frame["hi_turn_b"].fillna(False),
+            mask=frame["hi_turn_b"].fillna(False) & leg_a_ready,
             reference=bar,
             depth=((bar - yld) * 100.0) / DEPTH_SCALE,
             value_col="yld",

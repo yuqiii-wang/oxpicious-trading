@@ -3,13 +3,17 @@
  * over the singleton universe (route /strategy/portfolio).
  *
  * PORTFOLIO IS THE SCOPE (user-directed 2026-12-10 — no sec_type group in
- * parallel: the cascade beneath it is category → sector/strategy →
- * industry): the nav shows ONE locked "Portfolio" scope chip, then the
- * CATEGORY row (All + the 4 buckets of strategy.portfolio_classification
- * — debt treasury / debt credit / equity defensive / equity high-vol),
- * then the SAME sector → industry (left) and strategy → theme (right)
- * cascade as the Singleton page, restricted to the scope's classified
- * members (the debt curves join as their own 国债 / 信用债 branches).
+ * parallel: the cascade beneath it is category → category-scope →
+ * sector/strategy → industry): the nav shows ONE locked "Portfolio" scope
+ * chip, then the CATEGORY row (NO All — always one of the 4 buckets of
+ * strategy.portfolio_classification — debt treasury / debt credit /
+ * equity defensive / equity high-vol), then the CATEGORY-SCOPE row
+ * (user-directed 2026-12-10: the scope UNDER the category as its parent
+ * filter — All | Index | ETF | Stock, equity categories only; the debt
+ * curves carry no sec_type so their categories hide the row), then the
+ * SAME sector → industry (left) and strategy → theme (right) cascade as
+ * the Singleton page, restricted to the scope's classified members (the
+ * debt curves join as their own 国债 / 信用债 branches).
  *
  * The content panel is the ORDERED performance list of the picked scope
  * (ranked by ½ PnL percentile + ½ negative risk percentile over the
@@ -40,6 +44,7 @@ import {
   fetchSingletonRisksByRun,
   type PortfolioCategory,
   type PortfolioPerformanceRow,
+  type PortfolioSecType,
 } from "@/lib/api-client";
 import {
   SecNavShell,
@@ -47,6 +52,7 @@ import {
   type SecNavThemesSource,
 } from "@/shared/components/sec-nav";
 import { ChipRow } from "@/shared/components/sec-classification/ChipRow";
+import { SEC_TYPE_LABELS } from "@/shared/components/sec-classification/navScope";
 import { Chip } from "@mui/material";
 import ExpandedTable, {
   type ExpandedTableColumn,
@@ -73,6 +79,24 @@ const CATEGORY_OPTIONS: ReadonlyArray<{
   { value: "equity_high_vol", label: "高波动" },
 ];
 
+/** The Category-Scope row's options — the sec_type filter UNDER the
+ *  category (its parent filter): All | Index | ETF | Stock. The labels
+ *  come from the shared SEC_TYPE_LABELS map. */
+type CategoryScope = Exclude<PortfolioSecType, "debt">;
+const CATEGORY_SCOPE_OPTIONS: ReadonlyArray<CategoryScope> = [
+  "all",
+  "index",
+  "etf",
+  "stock",
+];
+
+/** The categories whose members carry NO sec_type (the ChinaBond curves)
+ *  — they hide the Category-Scope row and always read the whole category. */
+const DEBT_CATEGORIES: ReadonlyArray<PortfolioCategory> = [
+  "debt_treasury",
+  "debt_credit",
+];
+
 function fmtSigned(v: number | null, suffix = ""): string {
   if (v === null) return "—";
   return `${v >= 0 ? "+" : ""}${v.toLocaleString()}${suffix}`;
@@ -85,24 +109,36 @@ export default function PortfolioStrategyPage() {
     "equity_defensive",
   );
 
-  // The themes closures read the CURRENT category through a ref (the
-  // useSecNav tree effect re-runs on sourceKey — the category — so the
-  // ref is current whenever the fetch fires).
+  // The CATEGORY-SCOPE pick (user-directed 2026-12-10): the sec_type
+  // filter UNDER the category as its parent filter — All (default) |
+  // Index | ETF | Stock. Debt curves carry no sec_type: their categories
+  // hide the row and always read the whole category.
+  const [scope, setScope] = useState<CategoryScope>("all");
+  const isEquityCategory = !DEBT_CATEGORIES.includes(category);
+  const effectiveScope: CategoryScope = isEquityCategory ? scope : "all";
+
+  // The themes closures read the CURRENT category + effective scope
+  // through refs (the useSecNav tree effect re-runs on sourceKey — the
+  // scope|category pair — so the refs are current whenever the fetch
+  // fires).
   const categoryRef = useRef<PortfolioCategory | null>(category);
+  const scopeRef = useRef<CategoryScope>("all");
   useEffect(() => {
     categoryRef.current = category;
-  }, [category]);
+    scopeRef.current = effectiveScope;
+  }, [category, effectiveScope]);
 
   const themesSources = useMemo((): Record<string, SecNavThemesSource> => {
     const portfolioSource: SecNavThemesSource = {
       themes: (exchange) =>
-        fetchPortfolioNav("all", categoryRef.current, exchange).then((r) => r.sectors),
+        fetchPortfolioNav(scopeRef.current, categoryRef.current, exchange).then((r) => r.sectors),
       strategyThemes: (exchange) =>
-        fetchPortfolioNav("all", categoryRef.current, exchange).then((r) => r.strategies),
+        fetchPortfolioNav(scopeRef.current, categoryRef.current, exchange).then((r) => r.strategies),
       invalidate: () => invalidateCacheForPrefix(CACHE_PREFIX),
     };
-    // The Portfolio scope's ONLY sec_type value is "all" — every category
-    // spans the whole classified universe (debt + equities).
+    // The Portfolio scope's ONLY sec_type value is "all" — the
+    // Category-Scope filter rides the fetch params (the sourceKey), not
+    // this key: the tree SHAPE stays the merged portfolio cascade.
     return { all: portfolioSource };
   }, []);
 
@@ -110,21 +146,23 @@ export default function PortfolioStrategyPage() {
     themesSources,
     defaultSecType: "all",
     dataLabel: "portfolio",
-    // The tree effect's dep: a category switch reloads both trees.
-    sourceKey: category,
+    // The tree effect's dep: a category or category-scope switch reloads
+    // both trees under the new parent filter.
+    sourceKey: `${effectiveScope}|${category}`,
     onInvalidateCache: () => invalidateCacheForPrefix(CACHE_PREFIX),
   });
 
   // ---- The ordered performance list (the scope's content) ----------------
   const perf = useChartData(
     () =>
-      fetchPortfolioPerformance("all", category, {
+      fetchPortfolioPerformance(effectiveScope, category, {
         sectorId: nav.sectorId,
         industrySlug: nav.industrySlug,
         strategySector: nav.strategyId,
         themeSlug: nav.themeSlug,
       }),
     [
+      effectiveScope,
       category,
       nav.sectorId,
       nav.industrySlug,
@@ -138,7 +176,7 @@ export default function PortfolioStrategyPage() {
   const [picked, setPicked] = useState<PortfolioPerformanceRow | null>(null);
   useEffect(() => {
     setPicked(null);
-  }, [category, nav.sectorId, nav.industrySlug, nav.strategyId, nav.themeSlug]);
+  }, [category, effectiveScope, nav.sectorId, nav.industrySlug, nav.strategyId, nav.themeSlug]);
 
   const rowSecType = (picked?.sec_type ?? "index") as CodeTrendSecType;
   const backtest = useChartData(
@@ -173,6 +211,7 @@ export default function PortfolioStrategyPage() {
 
   const categoryLabel =
     CATEGORY_OPTIONS.find((o) => o.value === category)?.label ?? category;
+  const scopeLabel = SEC_TYPE_LABELS[effectiveScope];
 
   // The CATEGORY row — its own independent row of the cascade (below the
   // Scope row, above the Sector/Strategy trees), always one of the 4.
@@ -190,6 +229,26 @@ export default function PortfolioStrategyPage() {
       ))}
     </ChipRow>
   );
+
+  // The CATEGORY-SCOPE row — BELOW the Category row (its parent filter):
+  // narrows the picked category to one sec_type (user-directed 2026-12-10
+  // "add a new level below category … scope but under category as its
+  // parent filter"). Equity categories only — the debt curves carry no
+  // sec_type, so their categories hide the row.
+  const categoryScopeRow = isEquityCategory ? (
+    <ChipRow label="Category-Scope" chipSize="small">
+      {CATEGORY_SCOPE_OPTIONS.map((o) => (
+        <Chip
+          key={o}
+          size="small"
+          label={SEC_TYPE_LABELS[o]}
+          color={scope === o ? "primary" : "default"}
+          variant={scope === o ? "filled" : "outlined"}
+          onClick={() => setScope(o)}
+        />
+      ))}
+    </ChipRow>
+  ) : null;
 
   const columns: ExpandedTableColumn<PortfolioPerformanceRow>[] = [
     {
@@ -350,7 +409,7 @@ export default function PortfolioStrategyPage() {
       title="Portfolio"
       backPath="/strategy/singleton"
       backLabel="back to singleton strategy"
-      subtitle={`Singleton performance across the portfolio scope — category ${categoryLabel}. The list ranks ½ PnL percentile + ½ negative risk percentile over the filtered peer group; click a row for its buy/sell chart.`}
+      subtitle={`Singleton performance across the portfolio scope — category ${categoryLabel}${isEquityCategory ? `, scope ${scopeLabel}` : ""}. The list ranks ½ PnL percentile + ½ negative risk percentile over the filtered peer group; click a row for its buy/sell chart.`}
       refreshTooltip="Refresh portfolio classification + performance (bypass cache)"
       errorPrefix="portfolio data"
       searchPlaceholder="Code or industry"
@@ -374,7 +433,15 @@ export default function PortfolioStrategyPage() {
           disabled: true,
         },
       ]}
-      preRows={categoryRow}
+      preRows={
+        // The cascade's page rows: Category, then Category-Scope (its
+        // child filter, equity categories only). The fragment dissolves
+        // into the nav's Stack — each row spaces like the others.
+        <>
+          {categoryRow}
+          {categoryScopeRow}
+        </>
+      }
       hideContentWhileLoading={false}
     >
       <Stack spacing={2}>

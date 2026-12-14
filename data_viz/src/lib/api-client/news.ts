@@ -9,6 +9,7 @@ import type {
   NewsItemsResponse,
   NewsSearchResponse,
   NewsThemesResponse,
+  NewsVerdictKey,
 } from "@shared/types";
 
 /** The news tree's Unclassified bucket id (LEFT column) — mirrors the API's
@@ -17,6 +18,14 @@ import type {
  *  the bucket's L1 chip sends it as `sector_id`, on its L2 chip as
  *  `industry_id`; the API resolves both to that article set. */
 export const NEWS_UNCLASSIFIED_ID = "UNCLASSIFIED";
+
+/** The jev-verdict filter params — one optional `is_<key>` boolean per
+ *  REGISTERED verdict (NEWS_VERDICT_KEYS → text.news_digestions.is_<key>:
+ *  stimulus = concrete market-stimulating content, market = about the
+ *  market incl. investor discussions, industry = a specific sector is the
+ *  subject). Pass true (keep only the flagged articles) or null — false
+ *  would serialize as a no-op "false" param; several ON at once AND. */
+export type NewsVerdictParams = { [K in NewsVerdictKey as `is_${K}`]?: boolean | null };
 
 /** Params shared by the calendar + items endpoints. Industry scope, most
  *  specific first: pass `industry_id` for a single resolved industry (L2
@@ -32,7 +41,7 @@ export const NEWS_UNCLASSIFIED_ID = "UNCLASSIFIED";
  *  filters to exactly that grain; null/omitted = no author filter.
  *  `search_mode: "any"` ORs the whitespace terms in `search` (used by the
  *  question bar's tokenized local search); default is AND. */
-export interface NewsScopeParams {
+export type NewsScopeParams = {
   sector_id?: string | null;
   industry_id?: string | null;
   industry_ids?: string[] | null;
@@ -51,13 +60,18 @@ export interface NewsScopeParams {
    *  on the article's date (text.news.is_big_fluctuation). Pass true or null —
    *  false would serialize as a no-op "false" param. */
   is_big_fluctuation?: boolean | null;
+  /** true = keep only articles carrying a policy-IMPORTANCE rank >= 1
+   *  (text.news_digestions.importance_rank: ministry = 1, central = 2 —
+   *  the 中央经济工作会议-class top-tier official news; NULL-ranked /
+   *  undigested rows never match). Pass true or null. */
+  important?: boolean | null;
   /** Opt OUTS from the API's default exclusions (fake-verdict articles and
    *  blocklisted origins drop out by default — the News page relies on that
    *  and never sends these). The audit drill-down passes both true so the
    *  expansion sees exactly what it audits. */
   include_fake?: boolean | null;
   include_blocked?: boolean | null;
-}
+} & NewsVerdictParams;
 
 function qs<T extends object>(params: T): string {
   const sp = new URLSearchParams();

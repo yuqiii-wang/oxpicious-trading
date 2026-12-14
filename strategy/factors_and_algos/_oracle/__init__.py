@@ -1,23 +1,25 @@
 """The ORACLE mode package — the hindsight strategy tier's algo module
-(2026-11-19; dedicated optimizer DEMISED 2026-11-21).
+(2026-11-19; dedicated optimizer DEMISED 2026-11-21; NOT TRAINED since
+2026-12-10).
 
 ``python -m strategy.singleton_trading --algo oracle`` (Run Strategy)
-and ``python -m strategy.factors_and_algos._optm_engine --algo oracle``
-(Train Model) both resolve this package's ``ALGO`` singleton through
-the algo registry. Everything oracle-mode-specific lives in
+resolves this package's ``ALGO`` singleton through the algo registry.
+Everything oracle-mode-specific lives in
 :mod:`strategy.factors_and_algos._oracle.algo` — see its module
 docstring for the hindsight disclosure and the swing-proportional
 confidence design. The replay's confidence scaling
-(:mod:`._oracle.scaling`) and the shadow-book amplification
-(:mod:`._oracle.amplify`) complete the package.
+(:mod:`._oracle.scaling`) completes the package (the shadow-book
+amplification, :mod:`._oracle.amplify`, was REMOVED 2026-12-09 with
+the signal-amplification feature cleanup — user-directed).
 
-The former dedicated optimization engine (``optimizer.py`` +
-``python -m strategy.factors_and_algos._oracle``, the hand-pinned
-champion convention) is DEMISED (2026-11-21, user-directed): the
-EXISTING optimization engine (``_optm_engine`` — the Omega/Calmar
-NestedTrainer every regular signal family uses) optimizes the oracle's
-confidence-scaling knobs, declared on ``OracleSignalAlgo.TUNABLE_SPACE``
-— always BINARY, oracle alone (oracle mode never loads other signals).
+Nothing optimizes the oracle: the former dedicated optimization engine
+(``optimizer.py`` + ``python -m strategy.factors_and_algos._oracle``,
+the hand-pinned champion convention) is DEMISED (2026-11-21,
+user-directed), and the kernel trainer (``_kernel.train``,
+2026-12-12) REJECTS oracle — it trains the convolution kernels of a
+mixed signal-family portfolio (at least two families; oracle is never
+blended). The replay runs on the algo's ``DEFAULT_PARAMS``; a
+hand-authored ``algo_configs`` row may still set the scaling knobs.
 """
 from strategy.factors_and_algos._oracle.algo import OracleSignalAlgo
 from strategy.factors_and_algos._oracle.scaling import (

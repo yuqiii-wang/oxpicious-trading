@@ -10,20 +10,20 @@ MODULE ISOLATION (the defining property of this package):
     (the oracle's own forward-trend grade as base confidence). It
     does NOT subclass :class:`AnalysisSignalAlgoBase` (that
     contract's source is ``analysis_signals.history_signals``), does
-    NOT import the comb stack, and carries NO reject / no-action /
-    amplifier mirrors (the oracle tier has no such tiers). The ONLY
+    NOT import the comb stack, and carries NO reject / no-action
+    mirrors (the oracle tier has no such tiers). The ONLY
     edits outside this package are the registry entry
     (``_algo/registry.py`` — the designed extension seam: "adding an
     algo only requires changes in this file") and the UI mode toggle.
-  - OPTIMIZATION (2026-11-21, user-directed demise of the dedicated
-    oracle optimizer): the EXISTING trainer (``_optm_engine`` — the
-    Omega/Calmar NestedTrainer every regular signal family uses)
-    optimizes the replay's confidence-scaling knobs via
-    ``TUNABLE_SPACE``, always BINARY, oracle alone (oracle mode never
-    loads other signals — the run/train parsers reject mixed
-    selections carrying oracle). There is no oracle-owned optimizer
-    anymore; the former hand-pin convention is dead — the trained
-    ``algo_configs`` row owns the tuned knobs.
+  - OPTIMIZATION: none. The dedicated oracle optimizer is DEMISED
+    (2026-11-21, user-directed) and the kernel trainer
+    (``_kernel.train``, 2026-12-12) REJECTS oracle — it trains the
+    convolution kernels of a mixed signal-family portfolio (at
+    least two families), and oracle is never blended (the run/train
+    parsers reject mixed selections carrying oracle). The replay runs
+    on the algo's ``DEFAULT_PARAMS``; a hand-authored ``algo_configs``
+    row may still set the confidence-scaling knobs — the declared
+    ``TUNABLE_SPACE`` documents them, nothing searches them.
 
 HINDSIGHT DISCLOSURE (kept honest in every reason string):
 
@@ -77,10 +77,9 @@ confidence column" decision):
          falls fully (``exit_mode`` "full" = never scale an exit down,
          the meta-labeling convention) — one axis of the confidence
          scaling, whose four knobs (curve power / floor / null size /
-         exit mode) are the EXISTING trainer's surface since the
-         2026-11-21 demise of the dedicated oracle optimizer —
-         declared flat on ``TUNABLE_SPACE`` below, optimized by
-         ``_optm_engine`` like every regular signal family's params
+         exit mode) are declared flat on ``TUNABLE_SPACE`` below
+         (documentation only — no trainer searches them since
+         2026-12-10; a hand-authored algo_configs row may set them)
 
 FULL-FIDELITY REPLAY (grammar v6, 2026-11-20, user-directed "should
 load exact the same signals from analysis oracle"): the replay
@@ -88,9 +87,9 @@ consumes EVERY graded pivot AT THE PIVOT'S OWN DATE — the generic
 dust filter (``conf_threshold`` / tune_signals), the exec-date
 delays (``buy_exec_delay`` / ``sell_exec_delay``) and the SELL
 holding gate (``min_holding_period``, pinned 1) are structurally
-OFF (the AlgoBase fidelity flags, honored by the FT stress pass and
-read by the trainer's space builders so no ignored param is ever
-tuned), and the 2026-11-19 first-sell filter is REMOVED. The only
+OFF (the AlgoBase fidelity flags, honored by the FT stress pass; the
+matrix trainer searches none of these axes), and the 2026-11-19
+first-sell filter is REMOVED. The only
 decisions still absent from the pivot stream are sells while the
 book is flat (the leading sells before the code's first buy) —
 untradable from flat, not a filter.
@@ -105,15 +104,18 @@ untradable from flat, not a filter.
 """
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
+from _common.df_utils import safe_columns
 from _common.labels import ORACLE_ACTION_CODE, SEC_TYPE_CODE
+from _common.sql_views import render_sql_view
+from strategy._common.debt_series import DebtSeriesLoader
 from strategy.factors_and_algos._algo.base import AlgoBase
 from strategy.factors_and_algos._algo.fetch_base import (
     basic_stats_table,
     rows_to_df,
 )
-from strategy.factors_and_algos._oracle.amplify import ConfidenceAmplifier
 from strategy.factors_and_algos._oracle.scaling import ConfidenceScale
 
 __all__ = ["OracleSignalAlgo"]
@@ -128,15 +130,15 @@ class OracleSignalAlgo(AlgoBase):
         already validated by the oracle's favorable-move grading (v5: a
         pivot whose BOTH favorable legs miss the 2% no-action floor is
         not in the table at all). The pivot math itself has no params (it
-        lives in analysis.oracle_signals); the replay's tunable surface
-        is its CONFIDENCE SCALING (scaling.py) — the four knobs are
-        declared flat on ``TUNABLE_SPACE`` below and optimized by the
-        EXISTING trainer (``_optm_engine`` — the same Omega/Calmar
-        NestedTrainer every regular signal family uses; the former
-        dedicated oracle optimizer is DEMISED, 2026-11-21). The
+        lives in analysis.oracle_signals); the replay's only parametric
+        surface is its CONFIDENCE SCALING (scaling.py) — the four knobs
+        are declared flat on ``TUNABLE_SPACE`` below. Nothing optimizes
+        them: the dedicated oracle optimizer is DEMISED (2026-11-21)
+        and the weight-matrix trainer rejects oracle (2026-12-10); a
+        hand-authored ``algo_configs`` row may set them. The
         full-fidelity flags below keep every graded pivot reaching the
-        engine at the pivot's own date — the trainer tunes the scaling,
-        never the signal population.
+        engine at the pivot's own date — scaling changes a pivot's
+        magnitude, never the signal population.
         """
 
     ALGO_NAME = "oracle"
@@ -147,9 +149,8 @@ class OracleSignalAlgo(AlgoBase):
     # (``conf_threshold`` / tune_signals), the exec-date delays
     # (``buy_exec_delay`` / ``sell_exec_delay``) and the SELL holding
     # gate (``min_holding_period`` — pinned 1 in ``run_backtest``, so a
-    # stale tuned value like the 2026-11-20 row's 3 is overridden) are
-    # structurally OFF. The trainer's space builders read the same flags
-    # and drop the axes, so no ignored param is ever tuned or stored.
+    # stale value like the 2026-11-20 row's 3 is overridden) are
+    # structurally OFF. The matrix trainer searches none of these axes.
     DUST_FILTER = False
     TUNES_EXEC_DELAYS = False
     TUNES_MIN_HOLDING = False
@@ -171,17 +172,16 @@ class OracleSignalAlgo(AlgoBase):
     # the grade live in analysis.oracle_signals; the scaling knobs are
     # the TUNABLE_SPACE below.
     ALGO_PARAM_KEYS: tuple = ()
-    # The replay's TUNABLE model params (2026-11-21, user-directed
-    # demise of the dedicated oracle optimizer): the four confidence-
-    # scaling knobs (scaling.py) declared FLAT — the same top-level
-    # legacy-key surface ``ConfidenceScale.from_params`` already honors
-    # (``exit_mode`` rode it since the 2026-11-20 group retirement) —
-    # and optimized by the EXISTING trainer (_optm_engine, the
-    # Omega/Calmar NestedTrainer every regular signal family uses),
-    # always BINARY, oracle alone (oracle mode never loads other
-    # signals). Bounds mirror the ``ConfidenceScaleCfg`` pydantic
-    # validation so a tuned value can never fail the transform. The
-    # defaults ARE the identity (the 2026-11-20 standing pin).
+    # The replay's confidence-scaling knobs (scaling.py) declared FLAT —
+    # the same top-level key surface ``ConfidenceScale.from_params``
+    # already honors (``exit_mode`` rode it since the 2026-11-20 group
+    # retirement). DOCUMENTATION ONLY: nothing searches this space — the
+    # dedicated oracle optimizer is DEMISED (2026-11-21) and the
+    # weight-matrix trainer rejects oracle (2026-12-10). Bounds mirror
+    # the ``ConfidenceScaleCfg`` pydantic validation, so a value a
+    # hand-authored ``algo_configs`` row carries from here can never
+    # fail the transform. The defaults ARE the identity (the 2026-11-20
+    # standing pin).
     TUNABLE_SPACE: dict = {
         "grade_power": {"type": "float", "low": 0.25, "high": 4.0},
         "grade_floor": {"type": "float", "low": 0.0, "high": 100.0},
@@ -201,43 +201,17 @@ class OracleSignalAlgo(AlgoBase):
             "full size"
         ),
         # The replay's confidence scaling (scaling.py) — FLAT top-level
-        # keys since the 2026-11-21 demise of the dedicated oracle
-        # optimizer: the four knobs are ``TUNABLE_SPACE`` entries the
-        # EXISTING trainer (``_optm_engine``) optimizes like any
-        # regular signal family's common trading space, and the trained
-        # ``algo_configs`` row (not a hand pin) owns the values from
-        # then on. The defaults ARE the identity (grade as-is, swing
-        # exits) — the 2026-11-20 standing pin measured optimum
-        # (identity + the amplifier below; the former p1.5 convex pin
-        # was compensating for book-blind sizing, which the amplifier
-        # owns). ``ConfidenceScale.from_params`` reads these keys when
+        # keys: the four knobs are ``TUNABLE_SPACE`` entries nothing
+        # searches (the dedicated optimizer is demised, the matrix
+        # trainer rejects oracle); these defaults own the values unless
+        # a hand-authored ``algo_configs`` row sets them. The defaults
+        # ARE the identity (grade as-is, swing
+        # exits). ``ConfidenceScale.from_params`` reads these keys when
         # no legacy ``conf_scale`` group is present.
         "grade_power": 1.0,
         "grade_floor": 0.0,
         "null_conf": 100.0,
         "exit_mode": "swing",
-        # The replay's signal AMPLIFICATION (amplify.py — the shadow-
-        # book gap-restore / streak / top-boost stage, 2026-11-20 user
-        # directive). A STATIC replay component, not a trainer axis:
-        # the values below are the measured optimum of the former
-        # dedicated optimizer's amplification matrices
-        # (temp_scripts/oracle_amp_*.csv) — identity grades + this
-        # stage measured pooled pnl 41.3k vs 17.0k identity (+148%) at
-        # pooled dd 4.5%, worst-code dd 19.7%. LEVERAGE DISCLOSURE
-        # (standing): capital ~2.9x identity pooled — the Total Return
-        # card reads LOWER while absolute pnl ~2.4x's; streak_k is the
-        # measured leverage dial (dd FLAT to sk1.0). top_k>0 is the
-        # defensive variant.
-        "conf_amp": {
-            "enabled": True,
-            "gap_k": 1.0,
-            "gap_deadband": 0.9,
-            "grade_gate": True,
-            "buy_cap": 300.0,
-            "streak_k": 0.6,
-            "top_k": 0.0,
-            "top_grade": 80.0,
-        },
     }
 
     # ------------------------------------------------------------------
@@ -257,6 +231,24 @@ class OracleSignalAlgo(AlgoBase):
         """
         if not codes:
             return pd.DataFrame()
+        if sec_type == "debt":
+            ohlc = await DebtSeriesLoader(conn).fetch_ohlc_df(codes)
+            if ohlc.empty:
+                return ohlc
+            view = render_sql_view(
+                "strategy/debt/oracle_signals",
+                sec_type_code=SEC_TYPE_CODE["debt"],
+                codes=sorted(codes),
+            )
+            o_rows = await conn.fetch(view.sql, *view.params)
+            if not o_rows:
+                out = ohlc.copy()
+                for col in self.REQUIRED_COLUMNS:
+                    out[col] = np.nan
+                return out
+            o_df = rows_to_df(o_rows, list(self.REQUIRED_COLUMNS))
+            merged = ohlc.merge(o_df, on=["code", "date"], how="left")
+            return merged.sort_values(["code", "date"]).reset_index(drop=True)
         sql = f"""
             SELECT
                 $1::text AS sec_type,
@@ -320,32 +312,31 @@ class OracleSignalAlgo(AlgoBase):
         is_sell = df["oracle_action"] == ORACLE_ACTION_CODE["sell"]
         is_event = is_buy | is_sell
 
-        close = df["close_price"]
         ext = df["oracle_ext_price"]
-        # side-aligned rise/fall, NaN where the swing is unknown (the
-        # frontier) — stays the recorded evidence (signal_value)
-        swing = ext / close - 1.0        # buy: the rise to the next max
-        swing = swing.where(is_buy, 1.0 - ext / close)  # sell: the fall
+        if "yield_pct" in safe_columns(df):
+            # Debt oracle stores positive yields in ext_price (polarity flipped
+            # via 1/y): BUY at yield high profits when yield falls to ext_price;
+            # SELL at yield low avoids a yield rise to ext_price.
+            yld = df["yield_pct"]
+            swing = 1.0 - ext / yld
+            swing = swing.where(is_buy, ext / yld - 1.0)
+        else:
+            close = df["close_price"]
+            # side-aligned rise/fall, NaN where the swing is unknown (the
+            # frontier) — stays the recorded evidence (signal_value)
+            swing = ext / close - 1.0        # buy: the rise to the next max
+            swing = swing.where(is_buy, 1.0 - ext / close)  # sell: the fall
         # THE ORACLE'S OWN GRADE -> replay confidence, through the
         # replay's CONFIDENCE SCALING (scaling.py — the oracle mode's
-        # own tunable surface, its four knobs declared on TUNABLE_SPACE
-        # and optimized by the existing trainer since the 2026-11-21
-        # demise of the dedicated optimizer). Identity by default: the
+        # own parametric surface, its four knobs declared on
+        # TUNABLE_SPACE; set only by a hand-authored row — nothing
+        # optimizes the oracle). Identity by default: the
         # stored grade as-is,
         # NULL (an unrealized frontier window) replays full size —
         # unknown is not small. (One whole-frame transform —
         # cudf-native, no per-group loops.)
         scale = ConfidenceScale.from_params(params)
         conf = scale.apply(df["oracle_confidence"], is_buy, is_sell)
-        # Post-scaling signal AMPLIFICATION (amplify.py — the oracle's
-        # own creative surface, 2026-11-20 user directive): the replay's
-        # shadow book restores exposure after graded trims (gap_restore
-        # / streak_boost) and strong tops exit harder (top_boost).
-        # Magnitude-only, same dates, oracle-module isolated; absent /
-        # malformed group -> disabled.
-        amp = ConfidenceAmplifier.from_params(params)
-        if amp.cfg.enabled:
-            conf = amp.apply(df, conf, is_buy, is_sell, scale.cfg.exit_mode)
         signed = (
             conf.where(is_buy, -conf)
             .where(is_event, 0.0)
@@ -396,10 +387,6 @@ class OracleSignalAlgo(AlgoBase):
             f" [{scale.cfg.describe()}]"
             if not scale.cfg.is_identity else ""
         )
-        amp = ConfidenceAmplifier.from_params(params)
-        amp_note = (
-            f" [{amp.cfg.describe()}]" if amp.cfg.enabled else ""
-        )
         return (
             f"oracle {side}: HINDSIGHT order-{window} local "
             f"{'min' if side.lower() == 'buy' else 'max'} pivot picked up "
@@ -407,5 +394,5 @@ class OracleSignalAlgo(AlgoBase):
             f"-> conf {confidence:.1f}/100 "
             f"(the oracle's favorable-move grade — 30% pre-action / "
             f"70% forward 20-row legs, 2% floor / 10% full)"
-            f"{scale_note}{amp_note}"
+            f"{scale_note}"
         )

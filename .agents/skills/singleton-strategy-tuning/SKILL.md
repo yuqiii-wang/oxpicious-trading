@@ -2,54 +2,153 @@
 name: singleton-strategy-tuning
 description: >
   The Singleton Strategy's TRAINING model logic (Train Model =
-  strategy.factors_and_algos._optm_engine — NestedTrainer 5 steps,
-  Omega/Calmar regime losses, Kelly sizing, algo_configs trained rows)
-  and the CAUTION considerations for parametrizing the trained configs
-  (signal cancel rules between families, signal weights, position-aware
-  sizing utils — sell on large position / buy on low position — and the
-  max-return goal) — plus the 2026-11-16 EMPIRICAL comb study (Part 3:
-  which family combinations actually measured better on the 10 study
-  indices, and the honest negatives — IS weight tuning, TOP-K
-  selection, veto rules, position overlay) and the nearby-date cluster
-  study (Part 4: the 1st signal day vs the best entry/exit date —
-  waiting is a cost, cluster co-occurrence is the edge variable) plus
-  the online-methods self-test (Part 5: meta-labeling rebalances the
-  winner's weakest segment, Elder triple screen is the OOS-dominant
-  mirror, tuned/inverse-vol/regime weights all ≤ equal) and the
-  self-adaptive comb utilities (Part 6: rolling-edge weights, quantile
-  evidence sizing, vol-state exposure, equity guard — no tuned params,
-  +47.6% full / +22.7% OOS vs the naive sum's −6.3% / −26.6%) and the
-  creative batch + meta-combs (Part 7: breadth finishing, EWMA edges,
-  comb-of-combs — champion ca 7.55 at dd 6.6%; stacking/ Kelly/crash-
-  stop honest negatives), the mutual-overlap matrices (Part 8:
-  family / sub-type / comb trade-set overlap rates) and the risk study
-  (Part 9: the official risk_score separates naive from the adaptive
-  combs 8-12x; V8c best OOS Sortino/Sharpe/Ulcer/CVaR; run
-  compute_risk_seq in-memory inside Set-B evaluation) and the
-  wide-universe validation (Part 10: 508 indices — P6_pair is the wide
-  champion, P6_mc's 10-index edge does NOT transfer, scale-safe
-  difference-array/bisect algorithms required at 50x events) and the
-  zero-weight filter study (Part 11: conventional 20/60/252-row
-  windows — 252 is the only predictive window, best shipped form soft
-  bar-0.25% w252) and the mean/variance adaptive study (Part 12:
-  t-stat weights w ∝ max(t, 0) at w252 — variance helps at the
-  margins, EWMA-h63 is the defensive variant, one statistic implements
-  weight + zero filter) and the signal-amplification studies (Part 18:
-  the OHLCV-anatomy amplifier stage 3b is a measured NO-OP at shipped
-  strength on the 10 study codes — thin mass, near-zero evidence
-  validity, blend-denominator dilution; the strength sweep s1-s4: OOS
-  cushion monotone in strength paid by FULL quality decay past s2,
-  s2/s3 the sweet spots; no trainer axis, no validity gate on this
-  evidence) and the oracle confidence-scaling study (Part 19: the
-  _oracle/ scaling group + its own isolated optimizer — convex power
-  1.5 + full exits dominates the raw-grade replay on every metric;
-  exit_mode retired from TUNABLE_SPACE into the group). Use before ANY
-  change to the trainer,
-  the losses, the search spaces, algo_configs params shape, the signal
-  blend / collector, or the execution engine's sizing — and whenever
-  asked to "refactor Trained configs", comb/combine signal families,
-  add cancel rules, tune weights, or make sizing position-aware.
+  strategy.factors_and_algos._kernel.train — the CONVOLUTION KERNELS,
+  the ONE trained param since 2026-12-12: one gate kernel (a weight per
+  family at t, the ONLY action source) + five history 1-D kernels
+  (t-1..t-5, amplifying an agreeing gate, nullified on disagreement),
+  weights in 0 / 0.5 / 1 / 2, neutral = naive gate + history off = the
+  equal blend; + the THREE TODAY KERNELS (2026-12-13: valuation / risk /
+  position — confidence SCALERS reading today only, never firing an
+  action, inert at weight 0) swept last as Stage D; the custom rules as
+  a GATE-ONLY family; the coordinate-sweep trainer over Calmar + the
+  strict OOS gate vs the gate-only baseline; algo_configs trained rows
+  v7, v8 only when a today kernel is live;
 ---
+
+> **2026-12-12 REDESIGN — user-directed ("totally remove the existing
+> model config setup, remove kelly/omega/optuna and all, but implement a
+> clean signal strategy ... convolutional kernels ... ok to go
+> online").** The Optuna/Omega/Kelly weight-matrix trainer
+> (`strategy.factors_and_algos._optm_engine`) and the `_comb` stage
+> stack are REMOVED — Part 1/Part 13-14's machinery maps below describe
+> the removed setup; the STUDY findings (Parts 3-12: selection >
+> gating > weights, wait-cost, cluster membership, self-adaptive
+> utilities, risk separation) remain valid evidence. The CURRENT model:
+>
+> - **The param** — `algo_configs.params["kernel"]` (params_version 7,
+>   `_kernel/config.py KernelParams`): `gate` = {family: weight} at t
+>   (the ONLY action source — a zero weighted gate triggers nothing),
+>   `history` = [{lag 1..5, weights}] (the trailing-episode kernels —
+>   they may carry a value but never act alone), `amplify` = the
+>   amplification factor. Blend (the engine sizes a BUY by the
+>   confidence, so both scores are weighted AVERAGES over their own
+>   weight totals): gate = Σ g·sig / Σ g; hist = Σ h·sig[t-lag] / Σ h;
+>   gate active + history agrees → conf = clip(gate + amplify·hist,
+>   ±100) — AMPLIFY; gate active + history disagrees → conf = gate —
+>   NULLIFY; gate zero → no action. The neutral kernel (empty gate map
+>   = every family 1.0, history off) is BIT-IDENTICAL to the removed
+>   naive matrix blend (verified from the UI: the kernel run's decision
+>   path differs from the old run only by the 2-day extension tail).
+>   **Plus the THREE TODAY KERNELS (2026-12-13, user-directed "only
+>   Today")** — `valuation` / `risk` / `position` blocks
+>   `{weight[, curve codes][, window]}`: confidence SCALERS that read
+>   TODAY only and never fire an action (Part 24). After the gate /
+>   history / amplify decision: tilt = w_val·cheapness − w_risk·risk −
+>   w_pos·position level (each score −1..+1, 0 = no reading), conf ×
+>   (1 + tilt) for a BUY and × (1 − tilt) for a SELL, clipped ±100 and
+>   floored at 0 when it leaves its side (a tilt never flips a side).
+>   Weight 0 = inert — the DEFAULT, so an untrained kernel is unchanged.
+>   PERSISTED SHAPE: a kernel whose today kernels are all inert
+>   serializes WITHOUT the blocks and stamps params_version 7 again (the
+>   unchanged v7 payload — no config-fingerprint churn, the live runs
+>   stay "up to date"); one carrying a live block stamps 8.
+> - **The trainer** — `python -m strategy.factors_and_algos._kernel.train`
+>   (UI Train Model, same spawn args `--algo --sec-type --codes`):
+>   baselines (gate-only naive / full-naive kernel) → the HIERARCHICAL
+>   STAGED coordinate sweeps (user-directed 2026-12-12 "keep coordinate
+>   sweeps, but introduce hierarchical optimization": optimized
+>   together, the history kernel can compensate for a weak gate — a
+>   complicated winner riding interactions that do not generalize; the
+>   gate establishes the underlying signal quality, the history must
+>   demonstrate ADDITIONAL value, the amplification is calibrated
+>   last). **Stage A** the GATE weights alone, history off (family
+>   selection; seeded from the gate-only naive baseline) → **Stage B**
+>   the HISTORY weights at the frozen gate (temporal structure,
+>   `--arrangement free|shared|decay`, FREE default; seeded from the
+>   better of the Stage-A winner and that gate with the naive history
+>   on) → **Stage C** the AMPLIFICATION at the frozen gate+history
+>   (its calibration grid 0 / 0.25 / 0.5 / 0.75 / 1 / 1.5 / 2 — was
+>   0/0.5/1/2) → **Stage D** (2026-12-13) the TODAY kernel weights
+>   (valuation / risk / position, 0 / 0.5 / 1 / 2, over the kernels
+>   whose SOURCE the study's frames carry; seeded from the Stage-C
+>   winner with the today kernels inert; skipped with a logged reason
+>   when no today kernel has source data — the Stage-C winner then
+>   stands). Sweep mechanics per stage unchanged (`--sweeps` 3 PER
+>   STAGE, `--max-evals` 400 GLOBAL with a per-stage cap of
+>   ceil(remaining/stages_left); why sweeps: the loss is piecewise
+>   constant in the weights — sign flips — and non-monotone along a
+>   coordinate, so one weight moves at a time and later sweeps re-try
+>   it in the committed context; ties keep the current value) → OOS
+>   grade (Calmar + official risk) → SHIP only on a strict OOS win
+>   over the gate-only baseline ANDed with the BLOCK-BOOTSTRAP CI
+>   support (2026-12-12, user-directed "add statistical uncertainty
+>   estimates": `_kernel/train/bootstrap.py` — paired stationary +
+>   moving-block bootstrap over DATES on the pooled OOS paths, mean
+>   block L=21 (`--boot-block`), 10k reps (`--boot-reps`), seed =
+>   `--seed`; the gate binds on the STATIONARY Δ ANNUALIZED RETURN's
+>   95% CI lower bound > 0 — a positive point whose interval spans 0
+>   is weak evidence and does NOT ship; Δ cumulative return / Δ
+>   drawdown (inverted: negative = candidate shallower) / Δ Calmar
+>   (±CALMAR_CAP clamp on zero-DD replicates, valid_frac reported) ride
+>   the report; trade counts are a point statistic — resampling dates
+>   does not re-decide trades; when either side never trades the gate
+>   falls back to the point rule with a logged note; report-only
+>   diagnostics ride `report.diagnostics`: CSCV Probability of Backtest
+>   Overfitting (S=16 blocks, all C(16,8)=12,870 splits, trials ranked
+>   by sub-span Calmar; guards n_trials ≤ 512 / IS axis ≥ 128 days) +
+>   the winner's Deflated Sharpe Ratio (DSR = the multiple-testing-
+>   adjusted Sharpe) + the Bonferroni line on the gate's Δ p; the
+>   `report.gate.uncertainty` bundle carries the CI tables and the UI
+>   Gate tile renders them) → post-training Run Strategy (kept).
+> - **The temporal-arrangement study** (2026-12-12, ma_cross+macd, 10
+>   test indices): FREE (five independent per-lag kernels) is the only
+>   arrangement that beats the gate-only baseline (OOS Calmar 1.41 vs
+>   1.27, gate PASS) — the learned profile is front-loaded and
+>   family-staggered (macd t-1/t-3, ma_cross t-2/t-4); SHARED (flat
+>   episode sum) and DECAY (geometric λ) could not improve the seed —
+>   consistent with the Part-4 wait-cost finding (history contribution
+>   decays with lag, family-specifically).
+> - **Ledger** — `strategy.training_runs` (winner_kernel, no kelly/
+>   top_k/n_candidates; `report.stages` = the per-stage blocks, and
+>   `statics.method = "hierarchical"` tags staged runs) +
+>   `strategy.training_trials` (kernel, in-sample Calmar only, + the
+>   STAGE column — label_dim domain `training_stage`: 0 baseline /
+>   1 gate / 2 history / 3 amplify / 4 today (the `today` row landed
+>   2026-12-13 with Part 24); NULL = a pre-staged flat-sweep
+>   row; the OOS grade rides the run header; `report.stages.today` is
+>   the Stage-D block — absent on runs recorded before 2026-12-13). The migrations ran
+>   2026-12-12: `temp_scripts/kernel_trainer_migration_2026-12-12.py`
+>   (columns renamed/dropped, 1 stale trained matrix row purged) and
+>   `temp_scripts/training_trials_stage_migration_2026-12-12.py`
+>   (the stage column + the training_stage label rows).
+> - **UI** — TrainConfigsDialog renders the kernel table (gate shares /
+>   active lag rows / amplify / the `today` row — its live weights, or
+>   "off — valuation / risk / position at weight 0"; the dialog is `xl`
+>   since the strip went to seven tiles); TrainRunReport +
+>   TrainLogsDialog show the SEVEN staged steps for
+>   `statics.method === "hierarchical"` runs (Baselines → Stage A ·
+>   Families → Stage B · History → Stage C · Amplify → Stage D · Today
+>   → Grade → Ship gate; per-stage trial tables — Stage D's carries the
+>   three today-weight columns), the legacy four steps (Baselines →
+>   Sweep → Grade → Gate) for pre-staged runs; a run recorded before
+>   Stage D shows that tile as "predates Stage D"; the Gate tiles render the
+>   uncertainty table (Δ metric × point /
+>   stationary CI / moving-block CI / P(trained better) / defined) +
+>   the PBO/DSR caption; the __MIX__ tooltip carries the kernel
+>   decision state (`{state: gate|amplify|nullify|inactive, gate, hist,
+>   amplify}` +, on a decision a live today kernel scaled, `today:
+>   {val, risk, pos, tilt, scale}` — a "today kernels" row in the
+>   DecisionTable breakdown and a "· today …" line in the chart tooltip).
+> - **The custom family** (2026-12-13, user-directed "add custom signal
+>   to gate kernel (no accumulative not added to history convolutional
+>   kernel)") — `analysis_signals.custom_signals`' POSITIVE fires as the
+>   selectable family `custom` (`_custom/algo.py`, Part 24): netted per
+>   (code, day) by fire counts, a GATE coordinate ONLY — no lag
+>   coordinate in any arrangement, a stored custom lag weight is
+>   ignored by the blend. It is in the data-driven signal tag menu, so
+>   the page's default ALL selection carries it; the nightly `--algo`
+>   lists were deliberately NOT changed (the user's call).
+
 
 # Singleton strategy training model + trained-config parametrization cautions
 
@@ -67,7 +166,8 @@ position-aware sizing utils; ultimate goal max return).
 
 - **Run Strategy** — `python -m strategy.singleton_trading`
   (`strategy/singleton_trading/__main__.py`). BINARY (`--algo macd`) or
-  MIXED (`--algo macd,mov_rsi`, equal blend). Writes
+  MIXED (`--algo macd,mov_rsi`, blended by the weight matrix — the
+  naive equal blend unless a trained matrix is stored, Part 23). Writes
   `strategy_identity` / `trade_decision` / daily rows, then risks —
   INCREMENTALLY by default (below).
 - **Incremental missing-date run (2026-11-28)** —
@@ -132,17 +232,24 @@ position-aware sizing utils; ultimate goal max return).
     in-place rebuild; the bulk risk loader's inputs and computed rows
     are identical to the former per-seq loaders (66/66).
 - **Train Model** — `python -m strategy.factors_and_algos._optm_engine`
-  (`_optm_engine/__main__.py`). **Binary-mode only** (UI
-  `POST /api/strategy/singleton/train` → `runTrainingScript`). Writes
-  `strategy.training_runs` + `strategy.training_trials` and the trained
-  `strategy.algo_configs` row. In-memory backtests only during the study.
+  (`_optm_engine/__main__.py`). **MIXED portfolios only — at least TWO
+  families** (UI `POST /api/strategy/singleton/train` →
+  `runTrainingScript`; a single family and oracle are rejected: a 1×1
+  matrix has no effect once the blend normalizes by the weight sum).
+  Optimizes exactly ONE param — the diagonal of the pairwise weight
+  matrix (Part 23). Writes `strategy.training_runs` +
+  `strategy.training_trials` (one row per tried matrix), and — ONLY on
+  a train-gate PASS — the trained `strategy.algo_configs` row.
+  In-memory backtests only during the study.
   FINAL STEP (2026-11-18, user-directed): after the params are upserted
   the trainer spawns the run-once CLI (`strategy.singleton_trading`,
   `--force`, pinned default FT) for the same (algo, sec-type, codes) —
   a finished training ends with a real strategy run recorded in the run
   history, with no browser open. `--no-run` skips (study-only);
-  skipped under `--no-upsert` too (the run would load stale params).
-- **Orchestration (2026-11-27; weekly task re-anchored 2026-12-01)** —
+  skipped under `--no-upsert` too (the run would load stale params),
+  and on a gate FAIL nothing is written and nothing runs.
+- **Orchestration (2026-11-27; weekly task re-anchored 2026-12-01; the
+  weekly training step REMOVED 2026-12-10)** —
   the scope is always passed as tier ARGS, never coded.
   `strategy_daily` step 1 = the EVERY-trading-day incremental
   missing-date universe run (`--sec-type index`); its `--algo` list is the SINGLE SOURCE of
@@ -151,41 +258,26 @@ position-aware sizing utils; ultimate goal max return).
   it, and the UI's default selection is every recorded family, so a new
   family must be added there too (the tier sat on a stale 10-family list
   for nine days after `volatility` landed).
-  `strategy_weekend` = the Saturday-night weekly task (user-directed
-  2026-12-01 "run model train then run full strategy"), NOT in the
-  trading-day chain: the maintainer's `strategy_weekend` job (a
-  `SaturdayTierJob`, `server_cluster/maintainer/weekend_tier.py`) drives
-  it every Saturday in the 20:00 fire group HANDED OVER from
-  `weekend_downloads` (the scheduler thread is serial — a later fire
-  time of its own would be missed whenever the crawl overran it),
-  posting arrange+force (the job IS the cadence). Step 1 = the
-  trainer on the same family list with its scope as a tier ARG
-  (`--sec-type index --codes test` — the named TEST scope, the 10 study
-  indices; `--codes` goes through `_common.code_scope.CodeScope`: no
-  `--codes` / `all` = the sec_type's universe, `test`, or explicit
-  codes) and `--no-run` (its trailing run is redundant — step 2 covers
-  the trained codes). It is the ONE production run not yet on all
-  indices (open decision 2026-11-29): the study's cost is linear in the
-  code count —
-  37.6 min for the 10 codes against the 6h tier cap, ~32 h at ~523 — so
-  `--codes all` (wired and ready) needs a bigger budget or a cheaper
-  study first. Step 2 (`after` step 1) = the CONDITIONAL strategy run —
-  `strategy.weekend_run` (user-directed 2026-12-01 "check after
-  training model if config is updated, if not changed, just do
-  incremental run strategy"): FULL `--force` over the index universe
-  ONLY when the study shipped a trained config dated today (the gate
-  reads the trained-config provenance of the scope's first code, the
-  row the child run loads); else the plain incremental run (under a
-  shipped retrain the planner starts new runs for every code anyway).
-  It replaced the former
-  `strategy_weekly` tier, which rode the chain on the arranger's
-  7-day calendar rule (its weekday floated with every manual Train
-  Model). Measured first run (2026-11-27): 37.6 min wall for the
-  10-code MIXED study (Set C 60 cells 22 min, Set B 5×8 grid 13 min)
-  against the 6h tier cap; the train gate rejected the winner (default
-  retained) and the post-training run was skipped. Known debt: the MIXED
-  path floods `[cudf fallback]` (~129k lines per run — caution
-  `optm-engine:mixed-cudf-fallback-flood`).
+  `strategy_weekend` = the Saturday-night catch-up — ONE step since
+  2026-12-10: the plain incremental run of the IDENTICAL `--algo` list
+  over the index universe (Friday's late-arriving bars; the up-to-date
+  codes are skipped), NOT in the trading-day chain: the maintainer's
+  `strategy_weekend` job (a `SaturdayTierJob`,
+  `server_cluster/maintainer/weekend_tier.py`) drives
+  `scripts/orchestration/strategy_weekend.json` every Saturday in the
+  20:00 fire group HANDED OVER from `weekend_downloads` (the scheduler
+  thread is serial — a later fire time of its own would be missed
+  whenever the crawl overran it), posting arrange+force (the job IS the
+  cadence). Until 2026-12-10 the tier was the weekly Train Model (the
+  trainer on the TEST scope, `--no-run`) + a CONDITIONAL full `--force`
+  run behind a trained-config gate (`strategy.weekend_run`); both were
+  removed, user-directed — the gate had rejected every weekly study
+  since it landed (0 shipped portfolio configs in the 66-run
+  `strategy.training_runs` record) — and the matrix trainer is
+  UI-triggered only (Part 23). History: the 2026-11-27 first run
+  measured 37.6 min wall for the 10-code study against the 6h tier cap,
+  and the MIXED study path flooded `[cudf fallback]` (~129k lines per
+  run in that measurement).
 - **Oracle in the nightly tier (2026-11-28)** — user-directed "for all
   index codes should run incremental missing dates, run for signals and
   oracle as well": `strategy_daily` step 3 = `--algo oracle --sec-type
@@ -219,12 +311,22 @@ the position. The recorded bp confidence is EVIDENCE, not sizing.
 
 1. `apply_signals` — event → signed `signal_confidence` ∈ [-100, 100]
    (>0 BUY, <0 SELL rising-edge-episodes, 0 none) + `signal_value`.
-2. MIXED only: `_blend_signals` — per-algo signals weight-blended
-   (equal weights since 2026-11-07, normalized to sum 1, clipped
-   [-100,100]; **netting** — the sign of the weighted sum decides the
-   side) + `__MIX__` JSON prefix into `signal_reason` for the UI tooltip.
+2. MIXED only: the comb pipeline (`_comb/pipeline.py`) around
+   `_blend_signals` — each family's signal × its WEIGHT MATRIX diagonal
+   entry, averaged `Σ wᵢ·sigᵢ / Σ wᵢ` (the naive matrix = the plain
+   equal-weight average; a weight of 0 switches the family off),
+   clipped [-100,100]; **netting** — the sign of the weighted sum
+   decides the side; + `__MIX__` JSON prefix (each family's weight and
+   share) into `signal_reason` for the UI tooltip. The optional stages
+   around the blend (regime gate, evidence sizing, vol-state, equity
+   guard, breadth finishing, the self-proposed trim, the reject /
+   no-action suppressions) exist behind on/off switches and are ALL OFF
+   in the default config (Part 23).
 3. `tune_signals` (`_algo/tuning.py`) — zero out |conf| <
-   `conf_threshold` (Stage-A tunable, default 5.0) — dust filter.
+   `conf_threshold` (the production constant
+   `SIGNAL_CONFIDENCE_THRESHOLD` = 5.0 — restored 2026-12-10 after the
+   same-day loosening to 1.0 measured worst on both segments, Part 22
+   Finding 4; never searched) — dust filter.
 4. `apply_exec_delays` — BUY / SELL shifted independently by
    `buy_exec_delay` / `sell_exec_delay` bars per code group; a delayed
    BUY + delayed SELL landing on the same bar NET.
@@ -239,25 +341,38 @@ the position. The recorded bp confidence is EVIDENCE, not sizing.
    bar reserved for final liquidation (vol-scaled momentum projected
    fill); all metrics normalized (anchor = 100 at first BUY fill).
 
-### The NestedTrainer 5 steps (`_optm_engine/training/trainer.py`)
+### The MatrixTrainer 5 steps (`_optm_engine/training/trainer.py`) — the CURRENT method (Part 23)
+
+The trainer optimizes exactly ONE param: the diagonal of the pairwise
+weight matrix over the `--algo` families (`param_set.py`
+`MatrixParamSet`). Everything else a backtest needs is FIXED at the
+production defaults.
 
 | Step | What | Loss | Segment |
 |---|---|---|---|
-| 1 | Set A (conf_threshold + algo TUNABLE_SPACE) — Optuna TPE (startup trials scaled to `trials//3`) | **OmegaLoss** −Ω of per-exit returns; hard constraint >55% positive months | IS (first 80%) |
-| 2 | top-K DISTINCT candidates (default 5, deduped param sets) | | |
-| 3 | Analytical Kelly per candidate: f* = μ/σ² → cap 20% → ×0.25 fractional → static `buy_notional` | | IS, neutral Set B |
-| 4 | Set B (`buy_exec_delay` 0–5, `sell_exec_delay` 0–5, `min_holding_period` 1–15) — exhaustive vanilla grid, 6×6×8 = 288 points | **CalmarLoss** −(ret/maxDD); hard constraint max DD ≤ 25% of peak capital, breaching points discarded | OOS (last 20%) |
-| 5 | Final selection: best Calmar under the DD cap across candidates + full-series sanity check (report only) | | IS+OOS |
+| 1 | SEARCH — the diagonal, one categorical per family (0 / 0.5 / 1 / 2). The naive matrix is trial 0. A space of ≤ 64 matrices (4^N, N ≤ 3) is tried COMPLETELY; above that Optuna TPE at `max(60, 12 × N)` trials (startup trials `n // 3`) | **OmegaLoss** −Ω of per-exit returns; hard constraint >55% positive months | IS (first 80% of the dev span) |
+| 2 | top-K DISTINCT matrices (default 5) — diagonals that differ only by a uniform rescaling are the same blend and collapse | | |
+| 3 | Analytical Kelly per finalist: f* = μ/σ² → cap 20% → ×0.25 fractional — REPORTED ONLY (the engine sizes a BUY by its confidence and never reads `buy_notional`, so Kelly enters no grade) | | IS |
+| 4 | GRADE — one Calmar grade per finalist at the FIXED execution params | **CalmarLoss** −(ret/maxDD); hard constraint max DD ≤ 25% of peak capital; official risk as the tiebreak | OOS (last 20% of the dev span) |
+| 5 | SELECTION: best Calmar under the DD cap (preference tuple: DD-cap rank, loss, official risk) + full-series sanity check (report only) | | IS+OOS |
+| gate | the winner vs the NAIVE matrix, each graded once more; ships only on a STRICT win (a tie keeps the naive matrix) | Calmar + the preference tuple | the untouched tail (last 15%) |
+
+Spans: the gate tail is the last `--gate-frac` (0.15) of each code's
+rows, carved before the study and never read by steps 1–5; IS + OOS
+share the first 85%, split by `--oos-frac` (0.2) → IS ≈ the first 68%
+of all rows, OOS ≈ the next 17%. A gate tail under 60 rows DISABLES the
+gate for the whole study and the winner then ships UNGATED (caution,
+Part 23); `--gate-frac 0` does the same by choice.
 
 Loss grading template (`loss/base.py` `RegimeLoss`) — invariants that
 must hold for ANY new loss: valid trial → −metric; constraint-violating
 → `100 + 20·deficit − discount` (discount clamped [0,10] — the deficit
 is the gradient TPE follows toward feasibility); no-trade → 1000
 (worse than ANYTHING that trades). Omega/Calmar caps 1e6 keep TPE loss
-finite. Rationale for the two regimes (`objective.py` docstring): Set A
-is path-independent signal quality → Omega ignores upside magnitude so
-TPE can't chase bull-market leverage; Set B is path-dependent
-compounding → Calmar forces capital preservation.
+finite. Rationale for the two regimes (`objective.py` docstring): the
+search judges path-independent signal quality → Omega ignores upside
+magnitude so TPE can't chase bull-market leverage; the grade judges
+path-dependent compounding → Calmar forces capital preservation.
 
 ### Trained-config storage (`database/sql/strategy/algo_configs.sql`, `persist.py`)
 
@@ -273,14 +388,25 @@ compounding → Calmar forces capital preservation.
   picks the row whose range contains today, `ORDER BY start_date DESC
   LIMIT 1` → the newest trained row wins over the default row, and a
   hand-authored DATED row with a later start_date keeps precedence.
-- `_STRIP_KEYS` = `skip_final_liquidation, fault_tolerance, fee_rate,
-  slippage_band, buy_notional` — per-study assumptions never stored.
+- What a trained row stores (the matrix trainer, Part 23):
+  `params = {"comb": {the full CombParams dump, its `weights` = the
+  winning matrix}, "conf_threshold": 5.0, "min_holding_period": 5,
+  "params_version": 6}` (`MatrixParamSet.cell` ∪
+  `fixed_execution_params`), under the FT-LESS `portfolio:<families>`
+  strategy name. A default row stores only the algo's own
+  `DEFAULT_PARAMS` — no `comb` block — so an untrained portfolio
+  resolves to `DEFAULT_COMB`: the naive matrix.
+- `_STRIP_KEYS` = `skip_final_liquidation, fault_tolerance, ft_annotate,
+  fee_rate, slippage_band, buy_notional` — per-study assumptions never
+  stored.
 - Training-process persistence (`training/training_store.py`):
-  `training_runs` header 'running' → 'completed'/'failed' (best params
-  + metrics + Kelly + full `log_text` replay); `training_trials` one
-  row per evaluated point tagged `loss_type` `set_a_omega` /
-  `set_b_calmar` (PK run_id + loss_type + trial_no + grid_idx). Trials
-  are inserted under EVERY per-code run row (the study is cross-code).
+  `training_runs` headers 'running' → 'completed'/'failed' (one per
+  code of the study; the winner matrix, its search / OOS bundles, the
+  Kelly outcome, `report = {full_series, gate, pbo}` and the full
+  `log_text` replay); `training_trials` one row per TRIED matrix (PK
+  `run_id + trial_no`: `matrix`, `search_metrics`, `search_loss`,
+  `constraint_ok`, `no_trades`, `oos_metrics` — finalists only),
+  inserted under EVERY per-code run row (the study is cross-code).
   All persistence is best-effort — it must never kill a finished run.
 
 ## Part 2 — caution considerations for the trained-config refactor
@@ -411,7 +537,8 @@ compounding → Calmar forces capital preservation.
   the turnover/fee drag against `fee_rate` / `slippage_band` statics.
 - Sizing multiplies into qty = confidence: an overlay implemented as a
   confidence multiplier interacts with BOTH dust gates — a
-  multiplied-down signal can fall under `conf_threshold` (5.0) and
+  multiplied-down signal can fall under `conf_threshold` (1.0
+since 2026-12-10, formerly 5.0) and
   silently become a no-trade, and a partial SELL can fall under the
   0.01-unit dust skip. Trial metric populations then shift between
   configurations — compare `n_trades`, not just loss.
@@ -1863,6 +1990,13 @@ TrainConfigsDialog rendering verified the full chain.
 
 ## Part 18 — the signal-amplification path, measured (2026-11-19): shipped no-op on the study scope, the strength sweep, and the verdicts
 
+(REMOVED 2026-12-09, user-directed: the whole signal-amplification
+feature — the analysis tier package + tables, the page, the comb stage
+3b, and the oracle replay's separate ConfidenceAmplifier — is gone.
+This part stays as the measurement record for why the stage was a
+dormant no-op at shipped configs; do not re-introduce it without a new
+study that beats the no-op verdict.)
+
 The SIGNAL AMPLIFICATION tier (built 2026-11-18,
 `analysis/analysis_signals/signal_amplification/` — the close-only
 families' OHLCV-anatomy strengthener: flush_washout / gap_reclaim /
@@ -2063,3 +2197,1777 @@ knowledge lives in `docs/oracle_*.md` digests, not in this skill.
 2026-11-21: the isolation is DEMISED — see the Part 19 preamble and
 `docs/oracle_demise_2026-11-21.md`; the existing trainer owns the
 oracle's confidence-scaling knobs and the risk LITTLE is calculated.)
+
+## Part 20 — the pairwise coefficient matrix study (2026-12-09; 10-index verdict by user direction)
+
+USER PROPOSAL, four rounds the same day: "a pairwise matrix where every
+signal type has a coefficient with another signal type, range -10..10,
+the signal type with ITSELF is 1.0 — final confidence is the individual
+signal confidences multiplied by the pairwise matrix, summed" → "the
+signal itself does not need to be 1.0, it ranges -10..10 as well" →
+"since its elements have wider flexibility it should be equal or better
+than the 1-self diagonal matrix; if failed, must be training optimization
+err" → "since no action has already recorded negative signal confidence,
+let contain M from 0.0 to 10.0 and test again, compare" → "only 10 index
+is enough to draw conclusion". SCOPE: every number below is the 10-index
+TEST scope (the wide-universe pass was started on user-neutral
+initiative and STOPPED by that last direction — no wide number exists).
+Study-only: nothing shipped, DB read-only. Scripts + outputs:
+`temp_scripts/sig_pairwise_*`.
+
+**Readings of the sentence** (9 nightly families → 81 cells = 9 self + 36
+pairs).
+
+- **LINEAR** `c = Σ_j (Σ_i M_ij) x_j` ("x·M, then sum") IS a per-family
+  weight vector — the COLUMN SUMS: 9 identifiable numbers however many
+  cells M carries (verified: two matrices with equal column sums →
+  identical decisions, 2,561 of them).
+- **QUADRATIC** `x'Mx` is degenerate (x_i² > 0 — a SELL reads as a BUY).
+- **INTERACTION** (what was measured): `c = Σ_i M_ii x_i + Σ_{i≠j} M_ij
+  x_i y_j / 100` — the self cell is the family's own weight on its SIGNED
+  confidence, y the partner's PRESENCE (same-day event, or the most recent
+  event inside a trailing K=5 window). Nested fits: diag-only (9 params) /
+  pairs-only with self = 1 (36 — round 1 verbatim) / full (45 — round 2).
+- **SCALES**: `sum` (a lone event at self = 1 is FULL size) and `avg` (÷N
+  — the identity is EXACTLY the production blend `Σ w·sig / Σ|w|`, the
+  denominator summed over ALL selected families firing or not
+  (`_comb/pipeline.py::_blend_weighted`); naive_equal 0.852296 both).
+- **BASES**: `raw` (every comb stage OFF) and `champ` (the DEFAULT_COMB
+  stages + the no-action overlay stay ON; the matrix replaces only the
+  blend — the base the [0, 10] rationale refers to).
+
+**Findings.**
+
+1. **Census** (16,836 bars, 2020-01-02 → 2026-12-08; 29.5% carry an event):
+   same-day co-fires are thin — 79.6% of event bars are singletons, 12.0%
+   have ≥ 2 families on the same side, 8.4% mixed sides. The stable edge
+   is the 5-row cluster, not the same day: same-side families in the
+   window 1 → 4+ move aligned forward return +0.67 → +3.09% IS and +0.85 →
+   +3.28% OOS (hit 58 → 78% / 59 → 82%); the same-day version is NOT
+   monotone OOS (+1.80 → +2.13 → +2.01 → +1.15%). All 17 family-side edges
+   are positive in both halves. Pair-lift IS → OOS: same-day pearson −0.08;
+   K=5 +0.35 (sign agreement 0.90, but only 10 pairs with n ≥ 20). Ridge
+   pairwise terms add +0.65pp R² in sample and ≈ 0 OOS; the ridge-estimated
+   matrix through the exact path: raw/sum 1.81 / 0.67 (identity 1.60 / 0.78).
+2. **Pair coefficients are near-inert at self = 1** (the ±100 clip
+   saturates a same-side co-fire): uniform m ∈ [−0.25, 1] → raw/sum OOS
+   Calmar 0.70–0.82, champ/sum 2.04–2.38 (identities 0.78 / 2.09); only
+   |m| ≥ 2 hurts (m = 10 gives the same rows as m = 2).
+3. **The real gain is the EXIT SCALE, not the matrix** (identity matrix,
+   exact path; IS / OOS / FULL Calmar, max dd): naive_equal (= the avg
+   identity) 0.852 / −0.198 / 0.463 (dd 21.7 / 42.9 / 42.5%);
+   DEFAULT_COMB 0.907 / 0.512 / 1.207 (20.7 / 26.5 / 26.6%); raw/sum
+   identity 1.604 / 0.776 / 1.648 (9.8 / 18.9 / 17.4%); champ/avg identity
+   0.722 / 0.716 / 1.404 (24.6 / 25.5 / 30.0%); champ/sum identity
+   2.045 / 2.092 / 2.210 (7.7 / 8.5 / 12.3%) — OOS 80% of codes positive
+   (median +10.3%) against DEFAULT_COMB's 50% (median −1.5%). The hybrid
+   scales locate it: full EXITS alone (`avg_in_sum_out`) ≈ the summed
+   scale (champ 1.670 / 3.959), full ENTRIES alone (`sum_in_avg_out`) ≈
+   the averaged one (champ 0.848 / 0.425). Cause: the production blend
+   divides by Σ|w| over all 9 families, so a lone full-confidence SELL
+   exits ≈ 1/9 of the book. Not uniform across periods (sum identity WFA:
+   w1_test −0.453 against naive −0.547; w2_test +1.990 against +2.416) —
+   it buys drawdown. NOT SHIPPED: a candidate Set C axis ("exit
+   normalization"), still owing the wide-universe acceptance.
+4. **In sample the nesting requirement holds.** Fast-path Calmar per bound
+   — 72 fits (diag / pairs / cold start / staged = diag → pairs → all / 12
+   random restarts, 10 sweeps); columns identity → diag-only → pairs-only →
+   cold → staged → best restart → worst restart:
+   [-10,10] avg K1 0.852 → 3.973 → 2.407 → 4.455 → 4.678 → 4.684 → 2.700;
+   sum K1 1.604 → 4.059 → 2.661 → 5.305 → 4.662 → 4.864 → 3.417; avg K5
+   0.852 → 3.973 → 2.160 → 5.494 → 5.303 → 5.548 → 2.169; sum K5 1.604 →
+   4.059 → 4.775 → 4.622 → 5.657 → 5.968 → 3.646. [0,10] best restart
+   4.155 / 3.998 / 4.489 / 4.706. ZERO fits worse than the identity on
+   either bound or base. Fits worse than a NESTED sub-model (the user's
+   "optimizer error"): cold start 1 of 4 configs ([-10,10] sum K5: 4.622
+   under pairs-only 4.775), 0 of 4 on [0,10]; staged 0 of 4 everywhere;
+   random restarts 1–5 per config (random starts, 6 sweeps). The first
+   pass's apparent failure was a cold start read mid-run against a
+   converged diagonal fit. The objective is plateaus (a pair-cell slice:
+   15 distinct values over 81 points, longest run 35), and coordinate
+   ascent gets more per evaluation than the global optimizers: Optuna TPE,
+   2,000 trials, 4.10 (avg K1) / 3.67 (sum K1); scipy differential
+   evolution, 2,925 evaluations, 3.51 / 3.13; against the best restart
+   4.68 / 4.86 and one cold start 4.45 / 5.31 (TPE on [0,10]: 3.12, DE
+   2.87). TPE is bound by its own model fitting (2,000 trials ≈ 5–8 min;
+   DE 100 s). TRAINER RULE: stage nested, multistart, assert the nesting
+   invariant; never cold-start coordinate ascent on this loss.
+5. **The matrix is not identified.** Different training windows learn
+   contradictory self-weights (avg staged fit: rows 0–50% → ma_cross 9.0,
+   rebound 2.5, crowdedness 0, mov_rsi 0; rows 0–65% → ma_cross 9.0,
+   crowdedness 8.5, mov_rsi 8.25, rebound −0.25; rows 0–80% → ma_cross 10,
+   mov_rsi 10, crowdedness 1.8). Pair-cell sign agreement across windows
+   0.36–0.50 (chance), across restarts 0.54–0.70; the best K=1 and K=5
+   fits correlate at −0.07 / +0.11 on the pair cells. The in-sample
+   optimum is mostly FAMILY SELECTION (the best [0,10] fits zero 5 of 9
+   families, although every family's edge is positive in both halves).
+6. **Out of sample the fit does not transfer** (exact path; IS = rows
+   0–80% = 2020-01-02 → 2025-07-23; OOS = 2025-07-24 → 2026-12-08).
+   POPULATION of fitted matrices (diag, pairs, cold, staged, best restart,
+   shrink ×3 toward the identity; avg / sum × K1 / K5), OOS Calmar — raw
+   base: [-10,10] n = 32, mean 0.238, median 0.255, worst −0.414, best
+   0.653; [0,10] mean 0.359, median 0.268, worst −0.232, best 1.335;
+   identities 0.776 (sum) / −0.198 (avg); DEFAULT_COMB 0.512.
+   Spearman(IS Calmar, OOS Calmar) = −0.22 / 0.00 — in-sample Calmar is NOT
+   a selection rule (the highest in-sample fits are often the worst out of
+   sample). Only 15/32 and 17/32 beat their own identity; 4/32 and 9/32
+   beat DEFAULT_COMB. Walk-forward agrees: fitted −0.93 … −0.98 in w1_test
+   against the identities' −0.55 / −0.45, and 0.92 … 2.00 in w2_test
+   against 2.42 / 1.99. The one standout ([0,10] avg K5 best restart: OOS
+   1.335 at dd 10.4%, FULL 4.347) is best-of-≈50: its sibling trainers on
+   the same configuration score 0.33–0.58 and its own shrunk versions
+   0.16–0.41.
+7. **On the shipped stack (no-action ON)**, 16 fitted matrices per bound:
+   [-10,10] OOS mean 1.655 / median 1.781 / worst −0.210 / best 2.873;
+   [0,10] mean 1.512 / median 1.558 / worst +0.375 / best 2.750;
+   Spearman(IS, OOS) −0.65 / −0.59; 14/16 beat DEFAULT_COMB on both bounds
+   — but so does the plain identity (sum 2.092, avg 0.716), and only 9/16
+   and 8/16 beat their own identity. The avg-scale fits all land at
+   0.98–2.87 with dd 5.8–15.7%: the diagonal-only fits push self-weights to
+   9–10, which in the ÷9 scale IS the summed scale — the matrix
+   rediscovers full-size exits, then picks families differently on each
+   bound ([-10,10]: macd 10, mov_rsi 1; [0,10]: mov_rsi 6.5, ma_cross 8,
+   macd 1) for the same out-of-sample result. Where the scale is already
+   right (sum) every full fit is WORSE than the identity (−0.21 … 0.85);
+   the round-1 model verbatim (self = 1, pairs only) scores 2.565
+   ([-10,10]) / 1.990 ([0,10]) against the identity's 2.092 — a wash.
+8. **[0, 10] against [-10, 10]** (round 3). In sample the constraint costs
+   real fit — 0.49 / 1.31 / 0.92 / 1.26 Calmar (raw avg K1 / sum K1 / avg
+   K5 / sum K5), 0.86 / 0.44 on the shipped stack (avg / sum), 0.25–1.06
+   on the two walk-forward train windows — because the free optimum leans
+   on NEGATIVE PAIR cells (13–19 of 36 negative on raw, 14–17 on the shipped
+   stack; clipping them drops the free optimum by 1.58 / 2.08 / 2.13 / 2.80
+   Calmar; the [0,10] trainer then beats that projection by 0.35–1.53, so
+   the nesting invariant holds for the constrained optimizer too). Out of
+   sample it is a WASH with a better tail: raw mean 0.36 against 0.24,
+   median 0.27 against 0.26, worst −0.23 against −0.41; shipped stack mean
+   1.51 against 1.66, median 1.56 against 1.78, worst +0.38 against −0.21;
+   head-to-head twins 16/32 (raw) and 7/16 with 1 tie (shipped stack); of
+   the 8 raw twins that differ by ≥ 0.25, 6 favour [0,10] (all K=5 — e.g.
+   sum K5 staged −0.179 → +0.508). Restarts cluster (spread 2.64–4.16
+   against 2.70–4.68 on avg K1). So the negative range is where the
+   in-sample overfit concentrates and the constraint is a sound
+   regularizer — but it is not an out-of-sample advantage, and on the
+   no-action base itself the free variant averaged slightly higher.
+
+**Verdict.** Not a better solution. (a) As written, the proposal is a
+weight vector. (b) Its measurable improvement over today's config comes
+from carrying the summed scale (full-size exits), which needs no matrix.
+(c) The pairwise cells are near-inert at self = 1, not identified, and
+their in-sample optimum ranks at or below chance out of sample. (d) The
+one requirement that does hold — the flexible matrix is never worse than
+the identity IN SAMPLE — is satisfied by an adequate optimizer and says
+nothing about transfer. Consistent with Parts 3, 5 and 11 (IS weight
+tuning; tuned weights ≤ equal).
+
+**Addendum — individual-entry monotonicity + the identity family**
+(user follow-up the same day; `temp_scripts/sig_pairwise_mono.py` →
+`sig_pairwise_mono.csv` / `_summary.txt`; 1,982 single-entry sweeps, 5,946
+exact rows, 10-index scope, engine work pooled).
+
+- **Self-weight dials (M_ii = c, rest identity)**: per-family OOS curves
+  are SMOOTH — median |Spearman(c, OOS)| 0.74–1.00 — so one dial at a
+  time is stable. But the in-sample slope predicts the OOS slope for only
+  4–7 of 9 families, and the OOS argmax sits at a BOUNDARY (c = 0 or 8)
+  for 7–9 of 9: raw/sum wants mov_rsi / volatility / rebound REDUCED,
+  champ/avg wants ma_cross / crowdedness AMPLIFIED (OOS 5.11 / 2.45 at
+  c = 8 against the identity's 0.72) — opposite readings on the two
+  scales, and stark IS/OOS disagreements (raw/avg rf_break: IS argmax 0,
+  OOS argmax 8; mov_rsi: IS 8, OOS 0). Individual monotonicity ≠ tunable:
+  the direction is the unidentified part (finding 5).
+- **Pair cells individually**: median OOS swing over the 36 cells 0.05
+  (raw/sum K1) to 0.52 (champ/sum K5) Calmar, max 1.14; monotone OOS in
+  only 6–24 of 36 sweeps; IS slope agrees with OOS slope in 18–22 of 36
+  ≈ chance. A FEW cells are monotone in BOTH halves — ma_cross ×
+  volatility on the summed scale (Spearman +0.89 IS / +0.94–0.96 OOS at
+  K = 1, both bases), ma_cross × momentum on raw/avg (+0.99 / +0.99) —
+  candidate single-coefficient interactions, but they were found by
+  scanning OOS: pre-register before trusting (deflated-trials logic).
+- **The identity family c·I** is the well-behaved part: avg scales are
+  monotone-improving OOS up to c = 5 (raw +0.676, champ +2.270 against
+  the identities' −0.198 / +0.716; Spearman +1.00 — the exit-size dial
+  AGAIN, reachable by a plain global scale with zero tuning), raw/sum is
+  FLAT at +0.776 for c ≥ 1 (the ±100 clip saturates — more scale is
+  inert), champ/sum has a mild interior peak at c = 0.75 (+2.404 vs the
+  identity's +2.092). Caveats carried from the main study: one OOS
+  period (the summed scale lost w1_test), and "OOS argmax" readings are
+  selection, not deployable rules.
+
+**Addendum 2 — per-index parameters (user directive the same day: "diff
+index should have diff params sets — make sure the study is just for
+methodology, not applying the same set of parameters/configs across
+multiple indexes").** The whole Part-20 matrix work is METHODOLOGY
+evidence only: no fitted matrix from it is a deployable or shared
+parameter set, and production resolves configs per trained row. The
+per-index variant was then measured end to end
+(`temp_scripts/sig_pairwise_percode.py` → `..._percode.csv`,
+`sig_pairwise_percode_portfolio.py` → `..._percode_portfolio.csv`):
+
+- **Per-index fits differ, as the directive expects**: each index fitted
+  on its own rows (diag-only, 9 params on ~1,350 IS bars) learns a
+  self-weight vector with median pairwise correlation across indexes of
+  only +0.06 … +0.20 — genuine per-index parameter sets.
+- **Scored per index**, the fits are BIMODAL: raw/sum diag/full beat the
+  per-index identity on 6–7 of 10 but the median OOS Calmar is WORSE
+  (+50.2 / +51.3 vs +51.4 — extremes on both sides: 931071 identity
+  0.35 → fitted 103.5, while 930708 full collapses 116.5 → 0.03);
+  champ/sum 8/10 better (+0.18 / +0.30 vs −0.35 median); raw/avg 1/10.
+- **Scored at PORTFOLIO level** (each code blended with its own fitted
+  diagonal through the pooled exact path — the deployment shape), the
+  per-index tuning LOSES to the shared identity everywhere while posting
+  the best in-sample Calmars of the whole study (+7.0 … +7.7 vs ~4
+  pooled): raw/sum OOS −0.404 vs identity +0.776; champ/sum +0.321 vs
+  +2.092; raw/avg −0.683 vs −0.198. Fewer events per parameter per index
+  (~340) overfits harder than the pooled fit.
+- Conclusion unchanged and STRENGTHENED: the matrix parameterization
+  fails as a shared set AND as per-index sets. The per-index-params
+  principle itself is untouched — production already resolves per-row
+  params — but THIS parameterization has no evidenced content to tune
+  per index; the only evidenced dial remains the exit scale (a global,
+  identity-level property).
+
+## Part 21 — the convolution (trigger-delay) kernel study (2026-12-09)
+
+USER PROPOSAL: "add a convolution matrix — another set of coefficients as
+trigger delay between 0 to 5 days, because seen often on the 1st signal
+trigger there will be inertia to drop/rise for a few small days. Design the
+convo matrix first to reflect the semantics, then test." Study-only, 10-index
+TEST scope, exact production path (`temp_scripts/sig_convo_study.py` →
+`sig_convo_census.csv` / `sig_convo_results.csv` / `sig_convo_summary.txt`).
+
+**Semantics first (from the engine read)**: BUY days PYRAMID (qty =
+confidence added to the position; each buy resets the 5-bar min-hold gate),
+SELL days partially exit (conf/100 x book, gated by min-holding); events are
+episode-first/sparse so kernel overlap is genuine convolution; per-day
+confidence below the 5.0 dust threshold is skipped. A CONSERVATION kernel
+(weights sum to 1 over lags 0..5) therefore turns one event into a scale-in /
+staged exit — total size unchanged, pure timing — and the identity kernel
+[1,0,0,0,0,0] is exactly today's model.
+
+**Census of post-trigger drift** (aligned forward return, IS + OOS): the
+user's inertia is mostly a FLAT FIRST DAY, not an adverse one — lag-1 drift
+is ~0 to ±0.5% on nearly every family-side, and the favorable move then
+BUILDS over days 2-5 (e.g. momentum buys IS +0.37% / +1.11% / +1.64% /
++2.06% / +2.33% at lags 1-5). True adverse-first-day inertia exists only
+patchily (momentum sells IS lag1 −0.18%; ma_cross sells OOS adverse through
+lag 5). So delay kernels mostly trade timing, not price improvement.
+
+**Kernel library** (conservation, 6 lags; low-dim — the Part-20 lesson):
+uniform `uni_w` (w = 2..6), wait-then-scale `laguni_d` (uniform on lags
+d..d+2, d = 1..3), front-loaded `geo_l` (l = .3/.5/.7), pure delay `onehot_d`
+(d = 1..3), plus two side-split probes (uni6-buys+I-sells and mirror).
+
+**Results (exact path)**:
+
+- raw/avg: every kernel HURTS (identity −0.198 is the best row) — the avg
+  scale already stages exits; extra spreading only dilutes.
+- raw/sum (identity OOS 0.776): mild spreading helps — uni2 +0.972 /
+  geo0.5 +0.835; longer spreads and pure delays hurt monotonically
+  (onehot3 −0.022; side-splits both hurt: staged-exit-only 0.443,
+  scale-in-only 0.141).
+- champ/sum (identity OOS 2.092): nearly every spread kernel beats the
+  identity — geo0.5 +2.695 / uni3 +2.690 / uni5 +2.635 / uni2 +2.469, dd
+  down ~1pp; pure delays hurt (onehot3 1.148).
+- **Per-family separable fit** (the model is separable before the family
+  sum, so each family's kernel is picked independently by the IS fast-path
+  loss among 15 candidates — the clean, non-coupled fit the matrix never
+  had): composed OOS **+1.164** (raw/sum) and **+2.908** (champ/sum) against
+  identity 0.776 / 2.092 — the largest honest (IS-only-selected) OOS gain
+  measured in Parts 20-21, with IS→OOS rank preserved (IS 1.711 / 2.428).
+  champ picks: bollinger laguni1, crowdedness geo0.7, ma_cross I, macd uni2,
+  momentum onehot1, mov_rsi geo0.7, rebound onehot2, rf_break onehot3,
+  volatility onehot1 — mostly MILD spread/delay; the trend family
+  (ma_cross) keeps the identity.
+
+**Caveats carried**: 10-index scope, ONE OOS window, greedy pick among 15
+kernels per family (the composed row is honest, the kernel-library boundary
+is not), engine-state interplay (spread buys push the min-hold exit gate out
+up to the spread window). Next steps if promoted: walk-forward w1/w2, the
+wide-universe pass, and a Set C axis design (per-family kernel id as a
+trained-config group; identity default = today) — the walk-forward has
+now RUN (addendum below): the axis fails it in every funnel-reachable
+configuration.
+
+**Harness note**: the first run crashed on a missing `oos|raw` capture —
+the census reads OOS frames; capture both segments before any frame walk.
+
+**ADDENDUM — selection-loss consistency check (same day, user-directed:
+"does the fast-path IS Calmar rank the 15 kernels the same as the
+exact-path IS Calmar for at least the top-3 per family? If not, the +0.8
+OOS gain is selected on the wrong loss"; study only,
+`temp_scripts/sig_convo_selcheck.py` → `sig_convo_selcheck*.csv` /
+`_summary.txt`). Both selection losses measured for all 270
+(base, family, kernel) points:
+
+- **raw base: fully consistent** — 9/9 argmin agreement, 3/3 top-3
+  overlap, per-family Spearman +1.00 (the guard-less base has nothing to
+  re-run; fast ≈ exact). fit_fast and fit_exact compositions are
+  IDENTICAL there and both score OOS +1.164 vs identity +0.776 — that
+  +0.39 survives, selected on the right loss.
+- **champ base (the shipped stack): the concern is confirmed** — 4/9
+  argmin disagreements (momentum onehot1→uni6, mov_rsi geo0.7→onehot1,
+  rebound onehot2→laguni1, rf_break onehot3→geo0.3; rf_break Spearman
+  +0.19 with 0/3 top-3 overlap). The equity guard / ad-hoc passes react
+  to the blend-changed PnL path; the captured stage-5 fast path freezes
+  them. (The pooled 270-point Spearman +0.98 is dominated by the raw
+  half — do not read it per family.)
+- **Recomposition through the exact path**: fit_exact reaches higher IS
+  (+3.037 vs fit_fast +2.428) and LOWER OOS — **+2.041 vs the identity
+  kernel's +2.092**. The champ headline (+2.908, "+0.8 OOS gain") was a
+  SELECTION artifact of the mis-specified fast loss and is WITHDRAWN.
+- Net standing evidence after the check: per-family kernels are
+  loss-consistent and +0.39 OOS only on the guard-less raw/sum base
+  (not the deployment configuration); on the shipped stack the
+  correctly-selected composition is an identity-level wash, and the
+  grid's global mild-spread rows (uni3/geo0.5) were picked by scanning
+  OOS — unhonest evidence. The burden of proof is back to "no gain on
+  the shipped stack"; the walk-forward / wide gates still apply to any
+  future promotion attempt.
+- **FIX APPLIED (user-directed "do the fix")**: `sig_convo_study.py`'s
+  separable fit now selects each family's kernel on the EXACT-path IS
+  Calmar (production objective); the re-run reproduces the selcheck
+  composition bit-for-bit — raw/sum +1.164 OOS (picks unchanged: the raw
+  base is loss-consistent), champ/sum +2.041 OOS at IS +3.037 with the
+  corrected picks (momentum uni6, mov_rsi onehot1, rebound laguni1,
+  rf_break geo0.3). The digest
+  `docs/signal_combination_studies_2026-12-09.md` §9/§10/§11 were
+  corrected to the same verdict (§10's greedy-fit rule now reads "always
+  on the EXACT-path loss").
+
+**ADDENDUM — min-hold re-arming ablation (same day, user-directed: "every
+BUY re-arms the 5-bar exit gate, so a conservation kernel delays the exit
+by up to k days; re-run the fit with min_holding_period = 1 and check
+whether the picks and gain survive; if the gain collapses it was
+exit-delay, a simpler axis")**. `temp_scripts/sig_convo_minhold_ablation{,2,3}.py`
+→ `..._ablation{,2,3}.csv`; hp explicit per exact row, the hp1 fit re-run
+under BOTH selection losses (fast → superseded by ablation3's exact-loss
+selection, the corrected loss per the selcheck above).
+
+- **Replication control**: the Part-21 hp5 picks re-measured reproduce
+  bit-exactly (raw/sum +1.164, champ/sum +2.908 — the latter known
+  fast-loss-selected; the exact-loss hp5 composition is +2.041 per the
+  selcheck).
+- **VERDICT — the kernel gain is ENTRY-TIMING, not exit-gate re-arming**:
+  with the gate disarmed (hp1, exact-loss selection on both bases), the
+  composed per-family kernels still beat the identity kernel OOS —
+  raw/sum +0.991 vs +0.543 (**+0.448**), champ/sum +1.821 vs +1.145
+  (**+0.676**). SURVIVES on both bases. The hp1 picks are mostly pure
+  mild delays (onehot1/onehot2, macd uni5; ma_cross and rf_break stay I)
+  — consistent with the census (day 1 is free, the move builds later).
+- **Picks are gate-regime-specific**: 15/18 picks moved between the hp5
+  fit and the hp1 fit, and the hp1-fitted picks collapse when evaluated
+  at hp5 (raw +0.281, champ +1.645) — the entanglement was real, it just
+  was not the driver of the gain.
+- **The simpler axis is real but NOT in-sample tunable**: identity kernel,
+  min_hold ∈ {1,2,3,5,8} — sharp interior OOS peak at hp=3 (raw/sum
+  +2.437 vs +0.776 at the shipped 5, dd 8.2% vs 18.9%, ret +19.9%;
+  champ/sum +2.233 vs +2.092) — but the IS Calmar prefers hp=5 on BOTH
+  bases (raw 1.604 vs 1.332; champ 2.045 vs 1.792). A trainer would keep
+  5; the shipped default is an unexamined constant whose neighborhood is
+  materially better on this one OOS window — the Part-20 IS→OOS failure
+  mode at single-parameter scale.
+- **Composition**: champ/sum geo0.5 at hp3 = OOS +4.063 (ret +21.5%, dd
+  5.3%) — the best row of Parts 20-21, but doubly OOS-selected (kernel
+  and gate both picked by scanning OOS): evidence-grade none by this
+  record's own standard. raw/sum composes the other way — min_hold=3
+  alone (+2.437) beats every kernel combination there.
+- Standing gates unchanged: one OOS window, 10 indices; walk-forward
+  w1/w2 + wide before any Set C axis; and note the IS-only trainer gate
+  would reject BOTH the kernel and the min-hold finding — any promotion
+  needs a gate robust to IS/OOS disagreement (e.g. w1/w2 walk-forward
+  ranked), which is itself a trainer-design decision.
+
+**ADDENDUM — the owed WALK-FORWARD (run 2026-12-09, same day;
+`temp_scripts/sig_convo_walkforward.py` → `sig_convo_wf{,_hp1}_*` —
+fits CSV / picks JSON / results CSV / summary per arm)**: per-family
+EXACT-loss selection on the trainer's TRAIN windows (w1 rows 0–50% →
+test 50–65%; w2 rows 0–65% → test 65–80%), composed blend re-measured
+exactly on train + test; baselines = the identity kernel, naive_equal,
+DEFAULT_COMB on the same segments; per-window picks logged against the
+published IS picks. Run at BOTH min-hold settings, because the ablation
+above proved picks are gate-regime-specific:
+
+- **hp5 (the shipped, funnel-reachable configuration) — the fit FAILS
+  the walk-forward gate.** raw/sum loses to its identity in BOTH test
+  windows (w1 −0.552 vs −0.453; w2 +1.981 vs +1.990) — the honest
+  single-window OOS +0.39 was period luck (the OOS window sits on the
+  w2 side of the regime); champ/sum loses w1 (−0.575 vs −0.491), wins
+  w2 (+1.855 vs +1.671). In w1_test both fits rank at/near the BOTTOM,
+  below their identities and naive. In sample the selection always
+  beats the identity (fit > identity on all four TRAIN segments — the
+  fitter works); transfer fails, and the per-window picks match the
+  published IS picks only 2–6 of 9 — the kernel id per family is
+  UNIDENTIFIED across windows, the Part-20 matrix finding repeated in
+  kernel space.
+- **hp1 (the ablation's arm) — the only configuration that survives**:
+  the fit selected at hp1 beats its identity in both windows — w1
+  marginally (raw −0.422 vs −0.430; champ −0.421 vs −0.492, every row
+  still negative) and w2 decisively (raw +3.696 vs +2.446; champ +3.314
+  vs +2.037). But the existing funnel cannot assemble it: Set C fits
+  the blend at the Set-B default hp 5 (and the identity kernel's IS
+  prefers hp 5 on both bases — 1.604 vs 1.363 raw, 2.045 vs 0.908
+  champ), while Set B tunes hp ON THE FIXED hp5-fit blend, where IS is
+  a near-tie (1.711 at hp5 vs 1.723 at hp1) whose either break ships a
+  form at-or-below the identity out of sample (hp5 fails the
+  walk-forward per the previous bullet; the hp5-fit blend re-run at hp1
+  collapses — OOS +0.709 vs identity +0.776, the ablation's cross-hp
+  collapse direction confirmed). Picks stay unstable at hp1 too (1–2 of
+  9 match the hp5 IS picks; champ's differ w1 vs w2).
+- **VERDICT — the per-family convo kernel axis is NOT a candidate Set C
+  axis**: it fails the walk-forward gate at every configuration the
+  funnel can assemble and survives only at one the funnel cannot select
+  — the Part-20 IS→OOS failure mode at configuration level. The digest
+  `docs/signal_combination_studies_2026-12-09.md` §9/§11/§12 carry the
+  same verdict (kernels demoted below the cluster coefficient in §11;
+  §12's gates now measured, not owed). The only still-standing
+  provisional axis from Parts 20–21 remains the exit scale, itself
+  walk-forward-mixed and owing the wide-universe pass.
+- Harness notes: the hp5 tie-ins reproduced the published IS/OOS rows
+  exactly (fit +1.711/+1.164 and +3.037/+2.041 against identities
+  1.604/0.776 and 2.045/2.092); the hp1 identity tie-ins reproduced the
+  ablation3 rows exactly (1.363/0.543, 0.908/1.145). The hp1 FIT
+  tie-ins in the wf output deliberately hold the HP5 IS picks (a
+  by-design mismatch — the ablation already measured that cross-hp pick
+  moves collapse); use the identity rows as the hp1 harness check.
+
+**ADDENDUM 2 — bootstrap CIs on the pooled Calmar (run 2026-12-09,
+review point 4; `temp_scripts/sig_boot_study.py` →
+`sig_boot_results.csv` / `sig_boot_deltas.csv` /
+`sig_boot_summary.txt`)**: the §6/§9 OOS point Calmars come from ONE
+~337-bar window over 10 codes — attach intervals before reading any
+gap as real. Protocol: re-measure the §6 four (naive_equal,
+DEFAULT_COMB, raw/champ summed identities) + the §9 exact-selected
+fits on the exact path, whose tie-ins reproduce ALL 18 published rows;
+capture per-code daily cumulative-PnL paths; the pooled Calmar reduces
+to Σpnl / maxDD of the cross-code aggregated curve (capital cancels);
+B=10,000 PAIRED replicates — same resample indices across models — of
+(a) code resampling (multinomial) and (b) circular stationary blocks
+(mean L=21, sensitivity 10/42), plus Clopper–Pearson intervals on %
+positive:
+
+- The §6 HEADLINE GAP IS NOT DECISIVE: champ identity − DEFAULT_COMB
+  OOS +1.580 with code CI [−0.369, +4.345] (P(Δ>0) 93%) and time CI
+  [−0.091, +6.943] (96%, stable at L=10/42: 95%/98%) — the CI spans
+  zero at 10 codes. What IS decisive: champ − naive +2.290 (P=100%
+  under BOTH schemes), and the breadth medians — champ +10.3%
+  [+0.4%, +32.0%] is the ONLY §6 model whose per-code median CI
+  excludes 0, naive −13.8% [−34.6%, +6.7%] / 30% [7%, 65%] is
+  decisively bad, DEFAULT_COMB −1.5% [−14.9%, +25.5%] / 50% [19%, 81%].
+  The raw identity's +0.264 over DEFAULT_COMB is noise (56% / 72%).
+  So: breadth headline, aggregate Calmar as direction — exactly the
+  review's ask; no gate verdict changes and the exit scale stays
+  provisional.
+- The §9 fit rows sit INSIDE NOISE on OOS: raw fit − identity +0.389
+  (code [−0.632, +1.016] 78% / time [−0.331, +2.244] 88%); champ fit −
+  identity −0.050 (55% / 58%, the wash with an interval). The fit's
+  only statistically-decisive edge is its IS one (champ +0.992, code
+  [+0.056, +1.764] 98% / time [+0.107, +1.880] 99%) — the overfit
+  direction. Corroborates the walk-forward demotion (previous
+  addendum).
+- Method cautions: the MARGINAL time-block CI of a Calmar ratio
+  explodes (block resampling jitters the drawdown denominator — champ
+  OOS [−0.45, +10.4]) — always report PAIRED ΔCalmar CIs on SHARED
+  resample indices; breadth med/pct_pos must be computed from
+  `_per_code_summary`'s 4dp-rounded pnl/capital or the mirror fails
+  its published tie-ins; resample day-vectors (whole rows across all
+  codes), never per-code series independently — same-day cross-code
+  correlation is the structure being preserved.
+
+**Better ideas, ranked by evidence per unit complexity** (online research;
+sources below). 1. Exit normalization (finding 3) — zero new parameters.
+2. If a cluster term is wanted, ONE coefficient on the 5-row same-side
+cluster count (the census's stable edge), not 36 cells. 3. If a matrix is
+kept: cells in [0, 10], rank-1/2 factorized (factorization machines —
+dense w_ij overfit under sparsity), shrunk toward the identity, selected
+on OOS through the deflated-Sharpe / PBO funnel already in the trainer
+(≈ 10² trials here). 4. Optimizers: nested staged + multistart; TPE and DE
+are weaker per evaluation on plateau objectives. 5. The principled
+alternative to in-sample fitting is ONLINE weighting on realized event
+outcomes — specialists / sleeping experts with Fixed-Share, or dynamic
+model averaging — which tracks regime shifts instead of fitting one
+window.
+
+### Harness cautions (all hit in this study)
+
+- `OXPICIOUS_GPU=off` + `NUMBA_NUM_THREADS=1` per worker process (else a
+  CUDA context per process and a load average near 280).
+- NEVER evaluate the engine in the parent process between two forks —
+  libgomp aborts the second fork ("fork() called from a process already
+  using GNU OpenMP"). Route every evaluation through a worker, including
+  the fitter's starting loss and one-off probes; the exact rows fan out
+  over a pool too (130 rows in 40 s against ~10 min sequential).
+- Checkpoint after every phase and support `--resume`; a result file
+  written only at the very end loses an hour of fits to one late bug.
+- `pkill -f` from the agent shell must use the `[s]ig_pairwise` bracket
+  trick, or the pattern matches the calling shell and kills it.
+
+### Sources (online research behind Part 20)
+
+- Genre, Kenny, Meyler & Timmermann (2013), Combining expert forecasts:
+  can anything beat the simple average?, IJF 29(1) — few combination
+  schemes beat the simple average; gains fail a reality check.
+  https://www.sciencedirect.com/science/article/abs/pii/S016920701200088X
+- Smith & Wallis (2009), A simple explanation of the forecast combination
+  puzzle, OBES 71(3) — the estimation error of the weights can exceed the
+  gain from leaving equal weights.
+  https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1468-0084.2008.00541.x
+- DeMiguel, Garlappi & Uppal (2009), Optimal versus naive
+  diversification, RFS 22(5) — none of 14 optimized schemes consistently
+  beats 1/N out of sample.
+- Rendle (2010), Factorization Machines, ICDM — dense pairwise
+  interaction weights overfit under sparsity; factorize them.
+  https://www.ismll.uni-hildesheim.de/pub/pdfs/Rendle2010FM.pdf
+- Herbster & Warmuth (1998), Tracking the best expert, Machine Learning
+  32 — Fixed-Share tracks the best expert per segment.
+  https://link.springer.com/content/pdf/10.1023/A:1007424614876.pdf ;
+  Freund, Schapire, Singer & Warmuth (1997), Using and combining
+  predictors that specialize, STOC — specialists / sleeping experts.
+- Koop & Korobilis (2012), Forecasting inflation using dynamic model
+  averaging, International Economic Review 53(3).
+  https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1468-2354.2012.00704.x
+- Bailey & López de Prado (2014), The deflated Sharpe ratio, JPM 40(5) —
+  deflate the best in-sample result by the number (and variance) of
+  trials. https://www.davidhbailey.com/dhbpapers/deflated-sharpe.pdf
+- Ding (2010), The fundamental law of active management: time series,
+  SSRN 1625834; Ding & Martin (2017), … Redux, J. Empirical Finance 43 —
+  a combination's IR depends on the IC covariance, not on breadth alone.
+  https://papers.ssrn.com/sol3/papers.cfm?abstract_id=1625834
+
+### Files (temp_scripts)
+
+`sig_pairwise_study.py` (readings, census, sweeps, sizing decomposition;
+`--wide` = the universe pass, never completed), `sig_pairwise_optstudy.py`
+(`--lo` = the cell lower bound, `--champ-fits` = the shipped-stack base,
+`--resume`, `--no-global`), `sig_pairwise_compare.py` →
+`sig_pairwise_compare.md`, `sig_pairwise_verdict.py` →
+`sig_pairwise_verdict.txt`. Outputs: `sig_pairwise_results*.csv`,
+`sig_pairwise_optstudy_{fits,results}*` (no suffix = [-10,10], `_pos` =
+[0,10], `_champ` = the shipped stack).
+
+Bootstrap addendum: `sig_boot_study.py` (exact-path re-measurement +
+per-code path capture + the two bootstrap schemes, `--reps` / `--hp`;
+its `sig_boot_core_test.py` unit-tests the pooled-path helpers) →
+`sig_boot_results.csv` (per model × segment: point Calmar/ret/dd +
+breadth + both CI pairs), `sig_boot_deltas.csv` (paired ΔCalmar +
+block-length sensitivity), `sig_boot_summary.txt` (the doc-ready
+tables).
+
+## Part 18 — the param-set removal (2026-12-10): A/B/C → the fixed champion + the Set C lab
+
+User-directed ("the three param sets look very messy, study if they can
+just be removed ... ok to be aggressive in py sql and ui, then implement
+the recommended param set up as minimal"). Production config is now the
+FIXED champion; the trainer is an OFFLINE LAB over ONE structural set.
+
+### The evidence (three independent lines)
+
+1. **Production record**: since the 2026-11-19 train gate landed, EVERY
+   portfolio study was rejected — "default retained" on runs 44–68
+   (the only shipped rows ever were 2 oracle rows, inert by replay
+   contract). The 9 pre-gate (2026-11-17/18) trained rows carried
+   measured-inferior shapes (gate-OFF, hp grid edges) and were DELETED
+   from `strategy.algo_configs` (one-time `temp_scripts/
+   cleanup_stale_algo_configs.py`; 11 rows incl. the 2 oracle — 8,848
+   default rows remain).
+2. **The untouched-holdout re-run on the CURRENT 14-family portfolio**
+   (`temp_scripts/sig_paramset_removal_study.py` +
+   `sig_paramset_removal.csv`; dev 85% / holdout 15%,
+   2025-11-26..2026-12-08): the exact production funnel re-derived a
+   winner (tstat_bar1/gate255, seed 42) that TIED the champion on its
+   own dev-OOS (calmar 0.469 vs 0.466) and collapsed on the holdout
+   (ret −12.5% dd 32.4% calmar −0.386) while the untrained champion
+   held (−6.9% / 25.1% / −0.274); the naive comb floored (−30.4% /
+   47.2%). All holdout configs negative — an adverse long-only regime;
+   the RANKING is the finding. Repeated the 2026-11-19 study's verdict
+   (champion 1.63 vs every selection ≤ 1.01).
+3. **The online literature** converged with Parts 3–12: the
+   forecast-combination puzzle (Bates–Granger 1969 → Smith–Wallis 2009
+   → Claeskens 2016; review arXiv:2205.04216) — covariance-estimated
+   pairwise weight matrices lose to equal/diagonal weights OOS;
+   DSR/PBO (Bailey & López de Prado, SSRN 2460551 / 2326253) — count
+   every trial, carry the minimum; the defensible shapes are
+   structural booleans + regime branches.
+
+### The pairwise-matrix answer (measured, no)
+
+Three genuine pairwise-matrix weight schemes were implemented causally
+inside the production blend (champion conventions otherwise unchanged;
+trailing 252 union rows, K=5 floor): thesis-cluster-equal (trailing
+same-day same-side co-firing Jaccard → single-linkage clusters at the
+Part-8 twin bar 0.5 → equal per cluster), inverse-degree (w ∝
+1/(1+ΣJ)), and Bradley–Terry head-to-head strengths (completed-quality
+comparisons, Zermelo). Verdict: NONE separates from the champion on the
+untouched holdout (−6.3..−6.8% vs −6.9%, = noise) and all three buy
+their extra full-series return with ~10–14pp MORE drawdown (47–51% vs
+37.1%). Structural reason (Part 8): same-day family Jaccards are all
+< 0.14 — the trailing pairwise matrix is nearly DIAGONAL; the diagonal
+statistics are already the champion's t-stat weights. Pairwise/conflict
+information is only useful as an explicit ABSTAIN (the no-action
+overlay + reject tier already ship that shape).
+
+### What was removed (py sql ui)
+
+- **py**: `space.py` Set A/B machinery (`SET_A_EXEC_SPACE`,
+  `SET_B_SPACE/_DEFAULTS/_GRID_STEPS`, `COMMON_SPACE`, suggesters,
+  `set_b_grid`, `_repair_params`, `snap_categorical_params`) — Set C
+  grid + `fixed_execution_params()` (imports `STRATEGY_PARAMS`
+  min_holding_period, ONE source) remain; `objective.py`
+  `evaluate_set_a` / Optuna closures / categorical snap; `trainer.py`
+  Set A TPE / top-K extraction / Kelly (`analytical_kelly`, caps) /
+  Set B grid → the minimal funnel (Set C grid → ONE OOS grading per
+  candidate at the fixed params → final selection; PBO + train gate
+  kept; loss tags `set_c_calmar`/`set_b_calmar` unchanged);
+  `loss/omega.py` deleted; `KellyResult` + kelly fields deleted
+  (DB column `training_runs.kelly` stays, written NULL);
+  `backtester.AlgoBacktester` deleted (mixed-only); trainer `__main__`
+  MIXED-ONLY (≥2 families; oracle rejected; `--trials`/`--seed`/
+  `--params-json` args removed — accepted-and-ignored legacy `run()`
+  arg kept for studies).
+- **orchestration**: `strategy_weekend` tier = ONE step (the plain
+  incremental index-universe run — the weekend catch-up; same
+  `--algo` list as `strategy_daily` step 1); `strategy/weekend_run/`
+  package + its service_config deleted; the trainer's service_config
+  deleted (UI Train Model resolves by area prefix, not service_config);
+  maintainer job docstrings/descriptions updated.
+- **DB**: the 11 stale non-default `algo_configs` rows deleted (above).
+- **UI**: `modelParamSets.ts` → the fixed-params + Set C metadata
+  (SET_A/SET_B machinery dropped); `TrainConfigsDialog` settled view =
+  two blocks (Fixed execution params / Set C); `trials` removed from
+  the train plumbing (api-client `trainStrategyModel`, Express route +
+  `runTrainingScript`, the page call).
+
+### The recommended minimal setup (shipped)
+
+- **Production config** = `DEFAULT_COMB` (tstat@252 + gate120 +
+  U2/U3/U4 + no-action ON) + `conf_threshold 1.0` (2026-12-10
+user-directed "update conf threshold to 1"; formerly 5.0 — the
+run-18 study measured the neighborhood metrically inert, thr 2.5 ≡
+5.0 identical trades, and only RAISING it to 20/50 hurt OOS, so the
+loosening is evidence-tolerated) +
+  `min_holding_period 5` — zero tuned params; every constant a repo
+  convention.
+- **The trainer** = the offline structural lab: Set C grid → OOS →
+  **train gate** (the piece that protected production all along); a
+  gate-passing row is the only way a trained config ever ships. Future
+  lab proposals should stay STRUCTURAL (selection/gate/booleans) and
+  re-validate on the wide universe (Part 10's acceptance bar) — never
+  continuous per-family weights (Parts 3/5/12 + the pairwise verdict).
+- Verified: fresh-interpreter import check (all touched modules +
+  removed names gone + lazy names resolve; `fixed_execution_params`
+  → `{'min_holding_period': 5}`); the UI Train Model path (see the
+  run log replay + train-info gate verdict).
+
+### Part 18 addendum (2026-12-10, later the same day): conf_threshold 1.0 + the remaining Set C
+
+User-directed "update conf threshold to 1, summarize the remaining set C
+setup, and update related skills and guides":
+
+- **conf_threshold 5.0 → 1.0** — the ONE production constant is
+  `SIGNAL_CONFIDENCE_THRESHOLD` (`_algo/tuning.py`; the collector's
+  blend dust gate + the binary replay both fall back to it;
+  `portfolio.py` `_TRAINED_PORTFOLIO_KEYS` lets a trained row override).
+  The Set C grid axis (`space.SET_C_CONF_THRESHOLDS`) pins to the same
+  1.0 and the trainer's dedupe tie-break + train-gate default single-
+  source on it. Consequence: signals with blended |conf| in [1, 5) now
+  fire instead of being zeroed — a LOOSENING, the direction the
+  evidence tolerates (run 18: thr 2.5 ≡ 5.0 identical trades — the
+  blended confidences rarely land in that band; only thr 20/50 hurt
+  OOS). Config-fingerprint consequence: the resolved params of every
+  portfolio run change, so the next incremental nightly starts NEW runs
+  (old runs kept inactive) — the designed config-change behavior.
+  Display mirrors updated: `modelParamSets.ts`
+  (`FIXED_PARAM_KEYS` note + `CHAMPION_FALLBACK_PARAMS_MIXED`) and
+  `TrainConfigsDialog`'s champion fallback cell.
+
+- **The remaining Set C setup (the trainer's whole searched space)** —
+  `space.set_c_comb_grid`, one exhaustive curated STRUCTURAL grid:
+  - Axes: weight mode {tstat, tstat_bar1, mean_bar, equal, ewma} ×
+    regime gate {120, 255, OFF} × vol-state {ON, OFF} × conf_threshold
+    {1.0 — pinned} = **30 base cells**, ×2 with live reject-tier rows
+    (family-local same-side self-suppression twin) and ×2 with live
+    no-action marks (marked-fired-day suppression twin) → up to 120.
+    Pinned ON: quantile evidence sizing, equity guard. Pinned OFF:
+    breadth, ad-hoc actions (until the module beats the no-overlay OOS
+    Calmar bar), cross-family offsets (measured harmful, structurally
+    absent).
+  - Funnel: exhaustive IS grading (Calmar + official-risk tiebreak) →
+    structural dedupe (thr collapses; ties prefer the pinned thr) →
+    gate-diverse top-5 (each gate family's best variant takes a slot —
+    IS prunes WITHIN a thesis) → ONE OOS grading per candidate at the
+    FIXED execution params (min_holding_period 5 from STRATEGY_PARAMS)
+    → final selection → **untouched-tail train gate** vs the fixed
+    champion (gate 120 + tstat@252 + U1-U4 + no-action ON, conf 1.0,
+    hp 5). A ship requires a STRICT gate pass; ties retain the default.
+  - Production config when nothing ships (the standing state): the
+    fixed champion — `DEFAULT_COMB` + conf_threshold 1.0 +
+    min_holding_period 5. Zero tuned parameters; the trainer is the
+    offline lab that must EARN every deviation through the gate.
+
+## Part 19 — Set C refactored to the best-practice conflicting-signal form (2026-12-10)
+
+User-directed ("go online gather info about multiple conflicting signal
+training optimization, and refactor the set C to as industry best
+practice"). The online evidence converged with the repo's own Parts
+3-12 and the grid collapsed accordingly (``space.py``):
+
+### What the research said (citations in the module docstring)
+
+- **Regime-first is the strongest conflicting-signal structure** —
+  regime detection BEFORE weighting/selection, with persistence as ONE
+  discrete parameter: jump models with a transition penalty beat HMM
+  switching OOS with costs (Sharpe 0.78 vs 0.51, ~5x lower turnover;
+  churn is why regime systems fail live) [P arXiv:2402.05272]; plain
+  moving-average timing survives international replication [P
+  Han/Yang/Zhou]. Matches the repo's regime-matched gate (Part 3) —
+  the thesis gate stays the PRIMARY axis.
+- **Meta-labeling is the canonical take-vs-skip conflict answer**
+  (secondary model on the primary's metadata: side, confidence,
+  disagreement count, vol), with the threshold tuned on purged,
+  embargoed OOS — an arbitrary cutoff is the documented failure mode
+  [P AFML; P Hudson & Thames]. Part 5 M1 measured it lifting the
+  winner's weakest segment (IS 0.31→1.02 on reg120). The strongest
+  NEXT axis — joins only with a production port + new measured
+  evidence, one axis per cycle.
+- **Conflict → abstain, not weights**: conservative-prediction
+  abstention maps to "no trade" [P arXiv:2310.11815]; Dempster-Shafer
+  assigns conflict to belief SETS (abstain) [P Sentz & Ferson]. The
+  repo's no-action/reject availability twins ARE that shape — kept;
+  pairwise conflict matrices: no credible OOS evidence [negative],
+  and raising the disagreement dust threshold measured harmful
+  (Part 3) — a conflict-dust axis is explicitly excluded.
+- **Weight-estimator search is negative-EV**: the forecast-combination
+  puzzle (equal beats estimated OOS; estimation-error variance —
+  Stock & Watson 2004, Smith & Wallis 2009, Claeskens 2016) plus
+  DSR/PBO trial-count discipline (expected max Sharpe ≈ 3.26 after
+  1,000 null trials; every cell searched inflates the bar — Bailey &
+  López de Prado). Matches Parts 3/5/12 (tuned weights never beat
+  equal/keeper OOS; tstat ≈ mean ≈ sharpe within noise).
+- **Protocol**: selection on OOS only; the untouched holdout is touched
+  EXACTLY once vs the fixed champion — a holdout failure ships the
+  champion, never a re-search (a reused holdout is a selection set);
+  PBO/DSR are reported diagnostics on a small curated grid, not
+  vetoes; Calmar-primary + risk tiebreak defensible for long-only.
+
+### The refactored grid (Set C v2, ``space.py``)
+
+| axis | was | now | why |
+|---|---|---|---|
+| weight mode | tstat, tstat_bar1, mean_bar, equal, ewma | **tstat, equal** | keeper + null control; the other 3 stay legal `WeightsCfg` values for lab studies, out of the search |
+| gate window | 120, 255, off | **120, off** | measured-best + control; 255's OOS-stage wins never survived the untouched gate in either funnel replica (11-19, 12-10) |
+| vol-state | on, off | on, off | keeper + control (unchanged) |
+| conf_threshold | pinned 1.0 | pinned 1.0 | user-directed pin, unchanged |
+| abstain twins | availability-gated | availability-gated | conflict→abstain is the measured shape; evidence-gated, not free |
+
+Trial budget: 8 base cells → 16 with no-action marks (the standing
+state) → 32 with reject marks too; the former grid was 30/60/120 — a
+3.75× trial reduction per the DSR discipline. The shipped champion
+(tstat/gate120/U3-on) REMAINS in the grid, so a gate win is a real
+improvement over it, not a regression against an unreachable point.
+
+Plus: ``attach_pbo`` now logs an explicit WARNING at PBO > 0.5
+(diagnostic visibility — never a veto; the untouched-tail gate stays
+the only ship decision). Ship rule unchanged. UI caption updated
+(tstat/equal × 120/OFF). Verified: grid-shape check (8/16/32, champion
+cell present), import check, tsc/eslint, and a UI Train Model run on
+the refactored grid (run #70).
+
+## Part 22 — the training-loss reliability study (2026-12-10): why "Train Model" shows no decay, and what actually transfers
+
+User question after run #71 (UI, 000001, the 16-cell v2 grid): "actually
+run the model config and check training loss, should be able to see
+smooth decay; otherwise the training is bad, restudy training design and
+param set". This part is MEASUREMENT only — nothing in production was
+changed; the proposals at the end are pending user confirmation.
+
+### Method (all with the production machinery, DB read-only)
+
+Scripts `temp_scripts/sig_train_loss_{landscape,meta,meta_scores,meta_econ,analysis}.py`
+(+ `run_loss_shards.sh`); outputs and charts under
+`temp_scripts/sig_trainloss/` (`analysis_summary.txt` is the ledger).
+Scope = the 10 TEST indices, the 14-family portfolio, the trainer's own
+positional split (IS = first 68% of rows, untouched gate = last 15%),
+the trainer's own `_run_backtests` / `_aggregate` / `CALMAR_LOSS`. The
+landscape = the full 60-cell structural grid (5 weight modes × gate
+{120, 255, off} × vol-state × no-action) + the exact champion + its
+no-trim twin, 124 evaluations; the offline pooled paths reproduce the
+production bundles to 9e-07, and g00 on 000001 reproduces run #71's
+trial 0 exactly.
+
+### Finding 1 — no decay is possible, by construction
+
+The trainer is an EXHAUSTIVE SCAN: one loss per cell, no optimizer, no
+state carried between trials. "Best ↓" is a running MINIMUM — run #71's
+curve sits inside the band a RANDOM cell order produces at 16/16
+positions (chart_A_trace). The apparent downward drift is the nested
+enumeration (tstat block first and lowest; Spearman(order, loss) +0.47).
+A decaying loss belongs to an iteratively FITTED model.
+
+### Finding 2 — in-sample the loss is consistent; out-of-sample it reverses
+
+Pooled over the 10 indices (rank correlation over cells):
+
+| | 16 shipped cells | 60 cells |
+|---|---|---|
+| split-half across indices (IS) | +0.74 | +0.60 |
+| split-half across time (IS halves / quarters) | +0.70 / +0.42 | +0.36 / +0.30 |
+| **IS → untouched gate (pooled Calmar)** | **−0.34** | **−0.45** |
+
+- IS Calmar differences are RETURN differences (−11.5%..+5.1% across
+  the 60 cells at DD 22–31%); on the gate every grid cell loses (−20%
+  to −26% at DD 40–47%) and the return order inverts: the IS-best cell
+  (tstat_bar1/gate 255, +0.214) is gate-worst (−0.563).
+- Noise vs signal: bootstrap SE of one cell's pooled IS Calmar 0.227 vs
+  sd across cells 0.153 and median pairwise gap 0.159 — single-cell
+  comparisons do not resolve at 10 indices.
+- Learning curve of the selection (select on k indices' IS with the
+  trainer's preference, score on the gate): regret vs the champion is
+  positive at EVERY k and grows — same indices +0.051 (k=1) → +0.092
+  (k=9), held-out +0.086 → +0.112; vs the no-trim default still
+  +0.017 → +0.065 / +0.060 → +0.085. Winner's curse +0.41 → +0.74.
+- The UI's single-index flow: the IS-selected cell beats the champion
+  on that index's own gate in 2/10 indices (mean regret +0.033).
+- CSCV PBO of the 16-cell grid: 0.24 (block return) / 0.34 (block
+  Calmar).
+- Per-trade edge is INDEX-specific: each index's mean per-exit t over
+  all 60 cells runs +9.5 (000015) … −6.8 (931071) while the sd across
+  cells inside an index is 1.14; index-pair rank correlation of the
+  60-cell t-ranking averages −0.05 (min −0.88). There is no shared
+  per-trade optimum to learn.
+
+→ Every "default retained" gate verdict was the gate being RIGHT: a
+Calmar-argmax over ≤32 structural cells on one index cannot find a
+config better than the champion. This is a property of the problem, not
+a trainer bug. Breadth does not rescue the selection (more indices make
+it converge on the IS-best = gate-worst cell).
+
+### Finding 3 — per-axis replication (pooled Calmar effect, on − off, IS vs gate)
+
+| axis | pairs | IS | gate | sign agreement | verdict |
+|---|---|---|---|---|---|
+| regime gate 120 vs off | 20 | +0.145 | +0.040 | 20/20, corr +0.54 | replicates — keep |
+| vol-state on vs off | 30 | +0.032 | +0.032 | 30/30 | replicates, small — keep |
+| no-action on vs off | 30 | +0.006 | +0.002 | 30/30 (≈0) | INERT — doubles trials for nothing |
+| regime gate 255 vs 120 | 20 | +0.029 | −0.040 | 0/20 | flips — dropping it (v2) was right |
+| weight tstat vs equal | 12 | +0.216 | −0.049 | 0/12 | flips — the LARGEST in-sample effect does not transfer |
+| ad-hoc trim on vs off (champion comb) | — | see below | see below | both segments | replicates — but the grid pins it OFF |
+
+The ad-hoc trim is the one component that helps in both segments at
+both thresholds: thr 1.0 IS Calmar +0.123 vs +0.012, gate −0.475
+(−16.5% / DD 34.8%) vs −0.503 (−21.1% / 42.0%); thr 5.0 IS +0.383 vs
++0.186 (DD 22.4% vs 27.2%), gate −0.270 (−6.7% / 25.0%) vs −0.323
+(−9.3% / 28.8%). It has no fitted parameters, so both segments are
+honest for it. `space.set_c_comb_grid` pins `adhoc_actions` OFF while
+the champion runs it ON — so the champion's exact cell is NOT in the
+grid (correcting Part 19's "champion cell present": only the trim-less
+twin is), and the train gate weighs trim-less candidates against a
+trimmed champion.
+
+### Finding 4 — the blend threshold: 1.0 is the worst point measured (corrects the Part 18 addendum premise)
+
+Champion comb, 10 test indices pooled:
+
+| thr | IS Calmar | IS ret | IS DD | IS dec | gate Calmar | gate ret | gate DD | gate dec |
+|---|---|---|---|---|---|---|---|---|
+| 1.0 | +0.123 | +2.9% | 23.2% | 2952 | −0.475 | −16.5% | 34.8% | 919 |
+| 2.0 | +0.207 | +4.7% | 22.8% | 2740 | −0.445 | −13.9% | 31.2% | 848 |
+| 3.0 | +0.238 | +5.3% | 22.1% | 2494 | −0.386 | −11.0% | 28.5% | 770 |
+| 5.0 | +0.383 | +8.6% | 22.4% | 1974 | −0.270 | −6.7% | 25.0% | 638 |
+| 8.0 | +0.285 | +6.6% | 23.3% | 1251 | −0.419 | −12.9% | 30.8% | 275 |
+
+Lowering 5.0 → 1.0 adds ~50% decisions and is monotonically worse on
+BOTH segments — and not by dilution alone: in-sample profit +286 → +115
+on ~20% MORE deployed capital, gate loss −169 → −465 (absolute P&L;
+return −5.7 pts in-sample, −9.8 pts on the gate; gate DD crosses the
+trainer's own 25% cap). The Part 18 addendum's premise
+("blended confidences rarely land in [1, 5)", from the single-index
+run-18 study) does not hold on the 14-family portfolio: at 1.0 a third
+of all decisions sit in that band. The 5.0 gate row reproduces the Part
+18 removal study's holdout (−6.9% / 25.1% / −0.274) independently.
+Because every landscape cell ran at 1.0, the pooled grid sits almost
+entirely in the DD-penalty band (IS 12/16 and 44/60 cells over the cap,
+gate 16/16 and 60/60).
+
+### Finding 5 — where a real training curve exists (and where it stops paying)
+
+- A logistic take/skip meta-label on FAMILY EVENTS (label = sign-aligned
+  forward 0/3/5/10/20-row blend > 0; features = family identity, side,
+  confidence, same/opposite counts, trend) has genuine fitted-model
+  curves: capacity curve train 0.667 → 0.601 while validation bottoms at
+  0.634 at 50 boosting rounds then rises to 0.655 (the overfitting
+  U); and a BREADTH learning curve — fit on m indices, score the other
+  indices' gate events: AUC 0.614 (m=1) → 0.646 → 0.649 → 0.666 (m=5) →
+  0.665 (m=7). Skill is modest and real: OOS AUC 0.582 [0.557, 0.605],
+  gate 0.670 [0.644, 0.696]; within side BUY 0.636–0.659, SELL
+  0.663–0.719; gain over the prior log-loss −0.045 [−0.054, −0.035] on
+  the gate (9/10 indices), −0.011 [−0.020, −0.000] on OOS (6/10). It
+  comes from event + family identity alone (gate AUC 0.675; market-state
+  features alone 0.535, adding them gains nothing).
+- But it does NOT translate into strategy profit by naive event
+  skipping (`sig_train_loss_meta_econ.py`: disliked family events nulled
+  before the trainer's split + backtest; the no-filter control
+  reproduces the champion bundle to 0.0e+00). At thr 5.0 the gate
+  Calmar moves −0.270 → −0.271 / −0.258 / −0.242 / −0.198 for cutoffs
+  0.40 / 0.50 / 0.60 / 0.70 only by trading less (gate DD 25.0% →
+  26.6%, in-sample return +8.6% → +2.8%); better on 6 / 2 / 6 / 4 of 10
+  indices. At thr 1.0 it recovers part of the low-threshold damage
+  (gate −16.5% → −9.3% at 0.70) — again by exposure. A hit-rate label
+  is the wrong target for a strategy whose edge is payoff asymmetry;
+  the honest next study is TRADE-level meta-labeling (label = the
+  strategy's own trade outcome on the champion's decisions, purged /
+  embargoed CV). No production port is justified by this evidence.
+
+### Corrections to earlier parts
+
+- Part 18 addendum: the 5.0 → 1.0 loosening is NOT evidence-tolerated —
+  measured harmful on both segments (Finding 4).
+- Part 19: "the champion cell remains in the grid" holds only for the
+  trim-less twin; the ad-hoc trim is pinned OFF in the grid (Finding 3).
+- Part 19 / Part 5 M1: meta-labeling's measured edge is event-level
+  only; a strategy-level port has NOT been demonstrated (Finding 5).
+
+### Rules this study fixes (apply from now on)
+
+- Never read "Best ↓" in the Training Logs as a converging training
+  loss; it is the running minimum of a finite scan.
+- A grid axis earns its place only with an IS → untouched-gate
+  replication test on the pooled TEST scope (sign agreement across its
+  toggle pairs) — the acceptance bar for every future axis.
+- Any change to `SIGNAL_CONFIDENCE_THRESHOLD` (or any blend constant)
+  needs the pooled threshold sweep on the TEST scope first — a
+  single-index neighborhood study does not generalize to the portfolio.
+- The 25% DD cap is unreachable at pooled scope when the gate is an
+  adverse long-only regime: read pooled runs by RANKING, never by the
+  absolute loss.
+
+### Proposals — PENDING user confirmation (none implemented)
+
+- **P1** restore `conf_threshold` to 5.0 (reverses the user's own
+  2026-12-10 direction — hence not done unilaterally).
+- **P2** Set C → the replication-confirmed axes only: weight mode
+  {tstat, equal} × gate {120, off} × vol-state {on, off} × ad-hoc trim
+  {on, off}; no-action pinned (inert). 16 cells, every axis a real,
+  replicating choice, champion's exact cell inside the grid.
+- **P3** present the run as what it is: a structural confirmation with
+  the per-axis IS-vs-gate replication table and PBO, not an
+  optimization with a loss curve.
+- **P4 (optional study, not a change)** trade-level meta-labeling as in
+  Finding 5.
+
+## Part 23 — the weight matrix is the ONE param (2026-12-10): the param set replaced by the pairwise weight matrix
+
+User direction, in the order it was given: "study singleton strategy,
+totally remove the signals param set, but just create a pairwise weight
+matrix to optimize, in the weight matrix set non-diagonal entries to
+zeros, only keep diagonal to [trained values], the optimization training
+will be only training these params" → "let make it easy, can only choose
+from 0.0, 0.5, 1.0, 2.0" → the blend is plain matrix-only netting →
+"keep Kelly/optuna and training optimization … should be adaptive to the
+num input signal types, only replace param set with a new naive matrix
+to begin with" → "there should be only one param set" → "remove the
+legacy and old naming, keep training method, refactor to center about
+the new matrix param" → "let matrix be the default, and run it, and on
+UI model config do refactor study how to show the matrix config and
+training step and choices" → "do not need additional weights.mode, for
+matrix on all diagonal entry to 1.0, it is equal, do not over-complicate
+the design". This part is the CURRENT design. It supersedes the trainer
+descriptions of Parts 14–19 (Set A / Set B / Set C — keep them as the
+measurement record) and Part 22's proposals P2 / P3; P1 (conf_threshold
+5.0) had already landed the same day.
+
+### The param (`_comb/data_definitions/weight_matrix.py`)
+
+- Shape: a square matrix over the portfolio's signal families,
+  `{families: [...], values: {row: {col: weight}}}`. Only the DIAGONAL
+  is non-zero — cell `(f, f)` is family `f`'s weight; a non-zero
+  off-diagonal entry fails validation, and so does a diagonal entry
+  outside the vocabulary (`extra="forbid"`; a stale shape such as the
+  former weight-mode group must NOT coerce silently into the naive
+  matrix).
+- Vocabulary: `MATRIX_WEIGHT_LEVELS = (0.0, 0.5, 1.0, 2.0)` — family off
+  / half weight / unit weight / double weight. N families give `4 ** N`
+  diagonals (2 → 16, 3 → 64, 4 → 256, 9 → 262,144, 14 → 268 M).
+- The blend (`_comb/pipeline.py` stage 5 — the ONLY stage the default
+  runs): `conf = Σ wᵢ·sigᵢ / Σ wᵢ`, clipped ±100, netted by sign. A
+  weight of 0 switches the family off; only the RATIOS between weights
+  matter ((1, 2) ≡ (0.5, 1)); an all-zero diagonal never trades (conf
+  0). The `__MIX__` reason carries each family's weight and share.
+- The NAIVE matrix: every diagonal entry 1.0 — the plain equal-weight
+  average, i.e. exactly the pre-matrix equal blend. It is the starting
+  point of every training (trial 0), the gate's benchmark and the
+  production default. An EMPTY matrix (`WeightMatrix()` — no families)
+  IS the naive matrix over whatever families a run selects; that is
+  what the default config stores.
+- There is deliberately NO weight mode / kind flag next to the matrix:
+  the matrix alone says everything (an identity matrix is "equal").
+
+### What changed, what stayed
+
+- **Schema** (`_comb/config.py`): `params.comb.weights` is the matrix
+  itself. The weight-mode group (tstat / equal / ewma …), `_comb/edge.py`
+  and the per-date weight table (`data_definitions/weight_table.py`)
+  are deleted. `DEFAULT_COMB = CombParams()` — the naive matrix with
+  EVERY optional stage OFF (regime gate, evidence sizing, vol-state,
+  equity guard, breadth finishing, the self-proposed trim, reject,
+  no-action). The stages keep their code and their on/off switches
+  (`--comb-json`, a hand-authored row); nothing new was added.
+  `PARAMS_VERSION = 6`; a stored pre-matrix weight-mode group fails the
+  matrix schema and `coerce_comb` falls back to the naive matrix with a
+  logged warning.
+- **Trainer** (`_optm_engine/`): `NestedTrainer` → `MatrixTrainer`
+  (`training/trainer.py`), `space.py` → `param_set.py`
+  (`MatrixParamSet`), the grading named by span (`objective.py`
+  `grade_search` / `grade_oos` / `in_sample_returns`). Optuna, the
+  Omega loss (`loss/omega.py`) and the analytical Kelly are back; the
+  old grid result class and the structure check are gone. The package
+  name `_optm_engine` stays — it is the entry point the UI submits.
+  The five steps and the gate are the Part 1 table.
+- **Search budget — adaptive to the number of families**
+  (`MatrixParamSet.auto_trials`): every matrix when the space is at
+  most `EXHAUSTIVE_MAX = 64` (a complete search — no sampler can beat
+  it; the naive matrix first, the rest in level order); above that
+  `max(MIN_AUTO_TRIALS 60, TRIALS_PER_FAMILY 12 × N)` TPE trials (4 →
+  60, 8 → 96, 9 → 108, 14 → 168), never more than the space.
+  `--trials` overrides, `--seed` reproduces a TPE run. The UI passes
+  neither. At least TWO families are required, and `oracle` is
+  rejected: a 1×1 matrix has no effect once the blend normalizes by
+  the weight sum.
+- **Everything else is FIXED, never searched** (`param_set.py`): the
+  blend `conf_threshold` (`_algo.tuning.SIGNAL_CONFIDENCE_THRESHOLD`,
+  5.0) and the execution params (`strategy.singleton_trading
+  .STRATEGY_PARAMS` → `min_holding_period` 5). A tried cell is
+  `{"comb": <CombParams dump with the matrix>, "conf_threshold": 5.0}`
+  plus the fixed execution key — what a trained row stores.
+- **Top-K** collapses rescaled duplicates by the scale-invariant key
+  (`effective_key` — the rounded shares; `select_finalists`), so every
+  finalist is a distinct blend.
+- **Kelly is reported only.** The engine sizes a BUY by its confidence
+  and never reads `buy_notional`, so the Kelly fraction enters no
+  grade — it is a suggested size on the finalist's in-sample trades
+  (f* = μ/σ² → cap 20% → × 0.25; under 3 trades → no size).
+- **Ship rule** (`__main__.py`): `ship = gate_pass is not False`. On a
+  gate PASS the trained row is upserted (FT-less `portfolio:<families>`
+  name) and the post-training `strategy.singleton_trading --force` run
+  follows; on a FAIL nothing is written and nothing runs.
+
+### DB (`database/sql/strategy/training_trials.sql`, `training_runs.sql`)
+
+- `training_trials` REBUILT — one row per tried matrix:
+  `run_id, trial_no, matrix, search_metrics, search_loss,
+  constraint_ok, no_trades, oos_metrics` (finalists only); PK
+  `(run_id, trial_no)`, 8 hash partitions on `run_id`, index
+  `(run_id, search_loss)`. `loss_type` and `grid_idx` are gone.
+- `training_runs` renamed: `best_a_metrics → search_metrics`,
+  `best_b_metrics → oos_metrics`, `full_series_metrics → report`
+  (`{full_series, gate, pbo}`), `grid_size → space_size`; added
+  `winner_matrix`; dropped `best_a_params` / `best_b_params`.
+- One-time migration `temp_scripts/migrate_matrix_trainer_schema.py`:
+  the old-shape data was exported FIRST to
+  `temp_scripts/db_backups/training_history_pre_matrix_20261210.json`
+  (22 MB: 70 run rows + 28,141 trial rows); run headers stay (status,
+  dates, `log_text`), their trial rows were dropped.
+  INCIDENT: the first attempt renamed the old table aside and recreated
+  it, but the old PK constraint name (`pk_training_trials`) came along
+  → `DuplicateTable`, and `get_db_connection()` is AUTOCOMMIT, so the
+  rename had already committed (a half-migrated state). The rewrite runs
+  in a real transaction (`conn.autocommit = False`, `SET lock_timeout`),
+  DROPs the old table, applies the canonical DDL, re-applies only the
+  `COMMENT ON` statements of the two other files, self-verifies the PK
+  / index / 8 children, and is a no-op when re-run. The same clash was
+  latent for `idx_training_trials_run` (`IF NOT EXISTS` would have
+  skipped it).
+- The two `database/sql_views/strategy/train-history/*.sql` templates
+  and `data_viz/api/services/strategy/train-history.ts` read the new
+  shape.
+
+### UI (`data_viz/src/strategy/singleton/`)
+
+- `weightMatrix.ts` (new; replaces `modelParamSets.ts`) — readers,
+  labels and the display metadata of the matrix: `parseWeightMatrix`,
+  `weightsOf` (the mirror of `WeightMatrix.weights_of`), `sharesOf`,
+  `effectiveKey`, `isNaiveWeights`, `activeMatrix` (the matrix the NEXT
+  run blends with: the trained row's, else the naive one),
+  `MATRIX_LEVELS_TEXT`, `FIXED_PARAM_KEYS`, `TRAINING_STEP_INFO` (the
+  tiles' popovers that explain Optuna / Omega / Calmar / Kelly / the
+  gate). It is never a source of config values.
+- Model Configs (`TrainConfigsDialog.tsx`): TRAINING STEPS strip of the
+  latest run → the WEIGHT MATRIX grid (one row per family, the diagonal
+  cells, a share row `share · Σ N.n`) → CHOICES → FIXED PARAMS → raw
+  JSON → the default / trained config cards. A single-family or oracle
+  selection shows an info alert instead (nothing to train).
+- Training Logs (`TrainLogsDialog.tsx`): run selector → the steps strip
+  → ONE table of TRIED MATRICES (trial, one weight column per family,
+  then the in-sample Omega columns, then the out-of-sample Calmar
+  columns for the finalists; the winner row selected). The Set A / Set
+  C / finalists / Structure tabs are gone. A pre-matrix run keeps its
+  header and lists no matrices.
+- `TrainRunReport.tsx` `TrainingSteps` renders both strips: five tiles
+  Search → Top-K → Kelly → Grade → Gate with the gate verdict chip
+  (TRAINED MATRIX SHIPPED / NAIVE MATRIX RETAINED) and the PBO line; it
+  also renders "not run yet" so the method is shown where the user
+  decides to click.
+- Shared kit: `StepStrip` (`src/shared/components/step-strip/`) is new
+  — `MacroChainStrip` was re-pointed onto it (DOM identical);
+  `ExpandedTable` gained an optional `cellPx` (compact cells for wide
+  matrices). Run-history labels read `matrix naive` / `matrix
+  <diagonal>`; pre-matrix rows read `comb <mode> (pre-matrix)`.
+
+### Production effect
+
+- Every MIXED portfolio (index, stock, debt) runs the NAIVE matrix —
+  the equal blend — until a matrix ships from Train Model. No stored
+  `algo_configs` row carried a `comb` block at the time of the change
+  (8,848 rows, all defaults), so nothing else moved.
+- The default stack's optional stages are OFF in production from
+  2026-12-10. The last COMMITTED default (params_version 4) ran the
+  regime gate, evidence sizing, equity guard, vol-state, the ad-hoc
+  trim and the no-action overlay ON (reject and breadth OFF), and the
+  same-day "fixed champion" that preceded the matrix kept that shape
+  (gate 120 + tstat@252 + U1–U4 + no-action, Part 19). They can be
+  re-enabled per run (`--comb-json`) or per config row, never by the
+  trainer.
+- Single-family (BINARY) runs and the portfolio's Phase 1 sub-algo runs
+  use a binary collector with no comb block — the matrix shapes ONLY
+  the blended portfolio run.
+- A changed default config is a changed fingerprint: the first run after
+  the change starts a NEW portfolio run per code and keeps the old one
+  as inactive history. (The same applies to the nightly portfolio
+  NAME: the index universe's live runs sat under the former 11-family
+  name — `options_vix` / `options_wall` were removed 2026-12-09 — so
+  the 9-family name had no runs and every code came out `new`; the
+  old-name runs are untouched, still active under their own name.)
+
+### Verification (2026-12-10, from the UI)
+
+- Import check of 39 modules + 4 facades green. Two runtime crashes
+  that only a real run shows: `NameError: c` in the Kelly log line and
+  an undefined `sec_type` in the post-training run path — both fixed,
+  pyflakes clean on the touched modules.
+- `GET /singleton/train-info`: trial order, trial 0 = naive,
+  off-diagonal 0, rescaled duplicates identical, graded rows = the
+  finalist count, gate block present.
+- Index 000001, Train Model (all three kept the naive matrix):
+
+| run | families | tried / space | distinct | winner | OOS Calmar | gate: trained vs naive (Calmar) | verdict |
+|---|---|---|---|---|---|---|---|
+| #74 | 2 (ma_cross, macd) | 16 / 16 — complete | 8 | #7 `[0.5 · 1]` | 2.139 | −0.446 vs −0.337 | naive retained |
+| #75 | 9 | 108 / 262,144 TPE | 68 | #39 `[2 2 0 1 1 1 2 2 0.5]` | 5.525 | −0.870 vs −0.864 | naive retained |
+| #76 | 14 (the user's own run) | 168 / 268 M TPE | 100 | #97 | 5.713 | −0.845 vs −0.816 | naive retained |
+
+  In every run NO matrix passed the 55% positive-months rule
+  in-sample (the winners sit at 37.5–50%), so the search ranked by the
+  deficit; the OOS Calmar looked excellent and the untouched tail said
+  otherwise — the Part 22 finding again. The 2-family space contains the
+  all-zero matrix (1 no-trade trial). TPE re-proposed an identical
+  matrix four times in #75 (trials 101–104) — no duplicate detection.
+- Single-code incremental run (000001, 9 families, the ▼ button):
+  `weights=matrix(naive, 0 families)`, every stage off, every family's
+  `__MIX__` share 1/9, new run 37377 (`params_version` 6).
+- **The universe run** — `strategy_daily` step 1 triggered from
+  `/config/orchestration` at 13:53 (the per-step Run button; monitor
+  audit + heartbeat caught it), normal exit after 34 min. Portfolio
+  step: 523 codes → `up_to_date 1, new 508` (14 without bars), 185,053
+  decisions + 817,141 daily rows; the risk pass re-scored 4,658 runs.
+  Verified afterwards: 509 active runs under the 9-family name, every
+  one `params_version` 6 with the empty (naive) matrix and no stage
+  on; 509 risk rows; the `__MIX__` reason on 000300 / 000688 / 931071
+  shows each family at weight 0.1111 (two families at 100 blend to
+  22.22). The Run selector reads `matrix naive · v6 · mhp 5` for the
+  new run and `comb tstat (pre-matrix) · v5` for the old one.
+  Two things in that run are NOT the matrix's doing, and are expected
+  on a first pass after the day's other changes: the single-family
+  `bollinger` / `ma_cross` runs came out `new` for 476 / 494 codes
+  because their live runs still carried the Set A/B trained keys of
+  the 11 rows the morning's cleanup deleted (the loader is unchanged);
+  and `momentum` (261 codes) / `crowdedness` (54) were rebuilt in
+  place at unchanged params — their recompute no longer matched the
+  stored rows, which is the signal sources revising history since the
+  2026-12-08 run (the routine stored-head rebuild: 4–40 per family on
+  that run, 3–12 on 2026-12-05 — more here because two nights of
+  analysis had accumulated).
+- `npm run check` + eslint clean; both dialogs checked in dark and
+  light; the Macro chain strip unchanged after the `StepStrip` move.
+
+### Cautions for the next change
+
+- **Which security a shipped matrix reaches.** The UI trains ONE
+  security and upserts the row for that security only, while
+  `portfolio_params` resolves a universe run's comb from the FIRST
+  code's row of the run. A matrix therefore steers a universe run only
+  if it was trained on that run's first code. Decide the intended scope
+  (per security, or one matrix for the portfolio) before the first ship.
+- **An unavailable gate ships ungated.** `--gate-frac 0`, or a gate
+  tail under 60 rows for any code of the study, drops the gate and the
+  winner ships on the OOS grade alone (logged as such).
+- **The all-zero diagonal** is the one matrix that never trades (loss
+  1000 — always ranked last). It can only reach the finalists when
+  fewer than K distinct matrices trade.
+- **"Best so far" in Training Logs is a running minimum** (Part 22
+  rule): a complete search converges by construction, and a TPE search
+  is the best of the tried ones — neither is a fitted model's loss.
+- A single-family or oracle selection is rejected by Python, not
+  disabled on the `Train Model` button.
+
+## Part 24 — the TODAY KERNELS + the custom gate-only family (2026-12-13)
+
+User-directed, verbatim: "add these kernel: only Today, one valuation
+kernel (taking valuation data to scale cheapness, cheaper to increase
+the confidence to buy, opposite for sell), one risk kernel (higher the
+risk, less buy, opposite for sell), one position kernel (store a rolling
+position that on low position to encourage buy, otherwise discourage buy
+but more sell), then add custom signal to gate kernel (no accumulative
+not added to history convolutional kernel)".
+
+### What they are
+
+Three TODAY KERNELS — confidence SCALERS that read today only. They are
+not action sources (the gate stays the only one) and never feed a
+history lag kernel: after the gate / history / amplify stage has
+produced the base confidence, each kernel contributes a signed score
+(−1..+1, 0 = no reading) and the weighted tilt
+
+    tilt   = w_val · cheapness  −  w_risk · risk  −  w_pos · level
+    conf   = base × (1 + tilt)   for a BUY
+           = base × (1 − tilt)   for a SELL          (clipped ±100)
+
+so a positive tilt (cheap / low risk / light book) makes a BUY bigger
+and a SELL smaller; the opposite states do the opposite. A confidence
+that leaves its own side floors at 0 — a tilt scales a decision down to
+nothing but never flips its side. Each kernel has a WEIGHT in
+KERNEL_WEIGHT_LEVELS; 0 = inert, and inert is the DEFAULT, so an
+untrained kernel behaves exactly as before this part.
+
+### Sources — what each kernel reads (`_kernel/sources.py`, `_kernel/fetch.py`)
+
+- **VALUATION** — `analysis_signals.valuation.pct_rank` (the curve's
+  own-history trailing percentile). Index / etf / stock default to the
+  PE curve; debt to the policy-bank spread. `HIGH_IS_CHEAP` curves
+  (spread_treasury, spread_policy, the equity-bond / bond-equity
+  premiums) read mirrored: cheapness = 2·rank − 1; a PE-like curve
+  reads 1 − 2·rank (a high PE percentile = expensive).
+- **RISK** — `analysis_signals.risk.pct_rank` (default
+  roof_floor_gap · range_position_252d): risk = 2·rank − 1 (a high
+  percentile = risky).
+- A kernel that NAMES a curve (`valuation_type` / `risk_type` +
+  `risk_sub_type`) reads neutral when the frame carries another curve;
+  `None` codes mean "the scope's default".
+- The curves are read through `database/sql_views/strategy/kernel/
+  {valuation_rank,risk_rank}.sql` (scope passed as an argument, no
+  CASE) and carried as-of on the unified frame per code (forward fill;
+  older than `STALE_BARS` = 63 bars → no reading). The first ~250 bars
+  of a series carry no reading (the percentile's trailing window).
+- **POSITION** — no table: the strategy's OWN rolling book, replayed
+  bar by bar under the engine's own rules (`_kernel/position.py
+  PositionTrack`, ONE host-numpy boundary):
+  level = clip(2·lots / reference − 1, −1, +1), reference = max(one
+  full lot, the trailing-252-bar PEAK of the held position). An empty
+  book reads −1, a book at its trailing peak +1.
+
+### Wiring (`algo_signal_collector.py`, `portfolio.py`)
+
+`PortfolioRunner.portfolio_params` resolves the kernel and calls
+`collector.set_kernel_sources_cfg(kernel)` BEFORE the fetch (the
+runner's fetch callable carries no params). `_fetch_mixed` ends in
+`_attach_kernel_sources`, which fetches the curves ONLY when the
+kernel's valuation or risk weight is > 0 — the default path pays
+nothing and logs `… amplify=1 today=off`; a live kernel logs
+`today{valuation:0.5, risk:0.5, position:0.5}`. The blend is
+`KernelPipeline.blend(df, families, conf_threshold=…,
+min_holding_period=…)` — the position kernel needs both engine rules to
+replay the book.
+
+Evidence rides the `__MIX__` reason JSON as `kernel.today = {val, risk,
+pos, tilt, scale}` (`scale` is the factor applied to THIS decision:
+1 + tilt for a BUY, 1 − tilt for a SELL) and the human note gains
+`· today tilt +0.32 ×1.32`.
+
+### The trainer — Stage D (`_kernel/train/search.py`, `__main__.py`)
+
+- STAGE ORDER is gate → history → amplify → **today**. Stage D sweeps
+  one coordinate per today kernel whose SOURCE the study's frames carry
+  (the trainer fetches with `KernelParams.sources_probe()` — both
+  source kernels on — then keeps a kernel when its rank column has any
+  reading; the position kernel always has data). Without any, the stage
+  is SKIPPED with the reason "no today kernel has source data on this
+  study's frames" and the Stage-C winner stands.
+- Seed: the Stage-C winner with the today kernels inert. Same sweep
+  mechanics and budget rule as A/B/C; trial labels `D s1 today[risk]=0.5`.
+- The custom family (below) is today-only: it has a GATE coordinate and
+  NO lag coordinate in any arrangement (`KernelSpace.accumulated` = the
+  families minus `TODAY_ONLY_FAMILIES`); the full-naive baseline's lag
+  rows never carry it.
+- The whole search still ships only through the unchanged OOS gate vs
+  the gate-only baseline (Calmar + block-bootstrap CI) — a today kernel
+  reaches production only if the complete winner passes.
+
+### The persisted shape (`_kernel/config.py`)
+
+`KernelParams` gains `valuation` / `risk` / `position` blocks
+(`ValuationKernelCfg(weight, valuation_type)`, `RiskKernelCfg(weight,
+risk_type, risk_sub_type)`, `PositionKernelCfg(weight, window=252)`;
+weights ≥ 0 and finite). `params_dump()` DROPS every today block whose
+weight is 0, and `params_version` is 8 iff a block is carried, else 7.
+Consequences: an all-inert kernel is the byte-identical v7 payload, so
+the config FINGERPRINT of every untrained portfolio does not move and
+its live run stays "up to date" (verified: the nightly comb on 000001,
+run incrementally from the page, answered "up to date … written 0" for
+all nine families and the comb). `coerce_kernel` never raises on a
+stored row: absent / `null` / weight-0 / garbage blocks resolve inert
+(one invalid block is dropped alone, the others survive).
+
+### The custom family (`strategy/factors_and_algos/_custom/`)
+
+`analysis_signals.custom_signals`' POSITIVE fires (confidence ≥ 0 — the
+NO-ACTION rows stay out) as the selectable family `custom`
+(`ALGO_REGISTRY["custom"]`, `ALGO_ABBR["custom"]` — the registry tier
+beats the generic label-tier family algo, which read nothing for the
+type). `strategy/kernel/custom_fires.sql` aggregates the day's fires
+per (code, day, side); `_net` keeps the side with MORE fires (the
+evidence of a representative fire rides along), an exact tie carries no
+evidence and no signal. It is in the data-driven signal tag menu
+(`strategy/signal-families/signal_families.sql` unions the fires), so
+the page's default ALL selection carries it — 15 families on the index
+scope. The nightly `--algo` lists were deliberately NOT changed.
+
+### UI (`data_viz/src/strategy/`)
+
+`KernelPayload` (+ the API mirror in `api/services/strategy/
+train-history.ts`) carries optional `valuation?` / `risk?` / `position?`
+blocks; `kernels.ts` reads them (`activeTodayKernels`, `hasTodayKernels`,
+`fmtToday`) and `isNeutralKernel` is false once a today kernel is live.
+The staged strip has SEVEN tiles (Stage D · Today between Amplify and
+Grade; Grade / Ship gate renumbered 6 / 7) — TrainConfigsDialog is
+`maxWidth="xl"` since (seven tiles at `lg` narrowed to ~135 px each).
+TrainLogsDialog's Stage D panel reuses `StageDetail` + `sweepColumns`
+with a `today` option (three today-weight columns under their own
+group). The DecisionTable breakdown and the chart tooltip render the
+today evidence through the shared `fmtTodayEvidence`.
+
+### Verification (2026-12-13/14, through the real stack)
+
+- `temp_scripts/kernel_today_check_2026-12-13.py` — 47/47: bit-identity
+  of the blend with the today kernels inert vs the pre-change blend;
+  the position tracker vs a brute-force oracle rebuilt from the engine's
+  own decisions; tilt semantics; custom gate-only; the staged sweep on a
+  stub study; the persisted shape. No `[cudf fallback]` line originates
+  in the new modules (`CUDF_FALLBACK_TRACE=1` attributes each line to
+  `file:line`).
+- Train Model from the page, index 000001, `custom,ma_cross` → run
+  #153: Stage A swept `gate[custom]`; Stage B had 5 lag coordinates, all
+  `ma_cross`; Stage D ran 9 evaluations ("today kernels with data:
+  valuation, risk, position"), none committed; ship gate FAIL → nothing
+  upserted, and the stored `best_params` is the v7 payload (no today
+  blocks).
+- A real Run Strategy with a live today kernel (a TEMPORARY fixture
+  config row on the throwaway key, built with the trainer's own
+  `upsert_best_params`): `today{valuation:0.5, risk:0.5, position:0.5}`,
+  370 decisions (194 BUY / 176 SELL), 369 carrying today evidence; the
+  tooltip's numbers close (gate 33.33 × scale 0.672 = the BUY's 22.4);
+  a read-only mirror of the run's compute path reproduces it exactly
+  (inert: 362 decisions) with 0 evidence inconsistencies.
+
+### Cautions for the next change
+
+- **A UI verification run on a NON-nightly comb displaces that code's
+  Portfolio row — and it does NOT heal at the next nightly.** The sync
+  takes each code's newest ACTIVE comb run by `created_at`, and the
+  nightly comb's run is extended / rebuilt IN PLACE (same seq, same
+  `created_at`). Retire the verification's run the system's own way
+  (`strategy_identity.is_active = FALSE` on the run and its children —
+  `set_active.sql`; rows kept) and let the next singleton invocation's
+  tail sync refresh the table.
+- **Scaled-down SELLs become partial exits**, so later SELL signals keep
+  firing as decisions: decision counts RISE under a live today kernel
+  (362 → 370 above). Compare a today kernel by the OOS gate, not by
+  trade count — and remember Part 3 / Part 2-D: a position overlay
+  measured badly before; that is why these kernels ship only through
+  the trainer.
+- **`apply_signals` takes the family's UNSLICED frame.** On a
+  boolean-sliced cudf frame the shared base's `pd.Series(conf,
+  index=…).where(…)` leaves gathered rows NaN — a check-harness bug
+  class that looks exactly like a sign inversion.
+- **Script rewrites flip line endings.** Reading a CRLF source in Python
+  text mode and writing it back turns it LF; edit sources with the edit
+  tool (git normalizes the diff either way, but leave files as found).
+- **In-app browser automation on an occluded page:** a hidden document
+  runs no animation frames, so locator clicks time out at their
+  actionability wait — a page-side `element.click()` on the
+  snapshot-proven element still runs the page's own handler; ECharts
+  needs `chart.getZr().flush()` to paint. `netstat` on Windows does not
+  list the WSL cluster's listeners (`ss -ltnp` inside WSL does).
+
+### Open decisions (the user's)
+
+- Whether the nightly `--algo` lists should carry `custom` (the page's
+  default selection already does).
+- The default RISK curve's rows belong to the in-flight Risks work; a
+  scope without them simply skips the risk kernel (Stage D names it).
+- The custom NO-ACTION rows are not consumed by the strategy.
+
+---
+
+## Part 25 — Gate control, demand-based training, compute/CUDA & singleton run hooks (2026-12-14)
+
+User-directed four-part study + refactor: (1) whether the multi-step
+training process needs refactoring with the expanded kernel param space,
+(2) hooking both Portfolio and Forecast up to the singleton run,
+(3) compute optimization and ensuring CUDA usage, and (4) enforcing
+that the gate kernel has ultimate control over whether a signal
+triggers while history and the three today kernels act strictly as
+amplifiers behind the gate.
+
+### 1. Gate control vs amplification invariants (I1–I4)
+
+Empirical check on real index data (`temp_scripts/singleton_study_2026-12-14.py`)
+found two violations in the Part 21/24 blend:
+
+- **Sub-threshold lift**: `fired = (gate_raw != 0)` let history add
+  `amplify * hist_raw` onto a sub-threshold gate (`0 < |gate_raw| < 5.0`)
+  and push it across `conf_threshold` — creating 32 extra trades on the
+  shipped 14-family kernel and 105 on a skewed 10-family kernel.
+- **Today-kernel veto**: scaling a fired decision by `(1 ± tilt)` could
+  drop `|conf|` below `conf_threshold` (or to 0), cancelling 52–256
+  already-fired gate signals on live today weights.
+
+Both are now enforced as hard invariants in `_kernel/pipeline.py` and
+`_kernel/position.py`:
+
+- **I1 (gate alone triggers)**: `fired = |gate_raw| >= conf_threshold`
+  (when `threshold > 0`, else `gate_raw != 0`). Neither history nor
+  today kernels can lift a sub-threshold gate into a trade.
+- **I2 (every fired gate trades)**: `_clamp_to_gate` clamps today-scaled
+  magnitude on fired bars to `[conf_threshold, 100.0]` on the gate's own
+  side — today kernels attenuate down to the threshold floor, never
+  cancel/veto below it.
+- **I3 (never flip side)**: no amplifier changes the sign of `gate_raw`.
+- **I4 (magnitude-only + honest evidence)**: `kernel_scale` records
+  `|conf| / |base|` (the actual applied factor after clamping), and
+  `build_signal_reason` surfaces that applied scale in `kernel.today.scale`.
+
+### 2. Demand-based staged trainer + evaluation reuse
+
+With 15 families (15 gate coords + 70 history lag coords + 1 amplify +
+3 today = 89 coords), equal-share budgeting (`remaining // stages_left`)
+starved Stage B (210 evals/sweep) while stranding budget in Stage C
+(6 evals total) and Stage D (9 evals/sweep). Refactored in
+`_kernel/train/{search,evaluate}.py` and `algo_signal_collector.py`:
+
+- **Demand-based stage caps** (`_stage_budget_end`): each stage receives
+  `cap = min(max_sweeps * sweep_size, max(remaining - reserve, share))`,
+  where `reserve` holds one full sweep for each remaining stage (falling
+  back to equal shares on tight budgets so no stage is starved).
+- **Single-pass 1-coord stages**: Stage C (`len(coords) == 1`) runs 1
+  sweep instead of repeating an unchanged coordinate.
+- **Exact mid-coordinate cap**: the budget check runs inside the
+  candidate-value loop (`if self.n_evals >= budget_end: break`) so
+  eval counts never overshoot `max_evals`.
+- **Per-segment `FamilySignalCache`**: installed on `AlgoSignalCollector`
+  per training segment so `algo.apply_signals` (previously 39% of eval
+  time) computes each family once per segment instead of once per trial.
+- **Exact `KernelStudy.memo`**: caches backtest + daily rows keyed on
+  `(segment, engine_key, code, blake2b(signal_confidence))` so distinct
+  kernel candidates that produce identical decision vectors skip the
+  backtest entirely (54/402 hits on Train Model #154).
+- **Search-only fast path**: IS search evals pass `search=True`,
+  skipping `__MIX__` JSON reason serialization (`_no_reason`) and
+  `official_risk_score` (18% of eval time; still computed on OOS and
+  full-series grading).
+
+### 3. Compute optimization & CUDA split
+
+- **15-family signal stage stays on CUDA (`cudf.pandas`)**: verified via
+  `temp_scripts/cuda_scale_probe_2026-12-14.py` — at 60 codes (101,220
+  rows, 15 families), `apply_signals` + blend completes in **0.53 s**
+  with GPU util reaching **22%** (mean 16%, VRAM +88 MiB) and **0**
+  `[cudf fallback]` lines.
+- **`KernelPipeline.blend()` → single host NumPy core**: the old
+  ~200-op per-column cuDF/grouped_shift path ran below cuDF router
+  breakeven and cost 277.6 ms/eval at 1,687 rows. Unwrapping `sig_*`
+  once into host NumPy delivers **73.8×** speedup at 1,687 rows
+  (3.8 ms), **49.3×** at 168k rows (123.8 ms), **8.8×** at 1.69M rows
+  (901.6 ms), and **4.0×** even at 8.43M rows (5,389 ms vs 21,715 ms),
+  bit-identical on gate-ruled bars with 0 `[cudf fallback]` lines.
+- **`PositionTrack` → `@cached_njit` CPU numba**: sequential rolling
+  book walk compiled in `_kernel/position.py` (`_position_walk_kernel`,
+  array-backed monotonic deque, registered in `NumbaCache`). Kept on CPU
+  numba rather than CuPy per the `cudf-dtypes` FMA parity rule for
+  recursive threshold-gated float chains; exact parity vs Python twin.
+
+### 4. Singleton run tail hooks — Portfolio + Forecast
+
+- **Portfolio daily-guard bug fixed** (`strategy/portfolio/classify.py`):
+  `classified_today()` previously queried `max(updated_at)::date`, which
+  `bulk_upsert_async` did not bump on conflict, causing a ~13 s
+  3,825-row re-classification on every singleton run. Now reads
+  `max(classified_date)` and skips cleanly once classified today.
+- **Forecast hooked to singleton tail** (`strategy/forecast_next_day/sync.py`,
+  `strategy/singleton_trading/__main__.py`): `ForecastService` shares
+  the per-code forecast core between the CLI and `ForecastSyncRunner`.
+  At the tail of `singleton_trading` (right after `PortfolioSyncRunner`),
+  `ForecastSyncRunner.sync_after_run` runs awaited and best-effort ONLY
+  when the run's `strategy_name` matches the nightly portfolio
+  (`StrategyFreshness.strategy_name(sec_type)`).
+- **Narrow anchor-only purge**
+  (`database/sql_writes/strategy/forecast_next_day/writer/forecast_next_day/purge_anchors.sql`):
+  the hook purges ONLY `(code, anchor_date)` for the refreshed codes'
+  current anchor (`purge="anchors"`), leaving earlier historical
+  anchors intact. Never reuse the CLI's `--force` `purge_scope.sql`
+  inside the run hook (the first draft did and dropped `index/000001`'s
+  11 prior anchors before it was caught and narrowed).
+
+### Verification (2026-12-14)
+
+- `temp_scripts/kernel_gate_control_check_2026-12-14.py`: **58/58**
+  checks passed (I1–I4 invariants, position walk, demand budget on both
+  normal & tight budgets, exact cap, memo/cache parity, narrow purge).
+- `temp_scripts/kernel_ab_2026-12-14.py`: **43/43** A/B checks passed
+  (bit-identical gate-ruled output, njit==Python exact parity, 73.8×→4.0×
+  blend speedups across 1.7k–8.43M rows, 0 fallback lines).
+- `temp_scripts/cuda_scale_probe_2026-12-14.py`: 0.24 s (10 codes /
+  16.9k rows) and 0.53 s (60 codes / 101.2k rows, GPU util 22% max,
+  0 `[cudf fallback]` lines).
+- **UI Train Model #154** (`index/000001`, 15 families, budget 400):
+  89 s total (51 s search ≈ 125 ms/eval vs ~720 ms before; 36 s PBO/DSR),
+  Stage A 135 evals (3 sweeps), Stage B 249 evals (full 210-eval sweep 1
+  over all 70 coords), Stage C 6 evals (1 sweep), Stage D 9 evals,
+  54/402 memo hits, gate FAIL → nothing shipped.
+- **UI Run Strategy (incremental, `index/000300`)**: 2 s wall time,
+  Portfolio classification skipped as current, Forecast hook refreshed
+  33 rows in 1.0 s while preserving all 8 anchor groups (identical
+  per-anchor counts before/after); Forecast page renders `run at
+  2026-Dec-14 02:16:00` and `000300` rows. `tsc --noEmit` and `eslint`
+  exit 0.
+
+---
+
+## Part 26 — the trainer on disk-cached numba / CUDA kernels (2026-12-14)
+
+User-directed: "Double check training process and improve computation
+efficiency for optimization and recall that numba and cudf cuda
+presence, also add njit cache for compiled code reuse". Part 25 left the
+per-trial evaluation on the collector + engine Python path (a whole-frame
+merge per family per trial, per-bar Python loops, per-decision dicts, the
+Sharpe tier); the 51 s search of run #154 was that path. The search now
+runs on compiled kernels that are bit-identical to it.
+
+### Where each stage runs (and why)
+
+| stage | backend | why |
+|---|---|---|
+| family signals (`algo.apply_signals`) | GPU — `cudf.pandas` | the heavy rolling / groupby vector work; computed ONCE per segment |
+| per-trial blend + backtest + pooled DD | CPU `@cached_njit(parallel=True)` | ~0.3 ms/eval at 1–10 codes, ~1.2 ms at 60; arrays are tiny and the sweep is sequential by construction (each trial sees the last commit), so kernel-launch latency would dominate a GPU path; CPU IEEE keeps the threshold / dust boundaries exact |
+| CSCV PBO | GPU `@cached_cuda_jit` (CPU `prange` twin) | 400 trials × 12,870 splits = 1.7e9 element steps, embarrassingly parallel: one thread per (split, trial) |
+| GateBootstrap (10k reps) | CPU `@cached_njit(parallel=True)` | the CI bound is a SHIP input; CUDA's `pow` is not libm's |
+| ledger / ship / hooks | unchanged | — |
+
+### The pieces (`_kernel/numba_kernels.py`, `train/evaluate.py`)
+
+- **`SegmentArrayCache`** (`evaluate.py`) — built ONCE per segment: the
+  family signals merged onto each code's unified frame ONCE, then every
+  column the kernels read packed into contiguous host arrays (`sigs
+  (F, N)`, OHLC, `ft_delta_abs`, the last-day projected sell, the tradable
+  mask, cheapness / risk scores, a pre-indexed union date axis). Reusable
+  output buffers ride the cache; a trial never touches a DataFrame.
+  `grade(..., search=True)` routes here; every other grade (OOS,
+  full-series, the risk score) keeps the reference path.
+- **`blend_segment_njit`** — the gate + five lags + amplify + three today
+  kernels over all codes (I1–I4 of Part 25); history is computed only on
+  fired bars. A `prange` body must be a separate `@cached_njit` helper
+  (`_blend_single_code_njit`) — a conditionally-allocated deque inside the
+  parallel loop does not compile (`unexpected cycle in lookup()`).
+- **`backtest_segment_njit`** — `backtest_single_code` +
+  `compute_daily_rows` without dicts / reason JSON / Sharpe; codes the memo
+  already graded are skipped in the kernel (`skip_code`).
+- **`pool_and_drawdown_njit`** — the pooled daily equity + max DD in one
+  scatter pass (`equity_max_drawdown` / `pooled_levels` semantics).
+- **`cscv_span_calmar_cpu` / `cscv_span_calmar_cuda`** — replay
+  `TrialDiagnostics._span_calmar` op-for-op over half-complement split
+  pairs (6,435 pairs carry both orientations = all 12,870 splits);
+  `cscv_pbo_under_count` dispatches (CUDA → CPU twin, one-shot logged).
+  `TrialDiagnostics.cscv_pbo_reference` is the kept NumPy loop (the A/B
+  oracle); `split_mixed_segments` is now a whole-frame
+  `cumcount`/`transform` slice (the per-code `pd.concat` loop emitted ~30
+  `[cudf fallback]` lines per study).
+- **`stationary_indices_njit` + `bootstrap_delta_stats_njit`** — the
+  bootstrap's index recurrence and per-replicate Δ statistics fused, no
+  `(chunk, T)` temporaries, same RNG draws.
+- **`NumbaCache.prewarm()` is INCREMENTAL** (`_common/numba_cache.py`):
+  warmed descriptions are tracked, `register` is deduped by description,
+  `cuda_is_available` is `lru_cache`d — so a domain entry point imports
+  its kernel modules AFTER `bootstrap_runtime()` and calls `prewarm()`
+  again to warm only the new ones (`train/__main__.py`: 7 kernels;
+  `singleton_trading/__main__.py`: the position walk). Cold compile of the
+  strategy set is 5.2–6.3 s; from `<repo>/.cache/numba` it is **0.10–0.13 s**
+  (per kernel 5–23 ms).
+- Two small trainer corrections found on the double-check:
+  `KernelSpace.space_size` counted the amplification as a 4-level weight
+  coordinate — it is its 7-level grid (×7, report-only); the Stage-B seed
+  candidate is no longer evaluated when the global budget is already
+  spent.
+- **The fast path's memo is memory-bounded** (`KernelStudy.MEMO_MAX_CELLS`,
+  50M float64 cells ≈ 400 MB): an entry keeps the code's daily
+  `total_pnl` slice, 10.8 KB per (trial, code) at 1,350 rows — 4 MB at
+  1 code / 43 MB at 10, but ~5 GB at the important-stocks scope the
+  compiled kernels now make reachable. Past the cap new entries are not
+  stored and duplicates simply re-evaluate (a millisecond each).
+
+### The exactness contract (the part that matters for the next kernel)
+
+Every kernel replaces a reference that still exists and is verified
+**bit-identical** against it — decision columns, pooled level paths,
+Calmar vectors, bootstrap CIs. Four traps each cost a failing run:
+
+1. **Divide, do not multiply by the reciprocal** — the blend's
+   `g_sum / gate_total` vs `g_sum * (1 / gate_total)` differ in the last
+   ulp.
+2. **Python 3.12's builtin `sum()` is Neumaier-compensated.** A kernel's
+   running `+=` over the SELL `realized_pnl` values is one ulp off it on
+   most lists (17,301 of 20,000 random ones) — enough to flip a 4-dp
+   rounding (3 of 60 trials). `_sum_step` / `_sum_close` replicate it; the
+   Python side must keep using `sum()` over the study's codes IN ORDER
+   (empty codes ride the list at their own position with 0.0).
+3. **The daily rows normalize on the first BUY's STORED fill price**
+   (`float(first_buy["fill_price"])`, the 6-dp decision value) — the trade
+   loop used the raw fill.
+4. **A carried-state reduction has no bit-exact per-block shortcut.** A
+   first CSCV form collapsed each block to four scalars — exact in real
+   arithmetic, one ulp off in floating point (`(peak − cash) − C` vs
+   `peak − (C + cash)`), a rank flip waiting on a near-tie. Replay the
+   loop instead; it is still 1,000× faster than the NumPy version.
+
+CUDA specifics (the `cudf-dtypes` FMA rule holds): the CSCV kernel holds
+only add / subtract / compare / divide — no multiplication, so NVVM's
+`fmad=true` has nothing to contract, and its output is verified equal to
+the CPU twin bit for bit; a CUDA kernel cannot call an `njit` helper — the
+shelf's impl / `cached_njit(inline="always")` / `cuda.jit(device=True)`
+pattern (`_under_one_pair_impl`). numba's `round(x, n)` matched CPython's
+on 400k realistic values and on every decision compared.
+
+### Verification (2026-12-14, final code)
+
+- `temp_scripts/verify_fastpath_equiv_2026-12-14.py` — **17/17**: decision
+  columns byte-identical over 60 random kernels × the 10 test codes
+  (197,658 non-zero decisions); same-seed staged searches identical to the
+  reference on 1 code (120 evals) and 10 codes (60 evals) — every trial's
+  label / loss / Calmar / trades / pnl / capital / trough date / per-code
+  block, the winner, the stage summaries, the memo hit-miss sequence and
+  the pooled IS level paths (bit for bit); the memo switched OFF (cell
+  budget 0) and CAPPED (10,000 cells) both reproduce the reference
+  trajectory over 200 evals with the budget respected (the memo is an
+  optimization only); the numba Neumaier replica == `sum()` on 20,000
+  random lists; a 400-eval search on the 10 test codes in **0.7–3 s**
+  (1.8–7 ms/eval; the box is shared with the nightly / LLM host).
+  `[cudf fallback]`: 2 lines, both the pre-existing
+  `analysis_source.py:317` pair.
+- `temp_scripts/verify_cscv_exact_2026-12-14.py` — **19/19**: span Calmar
+  vectors bit-identical to `_span_calmar` on 5 random shapes + the real
+  400-trial matrix (5,148,000 values, 0 differing); CUDA == CPU twin;
+  production `cscv_pbo` == the reference loop. Timing at 400 trials:
+  **reference 32.5 s → CUDA 24.5 ms (1,328×, GPU utilization 85% mean / 90%
+  max over a sustained loop) → CPU twin 234 ms (139×)**.
+- `temp_scripts/verify_numba_train_2026-12-14.py` — **11/11** (six-kernel
+  grade parity, `GateBootstrap(10k)` CI bit-parity vs the NumPy reference,
+  budget exactness, PBO on 400 real trials);
+  `kernel_gate_control_check_2026-12-14.py` — **58/58**.
+- Per-evaluation cost (warm): 1 code 0.28 ms, 10 codes 0.33 ms, 60 codes
+  1.23 ms — vs the reference path's 88–94 ms (1 code) and 780–800 ms (10
+  codes): **44× / 109×**.
+- **UI Train Model run #156** (`index/000001`, 15 families, 400 evals,
+  the service-spawned process): **spawned 03:27:59 → finished 03:28:09 =
+  10 s end-to-end** (run #154 before this part: 89 s) — prewarm from the
+  disk cache 0.1 s + 0.3 s, the whole search ≈ 1–2 s (was 51 s), grade +
+  gate + bootstrap + PBO / DSR ≈ 1 s (was 36 s); 400 trial rows
+  persisted; gate FAIL → nothing shipped; Training Logs renders #156
+  (Stage A 135 / 20 committed, B 247 / 7, C 6 / 1, D 9 / 0, PBO 0, DSR
+  0.9771).
+- **UI Run Strategy — incremental** (`index/000300`, the nightly's 9
+  families, final code): spawned 03:34:16 → finished 03:34:35; the
+  position walk prewarmed from disk in 11 ms; all nine families + the comb
+  "up to date 1 … written 0" (the stored nightly decisions reproduced
+  exactly); classification current; forecast hook re-forecast the current
+  anchor (33 rows) with all 8 anchor groups intact; the run's
+  `[cudf fallback]` mix identical to the previous run's (3 lines).
+
+### Cautions for the next change
+
+- **The main "Run Strategy" button is the FORCE re-run** (it opens "Existing
+  strategy run detected … Force Re-run?"); the incremental run is the ▼
+  menu's "Run — incremental only". A page-driven check of a non-nightly
+  path must start from the ▼ menu (Part 24's displaced-Portfolio-row
+  caution stands).
+- The page's default family selection is ALL recorded families (15 on the
+  index scope); the nightly comb is the 9 families of
+  `scripts/orchestration/strategy_daily.json` (`StrategyFreshness`).
+- Editing `numba_kernels.py` (even a docstring) invalidates the module's
+  numba cache entries — the next fresh process recompiles once (~5 s);
+  run `NumbaCache.prewarm()` after landing such an edit so the user's next
+  run reads the cache.
+- The memo's duplicates still SPEND budget (they are free in compute, not
+  in evaluations). `temp_scripts/memo_hits_by_stage_2026-12-14.py` replays
+  a seeded search's trials through the blend: seed 42 on 000001 → 63
+  duplicates of 400 (Stage A 21, B 41, C 1); seed 7 → 10 (A 9, B 0, C 1).
+  Two sources: REVERTS (a later sweep re-trying a coordinate's original
+  value while nothing else moved) and Stage B's first coordinates — with
+  the history all-zero except the cell being tried, the single weight
+  normalizes away exactly (`w·sig / w` for w ∈ {0.5, 1, 2}: powers of two),
+  so 2 of every 3 alternatives repeat the first until the first Stage-B
+  commit. A duplicate can never commit (its loss was already seen and not
+  an improvement), so both sources are pure no-ops — see the open
+  decision below.
+
+### Open decisions (the user's)
+
+- Whether a duplicate candidate should stop consuming evaluation budget
+  (count BACKTESTS, not candidates, against `--max-evals`): exact — no
+  commit decision changes — and it would hand Stage B ~10–17% more
+  distinct kernels per budget; it moves the search trajectory for a given
+  seed and needs the Training Logs' stage tiles to show "n duplicates
+  free", so it is left as a proposal.
+
+## Part 27 — Train Model chains final code-trend run, UI Refresh replaces Run Strategy, two-task orchestration & all signals/kernels (2026-12-14)
+
+User-directed: *"Train model btn while on trains also in the final run through
+the code trend with the finished model config params; then delete the run
+strategy btn and the incremental strategy run is just a refresh btn after Train
+model btn; also check orchestration that train model vs incremental run are two
+diff task, and incremental run is a daily task; all kernels and signals should
+be included, including custom signals"*.
+
+### Regression fixed first (from Part 26's vectorized `split_mixed_segments`)
+
+- **Root cause**: `rows_to_df` returns a REAL `pandas.DataFrame` (not a
+  cudf.pandas proxy), while `AnalysisSignalAlgoBase.apply_signals`
+  (`analysis_source.py:311`) constructed `pd.Series(conf, index=df.index)` as a
+  cudf.pandas proxy Series. On a sliced real DataFrame with a non-zero or
+  gapped index (produced by `split_mixed_segments`'s `frame.loc[mask]` without
+  `pd.concat`), real pandas's `__setitem__` failed index alignment against the
+  proxy Series — turning ALL OOS rows into NaN (runs #155/#156 graded 0 OOS
+  trades instead of 51/61) and shifting/NaN-filling codes 2..N of multi-code
+  IS splits.
+- **Fix**:
+  1. `analysis_source.py` derives `signed` directly from `(is_buy.astype(float) - is_sell.astype(float)) * conf` (stays in `df`'s exact realm; also eliminates the last 2 `[cudf fallback] pandas.Series` lines → **0 fallbacks** in the entire training run).
+  2. `algo_signal_collector.py`'s kernel-disabled fallback derives `blended` from `df[f"sig_{algo_names[0]}"] * 0.0`.
+  3. `evaluate.py::split_mixed_segments` calls `.reset_index(drop=True)` on both IS and OOS slices.
+- **Verification**: `verify_fastpath_equiv_2026-12-14.py` extended with 10-code IS+OOS split content parity vs the former per-code loop → **19/19 PASS** (0 NaN, 245,709 non-zero decisions byte-identical); `fallback_audit_train_2026-12-14.py` → **0 `[cudf fallback]` lines**.
+
+### Changes landed
+
+1. **Train Model chains the final code-trend run (`strategy/factors_and_algos/_kernel/train/__main__.py`)**:
+   - `_run_trained_strategy` (`strategy.singleton_trading --force --fault-tolerance 10`) now runs at the end of Train Model on **both** gate PASS (using the newly upserted trained kernels) and gate FAIL (keeping `algo_configs` untouched and running with the retained active config), skipped only under `--no-run` or `--no-upsert`.
+   - When `trainTag` settles in the UI, `SingletonStrategyPage` invalidates `/api/strategy/singleton/` and reloads `backtest`, `risks`, and `runHistory` so the code-trend chart immediately renders the new run.
+2. **Per-code kernel resolution (`strategy/factors_and_algos/loader.py`, `portfolio.py`)**:
+   - Added `load_algo_configs_batch` and updated `PortfolioRunner.build_algo_portfolio` to resolve `strategy.algo_configs` per code and group codes sharing identical resolved params (neutral codes stay in one batch; each trained code runs with its own trained gate + 5 history lags + amplify + valuation/risk/position today kernels instead of reading only `codes[0]`).
+3. **Singleton UI (`data_viz/src/strategy/`)**:
+   - Deleted `RunSplitButton.tsx` and `PkConfirmModal.tsx` (removed Run Strategy button and PK confirm modal).
+   - Added reused `@/components/RefreshButton` (`label="Refresh"`) right after `TrainSplitButton` in `RunControls.tsx` to trigger the incremental strategy run (`POST /api/strategy/singleton/run?force=false`).
+   - `TrainSplitButton` disables only its main Train click (keeping ▼ Model Configs / Training Logs accessible) in Oracle mode or with `<2` families.
+4. **Orchestration & all signals/kernels**:
+   - Two distinct tasks with separate `service_config` files:
+     - `strategy.singleton_trading` (`freq: "daily"`, priority 70, `scripts/orchestration/strategy_daily.json` + Saturday catch-up `strategy_weekend.json`, no `--force`).
+     - `strategy.factors_and_algos._kernel.train` (new `database/sql/monitoring/static/service_config/strategy/factors_and_algos/_kernel/train.json`, `freq: "on_demand"`, priority 0, NOT on any daily tier; `excluded_parallel_services: []` so UI Train Model can chain `strategy.singleton_trading`).
+   - Updated `strategy_daily.json` (steps 1 & 4), `strategy_weekend.json` (step 1), and morning checks (`daily_data_checks/strategy/singleton_trading{,_stock}.json`) to ALL recorded signals including `custom` and money-flow:
+     - **index (15)**: `ad,bollinger,cmf,crowdedness,custom,ma_cross,macd,mfi,momentum,mov_rsi,rebound,rf_break,seesaw,volatility,vwap`
+     - **stock `--codes important` (13)**: `ad,bollinger,cmf,custom,ma_cross,macd,mfi,momentum,mov_rsi,rebound,rf_break,volatility,vwap`
+     - **debt (3)**: `debt_rf_reject,debt_rf_touch,debt_rf_trendline_reject` (unchanged).
+   - `StrategyFreshness` reads `strategy_daily.json` directly and matches the morning checks across all 3 sec_types.
+
+

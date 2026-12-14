@@ -22,6 +22,14 @@ SELECT ld.code,
     "ma252_gap": {
       "meaning": "The raw-gap band breach below the YEAR window MA252 — the deepest-trend discount; the engine picks the gap bar per (code, trend) from {3, 5, 8}%",
       "trigger": "gap252 <= the cell's gap bar"
+    },
+    "ma_quiet_sell": {
+      "meaning": "NO SELL (negative confidence): a failed-rally (ma20_retest) sell fired in a VOLATILITY CONTRACTION — a drift, not a blow-off (marked -0.37% / 52% vs kept +0.53% / 58%)",
+      "trigger": "a fired ma20_retest SELL day whose rv20 sits 57.5%+ below its own yearly mean (rv20/mean252 - 1 < -0.575, shifted)"
+    },
+    "ma_thin_turnover_buy": {
+      "meaning": "NO BUY, DORMANT (negative confidence): a ma252_gap deep-gap trigger on THIN TURNOVER — no participants behind the gap (marked +0.06% / 51% vs kept +1.84% / 67%). Dormant since the 2026-11-27 rebuild: its scope sub types stopped passing the family gate",
+      "trigger": "a fired ma252_gap BUY day whose amt_ratio (day amount / its 252d turnover MA) < 0.70"
     }
   }
 }$json$::jsonb,

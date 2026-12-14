@@ -61,6 +61,8 @@ Endpoints (sync ``def`` on purpose — a check pass / re-run drive is
 minutes-long blocking work run on the threadpool, like the maintainer's
 run endpoints; an async def would wedge the event loop):
  - ``GET  /non-daily``          — the inventory + current state.
+ - ``POST /non-daily/reap``     — the dead-run reaper alone (a progress
+   reader's pre-read; the inventory reaps on its own).
  - ``POST /non-daily/evaluate`` — one check pass, verdicts upserted.
  - ``POST /non-daily/backfill`` — the weekend drive (evaluate; re-run
    each due task; re-check; record attempt + next weekly gate).
@@ -73,6 +75,7 @@ import logging
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as clock_time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -80,13 +83,15 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from _common.db_commons import get_db_connection_async
-from _common.labels import NON_DAILY_STATE_CODE
-from _common.service_heartbeat import priority_for
+from _common.labels import NON_DAILY_RUN_STATE_CODE, NON_DAILY_STATE_CODE
+from _common.service_heartbeat import STALE_AFTER_S, priority_for, \
+    start_time_clock_for
 from _common.sql_views import render_sql_view
 from _common.sql_writes import render_sql_write
 from .data_definitions import (
     NonDailyBackfillRequest, NonDailyBackfillResponse, NonDailyBackfillRerun,
-    NonDailyEvaluateResponse, NonDailyInventoryResponse, NonDailyTaskRow)
+    NonDailyEvaluateResponse, NonDailyInventoryResponse, NonDailyReapResponse,
+    NonDailyTaskRow)
 from .orchestration import OrchestrationRunner
 from .step_router import OwningStepsClient, StepRouter, UnroutedModuleError
 
@@ -102,8 +107,10 @@ CHECKS_DIR = (_REPO_ROOT / "database" / "sql" / "monitoring" / "static"
 
 # The inventory's tier files (NIGHTLY_CHAIN minus the daily tiers — the
 # "concepts" this surface monitors). Kept explicit and deliberate, in
-# chain order. (The former analysis_weekly tier is gone 2026-11-21 —
-# the hindsight-oracle pipeline moved INTO analysis_daily as step 13.)
+# chain order. (The FORMER analysis_weekly tier is gone 2026-11-21 —
+# the hindsight-oracle pipeline moved INTO analysis_daily as step 13;
+# the tier NAME is reused since 2026-12-13 for the weekly holiday /
+# weekend study, listed below beside analysis_monthly.)
 NON_DAILY_TIERS: list[str] = [
     "monitoring_occasionally",
     "downloads_weekly",
@@ -128,6 +135,21 @@ NON_DAILY_TIERS: list[str] = [
     # last-run monitored only, like strategy_once) and is never re-run
     # by the backfill.
     "strategy_weekend",
+    # the MONTHLY premium-curve rules review (2026-12-08) — in the
+    # chain (after analysis_daily), listed for the inventory's
+    # completeness like the monthly downloads/builds tiers; it has no
+    # completeness check config (the daily data check already covers
+    # the premium curves' freshness daily) and is never re-run by the
+    # backfill (a missed month re-drives on the next nightly pass — the
+    # arrangement keeps the step due until it succeeds).
+    "analysis_monthly",
+    # the WEEKLY holiday / weekend study (2026-12-13) — in the chain
+    # beside analysis_monthly and listed for the inventory's
+    # completeness the same way: no completeness check config, never
+    # re-run by the backfill (the arrangement keeps a due weekly step
+    # due until a normal exit — a missed week re-drives the next
+    # trading night).
+    "analysis_weekly",
     "strategy_once",
 ]
 
@@ -150,8 +172,14 @@ RERUN_ELIGIBLE_TIERS: set[str] = {
 
 # The backfill's fire anchor: Saturday 05:00 China time (the maintainer
 # job's own fire time — after the 03:30 maintenance pass, on a
-# non-trading day so the re-runs never race the nightly chain).
-_BACKFILL_HOUR, _BACKFILL_MINUTE = 5, 0
+# non-trading day so the re-runs never race the nightly chain). Read
+# from the maintainer job's service_config start_time
+# (server_cluster/maintainer/non_daily.json — 2026-12-08, single source
+# for both sides of the mirror) with the former hardcoded 05:00 as the
+# fail-soft fallback.
+_BACKFILL_ANCHOR = start_time_clock_for(
+    "server_cluster.maintainer.non_daily", fallback=clock_time(5, 0))
+_BACKFILL_HOUR, _BACKFILL_MINUTE = _BACKFILL_ANCHOR.hour, _BACKFILL_ANCHOR.minute
 _RETRY_INTERVAL = timedelta(days=7)
 
 # The missing-detail JSON sample cap (enough to eyeball, never the list).
@@ -176,10 +204,22 @@ _STOP_EXIT_CAP_S = 300.0
 _UNREACHABLE_CAP_S = 120.0
 
 _STATE_VIEW = "server_cluster/monitor/non_daily/task_state"
+# what remains in each task's ledger (the not-done sample, failed first)
+_REMAINING_VIEW = "server_cluster/monitor/non_daily/remaining"
+# rows per service per level in that sample (an eyeball list — the exact
+# counts ride the task_state view)
+_REMAINING_SAMPLE = 25
 _UPSERT_WRITE = ("server_cluster/monitor/non_daily/non_daily_task_state/"
                  "upsert_state")
 _RECORD_RERUN_WRITE = ("server_cluster/monitor/non_daily/"
                        "non_daily_task_state/record_rerun")
+# the chunk-ledger reaper (the evaluate pass's first act — a chunked
+# run still marked running whose heartbeat is dead is interrupted, and
+# its running chunks fall back to pending for the next resume)
+_REAP_RUN_WRITE = ("server_cluster/monitor/non_daily/non_daily_task_state/"
+                   "reap_run")
+_REAP_CHUNKS_WRITE = ("server_cluster/monitor/non_daily/"
+                      "non_daily_progress/reap_running_chunks")
 
 # Reserved params the checker itself consumes; everything else in a
 # config's params is passed to the view renderer as a slot arg.
@@ -261,9 +301,15 @@ class NonDailyOps:
 
     def inventory(self) -> NonDailyInventoryResponse:
         """Every non-daily tier's tasks: the orchestration steps merged
-        with their check configs and current state rows."""
+        with their check configs and current state rows. A chunked run
+        still marked running whose child is gone is REAPED first (the
+        evaluate pass's own reaper): a killed crawl must read
+        interrupted — its running rows back to pending — the moment
+        progress is checked, not only at the next evaluate."""
         configs = NonDailyCheckConfig.load_all()
+        self.reap_dead_runs()
         states = self._fetch_states()
+        remaining = self._fetch_remaining()
         rows: list[NonDailyTaskRow] = []
         for tier in NON_DAILY_TIERS:
             try:
@@ -273,6 +319,7 @@ class NonDailyOps:
             for step in plan.steps:
                 cfg = configs.get(step.script)
                 state = states.get(step.script, {})
+                open_items = remaining.get(step.script, {"chunks": [], "units": []})
                 rows.append(NonDailyTaskRow(
                     service=step.script, tier=tier, step=step.num,
                     script=step.script, args=step.args,
@@ -287,7 +334,27 @@ class NonDailyOps:
                     attempts=state.get("attempts", 0),
                     last_check_at=_iso_or_none(state.get("last_check_at")),
                     last_rerun_at=_iso_or_none(state.get("last_rerun_at")),
-                    next_check_at=_iso_or_none(state.get("next_check_at"))))
+                    next_check_at=_iso_or_none(state.get("next_check_at")),
+                    run_state=state.get("run_state", 0),
+                    run_state_label=state.get("run_state_label"),
+                    run_started_at=_iso_or_none(
+                        state.get("run_started_at")),
+                    run_updated_at=_iso_or_none(
+                        state.get("run_updated_at")),
+                    chunk_kind=state.get("chunk_kind"),
+                    chunks_total=state.get("chunks_total", 0),
+                    chunks_done=state.get("chunks_done", 0),
+                    chunks_running=state.get("chunks_running", 0),
+                    chunks_failed=state.get("chunks_failed", 0),
+                    chunks_pending=state.get("chunks_pending", 0),
+                    units_total=state.get("units_total", 0),
+                    units_done=state.get("units_done", 0),
+                    units_running=state.get("units_running", 0),
+                    units_failed=state.get("units_failed", 0),
+                    units_pending=state.get("units_pending", 0),
+                    ledger_finished=state.get("ledger_finished"),
+                    remaining_chunks=list(open_items["chunks"]),
+                    remaining_units=list(open_items["units"])))
         return NonDailyInventoryResponse(tasks=rows)
 
     # ------------------------------------------------------------------
@@ -315,11 +382,19 @@ class NonDailyOps:
     ) -> dict[str, CheckVerdict]:
         """Run each config's check and upsert its verdict (one shared
         connection; a task's failure is its own check_failed verdict,
-        never the pass's)."""
+        never the pass's). The chunk-ledger reaper runs first: a
+        chunked run still marked running whose service heartbeat is
+        dead is interrupted (its running chunks fall back to pending),
+        so the verdicts and the backfill's due scan see the true
+        resume state."""
         tiers = service_tier_map()
         verdicts: dict[str, CheckVerdict] = {}
         conn = await get_db_connection_async()
         try:
+            reaped = await self._reap_stale_runs(conn)
+            if reaped:
+                logger.info("non-daily evaluate: reaped %d interrupted "
+                            "chunked run(s)", reaped)
             for cfg in configs.values():
                 verdict = await self._check_one(conn, cfg)
                 verdicts[cfg.service] = verdict
@@ -328,6 +403,38 @@ class NonDailyOps:
         finally:
             await conn.close()
         return verdicts
+
+    async def _reap_stale_runs(self, conn) -> int:
+        """Interrupt every chunked run whose child is gone: run_state
+        running + no live heartbeat (the STALE_AFTER_S bound) ->
+        interrupted, and its running chunks back to pending (the next
+        begin() resumes the ledger). Returns the re-set chunk count."""
+        reap_run = render_sql_write(_REAP_RUN_WRITE, STALE_AFTER_S)
+        await conn.execute(reap_run.sql, *reap_run.params)
+        reap_chunks = render_sql_write(_REAP_CHUNKS_WRITE)
+        status = await conn.execute(reap_chunks.sql, *reap_chunks.params)
+        # asyncpg's execute status ("UPDATE 3") carries the row count
+        parts = status.split()
+        return int(parts[-1]) if len(parts) > 1 and parts[0] == "UPDATE" \
+            else 0
+
+    def reap_dead_runs(self) -> int:
+        """The reaper on the inventory's own connection (sync face —
+        best-effort: a failed reap is logged and the read goes on, so
+        checking progress can never fail on it)."""
+        try:
+            return asyncio.run(self._reap_stale_runs_async())
+        except Exception:  # noqa: BLE001 — the read must not fail
+            logger.warning("non-daily inventory: stale-run reap failed",
+                           exc_info=True)
+            return 0
+
+    async def _reap_stale_runs_async(self) -> int:
+        conn = await get_db_connection_async()
+        try:
+            return await self._reap_stale_runs(conn)
+        finally:
+            await conn.close()
 
     # ------------------------------------------------------------------
     # the checks
@@ -523,6 +630,30 @@ class NonDailyOps:
             states[str(state["service"])] = state
         return states
 
+    def _fetch_remaining(self) -> dict[str, dict[str, list[str]]]:
+        """The capped not-done sample per service (sync face over the
+        remaining view): service -> {chunks: [...], units: [...]} —
+        what remains at the resume grain and at the data grain, failed
+        first."""
+        return asyncio.run(self._fetch_remaining_async())
+
+    async def _fetch_remaining_async(
+            self) -> dict[str, dict[str, list[str]]]:
+        view = render_sql_view(_REMAINING_VIEW, sample=_REMAINING_SAMPLE)
+        conn = await get_db_connection_async()
+        try:
+            rows = await conn.fetch(view.sql, *view.params)
+        finally:
+            await conn.close()
+        out: dict[str, dict[str, list[str]]] = {}
+        for row in rows:
+            items = out.setdefault(
+                str(row["service"]), {"chunks": [], "units": []})
+            # parent_key set = a data unit; NULL = a top-level chunk
+            level = "units" if row["parent_key"] is not None else "chunks"
+            items[level].append(str(row["chunk_key"]))
+        return out
+
     # ------------------------------------------------------------------
     # backfill (POST /non-daily/backfill)
     # ------------------------------------------------------------------
@@ -559,7 +690,7 @@ class NonDailyOps:
             if due_at is not None and due_at <= now:
                 due.append((service, state))
         reruns: list[NonDailyBackfillRerun] = []
-        for service, _state in due:
+        for service, state in due:
             step = self._tier_step(service)
             if step is None:
                 logger.warning("non-daily backfill: %s not found in its "
@@ -571,6 +702,25 @@ class NonDailyOps:
             record = NonDailyBackfillRerun(
                 service=service, tier=step.tier, module=step.script,
                 args=args, dry_run=req.dry_run)
+            # a STILL-RUNNING chunked repair is not re-driven: the
+            # evaluate pass's reaper already flipped dead runs to
+            # interrupted, so run_state=1 means a live child holds the
+            # repair set — spawning again would only dedupe (or worse,
+            # double-run a no-parallel-guard module). The ledger shows
+            # its progress; the interrupted ones ARE driven (the fresh
+            # child resumes past the ledger's done chunks).
+            if state.get("run_state") == NON_DAILY_RUN_STATE_CODE["running"]:
+                record.submitted = False
+                logger.info("non-daily backfill: %s repair already in "
+                            "flight (%d/%d chunks done) — not re-driven",
+                            service, state.get("chunks_done", 0),
+                            state.get("chunks_total", 0))
+                reruns.append(record)
+                continue
+            record.resumed = (
+                state.get("run_state")
+                == NON_DAILY_RUN_STATE_CODE["interrupted"])
+            record.chunks_done_at_drive = state.get("chunks_done", 0)
             if not req.dry_run:
                 record.submitted, record.exit_code, record.yields = (
                     self._drive_rerun(service, step.script, args,
@@ -578,9 +728,13 @@ class NonDailyOps:
                 record.state_after = self._recheck_one(configs, service)
             reruns.append(record)
         yields = sum(r.yields for r in reruns)
+        inflight = sum(1 for r in reruns
+                       if not r.submitted and not req.dry_run)
         detail = (f"{len(due)} due task(s), "
                   f"{'dry run' if req.dry_run else f'{len(reruns)} driven'}"
                   f": {', '.join(r.service for r in reruns) or 'none'}")
+        if inflight:
+            detail += f"; {inflight} already in flight (not re-driven)"
         if yields:
             detail += (f"; {yields} give-way stop(s) (higher-priority "
                        f"runs)")
@@ -601,10 +755,12 @@ class NonDailyOps:
         priority board (the module's service_config ``priority`` plus
         the tier step's ``src_host``): it waits out a strictly
         higher-priority orchestration run — or ANY same-src run —
-        before the submit, and one arriving mid-run stops the child
+        before its submit, and one arriving MID-RUN stops the child
         (owning-server stop), waits the blocker out, and resumes it as
-        a fresh child of the same tag — the force args make the
-        resumed run pick up where the stop left off. The running child
+        a fresh child of the same tag — the chunk ledger (the fresh
+        child's ChunkProgress.begin reconciles the predecessor's done
+        chunks) makes the resumed run pick up where the stop left off.
+        The running child
         sits ON the board (register_claim; released in a finally) so
         the runner's own steps give way to it symmetrically. Records
         the attempt + next weekly gate whatever the exit. Returns
@@ -868,6 +1024,20 @@ router = APIRouter(tags=["non-daily"])
 @router.get("/non-daily", response_model=NonDailyInventoryResponse)
 def non_daily_inventory(request: Request) -> NonDailyInventoryResponse:
     return request.app.state.non_daily.inventory()
+
+
+@router.post("/non-daily/reap", response_model=NonDailyReapResponse)
+def non_daily_reap(request: Request) -> NonDailyReapResponse:
+    """The dead-run reaper alone: a chunked run still marked running
+    whose child is gone (no live heartbeat — a recorded stop, or a
+    beat older than the staleness bound) is set interrupted, its
+    running rows back to pending. A progress READER asks for it right
+    before it reads (the board's and the stream's polls, throttled on
+    the API side) — before this the only regular reaper was the
+    Saturday evaluate pass, so a killed crawl read `running` on the
+    board for days."""
+    ops: NonDailyOps = request.app.state.non_daily
+    return NonDailyReapResponse(reaped_chunks=ops.reap_dead_runs())
 
 
 @router.post("/non-daily/evaluate",

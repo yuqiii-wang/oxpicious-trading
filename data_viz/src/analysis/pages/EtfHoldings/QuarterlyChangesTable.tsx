@@ -46,7 +46,7 @@ import {
   expandedTableHeadCellSx,
   expandedTableNumCellSx,
 } from "@/shared/styles/expanded-table-styles";
-import { UP_COLOR, DOWN_COLOR } from "@/theme/chart-palette";
+import { deltaColor, fmtDelta } from "@/theme/chart-palette";
 import { fmtNum } from "@/lib/series";
 import { fmtDate } from "@/shared/datetime";
 import type { QuarterlyCompositionQuarter } from "@shared/types";
@@ -67,9 +67,6 @@ interface Props {
   onExpandedChange?: (anyExpanded: boolean) => void;
 }
 
-/** Deltas with |v| below this many pp are treated as unchanged. */
-const DELTA_EPS = 0.005;
-
 /** Industry → normalized % of the quarter's TOTAL composition. */
 function normalizedWeights(q: QuarterlyCompositionQuarter): Map<string, number> {
   const m = new Map<string, number>();
@@ -80,18 +77,6 @@ function normalizedWeights(q: QuarterlyCompositionQuarter): Map<string, number> 
     );
   }
   return m;
-}
-
-/** Signed percentage-point delta: "+1.2" / "-0.45" / "±0". */
-function fmtDelta(v: number): string {
-  if (Math.abs(v) < DELTA_EPS) return "±0";
-  return (v > 0 ? "+" : "") + fmtNum(v, 2);
-}
-
-/** Semantic color for a delta (undefined = unchanged / muted). */
-function deltaColor(v: number): string | undefined {
-  if (Math.abs(v) < DELTA_EPS) return undefined;
-  return v > 0 ? UP_COLOR : DOWN_COLOR;
 }
 
 /** One industry's row in the comparison table. */

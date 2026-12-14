@@ -80,8 +80,8 @@ CREATE TABLE IF NOT EXISTS stats.sec_classification (
     parent_index_weight       NUMERIC(8,4),
     parent_index_is_primary   BOOLEAN       NOT NULL DEFAULT FALSE,
 
-    aum_yi                    NUMERIC(12,4),
-    owner_id                  TEXT,
+    aum                       NUMERIC(18,2),  -- 元 (yuan); ×1e8 of the CSV's 资产净值（亿元）
+    issuer_id                  TEXT,
     is_dummy                  BOOLEAN       NOT NULL DEFAULT FALSE,
     is_active                 BOOLEAN       NOT NULL DEFAULT TRUE,
 
@@ -112,8 +112,8 @@ COMMENT ON COLUMN stats.sec_classification.avg_shares           IS 'ETF only: av
 COMMENT ON COLUMN stats.sec_classification.parent_index_code     IS 'Hierarchy: ETF → tracking index code; stock → ONE ROW PER qualifying index (weight >2%, non-BROAD); index → empty string. PK component, never NULL.';
 COMMENT ON COLUMN stats.sec_classification.parent_index_weight   IS 'Stock only: weight_pct of the stock in its parent index. NULL for ETF/index.';
 COMMENT ON COLUMN stats.sec_classification.parent_index_is_primary IS 'TRUE for the single authoritative parent of a security. Stock: row with MAX(parent_index_weight) per code. ETF: TRUE iff ETF name (issuer/manager prefix + legal suffix stripped) exactly matches parent index name. Index: always FALSE (root of hierarchy).';
-COMMENT ON COLUMN stats.sec_classification.aum_yi                IS 'ETF only: net asset value (AUM) in 亿元 (100M yuan). Populated by build_classification.py from etf_index_map_all_*.csv 资产净值（亿元） column. NULL for index/stock.';
-COMMENT ON COLUMN stats.sec_classification.owner_id             IS 'Logical reference to stats.sec_owners.owner_id. ETF: matched fund manager (issuer). Stock: company name (NULL when no curated owner exists). Index: NULL. Populated by build_classification.py from database/sec_statics/sec_owners.json.';
+COMMENT ON COLUMN stats.sec_classification.aum                   IS 'ETF only: net asset value (AUM) in yuan (元) — scaled ×1e8 from the etf_index_map_all_*.csv 资产净值（亿元） column at build time (2026-12-09 unit consolidation). NULL for index/stock.';
+COMMENT ON COLUMN stats.sec_classification.issuer_id             IS 'Logical reference to stats.sec_issuers.issuer_id. ETF: matched fund manager (issuer). Stock: company name (NULL when no curated issuer exists). Index: NULL. Populated by build_classification.py from database/sec_statics/sec_issuers.json.';
 COMMENT ON COLUMN stats.sec_classification.is_dummy             IS 'TRUE for synthetic industry dummy indices (type=''index'', code like DUMMY_BANKS). Created one per industry_id to serve as parent_index_code for orphan ETFs (ETFs with no CSV-mapped tracking index). FALSE for all real indices, ETFs, and stocks.';
 COMMENT ON COLUMN stats.sec_classification.is_active            IS 'TRUE iff the security has >=1 record in the last year (trailing 365 days) in its identity table: index→stats.index_identity (bare 6-digit code), stock→stats.stock_identity (.SZ/.SS suffix), etf→stats.etf_identity (bare 6-digit code). FALSE for delisted ETFs, dead indices, and old stocks with no recent data. Dummy indices (is_dummy=TRUE) are always TRUE — they are synthetic parents for orphan ETFs and have no identity records of their own. Populated by build_classification (sector_industry/upsert.py) as a post-upsert SQL UPDATE.';
 
@@ -136,8 +136,8 @@ CREATE INDEX IF NOT EXISTS idx_sec_classification_primary_parent
     WHERE parent_index_is_primary = TRUE;
 
 CREATE INDEX IF NOT EXISTS idx_sec_classification_owner
-    ON stats.sec_classification (owner_id)
-    WHERE owner_id IS NOT NULL;
+    ON stats.sec_classification (issuer_id)
+    WHERE issuer_id IS NOT NULL;
 
 -- Partial covering index for the classification meta rows read by the
 -- data_viz nav trees (see data_viz/api/services/classification-cache.ts):

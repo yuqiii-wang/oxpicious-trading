@@ -6,5 +6,5 @@
       "table": "stats.debt_repo_fixing"
     }
   ],
-  "notes": "Repo fixing rates 回购定盘利率 FR/FDR history (date-ranged chunk JSON+CSV files, no per-date file). DB slice only: stats.debt_repo_fixing — the downloader's OWN data table, not stats.debt_identity (the family calendar any source advances). A session the table lacks queues the step; the downloader's content gate (downloads/_common ChunkCoverage) then requests only the chunk that owes a date. The fixing publishes 11:30, so the 16:00 chain always catches the day's session."
+  "notes": "Repo fixing rates 回购定盘利率 FR/FDR history (date-ranged chunk JSON+CSV files, no per-date file). DB slice only: stats.debt_repo_fixing — the downloader's OWN data table, not stats.debt_identity (the family calendar any source advances). A session the table lacks queues the step; the downloader's content gate (downloads/_common ChunkCoverage) then requests only the chunk that owes a date. The fixing publishes 11:30, so the nightly chain (21:00) always catches the day's session."
 }

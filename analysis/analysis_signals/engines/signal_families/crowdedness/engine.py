@@ -102,7 +102,7 @@ class CrowdTailEntry(RuleEntry):
 
     async def fetch_frame(self) -> pd.DataFrame:
         return await fetch_crowdedness_inputs(
-            self.conn, self.sec_type, self.codes,
+            self.read_conn, self.sec_type, self.codes,
         )
 
     def run(self, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:

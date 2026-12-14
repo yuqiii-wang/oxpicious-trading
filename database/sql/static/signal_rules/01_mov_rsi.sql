@@ -34,6 +34,22 @@ SELECT ld.code,
     "rsi10_fswing": {
       "meaning": "The Wilder failure swing on the measured-best buy window (2026-11-19: +2.14% pooled, hit 75%)",
       "trigger": "inside an rsi_10days tail3 episode: trough -> bounce high -> re-dip holding above the trough -> BUY the first cross back above the bounce high; BUY-only — same pattern constants and adaptive bars as rsi14_fswing"
+    },
+    "rsi_squeeze_buy": {
+      "meaning": "NO BUY (negative confidence): a bottom-tail breach fired out of a COMPRESSED 60-row close range — the compression -> breakdown premise inverts the pierce-reversion trigger (2026-11-27 noise study: marked +0.43% vs kept +2.09%)",
+      "trigger": "a fired bottom-tail BUY day whose 60-row close range (max-min over close) / price < 6%"
+    },
+    "rsi_quiet_sell": {
+      "meaning": "NO SELL (negative confidence): a top-tail breach fired in a VOLATILITY CONTRACTION — a drift, not a blow-off (marked +0.18% vs kept +1.42%)",
+      "trigger": "a fired top-tail SELL day whose rv20 sits 60%+ below its own yearly mean (rv20/mean252 - 1 < -0.60, shifted)"
+    },
+    "rsi_chop_sell": {
+      "meaning": "NO SELL (negative confidence): a top-tail breach in a RANGE-BOUND market — oscillation without net travel (Kaufman ER20 < 0.09; marked -0.22% / 44% vs kept +1.44% / 74%)",
+      "trigger": "a fired top-tail SELL day whose 20-row Kaufman efficiency ratio < 0.09"
+    },
+    "rsi_lone_buy": {
+      "meaning": "NO BUY (negative confidence): a bottom-tail breach that is the market's ONLY one that day — no participation, an idiosyncratic dip (marked +0.64% / 62% vs +2.08% / 73%)",
+      "trigger": "a fired bottom-tail BUY day on which <= 1 index of the run's universe fired the same action (silent below a 100-code universe)"
     }
   }
 }$json$::jsonb,

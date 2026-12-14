@@ -11,6 +11,7 @@ import { fetchJson } from "./_cache";
 import type {
   PeSecType,
   PeChartResponse,
+  PeRatioResponse,
   PeStreaksResponse,
 } from "@shared/types";
 
@@ -40,5 +41,21 @@ export function fetchPeStreaks(
   const qs = params.toString();
   return fetchJson<PeStreaksResponse>(
     `/api/analysis/pe/streaks${qs ? `?${qs}` : ""}`,
+  );
+}
+
+/** The code's daily PE ratio vs the SSE Composite benchmark
+ *  (analysis.pe_ratio + the benchmark's own PE series), one row per
+ *  benchmark date over a shared axis. */
+export function fetchPeRatio(
+  code: string,
+  secType: PeSecType,
+): Promise<PeRatioResponse> {
+  const params = new URLSearchParams();
+  if (code) params.set("code", code);
+  if (secType) params.set("sec_type", secType);
+  const qs = params.toString();
+  return fetchJson<PeRatioResponse>(
+    `/api/analysis/pe/ratio${qs ? `?${qs}` : ""}`,
   );
 }

@@ -106,10 +106,11 @@ class OrchestrationStep(BaseModel):
     not_before: str | None = Field(default=None, description=(
         "Publish gate 'HH:MM' Asia/Shanghai — the step holds until the "
         "clock passes it. Honored only while the gate is within "
-        "ORCHESTRATION_NOT_BEFORE_REACH_S (default 3h) ahead of now: the "
-        "16:00 nightly fire waits out a gate 30-60 min ahead; a run far "
-        "from it (the 07:15 back-fill, a midday manual run) starts at "
-        "once."))
+        "ORCHESTRATION_NOT_BEFORE_REACH_S (default 3h) ahead of now: "
+        "the nightly fire waits out a gate inside that reach (the "
+        "16:00-era fire waited out the 17:00 CSI gate 30-60 min ahead); "
+        "a run far from it (the 07:15 back-fill, a midday manual run, "
+        "the 21:00 fire long past a 17:00 gate) starts at once."))
 
 
 class OrchestrationPlan(BaseModel):
@@ -135,6 +136,28 @@ class OrchestrationRunRequest(BaseModel):
         "Run every step regardless of the arrangement (a manual re-run's "
         "escape hatch — the steps' own incremental guards still apply).")
     )
+    only_services: list[str] = Field(default_factory=list, description=(
+        "A TASK-level run: start ONLY the steps whose script is in this "
+        "list (every step of a named service in the tier file — a "
+        "service's steps share one arrangement verdict); the tier file's "
+        "other steps are not part of the run at all. Empty = the whole "
+        "tier. The maintainer's dependency-driven task driver "
+        "(server_cluster/maintainer/task_driver.py) posts one task-run "
+        "per ready task this way, so one outstanding task never re-runs "
+        "its whole tier. A second run is refused (409) only when it "
+        "overlaps a step another in-flight run of the same file holds — "
+        "never for the file as a whole.")
+    )
+    group: str | None = Field(default=None, description=(
+        "The drive group this run belongs to (the task driver stamps "
+        "one id on every task-run of a pass). Runs of the SAME group "
+        "never give way to each other on the priority board's "
+        "strictly-higher test — the driver has already ordered them by "
+        "dependency and priority (a build's downloads are settled before "
+        "it starts) and an unrelated higher-rank task-run of the same "
+        "pass must not park or stop it; the same-src rule still holds "
+        "across groups and within one. None = an ordinary tier run.")
+)
 
 
 class OrchestrationRunAccepted(BaseModel):
@@ -181,6 +204,15 @@ class OrchestrationRunStatus(BaseModel):
 class OrchestrationInFlightRun(BaseModel):
     tag: str
     file: str
+    scope: str = Field(default="tier", description=(
+        "tier = the whole file's arranged run (the nightly chain's "
+        "adopt-or-start contract); tasks = a task-level run restricted "
+        "to ``services`` (the dependency-driven task driver's — never a "
+        "stand-in for the tier: a client that adopts a run to mean "
+        "'the tier ran' must match scope 'tier')."))
+    services: list[str] = Field(default_factory=list, description=(
+        "The scripts of a task-level run's steps (empty on a whole-tier "
+        "run)."))
 
 
 class OrchestrationInFlightResponse(BaseModel):
@@ -188,6 +220,14 @@ class OrchestrationInFlightResponse(BaseModel):
         default_factory=list, description="Every tier run currently in "
         "flight (the maintainer's nightly chain adopts these instead of "
         "racing a manual / UI-triggered run).")
+    task_runs: bool = Field(
+        default=True, description=(
+        "This monitor's runner serves TASK-level runs (only_services, "
+        "2026-12-13). The maintainer's task driver reads it off this "
+        "response BEFORE its first task start: a monitor still on the "
+        "pre-task runner ignores only_services and would run a WHOLE "
+        "tier per task — its absence means 'not yet restarted onto it'."
+        ))
 
 
 class ArrangementTaskRow(BaseModel):
@@ -199,7 +239,8 @@ class ArrangementTaskRow(BaseModel):
     tier: str
     step: str
     freq: str = Field(description="The step's cadence label (daily | "
-                      "weekly | monthly | quarterly | semiannually; "
+                      "weekly | monthly | quarterly | semiannually | "
+                      "annually | once; "
                       "'unknown' when unconfigured). Residents "
                       "(is_resident — always live) are not arranged and "
                       "hold no row.")
@@ -256,6 +297,14 @@ class ArrangementRefreshResponse(BaseModel):
     check_failed_services: list[str] = Field(
         default_factory=list, description="Services whose pre-check "
         "probe errored — arranged due fail-open (a caution row each).")
+    repaired_services: list[str] = Field(
+        default_factory=list, description="Services arranged due on "
+        "MISSING-DATA evidence — re-prioritized to the top of the queue "
+        "(service_config priority + the arranger's repair bonus).")
+    scheduled_services: list[str] = Field(
+        default_factory=list, description="Services whose gap persisted "
+        "through a clean run — not due again until their next scheduled "
+        "start (the due status cleared; the evidence kept on the row).")
 
 
 class NonDailyTaskRow(BaseModel):
@@ -283,6 +332,43 @@ class NonDailyTaskRow(BaseModel):
     last_check_at: str | None = None
     last_rerun_at: str | None = None
     next_check_at: str | None = None
+    run_state: int = Field(default=0, description="The chunked-run "
+           "header (label domain non_daily_run_state): 0 idle | 1 "
+           "running | 2 interrupted | 3 done | 4 failed.")
+    run_state_label: str | None = Field(default=None, description="idle | "
+           "running | interrupted | done | failed; NULL = never ran "
+           "through the chunk-progress engine.")
+    run_started_at: str | None = None
+    run_updated_at: str | None = None
+    chunk_kind: str | None = Field(default=None, description="code | "
+           "month | file | source | run — what a chunk key is.")
+    chunks_total: int = 0
+    chunks_done: int = 0
+    chunks_running: int = 0
+    chunks_failed: int = 0
+    chunks_pending: int = 0
+    # the ledger's data-unit level (2026-12-06): one report period per
+    # code for the report crawls — the fine grain of "what is done,
+    # what remains"
+    units_total: int = 0
+    units_done: int = 0
+    units_running: int = 0
+    units_failed: int = 0
+    units_pending: int = 0
+    ledger_finished: bool | None = Field(
+        default=None,
+        description='"Is it all finished?" — every ledger row (chunks '
+                    'and units) done. None = the task never ran through '
+                    'the chunk engine (no rows).')
+    remaining_chunks: list[str] = Field(
+        default_factory=list,
+        description="The not-done top-level chunks (failed first, then "
+                    "the running one, then pending), capped — what "
+                    "remains at the resume grain.")
+    remaining_units: list[str] = Field(
+        default_factory=list,
+        description="The not-done data units ('<parent>/<unit>'), "
+                    "failed first, capped.")
 
 
 class NonDailyInventoryResponse(BaseModel):
@@ -290,6 +376,16 @@ class NonDailyInventoryResponse(BaseModel):
     configs and current completeness state."""
 
     tasks: list[NonDailyTaskRow]
+
+
+class NonDailyReapResponse(BaseModel):
+    """POST /non-daily/reap — the dead-run reaper alone (a progress
+    reader's pre-read): the chunk rows it set back to pending."""
+
+    reaped_chunks: int = Field(
+        0, description="running chunk rows of dead children set back to "
+                       "pending by this pass (0 = every running run has "
+                       "a live child).")
 
 
 class NonDailyEvaluateResponse(BaseModel):
@@ -326,6 +422,12 @@ class NonDailyBackfillRerun(BaseModel):
                         "as a fresh child).")
     state_after: str | None = Field(default=None, description="The "
                                     "post-rerun re-check verdict.")
+    resumed: bool = Field(default=False, description="The spawn picked "
+           "up an interrupted run (its chunk ledger keeps the done "
+           "items).")
+    chunks_done_at_drive: int = Field(default=0, description="Done "
+           "chunks the ledger already held when the drive submitted "
+           "the run — the resume's starting credit.")
 
 
 class NonDailyBackfillResponse(BaseModel):
@@ -336,3 +438,71 @@ class NonDailyBackfillResponse(BaseModel):
     due: list[str] = Field(default_factory=list)
     reruns: list[NonDailyBackfillRerun] = Field(default_factory=list)
     detail: str = ""
+
+
+class WorkloadThresholds(BaseModel):
+    """The watch's knobs (the monitor area's AreaConfig values, echoed
+    so a status reader can interpret the streaks without the config)."""
+
+    cpu_cores: float = Field(description="A sample is CPU-high at this "
+                             "many busy cores (machine-wide cpu_pct / "
+                             "core count).")
+    gpu_util_pct: float = Field(description="A sample is GPU-high at "
+                                "this device utilization while the pid "
+                                "holds GPU memory.")
+    sustain_s: float = Field(description="The continuous-high streak "
+                             "that fires the maintainer recycle.")
+    scan_s: float = Field(description="The detector pass cadence.")
+    cooldown_s: float = Field(description="Minimum time between two "
+                              "recycle requests for the same service.")
+
+
+class WorkloadRow(BaseModel):
+    """ONE (service, pid) life's continuous-high state at the last scan
+    — the streak clock the user rule describes: it grows while every
+    sample stays high, and ANY sample below a threshold resets it to
+    zero (the recycle fires only while the streak is still alive)."""
+
+    service: str
+    pid: int | None = None
+    high_now: bool = Field(default=False,
+                           description="The newest sample is high.")
+    kind: str | None = Field(default=None,
+                             description="cpu | gpu | cpu+gpu | None — "
+                             "which signals are high at the newest "
+                             "sample.")
+    streak_s: float = Field(default=0.0,
+                            description="The current continuous-high "
+                            "streak (0 when not high now).")
+    cores_now: float | None = Field(default=None,
+                                    description="The newest sample's "
+                                    "busy cores (cpu_pct × core count).")
+    gpu_util_now: float | None = Field(default=None,
+                                       description="The device "
+                                       "utilization at the newest "
+                                       "sample (host attribution).")
+    samples: int = Field(default=0, description="Audit rows in the "
+                         "scan window for this life.")
+    last_fired_at: str | None = Field(default=None,
+                                      description="When the recycle "
+                                      "last fired for this service "
+                                      "(any pid).")
+    cooldown_left_s: float | None = Field(default=None,
+                                          description="Seconds until "
+                                          "the service may fire again.")
+    recycle_state: str | None = Field(default=None,
+                                      description="The last pass's "
+                                      "action note (requested / "
+                                      "deferred / ineligible / ...).")
+
+
+class WorkloadStatus(BaseModel):
+    """GET /workload + POST /workload/scan — the watch's whole view."""
+
+    scanned_at: str
+    thresholds: WorkloadThresholds
+    rows: list[WorkloadRow] = Field(default_factory=list)
+    fired_recent: list[str] = Field(default_factory=list,
+                                    description="Services the watch "
+                                    "fired a recycle for inside the "
+                                    "cooldown window.")

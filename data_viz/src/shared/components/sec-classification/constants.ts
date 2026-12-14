@@ -3,6 +3,8 @@
  * SecClassificationNav.tsx (2026-10-20, >900-line split).
  */
 
+import type { NavItemKind } from "./navScope";
+
 export const ITEMS_PAGE_SIZE = 16;
 
 /** Default selection per sec_type. Applied ONCE on initial mount when the
@@ -31,7 +33,7 @@ export const ITEMS_PAGE_SIZE = 16;
  *  useNavDefaults picks which column-change handlers to invoke.
  */
 export const DEFAULTS_BY_KIND: Record<
-  "Index" | "ETF" | "Stock" | "Industry" | "Debt",
+  NavItemKind,
   { sectorId: string; industrySlug: string; itemCode: string; isStrategy: boolean }
 > = {
   Index: { sectorId: "BROAD", industrySlug: "broad_sse",     itemCode: "000001",    isStrategy: true },
@@ -50,4 +52,48 @@ export const DEFAULTS_BY_KIND: Record<
   // itself (`cgb`, the risk-free base every credit spread is measured
   // against). Industry-primary, so the LEFT column carries it.
   Debt:  { sectorId: "RATES", industrySlug: "cgb", itemCode: "cgb", isStrategy: false },
+  // Macro scope — the US + Global + CN macro tree (GET /api/macro/themes):
+  // sector US 美国宏观 → industry us_equity 美股指数 → SPX 标普500 (the
+  // headline US equity benchmark; the 'ust' curve default would need the
+  // tenor row this default machinery doesn't drive). Industry-primary,
+  // LEFT column.
+  Macro: { sectorId: "US", industrySlug: "us_equity", itemCode: "SPX", isStrategy: false },
+  // Entity scope — the holder registry (stats.sec_holders) classified by
+  // its own type / sub type: sector STATE 国有 → industry state_fund →
+  // 中央汇金资产管理有限责任公司 (the 汇金 seat: 43 securities over the
+  // report dates on 2026-12-06). The item code is the holder id itself
+  // (the entity's normalized name). Industry-primary, LEFT column. The
+  // tree is served with min_securities ≥ 1, so the default is always in it.
+  Entity: {
+    sectorId: "state",
+    industrySlug: "state_fund",
+    itemCode: "中央汇金资产管理有限责任公司",
+    isStrategy: false,
+  },
+  // Options scope — flat venue (SZSE/SSE/CFFEX) → underlyings; default SZSE
+  // 159919 (falls back to the venue's first underlying on SSE / CFFEX).
+  Options: {
+    sectorId: "OPTIONS",
+    industrySlug: "options",
+    itemCode: "159919",
+    isStrategy: false,
+  },
+  // Margin scope — strategy BROAD / 沪深300 (000300) when used with default
+  // single-item seeding; MarginTrends passes skipDefaults so industry-wide
+  // views open on L3 "All".
+  Margin: {
+    sectorId: "BROAD",
+    industrySlug: "broad_csi300",
+    itemCode: "000300",
+    isStrategy: true,
+  },
+  // Futures scope — venue (All/CFFEX/HKEX/SGX) × contract type (INDEX/BOND)
+  // → product chips; default IF 沪深300股指期货 (falls back to the venue's
+  // first product on HKEX / SGX).
+  Futures: {
+    sectorId: "INDEX",
+    industrySlug: "index",
+    itemCode: "IF",
+    isStrategy: false,
+  },
 };

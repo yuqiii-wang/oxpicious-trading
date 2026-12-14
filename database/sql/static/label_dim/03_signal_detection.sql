@@ -21,6 +21,40 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('action',     0, 'buy',    0),
     ('action',     1, 'sell',   1),
     ('action',     2, 'wait',   2),
+    -- debt_pb_rule (2026-12-13): the Short-Term Movs debt Policy Bound's
+    -- event classes (analysis.debt_policy_bound.event_rule) — the
+    -- episode-first HYSTERESIS machine on the yield−policy spread rank
+    -- (temp_scripts/debt_policy_bound_density_study_2026-12-13.py):
+    -- band_entry the top-zone entry (BUY, episode-first K=5),
+    -- band_entry_deep an entry that OPENS at the deep tier (rank >= .95,
+    -- the measured dy60 −27bp / marker-pct 86 grade), hyst_exit the
+    -- hysteresis exit (SELL — the rank falls to <= .60 while held; the
+    -- gap kills the whipsaw), deep_test the context marker for a fresh
+    -- deep press while ALREADY held (BUY reading, stance-neutral; the
+    -- treasury legs fire nothing — every CGB machine cell measured
+    -- placebo-grade)
+    ('debt_pb_rule', 0, 'band_entry',      0),
+    ('debt_pb_rule', 1, 'band_entry_deep', 1),
+    ('debt_pb_rule', 2, 'hyst_exit',       2),
+    ('debt_pb_rule', 3, 'deep_test',       3),
+    -- debt_ss_rule (2026-12-13): the Short-Term Movs debt Stock-Bond
+    -- See-Saw's event classes (analysis.debt_seesaw_signal.event_rule)
+    -- — the yield-high turn ladder + the driver's gated blow-off-floor
+    -- rotation (temp_scripts/debt_seesaw_density_study_2026-12-13.py):
+    -- high_turn the year-band turn (BUY — back inside the prior-252
+    -- 10/90 band after >= 3 rows above it, +0.134%/event hit 91.3%),
+    -- high_turn_deep the same day graded when the ended streak was >= 5
+    -- rows above the 5/95 band (+0.177% hit 93.6%), high_turn_120 the
+    -- quarter-band turn (+0.130%, 1.53 ev/y, every year 2020-26
+    -- positive), blowoff_floor the driver's blow-off episode-first
+    -- (K=5) in the yield's bottom-third zone with the see-saw gate on
+    -- (c120 > 0.05 — −0.180%/event t −9.2). The deep-floor SELL grade
+    -- measured OUT (weaker than its parent) and the SURGE tier is a
+    -- 2026 loser — both recorded, neither shipped
+    ('debt_ss_rule', 0, 'high_turn',       0),
+    ('debt_ss_rule', 1, 'high_turn_deep',  1),
+    ('debt_ss_rule', 2, 'high_turn_120',   2),
+    ('debt_ss_rule', 3, 'blowoff_floor',   3),
     -- oracle_action (2026-11-19): the hindsight oracle tier's action
     -- vocabulary (analysis.oracle_signals.action). v2 pivot grammar
     -- (same-day refactor): 0 buy (an ORDER-5 local min — the +-5-row
@@ -33,12 +67,12 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('oracle_action', 1, 'sell',      1),
     ('oracle_action', 2, 'no_action', 2),
     -- signal_type: the analysis_signals detection family (converted
-    -- 2026-10-10; registry order = pipeline order)
+    -- 2026-10-10; registry order = pipeline order). Codes 3/4
+    -- (options_wall / options_vix) RETIRED 2026-12-09 — the options
+    -- signal families removed (user-directed); the codes stay reserved
     ('signal_type', 0, 'mov_rsi',  0),
     ('signal_type', 1, 'bollinger', 1),
     ('signal_type', 2, 'ma_cross', 2),
-    ('signal_type', 3, 'options_wall', 3),
-    ('signal_type', 4, 'options_vix', 4),
     -- momentum (2026-10-15): the log-return momentum family — value
     -- axis ln(1 + momentum) of analysis.mov_ave_momentum (fixed 5/20d
     -- anchors + the vol-adaptive short/mid/long lookbacks); bars are
@@ -66,7 +100,7 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('signal_type', 7, 'hedge_pairs', 7),
     -- hp_rsi (2026-10-18, the two-layer merge): the hedge_pairs
     -- family's RSI-SOURCED ORCHESTRATION layer — the components'
-    -- existing Short-Term-Tech rsi signal rules (REAL mov_rsi rows,
+    -- existing Short-Term-Movs rsi signal rules (REAL mov_rsi rows,
     -- signal_type 0, at the market + leg codes) are the SOURCE, and
     -- the hedge pairs layer orchestrates them into the portfolio
     -- rules (hp_entry_legs_rsi / hp_exit_mkt_high /
@@ -227,56 +261,9 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('signal_sub_type', 2900, 'ma252_eg3pct', 2900),
     ('signal_sub_type', 2901, 'ma252_eg5pct', 2901),
     ('signal_sub_type', 2902, 'ma252_eg8pct', 2902),
-    -- options_wall (2026-10-12): the OI-wall breach family — SERIES
-    -- 40/41 (ow_put the put-wall BUY series, ow_call the call-wall
-    -- SELL series; thresholds only, no curve rows — the per-code
-    -- breach cells sit far under the curve emit floor), THRESHOLD
-    -- codes (series + 1) * 100 + width ordinal at 4100/4200/4201
-    -- (0.25% / 1% breach bars). The 2026-10-13 hit-and-bounce
-    -- additions at 4102/4103/4202: ow_put_center_vrp BUY (the close
-    -- within 1% above the put zone CENTER, VRP-gated; _rej the
-    -- VRP-fail twin) / ow_call_approach_rally SELL (the close within
-    -- 1.5% below the call cap on an up-day)
-    ('signal_sub_type', 40, 'ow_put', 40),
-    ('signal_sub_type', 41, 'ow_call', 41),
-    ('signal_sub_type', 4100, 'ow_put_025pct', 4100),
-    ('signal_sub_type', 4101, 'ow_put_025pct_rej', 4101),
-    ('signal_sub_type', 4102, 'ow_put_center_vrp', 4102),
-    ('signal_sub_type', 4103, 'ow_put_center_vrp_rej', 4103),
-    ('signal_sub_type', 4200, 'ow_call_025pct', 4200),
-    ('signal_sub_type', 4201, 'ow_call_100pct', 4201),
-    ('signal_sub_type', 4202, 'ow_call_approach_rally', 4202),
-    -- options_vix (2026-10-13): the 30d model-free vol-index fear-gauge
-    -- family — SERIES 42/43 (ovix_buy the BUY series, ovix_sell the
-    -- SELL/exit series; thresholds only, no curve rows — the per-code
-    -- event cells sit far under the curve emit floor), THRESHOLD codes
-    -- (series + 1) * 100 + ordinal at 4300..4304/4400. Value space =
-    -- corr_20d (the rolling vol-vs-spot corr): ovix_spike BUY (corr
-    -- < -0.8 & 5d vol slope > +10%), ovix_spike_hivol BUY (spike &
-    -- vol z252 > 1), ovix_rollover BUY (corr < -0.8 & the vol peak
-    -- confirmed rolling over), ovix_fear_unwind SELL (corr crosses up
-    -- through -0.5 after a deep-fear episode — the exit companion).
-    -- The 2026-10-14 populate additions (temp_scripts/
-    -- study_ovix_populate.py): ovix_deep_hivol BUY (corr < -0.8 &
-    -- vol z252 > 0.5, no spike required — the established-fear-regime
-    -- set, the study's set B softened so the thin 2023/2024 windows
-    -- clear the pooled gate) and ovix_spike_wide BUY (the panic spike
-    -- with the fear bar widened to corr < -0.75)
-    ('signal_sub_type', 42, 'ovix_buy', 42),
-    ('signal_sub_type', 43, 'ovix_sell', 43),
-    ('signal_sub_type', 4300, 'ovix_spike', 4300),
-    ('signal_sub_type', 4301, 'ovix_spike_hivol', 4301),
-    ('signal_sub_type', 4302, 'ovix_rollover', 4302),
-    ('signal_sub_type', 4303, 'ovix_deep_hivol', 4303),
-    ('signal_sub_type', 4304, 'ovix_spike_wide', 4304),
-    -- ovix_panic_peak BUY (2026-10-15, the vol30 value space): vol
-    -- escalates >= 5% past its prior 120-session max while still
-    -- spiking (slope5 > +10%) AND spot below its 5-sessions-ago close
-    -- — the panic-PEAK escalation leg (a fresh episode at the crisis's
-    -- new extreme, not its onset; the downside leg separates downside
-    -- fear from upside euphoria)
-    ('signal_sub_type', 4305, 'ovix_panic_peak', 4305),
-    ('signal_sub_type', 4400, 'ovix_fear_unwind', 4400),
+    -- ow_* / ovix_* (2026-10-12..19) RETIRED 2026-12-09 with the
+    -- options signal families (user-directed): series codes 40-43 and
+    -- threshold codes 4100-4307 / 4400 stay reserved
     -- momentum (2026-10-15): the log-return momentum family — SERIES
     -- 50..54 the five lookback axes (mom5/mom20 the FIXED 5/20d
     -- anchors, momshort/mommid/momlong the VOL-ADAPTIVE lookbacks of
@@ -371,22 +358,6 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('signal_sub_type', 5681, 'rf120_floor_bounce', 5681),
     ('signal_sub_type', 5682, 'rf252_floor_bounce', 5682),
     ('signal_sub_type', 5683, 'rf504_floor_bounce', 5683),
-    -- options_vix addition (2026-10-16): ovix_atr_break BUY — the
-    -- volatility-EXPANSION breakout: the spot day-return in close-to-
-    -- close ATR units beyond the k bar while the vol index slope5
-    -- fires (the 2026-10-15 grind-down class: fast vol repricing from
-    -- a low base where the corr (-0.80) and vol-ATH (+5%) legs both
-    -- stay unmet; k self-adaptive per cell from {2, 2.5, 3})
-    ('signal_sub_type', 4306, 'ovix_atr_break', 4306),
-    -- options_vix addition (2026-10-19): ovix_euphoria_peak SELL — the
-    -- panic-peak MIRROR (exit timing on the blow-off top): vol
-    -- escalates >= 5% past its prior 120-session max while still
-    -- spiking (slope5 > +10%) AND spot ABOVE its 5-sessions-ago close
-    -- — the upside-euphoria leg the buy legs deliberately exclude
-    -- (2024-10-08 stimulus top: 000852 n=1 +8.15% at the starvation
-    -- x0.5; the other codes' euphoria cells measured out — tops
-    -- continue, the asymmetry holding on the mirror side too)
-    ('signal_sub_type', 4307, 'ovix_euphoria_peak', 4307),
     -- ma_cross breadth additions (2026-10-16, block 5700+): the
     -- market-level breadth rules over the sec_type's own universe —
     -- the Zweig breadth thrust (the 10d EMA of adv/(adv+dec) from
@@ -414,7 +385,7 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- crash dates (the family traded the broad market, not the pair),
     -- and the same-day MA20 σ leg check was a custom depth gauge.
     -- hp_entry_legs_rsi (5812) replaces the four dd x z entries:
-    -- both legs' OWN Short-Term-Tech capitulation signal (Wilder
+    -- both legs' OWN Short-Term-Movs capitulation signal (Wilder
     -- RSI14 below its per-leg adaptive percentile tail) paired
     -- within ~5 traded days — roughly nearby, never exact-date;
     -- hp_catchup_rsi_hi (5813) replaces the MA20-z catch-up exits:
@@ -438,7 +409,7 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('signal_sub_type', 5813, 'hp_catchup_rsi_hi', 5813),
     -- hp_exit_mkt_high (2026-10-18, the per-code/portfolio vocabulary
     -- split): the market-exhaustion composite SELL — the broad
-    -- market's own short-term-tech HIGH-tail signal (RSI above its
+    -- market's own short-term-movs HIGH-tail signal (RSI above its
     -- adaptive upper tail, ~5d witness) coordinated at the PORTFOLIO
     -- level (response: the pair portfolio) — the highs counterpart of
     -- the entry's market-lows coordination. NOTE the vocabulary
@@ -610,6 +581,21 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- turn: the yield back below its year-high band after the HIGH
     -- streak (the leg BOUGHT)
     ('signal_sub_type', 5841, 'hp_debt_witness_level', 5841),
+    -- hp_debt_blowoff (2026-12-02, user-directed "try both direction
+    -- that for now only anchor debt curve sell only, also add buy as
+    -- well, also do opposite for index curve"): the DEBT mode's
+    -- blow-off MIRROR of the wash — SELL the index at its RSI blow-off
+    -- TOP tail within the ANCHOR WINDOW of a yield-SPIKE signal class
+    -- (a selloff rung — the yield at or above +zσ over its trailing
+    -- 20-row mean — or the recently-LOW level-RSI entry, NONE the
+    -- loosest at-least rung), under the MIRRORED LEVEL VETO (the yield
+    -- more than 10 → 5bp BELOW its trailing-year high — the yield
+    -- pressing its year high is the turn rule's territory) and the
+    -- same SEE-SAW ON; the bond leg's stance by the SAME recent-high
+    -- determination (BOUGHT at the selloff events — the axiom's
+    -- cheap-bond side, "add buy as well"); the response the index
+    -- leg's own forward blend
+    ('signal_sub_type', 5842, 'hp_debt_blowoff', 5842),
     -- signal_type 9 (2026-10-26, user-directed): the REBOUND family —
     -- the drop→rebound→resolution episodes of the ma-spread rebound
     -- study (temp_scripts/ma_spread_rebound_study.py +
@@ -767,11 +753,337 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('signal_sub_type', 6216, 'ewma_15pct', 6216),
     ('signal_sub_type', 6217, 'ewma_20pct', 6217),
     -- signal_type 13 + the nw_* block 6220-6235 RETIRED 2026-11-22:
-    -- the news_wash family was migrated into the amplifier tier
-    -- (signal_amplifier_type 'news' + the signal_amplifier_news
-    -- vocabulary below — the news states AMPLIFY the existing
-    -- families' signals, never create their own) and its rows and
-    -- labels deleted; the codes stay reserved.
+    -- the news_wash family was deleted (its rows and labels); the
+    -- codes stay reserved. (Its vocabulary briefly fed the removed
+    -- signal-amplification tier's news anatomy — that tier was
+    -- removed 2026-12-09, user-directed.)
+    -- signal_type 14 (2026-12-03): debt_rf — the ChinaBond yield-curve
+    -- Roof/Floor Trendlines signal family (strategy singleton + next-day
+    -- forecast on sec_type=4 'debt'; strictly causal off
+    -- analysis.debt_roof_floor_lines + estimates; house debt axiom:
+    -- yield high = BUY, yield low = SELL). Sub-types (block 6300+):
+    --   6300 debt_rf_reject           60d OLS channel roof rejection / floor bounce
+    --   6301 debt_rf_touch            60d OLS channel roof (>=85%) / floor (<=15%) entry
+    --   6302 debt_rf_trendline_reject 120d anchor trendline rejection / bounce
+    ('signal_type', 14, 'debt_rf', 14),
+    ('signal_sub_type', 6300, 'debt_rf_reject', 6300),
+    ('signal_sub_type', 6301, 'debt_rf_touch', 6301),
+    ('signal_sub_type', 6302, 'debt_rf_trendline_reject', 6302),
+    -- signal_type 15-18 (2026-12-07): the MONEY-FLOW families — the four
+    -- volume-weighted indicators the ma-spread pipeline materializes in
+    -- analysis.mov_ave_money_flow (its money_flow internal step). Each
+    -- indicator is its OWN signal type so the Short-Term Movs pick strip
+    -- can disable the ones a security's source cannot compute (no
+    -- turnover -> all four; close + turnover only, no published
+    -- high/low -> cmf and ad, whose whole content is the close's
+    -- position inside the day's range): vwap = the Volume-Weighted
+    -- Average Price (rolling 20/60-day + month-anchored, built from
+    -- typical price and turnover), mfi = the Money Flow Index (the
+    -- volume-weighted RSI), cmf = the Chaikin Money Flow, ad = the
+    -- Accumulation/Distribution line. Value source and input
+    -- availability: analysis.mov_ave_money_flow (input_mode).
+    ('signal_type', 15, 'vwap', 15),
+    ('signal_type', 16, 'mfi', 16),
+    ('signal_type', 17, 'cmf', 17),
+    ('signal_type', 18, 'ad', 18),
+    -- the MONEY-FLOW families' sub types (block 6400+), one block per
+    -- family. Both actions per sub type unless named: vwap20_cross /
+    -- vwapmo_cross = the close crossing the rolling 20-day / the
+    -- month-anchored VWAP; vwap20_stretch = the close k sigma-band
+    -- beyond the rolling VWAP; vwap20_bounce (BUY) = a pullback that
+    -- tags a rising VWAP and closes back above it; vwap20_reject (SELL)
+    -- = the mirror rally into a falling VWAP that stalls. mfi{W}_{p}pct
+    -- = the Money Flow Index below/above its own trailing per-code
+    -- quantile tail (W in {14, 10}); mfi{W}_fswing (BUY) = the Wilder
+    -- failure swing on the MFI; mfi14_div = the MFI-vs-price
+    -- divergence. cmf20_cross = the CMF(20) crossing a +/- buffer
+    -- band; cmf20_div = the CMF-vs-price divergence. ad_div = the
+    -- A/D-line-vs-price divergence; ad_osc_cross = the Chaikin
+    -- oscillator's zero-line cross; ad_mismatch = the A/D trend
+    -- against the price trend (accumulation / distribution).
+    ('signal_sub_type', 6400, 'vwap20_cross', 6400),
+    ('signal_sub_type', 6401, 'vwapmo_cross', 6401),
+    ('signal_sub_type', 6402, 'vwap20_stretch', 6402),
+    ('signal_sub_type', 6403, 'vwap20_bounce', 6403),
+    ('signal_sub_type', 6404, 'vwap20_reject', 6404),
+    ('signal_sub_type', 6410, 'mfi14_1pct', 6410),
+    ('signal_sub_type', 6411, 'mfi14_2pct', 6411),
+    ('signal_sub_type', 6412, 'mfi14_3pct', 6412),
+    ('signal_sub_type', 6413, 'mfi14_5pct', 6413),
+    ('signal_sub_type', 6414, 'mfi10_1pct', 6414),
+    ('signal_sub_type', 6415, 'mfi10_2pct', 6415),
+    ('signal_sub_type', 6416, 'mfi10_3pct', 6416),
+    ('signal_sub_type', 6417, 'mfi10_5pct', 6417),
+    ('signal_sub_type', 6420, 'mfi14_fswing', 6420),
+    ('signal_sub_type', 6421, 'mfi10_fswing', 6421),
+    ('signal_sub_type', 6422, 'mfi14_div', 6422),
+    ('signal_sub_type', 6430, 'cmf20_cross', 6430),
+    ('signal_sub_type', 6431, 'cmf20_div', 6431),
+    ('signal_sub_type', 6440, 'ad_div', 6440),
+    ('signal_sub_type', 6441, 'ad_osc_cross', 6441),
+    ('signal_sub_type', 6442, 'ad_mismatch', 6442),
+    -- signal_type 19 (2026-12-07): the SEESAW family — the Stock-Bond
+    -- See-Saw (股债跷跷板) as standalone rule cells (user-directed
+    -- "study Stock-Bond See-Saw ... implement it to analysis signal
+    -- short term tech to debt and reversely non-debt as new signal
+    -- rules"): the flight-to-quality wash — the index in its own RSI
+    -- bottom-tail capitulation (the mov_rsi bar machinery verbatim)
+    -- WHILE the code's OWN see-saw gauge is ON (the rolling Pearson
+    -- corr of its daily return with the 10Y CGB yield change above the
+    -- gauge bar — the analysis.debt_stock_bond_seesaw /
+    -- hedge-pairs-DEBT definition; POSITIVE = the see-saw). Measured
+    -- (temp_scripts/seesaw_signal_rules_study{,2}_2026-12-07.py, 10
+    -- test indices, strict T+1 blends, K=5): the ON gate improves
+    -- every wash cell (pooled t 2.2-3.3 at > 0); the stronger gauge
+    -- c120 > 0.05 sharpens to t 3.2-3.8; 4/6 years positive (2022 and
+    -- 2026 negative — the 2026 leg is the year-low-yield cluster the
+    -- hedge_pairs LEVEL VETO exists for; the time-shifted placebo
+    -- reads similar — the gate's value is the avoidance + the year
+    -- count, stated never dressed). ALL-BUY (the blow-off sell side
+    -- measured negative twice in the repo's record — the equity
+    -- asymmetry); at-least tail populations (no nested carve — the
+    -- hedge-trio precedent for monotone per-tail conditions); index
+    -- sec_type only; NOT live-wired. The reverse direction (equity ->
+    -- bond) lives in the debt scope of Short-Term Movs
+    -- (analysis.debt_seesaw_signal — the SeesawSignalStep).
+    ('signal_type', 19, 'seesaw', 19),
+    -- sub types (block 6500+): ss{w}_{p}pct = the RSI(w) bottom-p%
+    -- wash under the see-saw gate — w in {10, 14} (the measured best
+    -- windows), p in {1, 2, 3, 5} (the at-least tail grid).
+    ('signal_sub_type', 6500, 'ss10_1pct', 6500),
+    ('signal_sub_type', 6501, 'ss10_2pct', 6501),
+    ('signal_sub_type', 6502, 'ss10_3pct', 6502),
+    ('signal_sub_type', 6503, 'ss10_5pct', 6503),
+    ('signal_sub_type', 6504, 'ss14_1pct', 6504),
+    ('signal_sub_type', 6505, 'ss14_2pct', 6505),
+    ('signal_sub_type', 6506, 'ss14_3pct', 6506),
+    ('signal_sub_type', 6507, 'ss14_5pct', 6507),
+    -- signal_type 20 custom (2026-12-10 as 'simple'; renamed 'custom' 2026-12-12, user-directed): the CUSTOM rules tier — a
+    -- lightweight signal family with its OWN table pair
+    -- (analysis_signals.custom_rules + custom_signals, modelled on the
+    -- signal tier's signal_rules + history_signals), fired AS DEFINED
+    -- (no trend/regime cells, no measured gate/pooled verdict — the
+    -- evidence is informational). NOT in the SIGNAL_FAMILY_ENTRIES
+    -- registry: its own module analysis.analysis_signals.custom (the
+    -- valuation/risks tier shape), its own page
+    -- /analysis/signals/custom. First rule: open_close_gap; second
+    -- rule ema6_slope_gap (2026-12-11 as ma5_slope_gap; renamed +
+    -- rebased to the precomputed tech_stats EMA6 2026-12-12); third
+    -- rule ema6_slope_deacceleration (2026-12-12 as the SELL-ONLY
+    -- ema6_slope_drop; renamed + given the BUY mirror the same day —
+    -- the turn sub rule ema6_slope_turn 6602 REMOVED 2026-12-12,
+    -- user-directed).
+    ('signal_type', 20, 'custom', 20),
+    -- sub types (block 6600+): open_close_gap = the open-close-gap
+    -- rule v3 (2026-12-10) — the day's GAP = its move in σ units on
+    -- EITHER gauge (open-to-close |close-open| or close-to-close
+    -- |close-prev|, each vs its own trailing 255-row std, shifted 1);
+    -- the day's gap READING is the larger. BUY on a quiet day (gap <
+    -- 0.6σ, both gauges) closing a ≥5-traded-day stretch with ≥60%
+    -- down-gap days (a DOWN move > 0.6σ on either gauge) containing a
+    -- displacement (≥1 day >1.25σ or ≥2 days >1σ, either gauge,
+    -- direction-neutral); the cutoff = that most recent stretch's
+    -- first day; SELL the exact mirror on up-gap days (exit timing).
+    ('signal_sub_type', 6600, 'open_close_gap', 6600),
+    -- 6601 ema6_slope_gap (2026-12-11 as ma5_slope_gap; EMA6 + rename
+    -- 2026-12-12, user-directed "update to EMA6, and correct naming as
+    -- well to EMA6, and there is existing EMA6 in analysis so do not
+    -- duplicate calculation"): the custom tier's second rule — the
+    -- narrow-gap fade of a consistent EMA6 trend stretch. The PREV
+    -- stretch (>= 5 consecutive traded days, ending the day BEFORE the
+    -- trigger) of CONSISTENT EMA6 slope sign (EMA6 = the PRECOMPUTED
+    -- stats.*_tech_stats.ema6 — span 6, the recursive EMA whose recent
+    -- days carry exponentially heavier weight, read never recomputed,
+    -- the macd family's value-source precedent; was an SMA5 at the
+    -- rule's first build, an in-engine EMA5 for one day);
+    -- slope = EMA6 vs its prior-row value — every daily slope the same
+    -- sign); the trigger day's gap reading (the SAME shared gauge the
+    -- open_close_gap rule reads — the larger of open-to-close and
+    -- close-to-close, each vs its own trailing 255-row std, shifted 1)
+    -- is NARROW: < 0.4σ, both gauges quiet. slope > 0 (a rising-EMA6
+    -- stretch) → SELL (exit timing); slope < 0 (a falling-EMA6 stretch)
+    -- → BUY (reversal). One fire per stretch episode (the first
+    -- narrow-gap day inside each consecutive qualifying run — the
+    -- open_close_gap episode convention); the cutoff = the stretch's
+    -- first day.
+    ('signal_sub_type', 6601, 'ema6_slope_gap', 6601),
+    -- 6603 ema6_slope_deacceleration (2026-12-12 as the SELL-ONLY
+    -- 'ema6_slope_drop'; RENAMED + given the BUY MIRROR the same day,
+    -- user-directed "rename EMA6 Slope Drop to EMA6 Slope
+    -- Deacceleration, then mirror Sell for EMA6 Slope Deacceleration
+    -- to implement for Buy as well"; the turn sub rule 6602
+    -- 'ema6_slope_turn' REMOVED the same day): the custom tier's
+    -- THIRD rule. The SAME shared EMA6 machinery (EMA6 = the
+    -- precomputed tech_stats ema6, read never recomputed; slope =
+    -- EMA6 vs its prior-row value) with a different TRIGGER. The
+    -- slope precondition UPDATED the same day (user-directed "update
+    -- in EMA6 Slope Drop, slope at least two days be higher than
+    -- average to trigger sells" — the >= 5-day consistent-rising run
+    -- became the ABOVE-AVERAGE run, mirrored to the BELOW-AVERAGE
+    -- run on the buy side): the PREV stretch = the last >= 2
+    -- consecutive traded days whose EMA6 slope sat on ONE side of
+    -- its own trailing 255-row average (the mean of the PRIOR
+    -- window's slopes, min 60, shifted 1 — the day's own slope never
+    -- enters its own average) — all HIGHER (an above-average climb,
+    -- the sell side) or all LOWER (a below-average decline, the buy
+    -- side), ending the day BEFORE the trigger. The TRIGGER: the
+    -- day's gap reading (the SAME shared gauge the open_close_gap
+    -- rule reads — the larger of open-to-close and close-to-close,
+    -- each vs its own trailing 255-row std, shifted 1) is BIG:
+    -- > 1.0σ (EMA6_DEACC_GAP_BAR — the rule fires BEYOND the bar,
+    -- unlike the two gap rules' quiet/narrow fires under theirs),
+    -- AND the day is a REAL DEACCELERATION of its stretch's side:
+    -- the curvature (the slope's own one-row change) turned AGAINST
+    -- it beyond a 0.002%-of-close noise floor — NEGATIVE on the
+    -- above-average climb (the rollover → SELL, exit timing;
+    -- user-directed "do not sell if curve is accelerating, or almost
+    -- unchange, i.e., curvature changes signs"), POSITIVE on the
+    -- below-average decline (the fall deaccelerating → BUY,
+    -- reversal). Every qualifying day fires (fired as defined — a
+    -- second big day inside the same above/below-average run fires
+    -- again); the cutoff = the above/below-average stretch's first
+    -- day; the recorded signal is the trigger day's gap in σ units
+    -- vs reference 1.0 (excess POSITIVE — the fires sit beyond the
+    -- bar).
+    ('signal_sub_type', 6603, 'ema6_slope_deacceleration', 6603),
+    -- 6604 no_jump (2026-12-13, user-directed "in analysis custom signal,
+    -- add a new family no jump, that is no action of sell nor buy if close
+    -- to close has a large gap; study stats by 2 year audit what std
+    -- should be to set up as threshold, proof by recent future extremes
+    -- are coming near"): the custom tier's FOURTH rule and its first
+    -- NO-ACTION rule. The day's CLOSE-TO-CLOSE gap |close - prev close|
+    -- vs its own trailing 2y std (510 rows, min 60, shifted 1) — the
+    -- CLOSE gauge alone — reads BEYOND 4.5σ: the bar the 2-year audit
+    -- (2024-12-11..2026-12-11 over the three nightly scopes) set as the
+    -- SMALLEST one whose jump days stay within 3% of the days in every
+    -- scope AND whose next jump day comes within 5 traded rows at least
+    -- 2x as often as on the other days (33..47% vs 6..9%, every year
+    -- 2020..2026). Every jump day fires BOTH sides at a fixed NEGATIVE
+    -- confidence (-150bp): NO BUY and NO SELL — advice against the
+    -- action, never the inverse action; direction-neutral.
+    ('signal_sub_type', 6604, 'no_jump', 6604),
+    -- no-action 6605..6609 (2026-12-13, user-directed "about no jump in
+    -- custom analysis signals, study and add history 5d or more day ema
+    -- and ohlc and close to close gap as prior knowledge to make no
+    -- action decision, such as already observed large rise/falls in
+    -- earlier days, also study to improve the no action rules to
+    -- increase more actions; also study only what usually no action
+    -- rules should be, then implement as sub signal rules in custom
+    -- signals"): the custom tier's ONE-SIDED no-action rules. The
+    -- prior knowledge on a jump day (6604's bar) — the earlier days'
+    -- EMA6 move over the prior 5 rows, the day's turnover vs its own
+    -- prior-252-row mean, the ETF breadth (the share of the universe
+    -- jumping the same way) — decides the side: each rule fires its
+    -- ONE declined side at the fixed NEGATIVE confidence (-150bp)
+    -- where that action measured a loss on >= 5 of six lenses (row
+    -- mean / row hit / date-equal mean / the <= 2022 and >= 2023
+    -- halves / >= 2/3 of the years) and leaves the other side free;
+    -- no_jump keeps the direction-neutral remainder. 6605
+    -- no_capitulation_sell: NO SELL on the DOWN jump that reverts (an
+    -- index down jump on light turnover < 1.6x or after an observed
+    -- large fall, EMA6 <= -4% over the prior 5 rows; a stock down jump
+    -- after such a fall; an ETF down jump the market joined, or a lone
+    -- one without a large rise). 6606 no_breakout_sell: NO SELL on the
+    -- UP jump that continues (an index up jump under the 3x
+    -- volume-climax bar; any stock up jump; an ETF up jump the market
+    -- joined that does not land on an observed large rise). 6607
+    -- no_climax_buy: NO BUY on an index UP jump on a volume climax (>=
+    -- 3x the code's own normal amount). 6608 no_lone_jump_buy: NO BUY
+    -- on an ETF jump the market did not join (< 5% of the universe the
+    -- same way) — an up jump, or a down jump after an observed large
+    -- rise. 6609 no_panic_sell: the usual rule BEYOND the jump day —
+    -- NO SELL on an ETF NON-jump day whose close sits >= 3% below its
+    -- EMA6 (the panic-sell state; ETFs revert to their short average).
+    ('signal_sub_type', 6605, 'no_capitulation_sell', 6605),
+    ('signal_sub_type', 6606, 'no_breakout_sell', 6606),
+    ('signal_sub_type', 6607, 'no_climax_buy', 6607),
+    ('signal_sub_type', 6608, 'no_lone_jump_buy', 6608),
+    ('signal_sub_type', 6609, 'no_panic_sell', 6609),
+    -- no-action 7000+ (2026-12-13, user-directed "migrate them out to
+    -- as independent sub signal type rules ... follow the same set up
+    -- logic as a proper rule as typical buy/sell signals but it is for
+    -- no action with negative confidence score"): the INVALIDATION
+    -- rules of engines/no_action as their OWN signal_sub_type under
+    -- the family they invalidate (signal_type stays the family). Code
+    -- = 7000 + the retired no_action_reason code (the overlay table's
+    -- reason vocabulary — analysis_signals.no_action_signals retired
+    -- with the migration; only the ACTIVE rules of
+    -- NO_ACTION_ACTIVE_RULES carry codes; the declined buy/sell side
+    -- rides the row's action + the NEGATIVE confidence, the ✕-crossed
+    -- NO BUY / NO SELL conventions). 7019 stays reserved for the
+    -- implemented-but-inactive ma_orderly_bounce_buy.
+    -- 7007 rf_squeeze_break (rf_break, NO BUY): roof/floor break out
+    -- of a compressed 20-row close range (false breakout, floor side)
+    ('signal_sub_type', 7007, 'rf_squeeze_break', 7007),
+    -- 7008 rsi_squeeze_buy (mov_rsi, NO BUY): bottom-tail breach out
+    -- of a compressed 60-row close range
+    ('signal_sub_type', 7008, 'rsi_squeeze_buy', 7008),
+    -- 7009 mom_squeeze_buy (momentum, NO BUY): bottom-tail log-return
+    -- breach out of a compressed 20-row close range
+    ('signal_sub_type', 7009, 'mom_squeeze_buy', 7009),
+    -- 7010 rebound_squeeze_buy (rebound, NO BUY): capitulation /
+    -- reclaim trigger out of a compressed 20-row close range
+    ('signal_sub_type', 7010, 'rebound_squeeze_buy', 7010),
+    -- 7011 crowd_squeeze_buy (crowdedness, NO BUY): crowd trigger on
+    -- an index in a compressed 20-row close range
+    ('signal_sub_type', 7011, 'crowd_squeeze_buy', 7011),
+    -- 7012 rsi_quiet_sell (mov_rsi, NO SELL): top-tail breach in a
+    -- volatility contraction (a drift, not a blow-off)
+    ('signal_sub_type', 7012, 'rsi_quiet_sell', 7012),
+    -- 7013 boll_quiet_sell (bollinger, NO SELL): +k band pierce in a
+    -- volatility contraction
+    ('signal_sub_type', 7013, 'boll_quiet_sell', 7013),
+    -- 7014 ma_quiet_sell (ma_cross, NO SELL): failed-rally / washout
+    -- sell in a volatility contraction (ma20_retest scope)
+    ('signal_sub_type', 7014, 'ma_quiet_sell', 7014),
+    -- 7015 macd_quiet_sell (macd, NO SELL): cross-down in a
+    -- volatility contraction
+    ('signal_sub_type', 7015, 'macd_quiet_sell', 7015),
+    -- 7016 macd_tiny_cross (macd, NO BUY): cross-up whose |histogram|
+    -- is a rounding-scale share of price
+    ('signal_sub_type', 7016, 'macd_tiny_cross', 7016),
+    -- 7017 rsi_chop_sell (mov_rsi, NO SELL): top-tail breach in a
+    -- range-bound market (low Kaufman efficiency — oscillation
+    -- without net travel)
+    ('signal_sub_type', 7017, 'rsi_chop_sell', 7017),
+    -- 7018 rebound_volcontr_buy (rebound, NO BUY): capitulation
+    -- trough-break in a volatility lull (rv20 contracted against rv60)
+    ('signal_sub_type', 7018, 'rebound_volcontr_buy', 7018),
+    -- 7020 rf_floor_quiet_buy (rf_break, NO BUY): floor-side
+    -- roof/floor break in a volatility contraction (a drift through
+    -- the floor, not a washout)
+    ('signal_sub_type', 7020, 'rf_floor_quiet_buy', 7020),
+    -- 7021 mom_lone_buy (momentum, NO BUY): a momentum bottom-tail
+    -- breach that is the market's only one that day (no participation
+    -- — an idiosyncratic dip)
+    ('signal_sub_type', 7021, 'mom_lone_buy', 7021),
+    -- 7022 mom_lone_sell (momentum, NO SELL): a momentum top-tail
+    -- breach that is the market's only one that day (an idiosyncratic
+    -- pop)
+    ('signal_sub_type', 7022, 'mom_lone_sell', 7022),
+    -- 7023 rsi_lone_buy (mov_rsi, NO BUY): an RSI bottom-tail breach
+    -- that is the market's only one that day (no participation)
+    ('signal_sub_type', 7023, 'rsi_lone_buy', 7023),
+    -- 7024 crowd_lone_sell (crowdedness, NO SELL): a crowd pile-in /
+    -- euphoria sell that at most 3 indices fire that day (a one-name
+    -- crowd reading)
+    ('signal_sub_type', 7024, 'crowd_lone_sell', 7024),
+    -- 7025 ma_thin_turnover_buy (ma_cross, NO BUY, DORMANT): a
+    -- ma252_gap deep-gap trigger on thin turnover (day amount < 70%
+    -- of its 252d turnover MA — no participants)
+    ('signal_sub_type', 7025, 'ma_thin_turnover_buy', 7025),
+    -- 7026 macd_panic_sell (macd, NO SELL): a cross-down inside the
+    -- panic window (vol expanded vs rv60 AND a 60-row decline — the
+    -- Daniel-Moskowitz state; MACD lags, the rebound harvests)
+    ('signal_sub_type', 7026, 'macd_panic_sell', 7026),
+    -- 7027 crowd_lone_washout_buy (crowdedness, NO BUY): a
+    -- tech-washout trigger that at most 5 indices fire that day (one
+    -- pool's idiosyncratic hot-set collapse)
+    ('signal_sub_type', 7027, 'crowd_lone_washout_buy', 7027),
+    -- 7028 crowd_quiet_sell (crowdedness, NO SELL): a tech-euphoria
+    -- sell in a volatility contraction (rv20 below its trailing-year
+    -- mean — a drift, not a blow-off)
+    ('signal_sub_type', 7028, 'crowd_quiet_sell', 7028),
     -- analysis_cache_kind: analysis_signals.analysis_cache.kind — the
     -- generic intermediate-result cache's tenant (which analysis owns
     -- the row's cache jsonb)
@@ -803,9 +1115,15 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     --   its tenor — rallies, its yield at or below kσ under its trailing
     --   20-row mean — the index bought with the yield leg as the hedge;
     --   pair code '<index>~<curve>_<tenor>').
+    -- 3 debt_blowoff = hp_debt_blowoff (2026-12-02, the both-directions
+    --   rule — the wash's MIRROR on its OWN portfolio row: SELL the
+    --   index at its RSI blow-off TOP tail under the yield-SPIKE anchor
+    --   (the selloff rungs / the recently-low entry), BUY the bond;
+    --   pair code '<index>~<curve>_<tenor>').
     ('portfolio_sub_type', 0, 'trio_wash', 0),
     ('portfolio_sub_type', 1, 'spread', 1),
-    ('portfolio_sub_type', 2, 'debt_wash', 2);
+    ('portfolio_sub_type', 2, 'debt_wash', 2),
+    ('portfolio_sub_type', 3, 'debt_blowoff', 3);
 
 -- no_action_reason (2026-11-18): the NO-ACTION overlay tier's
 -- reason vocabulary — analysis_signals.no_action_signals.
@@ -955,186 +1273,3 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- of a drift, not a blow-off (the pile-in sells are never marked)
     ('no_action_reason', 28, 'crowd_quiet_sell', 28);
 
--- signal_amplifier (2026-11-18; the 2026-11-20 two-level split made
--- this the SUB-TYPE axis): the OHLCV-anatomy amplifier vocabulary —
--- analysis_signals.signal_amplification_history.sub_type (and the
--- bound amplifiers[] inside signal_amplification_rules.rule_params)
--- when the parent amplifier_type = signal_amplifier_type 'ohlcv' (0).
--- The close-only signal families' intraday strengthener: each code is
--- a recurring day-level OHLCV anatomy (gap/wick/volume shape) that
--- AMPLIFIES or DISCOUNTS the bound signal families' claims on that
--- day. Code order groups the BUY-side reversion amplifiers first, then
--- the continuation / SELL-side exit amplifiers, then the discount.
-INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
-    -- 0 flush_washout (探底洗出, BUY reversion): the lower wick >= its
-    -- trailing-252d q90 (the 探底回升 flush) on a down close with heavy
-    -- participation (amt_ratio_20 >= 1.5) — the capitulation washout
-    -- shape; amplifies the reversion families' BUY
-    ('signal_amplifier', 0, 'flush_washout', 0),
-    -- 1 gap_reclaim (低开收复, BUY reversion): down open (open <=
-    -- prev_close * (1 - GAP_RECLAIM_OPEN_BAR)) reclaimed by the close
-    -- (close >= prev_close) — the intraday reversal of an overnight
-    -- flush; amplifies the reversion families' BUY
-    ('signal_amplifier', 1, 'gap_reclaim', 1),
-    -- 2 breakout_confirm (放量突破确认, BUY continuation): close above
-    -- the prior valid day's high with heavy participation and a strong
-    -- close (close_pos >= 0.7) — the volume-confirmed breakout;
-    -- amplifies the continuation families' BUY
-    ('signal_amplifier', 2, 'breakout_confirm', 2),
-    -- 3 spike_blowoff (冲高回落放量, SELL exit): the upper wick >= its
-    -- trailing-252d q90 (冲高回落) with the close fading into the
-    -- bottom 30% of the day's range on heavy participation — the
-    -- blow-off shape; amplifies the exit-timing families' SELL
-    ('signal_amplifier', 3, 'spike_blowoff', 3),
-    -- 4 exhaustion_gap (高开低走竭尽, SELL exit): up open (open >=
-    -- prev_close * (1 + GAP_RECLAIM_OPEN_BAR)) on a red close (close <
-    -- open) — the exhaustion gap that failed intraday; amplifies the
-    -- exit-timing families' SELL
-    ('signal_amplifier', 4, 'exhaustion_gap', 4),
-    -- 5 dry_rebound (缩量弱反弹, BUY DISCOUNT): an up close on SHRINKING
-    -- participation (amt_ratio_20 <= 0.8) — the 缩量弱反弹; the rebound
-    -- is fade-prone, so the bound families' BUY is DISCOUNTED
-    -- (negative amplify_bp) rather than amplified
-    ('signal_amplifier', 5, 'dry_rebound', 5);
-
--- signal_amplifier_type (2026-11-20): the amplifier PARENT TYPE axis —
--- analysis_signals.signal_amplification_history.amplifier_type (and the
--- bound amplifiers[] inside signal_amplification_rules.rule_params):
--- which DATA DOMAIN an amplifier's day-level anatomy comes from. The
--- specific pattern under each type is the sub_type column, decoded via
--- 'signal_amplifier' when ohlcv, 'signal_amplifier_margin' when margin,
--- 'signal_amplifier_news' when news, 'signal_amplifier_erp' when erp (the
--- external_resource_audit resource_type/sub_type precedent).
-INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
-    -- 0 ohlcv: the K-line day anatomy amplifiers (gap / wick / volume
-    -- shapes) — the sub types decode via 'signal_amplifier'
-    ('signal_amplifier_type', 0, 'ohlcv', 0),
-    -- 1 margin: the 融资融券 margin-balance level amplifiers (rz_balance
-    -- vs its own trailing quantile bars) — the sub types decode via
-    -- 'signal_amplifier_margin'
-    ('signal_amplifier_type', 1, 'margin', 1),
-    -- 2 news (2026-11-22): the daily news-text MARKET-state amplifiers
-    -- (the migrated news_wash rules — the news states AMPLIFY the
-    -- existing families' signals, never create their own) — the sub
-    -- types decode via 'signal_amplifier_news'
-    ('signal_amplifier_type', 2, 'news', 2),
-    -- 3 erp (2026-11-29): the EQUITY-BOND PREMIUM market-state amplifiers
-    -- (analysis.debt_equity_premium of the broad-market source index —
-    -- 股债性价比, a MARKET-level valuation state merged per DATE onto
-    -- every code, the news precedent) — the sub types decode via
-    -- 'signal_amplifier_erp'
-    ('signal_amplifier_type', 3, 'erp', 3);
-
--- signal_amplifier_erp (2026-11-29): the ERP sub-type vocabulary (the
--- 'signal_amplifier_type' = 3 / erp branch). The equity-bond premium of
--- the broad-market source index (100/PE − the 10Y CGB yield, the
--- 沪深300 flagship — the sell-side textbook input) is a market-level
--- valuation STATE: as a standalone TRIGGER it has no edge at the 20-day
--- horizon (temp_scripts/hp_debt_erp_study_2026-11-29.py), as an
--- AMPLIFIER of the fired families it does (temp_scripts/
--- erp_signal_vs_amplifier_study_2026-11-29.py — the AmplificationEvidence
--- convention on the 10 study indices): the CHEAP regime (the premium's
--- rolling 3-year z >= +1.0: equities cheap vs bonds) strengthens the
--- BUY signals (rf_break +1.47pp t=4.75, mov_rsi +0.71pp t=3.30, momentum
--- +0.70pp t=3.07, crowdedness +0.98pp t=2.75), deepening with the z; the
--- premium ABOVE its own 60-row mean (cheapening in progress — CITIC's
--- trend-confirmed pivot) strengthens rf_break (+0.59pp) / bollinger
--- (+0.78pp) / mov_rsi, 6 of 6 years positive; the RICH regime (z <= -1.0)
--- strengthens the momentum family's SELL only (+0.60pp t=4.75) — it does
--- NOT discount buys (the dip-buying signals still work when equities are
--- expensive; the hypothesised BUY-discount measured flat).
-INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
-    -- 0 erp_cheap (股债性价比高位, BUY): erp_z_756 >= +1.0 — equities
-    -- cheap relative to bonds inside the premium's rolling 3-year channel
-    ('signal_amplifier_erp', 0, 'erp_cheap', 0),
-    -- 1 erp_rising (性价比回升, BUY): the premium above its own trailing
-    -- 60-row mean — cheapening in progress (price falling or yields
-    -- falling), the trend-confirmed cheap state
-    ('signal_amplifier_erp', 1, 'erp_rising', 1),
-    -- 2 erp_rich (股债性价比低位, SELL exit): erp_z_756 <= -1.0 — equities
-    -- expensive relative to bonds; strengthens the exit-timing SELL
-    ('signal_amplifier_erp', 2, 'erp_rich', 2);
-
--- signal_amplifier_margin (2026-11-20): the MARGIN sub-type vocabulary
--- (the 'signal_amplifier_type' = 1 / margin branch) — the 融资余额
--- (rz_balance; indices read the analysis.margin_index_series weighted
--- aggregate) LEVEL vs its own trailing-window quantile bars. LOW
--- balance = leverage washed out (low risk, price already lower) —
--- amplifies the reversion families' BUY; HIGH balance = leverage
--- crowding (fragility) — amplifies the exit-timing families' SELL.
-INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
-    -- 0 margin_washout (融资余额低位, BUY reversion): rz_balance at/below
-    -- its trailing-252d q10 bar (>= 120 obs, the day's own row included
-    -- — post-close record) — leverage de-risked; low risk + lower
-    -- price, amplifies the reversion families' BUY
-    ('signal_amplifier_margin', 0, 'margin_washout', 0),
-    -- 1 margin_crowding (融资余额高位, SELL exit): rz_balance at/above
-    -- its trailing-252d q90 bar (>= 120 obs, the day's own row included
-    -- — post-close record) — leverage crowding / fragility; amplifies
-    -- the exit-timing families' SELL
-    ('signal_amplifier_margin', 1, 'margin_crowding', 1);
-
--- signal_amplifier_news (2026-11-22): the NEWS sub-type vocabulary (the
--- 'signal_amplifier_type' = 2 / news branch — migrated from the deleted
--- news_wash detection family the same day): the daily news-text MARKET
--- state (text.news_text_daily, scope market_all) AMPLIFIES the existing
--- families' signals. The deep-negative states on the code's own drop
--- leg (price below its 5-rows-ago close) mark the capitulation washout
--- — BUY reversion amplification; the weekly rolling-5 aggregates
--- persist ~a quarter (the Heston-Sinha horizon finding) and fire
--- un-gated; the euphoric states on the drop leg are the "good news
--- can't lift it" divergence (BUY, the evidence block judges); the
--- weekly tone recovery is the one SELL exit. The nested family bar
--- grids collapsed to their primary (deepest measured) bars.
-INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
-    -- 0 sent_shock (情绪冲击, BUY reversion): sent_z <= -2.0 on the drop
-    -- leg — the deep sentiment-shock tail (+0.77% blend, excess
-    -- +0.50pp, t=3.80)
-    ('signal_amplifier_news', 0, 'sent_shock', 0),
-    -- 1 tone_panic (关键词情绪恐慌, BUY reversion): lex_tone_z <= -1.5 on
-    -- the drop leg — the down-family mention balance surging (+1.59%,
-    -- excess +1.31pp, t=4.65)
-    ('signal_amplifier_news', 1, 'tone_panic', 1),
-    -- 2 neg_wave (负面报道浪潮, BUY reversion): flow_neg >= 5 on the drop
-    -- leg — the strongly-negative article wave (+1.87%, excess
-    -- +1.60pp, t=6.70, the measured strongest single state)
-    ('signal_amplifier_news', 2, 'neg_wave', 2),
-    -- 3 quiet_cov (报道异常冷清, BUY reversion): flow_af <= -1.0 on the
-    -- drop leg — abnormally quiet coverage (the honest marginal
-    -- candidate, excess +0.26pp)
-    ('signal_amplifier_news', 3, 'quiet_cov', 3),
-    -- 4 sent_euphoria (情绪亢奋背离, BUY divergence): sent_z >= +1.5 on
-    -- the drop leg — "good news can't lift a falling market" (the
-    -- faithful divergence migration; the evidence block judges)
-    ('signal_amplifier_news', 4, 'sent_euphoria', 4),
-    -- 5 tone_euphoria (关键词亢奋背离, BUY divergence): lex_tone_z >= +1.5
-    -- on the drop leg (the divergence pair's tone leg)
-    ('signal_amplifier_news', 5, 'tone_euphoria', 5),
-    -- 6 week_neg_wave (周度负面浪潮, BUY reversion): sum(flow_neg,5) >= 10
-    -- — the week's negative wave (+0.77%/t=3.21 both regimes, fwd60
-    -- +4.18%)
-    ('signal_amplifier_news', 6, 'week_neg_wave', 6),
-    -- 7 week_tone (周度情绪恐慌, BUY reversion): mean(lex_tone_z,5) <= -1.0
-    -- — the week's tone panic (stress +5.90%/t=4.51 hit 78%, fwd60
-    -- +10.13% — the quarter drift's strongest carrier)
-    ('signal_amplifier_news', 7, 'week_tone', 7),
-    -- 8 week_shock (周度情绪冲击, BUY reversion): mean(sent_z,5) <= -1.0 —
-    -- the persistent weekly shock (stress +1.85%/t=2.57)
-    ('signal_amplifier_news', 8, 'week_shock', 8),
-    -- 9 shock_wave (情绪冲击浪潮, BUY reversion): sent_z <= -1.5 confirmed
-    -- by flow_neg >= 3, on the drop leg (+1.34%, excess +1.07pp,
-    -- t=5.35 — vs the shock alone +0.59%)
-    ('signal_amplifier_news', 9, 'shock_wave', 9),
-    -- 10 wave_disagree (情绪冲击分歧, BUY reversion): the shock + wave
-    -- confirmed again by cross-origin disagreement (disp_z >= 1.0):
-    -- +1.74%, excess +1.46pp, t=6.87, hit 64%
-    ('signal_amplifier_news', 10, 'wave_disagree', 10),
-    -- 11 tone_disagree (负面声浪分歧, BUY reversion): the keyword-tone
-    -- panic with high disagreement (lex_tone_z <= -1.5 & disp_z >= 1.0):
-    -- +1.90%, excess +1.63pp, t=7.09, hit 73% — the measured strongest
-    ('signal_amplifier_news', 11, 'tone_disagree', 11),
-    -- 12 week_tone_recovery (周度情绪修复, SELL exit): wt crosses up
-    -- through 0 after a deep wt episode within the 10-row lookback —
-    -- the ONE sell side that cleared the bar (exit timing; the
-    -- euphoria/coverage sells measured below-bar, tops continue)
-    ('signal_amplifier_news', 12, 'week_tone_recovery', 12);

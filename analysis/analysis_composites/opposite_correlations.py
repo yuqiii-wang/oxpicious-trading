@@ -303,6 +303,7 @@ async def fetch_offset_curves(
 
 async def run_opposite_correlations(
     conn,
+    read_conn,
     *,
     target_dates: Optional[Set[datetime.date]] = None,
     load_from: Optional[datetime.date] = None,
@@ -313,7 +314,10 @@ async def run_opposite_correlations(
 ) -> None:
     """Run the benchmark-offset correlation pipeline.
 
-    Reuses the caller's DB connection.
+    ``conn`` carries the writes and the OWN-target reads (the
+    stale-trailing bookkeeping and the post-write summary);
+    ``read_conn`` — the caller's lag-gated read route — carries the SRC
+    loads (baseline mean_closes, pool calendars, offset curves).
 
     Pipeline
       1. Load all (date, industry_id, pool_size, mean_close) rows from
@@ -391,13 +395,13 @@ async def run_opposite_correlations(
     pool_cal: dict[int, pd.DatetimeIndex] = {}
     if bounded:
         # analysis/analysis_composites/opposite_correlations/
-        # pool_calendars
+        # pool_calendars — SRC read, replica via the lag gate
         view = render_sql_view(
             "analysis/analysis_composites/opposite_correlations/"
             "pool_calendars",
             baseline_table=frag(BASELINE_TABLE),
         )
-        cal_rows = await conn.fetch(view.sql)
+        cal_rows = await read_conn.fetch(view.sql)
         for r in cal_rows:
             pool_cal.setdefault(r["pool_size"], []).append(r["date"])
         # Pin [ns]: a default-resolution DatetimeIndex (cudf.pandas picks
@@ -415,25 +419,27 @@ async def run_opposite_correlations(
     bound_args = [load_from] if bounded else []
     if filtered:
         # analysis/analysis_composites/opposite_correlations/
-        # industry_mean_closes_filtered
+        # industry_mean_closes_filtered — SRC read, replica via the
+        # lag gate
         view = render_sql_view(
             "analysis/analysis_composites/opposite_correlations/"
             "industry_mean_closes_filtered",
             baseline_table=frag(BASELINE_TABLE),
             codes=sorted(industry_ids),
         )
-        rows = await conn.fetch(view.sql, *view.params)
+        rows = await read_conn.fetch(view.sql, *view.params)
     else:
         # analysis/analysis_composites/opposite_correlations/
         # industry_mean_closes — the optional date bound rides as a
-        # fragment ($1 bound by the caller when bounded)
+        # fragment ($1 bound by the caller when bounded); SRC read,
+        # replica via the lag gate
         view = render_sql_view(
             "analysis/analysis_composites/opposite_correlations/"
             "industry_mean_closes",
             baseline_table=frag(BASELINE_TABLE),
             date_bound=frag(date_bound),
         )
-        rows = await conn.fetch(view.sql, *bound_args)
+        rows = await read_conn.fetch(view.sql, *bound_args)
     if not rows:
         logger.info("      -> no industry data; skipping.")
         return
@@ -450,8 +456,9 @@ async def run_opposite_correlations(
     # Per benchmark: (industry, pool, date) mean-of-member daily offsets.
     offset_curves: dict[str, pd.DataFrame] = {}
     for bench_code in benchmarks:
+        # SRC read — replica via the lag gate
         odf = await fetch_offset_curves(
-            conn, bench_code,
+            read_conn, bench_code,
             industry_ids=industry_ids if filtered else None,
             from_date=load_from if bounded else None,
         )

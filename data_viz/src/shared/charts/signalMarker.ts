@@ -13,17 +13,19 @@
  *
  * The NEGATIVE-confidence REJECT tier (2026-11-16): a signal row whose
  * confidence is negative is advice AGAINST its action (a negative SELL
- * = "do not sell at this price", never "buy") and draws the
- * CROSS-TRIANGLE instead — the action-colored filled triangle with a
- * contrasting ✕ overlaid on top (`crossedMarkerSpecs`; the legend icon
- * is a single-color outline composite). Distinct from the grey
- * no-action diamond (`rejectionMarkerSpec` — the gate-declined wait
- * rows): a reject negates a DIRECTION, a wait declines the trigger.
+ * = "do not sell at this price", never "buy") and draws the VETO CROSS
+ * instead — a SMALLER ✕ in the action's own color (green for no-buy,
+ * red for no-sell; `crossedMarkerSpec`, user-directed 2026-12-13,
+ * replacing the former action-triangle + white-✕ composite — the
+ * colored cross on a same-colored triangle would vanish, so the cross
+ * alone IS the marker). Distinct from the grey no-action diamond
+ * (`rejectionMarkerSpec` — the gate-declined wait rows): a reject
+ * negates a DIRECTION, a wait declines the trigger.
  *
  * `signalEventScatterSeries` (below) is the layer built ON the specs:
  * THE global action-marker scatter for a signal-history event list —
  * buy/sell triangles + the no-action diamond + the no-buy/no-sell
- * cross-triangles, one series per class, the selected-day emphasis —
+ * veto crosses, one series per class, the selected-day emphasis —
  * every chart that marks signal history draws it through here (the
  * vol-index and skew charts, the hedge-pair curves) instead of
  * hand-rolling the classes per builder.
@@ -32,7 +34,6 @@ import type { SeriesOption } from "echarts";
 import {
   DOWN_COLOR,
   NEUTRAL_FILL,
-  REJECT_CROSS_COLOR,
   UP_COLOR,
 } from "@/theme/chart-palette";
 
@@ -110,75 +111,44 @@ export function rejectionMarkerSpec(
 }
 
 // ---------------------------------------------------------------------------
-// The CROSS-TRIANGLE — the negative-confidence REJECT markers
+// The VETO CROSS — the negative-confidence REJECT markers
 // ---------------------------------------------------------------------------
 
-/** The ✕ overlay glyph — two crossing bars in a 14×14 box (poking past
- * the base triangle's corners at the same anchor). */
-const REJECT_CROSS_PATH =
-  "path://M0.71,2.54 L2.54,0.71 L13.29,11.46 L11.46,13.29 Z " +
-  "M11.46,0.71 L13.29,2.54 L2.54,13.29 L0.71,11.46 Z";
+/** The ✕ glyph in a 10×10 box — two crossing bars with a chunky ~26%
+ * relative stroke so it stays legible at the small standalone size
+ * (no triangle underneath anymore, so nothing hides the thin ends). */
+const VETO_CROSS_PATH =
+  "path://M0.92,-0.92 L10.92,9.08 L9.08,10.92 L-0.92,0.92 Z " +
+  "M9.08,-0.92 L10.92,0.92 L0.92,10.92 L-0.92,9.08 Z";
 
-/** The LEGEND icon composites — ONE single-color path per action
- * (outline triangle ring + the ✕ bars, the action's own color — the
- * legend cannot composite two glyphs, so on-canvas points draw the
- * richer two-glyph overlay below while the legend shows this). */
-const CROSSED_UP_COMPOSITE_PATH =
-  "path://M0,10 L11,10 L5.5,0 Z M1.98,8.8 L5.5,2.4 L9.02,8.8 Z " +
-  "M0.76,1.82 L2.32,0.26 L10.24,8.18 L8.68,9.74 Z " +
-  "M8.68,0.26 L10.24,1.82 L2.32,9.74 L0.76,8.18 Z";
-const CROSSED_DOWN_COMPOSITE_PATH =
-  "path://M0,0 L11,0 L5.5,10 Z M1.98,1.2 L5.5,7.6 L9.02,1.2 Z " +
-  "M0.76,8.18 L2.32,9.74 L10.24,1.82 L8.68,0.26 Z " +
-  "M8.68,9.74 L10.24,8.18 L2.32,0.26 L0.76,1.82 Z";
+/** Canonical veto-cross box (px) at scale 1 — SMALLER than the
+ * triangles (11×10) and the old white-✕ composite (~14px, retired
+ * 2026-12-13): a veto is an annotation on a day, not a trade. */
+const CROSS_SIZE = 9;
 
-/** The cross-triangle's resolved pair + legend icon for one action —
- * the NEGATIVE-confidence REJECT marker (2026-11-16): the action's own
- * filled triangle (the direction being negated) with the contrasting ✕
- * drawn ON TOP (two overlapped glyphs at the same anchor, the ✕ box
- * ~1.3× so it pokes past the triangle), plus the single-color
- * outline-composite the legend renders. Draw INSTEAD of the plain
- * triangle for a negative-confidence event — "do NOT buy/sell at this
- * price", never the inverse action. */
-export interface CrossedMarkerSpecs {
-  /** The action-colored filled triangle (the negated direction). */
-  triangle: SignalMarkerSpec;
-  /** The contrasting ✕ overlay (drawn after the triangle → on top). */
-  cross: SignalMarkerSpec;
-  /** The single-color outline composite — the LEGEND icon / series
-   *   symbol (canvas points override per item with the two glyphs). */
-  legend: SignalMarkerSpec;
-}
-
-export function crossedMarkerSpecs(
+/** The veto-cross marker for one action ("buy" | "sell") — the
+ * NEGATIVE-confidence REJECT marker: a SMALL ✕ in the action's OWN
+ * color (green — the buy hue — for no-buy, red — the sell hue — for
+ * no-sell) at the action's usual anchor. "Do NOT buy/sell at this
+ * price", never the inverse action; visually lighter than any
+ * actionable mark. Draw INSTEAD of the plain triangle for a
+ * negative-confidence event.
+ *  - scale      grows/shrinks the whole marker (1 = canonical).
+ *  - placement  "hug" (default): offset away from the bar (buy below,
+ *               sell above) — the OhlcChart markPoint placement;
+ *               "onPoint": centered on the data point. */
+export function crossedMarkerSpec(
   action: string,
   opts?: { scale?: number; placement?: "hug" | "onPoint" },
-): CrossedMarkerSpecs {
+): SignalMarkerSpec {
   const buy = action === "buy";
   const k = opts?.scale ?? 1;
   const hug = (opts?.placement ?? "hug") === "hug";
-  const offset: [number, number] = hug
-    ? [0, (buy ? BASE_HUG : -BASE_HUG) * k]
-    : [0, 0];
   return {
-    triangle: {
-      symbol: buy ? "triangle" : DOWN_TRIANGLE_PATH,
-      symbolSize: [BASE_SIZE[0] * k, BASE_SIZE[1] * k],
-      symbolOffset: offset,
-      itemStyle: { color: buy ? UP_COLOR : DOWN_COLOR },
-    },
-    cross: {
-      symbol: REJECT_CROSS_PATH,
-      symbolSize: [BASE_SIZE[0] * 1.3 * k, BASE_SIZE[0] * 1.3 * k],
-      symbolOffset: offset,
-      itemStyle: { color: REJECT_CROSS_COLOR },
-    },
-    legend: {
-      symbol: buy ? CROSSED_UP_COMPOSITE_PATH : CROSSED_DOWN_COMPOSITE_PATH,
-      symbolSize: [BASE_SIZE[0] * k, BASE_SIZE[1] * k],
-      symbolOffset: offset,
-      itemStyle: { color: buy ? UP_COLOR : DOWN_COLOR },
-    },
+    symbol: VETO_CROSS_PATH,
+    symbolSize: [CROSS_SIZE * k, CROSS_SIZE * k],
+    symbolOffset: hug ? [0, (buy ? BASE_HUG : -BASE_HUG) * k] : [0, 0],
+    itemStyle: { color: buy ? UP_COLOR : DOWN_COLOR },
   };
 }
 
@@ -223,9 +193,9 @@ export interface SignalMarkPointData extends SignalMarkerSpec {
  *  actionable events draw the buy/sell triangles, a no-action record
  *  (is_rejection — the owning strategy's gate declined — or the
  *  literal "wait" action) draws the grey diamond instead, and a
- *  NEGATIVE-confidence event (the REJECT tier) draws the cross-triangle
- *  of its action — the direction negated, never the inverse action. An
- *  inaction must never read as a trade. */
+ *  NEGATIVE-confidence event (the REJECT tier) draws the veto cross
+ *  of its action — a small ✕ in the action's own color. An inaction
+ *  must never read as a trade. */
 export interface SignalEventPoint {
   date: string;
   /** "buy" / "sell" — the event's recorded action. */
@@ -255,7 +225,7 @@ export type SignalEventClass =
 /** Classify one event into its marker class — the single decision
  * every marker surface (the scatter layer, the OhlcChart markPoints)
  * shares: wait / is_rejection → the grey no-action diamond; a
- * buy/sell event with NEGATIVE confidence → the cross-triangle of its
+ * buy/sell event with NEGATIVE confidence → the veto cross of its
  * own action (REJECT the action at this price); otherwise the plain
  * action triangle. Unknown action strings classify to null (nothing
  * draws). */
@@ -305,16 +275,16 @@ export interface SignalEventSeriesOpts {
  *  list on ONE value series: classifies the events into buy / sell /
  *  no-action / no-buy / no-sell (`signalEventClass`) via the shared
  *  specs and emits one scatter series per non-empty class (legend
- *  toggles classes individually). The REJECT classes' points draw the
- *  TWO-GLYPH overlay (the action-colored filled triangle + the
- *  contrasting ✕, per-item symbol overrides) while the series symbol
- *  stays the legend composite. `yByDate`
- *  resolves each event's marker y (the host curve's value that day);
- *  events without a finite value that day skip (honest gaps). The
- *  selected day's points grow + glow (see `SignalEventSeriesOpts`).
- *  No border anywhere — the flat spec fill as Short-Term Tech renders
- *  it (the ringed variant was removed 2026-10-19, user-directed: the
- *  boundary read as noise on the dense option charts). */
+ *  toggles classes individually). The REJECT classes draw the veto
+ *  cross (a small ✕ in the action's own color) exactly like the other
+ *  classes — series symbol and points share the one glyph.
+ *  `yByDate` resolves each event's marker y (the host curve's value
+ *  that day); events without a finite value that day skip (honest
+ *  gaps). The selected day's points grow + glow (see
+ *  `SignalEventSeriesOpts`). No border anywhere — the flat spec fill
+ *  as Short-Term Movs renders it (the ringed variant was removed
+ *  2026-10-19, user-directed: the boundary read as noise on the dense
+ *  option charts). */
 export function signalEventScatterSeries(
   events: readonly SignalEventPoint[],
   yByDate: Map<string, number | null | undefined>,
@@ -324,10 +294,6 @@ export function signalEventScatterSeries(
   const selected = opts?.selectedDate ?? null;
   const selectedKey = opts?.selectedKey ?? null;
   const z = opts?.z ?? 5;
-  const crossed = {
-    buy: crossedMarkerSpecs("buy"),
-    sell: crossedMarkerSpecs("sell"),
-  };
   const classes: Array<{
     key: SignalEventClass;
     name: string;
@@ -336,10 +302,8 @@ export function signalEventScatterSeries(
     { key: "buy", name: names[0], spec: signalMarkerSpec("buy") },
     { key: "sell", name: names[1], spec: signalMarkerSpec("sell") },
     { key: "noAction", name: names[2], spec: rejectionMarkerSpec() },
-    // the REJECT classes: the series-level symbol is the legend
-    // composite; the points draw the two-glyph overlay
-    { key: "noBuy", name: names[3], spec: crossed.buy.legend },
-    { key: "noSell", name: names[4], spec: crossed.sell.legend },
+    { key: "noBuy", name: names[3], spec: crossedMarkerSpec("buy") },
+    { key: "noSell", name: names[4], spec: crossedMarkerSpec("sell") },
   ];
   const out: SeriesOption[] = [];
   for (const cls of classes) {
@@ -347,7 +311,6 @@ export function signalEventScatterSeries(
       [string, number]
       | {
           value: [string, number];
-          symbol?: string;
           symbolSize: [number, number];
           symbolOffset: [number, number];
           itemStyle: SignalMarkerSpec["itemStyle"];
@@ -360,22 +323,6 @@ export function signalEventScatterSeries(
       const isSel = (selected != null && ev.date === selected)
         || (selectedKey != null && ev.key != null
           && ev.key === selectedKey);
-      if (cls.key === "noBuy" || cls.key === "noSell") {
-        // the two-glyph overlay: filled triangle FIRST, the ✕ ON TOP
-        // (same anchor — the cross pokes past the triangle's corners)
-        const glyphs = cls.key === "noBuy" ? crossed.buy : crossed.sell;
-        for (const glyph of [glyphs.triangle, glyphs.cross]) {
-          const spec = isSel ? emphasizeSignalMarker(glyph) : glyph;
-          data.push({
-            value: [ev.date, y],
-            symbol: spec.symbol,
-            symbolSize: spec.symbolSize,
-            symbolOffset: spec.symbolOffset,
-            itemStyle: spec.itemStyle,
-          });
-        }
-        continue;
-      }
       if (isSel) {
         const em = emphasizeSignalMarker(cls.spec);
         data.push({

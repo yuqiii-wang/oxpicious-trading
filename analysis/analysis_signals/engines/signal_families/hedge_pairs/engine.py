@@ -158,6 +158,22 @@ shipped sub type, ONE simple condition — the RESONANCE:
       leg); the response axis is the bond leg's own forward blend
       (debt/yield_high.py — why the turn and not the break).
 
+  hp_debt_blowoff (SELL, 5842 — the DEBT mode's blow-off MIRROR,
+      2026-12-02, user-directed "try both direction that for now only
+      anchor debt curve sell only, also add buy as well, also do
+      opposite for index curve"): the wash mirrored — the index in its
+      own RSI blow-off TOP tail within the ANCHOR WINDOW of a
+      yield-SPIKE signal class (a SELLOFF rung, its yield at or above
+      +zσ over its trailing 20-row mean, or the recently-LOW level-RSI
+      entry; NONE the loosest at-least rung), under the MIRRORED LEVEL
+      VETO (the yield MORE than 10 → 5 bp BELOW its trailing-year HIGH
+      — the yield pressing its year high is the turn rule's territory)
+      and the SAME SEE-SAW ON. SELL the index leg; the bond leg's
+      stance by the SAME recent-high determination — BOUGHT at the
+      selloff events (the axiom's cheap-bond side). The response axis
+      is the index leg's own forward blend (debt/blowoff.py — the
+      mirror's anatomy + the bond side's honest digest).
+
 The orchestrating rows (signal_type 7 at the 'A~B' pair codes, pooled
 both axes) carry the portfolio fragments run_family peels into the
 portfolio tables: _portfolio_rule_params (the construction),
@@ -292,7 +308,7 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, DebtSub, StandaloneSub,
 
     FAMILY = "hedge_pairs"
     PACKAGE = "hedge_pairs"
-    # FIVE shipped sub types: the trio co-wash (the market-wide wash
+    # SIX shipped sub types: the trio co-wash (the market-wide wash
     # bought through the pair) + the SPREAD convergence entry (2026-10-25,
     # user-directed one-buy-one-sell on the two curves' spread, no
     # benchmark) + the SPREAD top-tail EXIT (the same day, user-directed
@@ -304,11 +320,16 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, DebtSub, StandaloneSub,
     # with the yield leg as the hedge; since 2026-11-30 under the
     # yield-LEVEL veto and the SEE-SAW) + the DEBT-mode HIGH-yield turn
     # (2026-11-30: BUY the bond as the yield turns back below its
-    # trailing-year band high).
+    # trailing-year band high) + the DEBT-mode blow-off MIRROR
+    # (2026-12-02, user-directed "try both direction that for now only
+    # anchor debt curve sell only, also add buy as well, also do
+    # opposite for index curve": SELL the index at its RSI blow-off top
+    # tail under the yield-SPIKE anchor, the bond BOUGHT by the same
+    # recent-high determination).
     # The trio blow-off mirror stays the measured asymmetry check
     # (never shipped — coordinated tops continue).
     SUB_TYPES = ("hp_entry_trio", "hp_entry_spread", "hp_exit_spread",
-                 "hp_debt_wash", "hp_debt_yield_high")
+                 "hp_debt_wash", "hp_debt_yield_high", "hp_debt_blowoff")
     REGIME_FREE = True
     USES_TREND_SPLIT = False
     WRITES_TREND_DAYS = False        # composite pair codes are not
@@ -325,8 +346,10 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, DebtSub, StandaloneSub,
     # family: the all-industry-pairs chunks + the debt pairs
     debt_only: bool = False
 
-    def __init__(self, conn, sec_type, codes, boost: bool | None = None):
-        super().__init__(conn, sec_type, codes, boost=boost)
+    def __init__(self, conn, sec_type, codes, boost: bool | None = None,
+                 read_conn=None):
+        super().__init__(conn, sec_type, codes, boost=boost,
+                         read_conn=read_conn)
         self._pairs: list[dict] = []
         self._legs_df: pd.DataFrame | None = None
         self._comp: pd.DataFrame | None = None
@@ -351,20 +374,22 @@ class HedgePairTrioEntry(TrioSub, SpreadSub, DebtSub, StandaloneSub,
         population (a 4-curve pool would flip marginal cells against
         the full run — measured 2026-11-30: rsi10_10pct/buy at 000001
         and 000688); only the industry CHUNKS are skipped (run())."""
-        self._pairs = await resolve_hedge_pair_universe(self.conn)
+        self._pairs = await resolve_hedge_pair_universe(self.read_conn)
         legs = sorted(
             {p["leg_a"] for p in self._pairs}
             | {p["leg_b"] for p in self._pairs},
         )
         extra_legs: pd.DataFrame | None = None
         if cfg.HP_DEBT_MODE:
-            self._debt = DebtPairInputs(self.conn)
+            # the debt inputs' class (DebtPairInputs) is a pure fetch
+            # holder — construct it with the lag-gated READ conn
+            self._debt = DebtPairInputs(self.read_conn)
             if await self._debt.build():
                 extra_legs = self._debt.index_legs
             else:
                 self._debt = None
         self._legs_df, self._comp = await fetch_hedge_pair_components(
-            self.conn, legs, extra_legs_df=extra_legs,
+            self.read_conn, legs, extra_legs_df=extra_legs,
         )
         if self.debt_only:
             if self._debt is None:

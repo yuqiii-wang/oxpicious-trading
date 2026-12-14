@@ -1,6 +1,6 @@
 -- Daily data check — analysis_daily step 9
 -- (analysis.debt_analytics — since 2026-11-29, before
--- analysis_signals): each of the nine tables' max(date) vs its
+-- analysis_signals): each of the TWELVE tables' max(date) vs its
 -- OWN source frontier — the module's fetch templates' sources.
 --   equity_premium     vs EVERY index code's analysis.pe (index) dates
 --                      that have a treasury row (the pipeline inner-joins
@@ -16,8 +16,6 @@
 --                      newer on-demand --code row can only be a row the
 --                      nightly pass would have written the same night)
 --   curve_pca          vs stats.debt_treasury
---   curve_pca_loadings vs analysis.debt_curve_pca (one row per score date
---                      per tenor)
 --   carry              vs the treasury x repo-fixing dates
 --   ncd_policy_spread  vs the 1Y NCD curve dates (credit_curve codes
 --                      9/10/11 = ncd_aaa / ncd_aa_plus / ncd_aa, tenor 17
@@ -29,6 +27,15 @@
 --                      rule's table — write from each series' FIRST
 --                      session)
 --   roof_floor_estimates vs stats.debt_treasury (same)
+--   policy_bound       vs the treasury frontier (the policy-bound rows
+--                      date from each series' own yield dates — the
+--                      same frontier the roof/floor and see-saw tables
+--                      read; added 2026-12-13 — the slice was missing)
+--   seesaw_signal      vs the treasury frontier (the see-saw signal
+--                      rows date from each series' own yield dates —
+--                      the same frontier the roof/floor tables read;
+--                      the driver's own close calendar is a superset
+--                      of it)
 --   yield_streaks      an EPISODES table (no date column): its
 --                      max(end_date) vs the treasury frontier LAGGED 30
 --                      calendar days — a session where no series is in a
@@ -66,10 +73,6 @@ FROM (
            (SELECT MAX(date) FROM analysis.debt_curve_pca),
            (SELECT MAX(date) FROM stats.debt_treasury)
     UNION ALL
-    SELECT 'curve_pca_loadings',
-           (SELECT MAX(date) FROM analysis.debt_curve_pca_loadings),
-           (SELECT MAX(date) FROM analysis.debt_curve_pca)
-    UNION ALL
     SELECT 'carry',
            (SELECT MAX(date) FROM analysis.debt_carry),
            (SELECT MAX(f.date)
@@ -97,6 +100,21 @@ FROM (
     UNION ALL
     SELECT 'roof_floor_estimates',
            (SELECT MAX(date) FROM analysis.debt_roof_floor_estimates),
+           (SELECT MAX(date) FROM stats.debt_treasury
+             WHERE cb_10y IS NOT NULL)
+    UNION ALL
+    SELECT 'rsi_ranks',
+           (SELECT MAX(date) FROM analysis.debt_rsi_ranks),
+           (SELECT MAX(date) FROM stats.debt_treasury
+             WHERE cb_10y IS NOT NULL)
+    UNION ALL
+    SELECT 'policy_bound',
+           (SELECT MAX(date) FROM analysis.debt_policy_bound),
+           (SELECT MAX(date) FROM stats.debt_treasury
+             WHERE cb_10y IS NOT NULL)
+    UNION ALL
+    SELECT 'seesaw_signal',
+           (SELECT MAX(date) FROM analysis.debt_seesaw_signal),
            (SELECT MAX(date) FROM stats.debt_treasury
              WHERE cb_10y IS NOT NULL)
     UNION ALL

@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 async def run_margin_changes(
     conn,
+    read_conn,
     *,
     histories: dict[str, pd.DataFrame],
     tech_stats_by_sec_type: dict[str, pd.DataFrame],
@@ -48,6 +49,8 @@ async def run_margin_changes(
     Reuses the in-memory ``histories`` + ``tech_stats_by_sec_type``
     collected by the pipeline (no DB round-trip for source data). Always
     truncates + recomputes — new dates shift trend boundaries.
+    ``conn`` carries the writes; ``read_conn`` — the caller's lag-gated
+    read route — carries the SRC trading_amount fetch.
 
     Pipeline steps:
       1. Fetch trading_amount once for all sec_types.
@@ -59,7 +62,8 @@ async def run_margin_changes(
     Upserts its OWN analysis_identity row (margin_changes) internally.
 
     Args:
-        conn: asyncpg connection.
+        conn: asyncpg connection (writes).
+        read_conn: lag-gated read connection (SRC fetch).
         histories: {sec_type: DataFrame[code, date, rz_balance, rz_buy]}.
         tech_stats_by_sec_type: {sec_type: DataFrame with
             margin_balance_slope_ma5 per (code, date)}.
@@ -74,7 +78,8 @@ async def run_margin_changes(
     # detection.py via an equality join on the daily rows (episodes are
     # contiguous daily-row segments — no asof join required).
     sec_types_present = list(tech_stats_by_sec_type.keys())
-    trading_amt = await fetch_trading_amt(conn, sec_types_present)
+    # SRC read — replica via the lag gate
+    trading_amt = await fetch_trading_amt(read_conn, sec_types_present)
     logger.info(f"    -> fetched {len(trading_amt):,} trading_amount rows "
           f"({', '.join(sec_types_present)})")
 

@@ -6,8 +6,11 @@
 import { Router, type Request, type Response } from "express";
 import {
   getIndustryCurve,
-  getMarketBetaChart,
+  getMarketBetaBenchmarks,
+  getMarketBetaBeta,
+  getMarketBetaCharts,
   getMarketBetaChartByCode,
+  getMarketBetaIndexSeries,
   getMarketParticipation,
   listMarketBetaThemes,
   listMarketBetaStrategyThemes,
@@ -30,12 +33,19 @@ const router = Router();
 //     from stats.sec_classification (type='index'). Each industry's chip
 //     count = number of member indices in that industry.
 //
-//   GET /api/analysis/market-beta/chart?industry_id=BANKS
-//     Returns per-index close time series for ONE industry. One entry per
-//     member index, each with its raw daily close series. The frontend
-//     rebases each to 100 at the start of the visible (zoom) window.
+//   GET /api/analysis/market-beta/chart?industry_ids=BANKS,AI
+//     BATCHED chart fetch: one slice per requested industry — per-index
+//     close time series (one entry per member index, raw daily closes; the
+//     frontend rebases each to 100 at the start of the visible (zoom)
+//     window) + the precomputed mean/var aggregation rows per pool_size
+//     slice — plus the broad-market benchmark close series ONCE (they were
+//     duplicated into every per-industry response until 2026-12-12).
 //
-//   GET /api/analysis/market-beta/industry-curve?industry_id=BANKS
+//   GET /api/analysis/market-beta/benchmarks
+//     The broad-market benchmark close series alone (the multi-select
+//     overlay dropdown's data) — cached client-side per page.
+//
+//   GET /api/analysis/market-beta/industry-curve?industry_id=BROAD_SSE
 //     Returns ONE industry's composite close series only (stats.industry_
 //     basic_stats 'all' slice: the member indices' mean close rebased to 100
 //     at history start) — for a page that needs just the industry's own
@@ -51,9 +61,39 @@ router.get("/market-beta/strategy-themes", wrapAsync(async (req: Request, res: R
   res.json(await listMarketBetaStrategyThemes(exchange));
 }));
 
+router.get("/market-beta/benchmarks", wrapAsync(async (_req: Request, res: Response) => {
+  res.json({ benchmarks: await getMarketBetaBenchmarks() });
+}));
+
+/** GET /api/analysis/market-beta/index-series?codes=000001,399001
+ *  The LIGHT close + trading_amount daily series for the given index codes
+ *  — the shared read for panels that plot only close / turnover (the
+ *  market-trend overview used to pull the full OHLC+MA baseline bundle per
+ *  index). */
+router.get("/market-beta/index-series", wrapAsync(async (req: Request, res: Response) => {
+  const raw = strParam(req, "codes", { required: true });
+  const codes = raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+  res.json(await getMarketBetaIndexSeries(codes));
+}));
+
+/** GET /api/analysis/market-beta/beta
+ *    ?benchmark_code=000300&industry_ids=BANKS,AI&pool_size=all
+ *  The rolling OLS market beta (+ rolling correlation) for the selected
+ *  industries vs ONE broad-market benchmark — computed at read time from
+ *  the daily closes (industry composite 'all'-pool mean_close vs benchmark
+ *  close), no pipeline table. Drives the Beta & Excess view. */
+router.get("/market-beta/beta", wrapAsync(async (req: Request, res: Response) => {
+  const benchmarkCode = strParam(req, "benchmark_code", { required: true });
+  const rawIds = strParam(req, "industry_ids", { required: true });
+  const industryIds = rawIds.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+  const poolSize = strParam(req, "pool_size") ?? "all";
+  res.json(await getMarketBetaBeta(benchmarkCode, industryIds, poolSize));
+}));
+
 router.get("/market-beta/chart", wrapAsync(async (req: Request, res: Response) => {
-  const industryId = strParam(req, "industry_id", { required: true });
-  res.json(await getMarketBetaChart(industryId));
+  const raw = strParam(req, "industry_ids", { required: true });
+  const industryIds = raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+  res.json(await getMarketBetaCharts(industryIds));
 }));
 
 /** GET /api/analysis/market-beta/industry-curve?industry_id=BROAD_SSE
@@ -65,8 +105,8 @@ router.get("/market-beta/industry-curve", wrapAsync(async (req: Request, res: Re
 }));
 
 /** GET /api/analysis/market-beta/chart-by-code?code=931696
- *  Returns chart data (close series + stock_num) for a single index code.
- *  Used when an L3 index chip is clicked under a strategy/theme —
+ *  Returns the chart slice (close series + stock_num) for a single index
+ *  code. Used when an L3 index chip is clicked under a strategy/theme —
  *  strategy-primary indices may lack an industry_id classification. */
 router.get("/market-beta/chart-by-code", wrapAsync(async (req: Request, res: Response) => {
   const code = strParam(req, "code", { required: true });

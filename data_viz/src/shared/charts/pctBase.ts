@@ -2,8 +2,8 @@
  * Percentage display-mode base: the "first valid value" a series rebases
  * against, and the shared fmtPrice factory (% change from the base in
  * "percentage" mode, raw number otherwise). Shared chart helper — the
- * MaSpread pair/envelope builders and the US Macro curve panel (abs vs
- * % change toggle) both rebase against it.
+ * MaSpread pair/envelope builders and the Macro page's US treasury curve
+ * panel (abs vs % change toggle) both rebase against it.
  */
 import { fmtNum, fmtPct } from "@/lib/series";
 import type { OhlcMode } from "@/lib/ohlc";

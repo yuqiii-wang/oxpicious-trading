@@ -56,9 +56,14 @@ export interface RoofFloorBuildArgs {
   lows: Array<number | null>;
   /** Enabled rolling-OHLC window (trading days) — null/undefined = off. */
   roofFloorWindow: number | null;
-  /** Index into the chart rows of the clicked chart date — the
-   *  roof/floor trendlines are drawn from the window's (top, 2nd)
-   *  extrema at this date and stop here. */
+  /** Draw the (top, 2nd)-anchor trendlines + their anchor markers?
+   *  True (default) = the Trendlines row's rendering; false = the Gaps
+   *  row's — the envelope + rise/fall slope lines only, no trendlines
+   *  and no 1st/2nd-extreme anchor markers. */
+  trendlinesOn?: boolean;
+  /** Index into the chart rows of the clicked chart date — the roof/floor
+   *  trendlines are drawn from the window's (top, 2nd) extrema at this
+   *  date and stop here. */
   roofFloorClickIdx: number | null;
   /** Rolling-window OHLC extrema rows (index-aligned with the rows). */
   roofFloorRows: MovAveSpreadOhlcRow[] | null;
@@ -69,7 +74,7 @@ export interface RoofFloorBuildArgs {
 export function buildRoofFloorState(args: RoofFloorBuildArgs): RoofFloorState {
   const {
     n, dates, highs, lows,
-    roofFloorWindow, roofFloorClickIdx, roofFloorRows, textColor,
+    roofFloorWindow, trendlinesOn = true, roofFloorClickIdx, roofFloorRows, textColor,
   } = args;
 
   // ---- Roof/floor-window overlay (rolling envelope + trendlines) --------
@@ -108,13 +113,20 @@ export function buildRoofFloorState(args: RoofFloorBuildArgs): RoofFloorState {
       daysSinceLastHigh: fields.map((f) => f.daysSinceLastHigh),
       changeSinceLastLow: fields.map((f) => f.changeSinceLastLow),
       daysSinceLastLow: fields.map((f) => f.daysSinceLastLow),
+      rise: fields.map((f) => f.rise),
+      riseSlope: fields.map((f) => f.riseSlope),
+      fall: fields.map((f) => f.fall),
+      fallSlope: fields.map((f) => f.fallSlope),
+      gapLow: fields.map((f) => f.gapLow),
+      gapHigh: fields.map((f) => f.gapHigh),
     };
 
     // Roof/floor trendlines at the clicked date: two points (the window's
     // top and 2nd extrema) determine each line; the segment starts at the
     // earlier anchor, passes through the later one, and stops at the
-    // clicked date.
-    const clickIdx = roofFloorClickIdx ?? null;
+    // clicked date. GAPS mode skips them (trendlinesOn: false) — that
+    // row draws only the rise/fall slope lines to the clicked close.
+    const clickIdx = trendlinesOn ? (roofFloorClickIdx ?? null) : null;
     if (clickIdx != null && clickIdx >= 0 && clickIdx < n) {
       const win = fields[clickIdx];
       if (

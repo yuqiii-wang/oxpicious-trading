@@ -280,7 +280,9 @@ class CacheDropTrigger:
     refused, helper error) does NOT open one — it records degraded
     (1-2 consecutive failures) / stale (>= 3: the action PATH is down)
     on the row and retries after a cooldown, one deduplicated caution
-    per transition."""
+    per transition. A pass above high inside the cooldown after a
+    SUCCESSFUL fire (the hammer guard) reports ok — the executor did
+    its job; refilling pressure is not a fault."""
 
     def __init__(self) -> None:
         self._high_pct = _TRIGGER_HIGH_PCT
@@ -288,6 +290,13 @@ class CacheDropTrigger:
         self._episode_active = False
         self._fail_streak = 0
         self._next_fire_ok_at = 0.0  # monotonic — the retry cooldown
+        # Whether the ACTIVE cooldown follows a SUCCESSFUL fire (the
+        # hammer guard) rather than a failed one — a pass above high
+        # inside a success cooldown is pressure refilling, NOT an
+        # executor fault (2026-12-07: a healthy 82%→65% drop was
+        # reported as "executor failed: None" when the cache refilled
+        # past high inside the 300s guard).
+        self._cooldown_from_success = False
         self._requests_total = 0
         self._bytes_reclaimed_total = 0
         self._last_result: dict | None = None
@@ -350,10 +359,19 @@ class CacheDropTrigger:
         state = "ok"
         if non_free_pct is not None and non_free_pct >= self._high_pct:
             if self._episode_active or time.monotonic() < self._next_fire_ok_at:
-                state = "reclaiming" if self._episode_active else "degraded"
-                if not self._episode_active and self._fail_streak:
-                    state = ("stale" if self._fail_streak >= _STALE_AFTER_FAILURES
-                             else "degraded")
+                if self._episode_active:
+                    state = "reclaiming"
+                elif self._cooldown_from_success:
+                    # Inside the hammer guard after a SUCCESSFUL drop —
+                    # the executor is healthy; pressure refilling past
+                    # high is not its fault. No fire (the guard), no
+                    # caution.
+                    state = "ok"
+                else:
+                    state = "degraded"
+                    if self._fail_streak:
+                        state = ("stale" if self._fail_streak >= _STALE_AFTER_FAILURES
+                                 else "degraded")
             else:
                 state = "reclaiming"
                 self._fire()
@@ -361,12 +379,14 @@ class CacheDropTrigger:
                     self._fail_streak = 0
                     self._last_cautioned = None
                     self._next_fire_ok_at = time.monotonic() + _RETRY_COOLDOWN_S
+                    self._cooldown_from_success = True
                     # The episode stays open until a pass OBSERVES the
                     # rest point (final_pct lies when the floor broke
                     # early); the cooldown above is the hammer guard.
                 else:
                     self._fail_streak += 1
                     self._next_fire_ok_at = time.monotonic() + _RETRY_COOLDOWN_S
+                    self._cooldown_from_success = False
                     state = ("stale" if self._fail_streak >= _STALE_AFTER_FAILURES
                              else "degraded")
         elif non_free_pct is not None and non_free_pct < self._low_pct:

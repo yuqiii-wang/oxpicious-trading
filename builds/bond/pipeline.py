@@ -111,6 +111,10 @@ from builds.bond.chinabond import (
     assert_chinabond_converted,
     build_chinabond_df,
 )
+from builds.bond.cds import (
+    assert_cds_converted,
+    build_cds_df,
+)
 from builds.bond.credit_curve import CreditCurveBuilder, assert_credit_curve_converted
 from builds.bond.curve_identity import CALENDAR_TABLE, IDENTITY_TABLE, CurveIdentityBuilder
 from builds.bond.data_definitions import DebtCalendarRow, DebtCurveIdentityRow
@@ -130,6 +134,7 @@ from builds.bond.pboc_omo import (
 from builds.bond.paths import (
     CHINABOND_DIR,
     CHINAMONEY_DIR,
+    CDS_DIR,
     PBOC_INSTRUMENTS_CSV,
     PBOC_LPR_CSV,
     PBOC_OMA_CSV,
@@ -163,7 +168,14 @@ LEAF_SPECS: tuple[tuple[str, bool], ...] = (
     ("stats.debt_shibor",         False),
     ("stats.debt_repo_fixing",    False),
     ("stats.debt_treasury",       False),
+    ("stats.debt_cds",            False),
 )
+
+# The PK columns each leaf upserts on — the wide leaves key on date alone;
+# the LONG-grain CDS family keys on (date, cds_index, tenor).
+LEAF_PK_COLUMNS: dict[str, list[str]] = {
+    "stats.debt_cds": ["date", "cds_index", "tenor"],
+}
 
 
 def _frame_dates(df, start: str | None, end: str | None,
@@ -278,6 +290,7 @@ class BondPipeline:
         shibor_files_all = glob_source_files(SHIBOR_DIR, "shibor_his_*.csv")
         chinabond_files_all = glob_source_files(CHINABOND_DIR, "chinabond_bzqx_treasury_bond_*.csv")
         frr_files_all = glob_source_files(CHINAMONEY_DIR, "frr_his_*.csv")
+        cds_files_all = glob_source_files(CDS_DIR, "cds_his_*.csv")
         credit_files_all = credit_builder.credit_files_all()
         # CSV ONLY — an xlsx whose canonical CSV was never converted is a
         # downloads bug: fail loudly here instead of silently skipping dates.
@@ -285,9 +298,11 @@ class BondPipeline:
         assert_chinabond_converted()
         assert_credit_curve_converted()
         assert_frr_converted()
+        assert_cds_converted()
         logger.info(f"    → SHIBOR: {len(shibor_files_all)} yearly files")
         logger.info(f"    → China bond: {len(chinabond_files_all)} yearly files")
         logger.info(f"    → Repo fixings: {len(frr_files_all)} yearly files")
+        logger.info(f"    → CDS indexes: {len(cds_files_all)} month files")
         logger.info(f"    → Credit curves: {len(credit_files_all)} yearly files "
               f"({len(credit_builder.credit_files_by_curve())} curves)")
 
@@ -302,7 +317,7 @@ class BondPipeline:
                 logger.info("    [DB] Force mode: truncating existing tables")
                 for tbl in ("stats.pboc_oma",
                             "stats.debt_lpr", "stats.debt_treasury", "stats.debt_shibor",
-                            "stats.debt_repo_fixing",
+                            "stats.debt_repo_fixing", "stats.debt_cds",
                             "stats.debt_mlf", "stats.debt_outright_repo", "stats.debt_repo",
                             "stats.debt_omo", "stats.debt_credit_curve",
                             IDENTITY_TABLE, CALENDAR_TABLE):
@@ -389,10 +404,13 @@ class BondPipeline:
                                              files=shibor_files_all)
             frr_df = build_frr_df(self.args.start_date, self.args.end_date, verbose=True,
                                   files=frr_files_all)
+            cds_df = build_cds_df(self.args.start_date, self.args.end_date, verbose=True,
+                                  files=cds_files_all)
             repo_lifecycle_df = build_repo_lifecycle_df(omo_df)
             if len(repo_lifecycle_df):
                 logger.info(f"    [REPO-LIFECYCLE] {len(repo_lifecycle_df)} daily records, "
-                      f"peak cumulative: {repo_lifecycle_df['repo_cumulative'].max():,.0f} 亿元")
+                      f"peak cumulative (yuan): "
+                      f"{repo_lifecycle_df['repo_cumulative'].max():,.0f}")
             chinabond_df = build_chinabond_df(self.args.start_date, self.args.end_date, verbose=True,
                                                files=chinabond_files_all)
 
@@ -414,6 +432,7 @@ class BondPipeline:
                 "stats.debt_shibor":         shibor_df,
                 "stats.debt_repo_fixing":    frr_df,
                 "stats.debt_treasury":       chinabond_df,
+                "stats.debt_cds":            cds_df,
             }
             frame_dates = {tbl: _frame_dates(df, start, end)
                            for tbl, df in frames.items()}
@@ -433,6 +452,7 @@ class BondPipeline:
                 if tbl != "stats.debt_repo":
                     session_dates |= dates
             session_dates |= _frame_dates(credit_df, start, end)
+            session_dates |= _frame_dates(cds_df, start, end)
             session_dates |= _frame_dates(load_pboc_instruments_df(verbose=False),
                                            start, end, "pub_date")
             frame_dates["stats.debt_repo"] &= session_dates
@@ -514,7 +534,9 @@ class BondPipeline:
                     suffix = f" ({len(scope.missing_dates)} missing dates"
                     if scope.restate_from is not None:
                         suffix += f" + forward restatement from {scope.restate_from}"
-                    await self.insert_rows(conn, tbl, rows, ["date"], suffix=suffix + ")")
+                    await self.insert_rows(conn, tbl, rows,
+                                       LEAF_PK_COLUMNS.get(tbl, ["date"]),
+                                       suffix=suffix + ")")
                 else:
                     logger.info(f"    [DB] No new rows to insert into {tbl}")
 
@@ -552,6 +574,10 @@ class BondPipeline:
         if frr_df is not None and len(frr_df) > 0:
             n = int(frr_df["fr_007"].notna().sum())
             logger.info(f"    · Repo fixing FR007   : {n:>5d} days")
+        if cds_df is not None and len(cds_df) > 0:
+            n = int(cds_df["date"].nunique())
+            logger.info(f"    · CDS indexes          : {n:>5d} sessions "
+                  f"({len(cds_df):,} quotes)")
         if chinabond_df is not None and len(chinabond_df) > 0:
             n = int(chinabond_df["cb_1y"].notna().sum())
             logger.info(f"    · China bond 1Y yield  : {n:>5d} days")

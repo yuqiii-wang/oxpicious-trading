@@ -21,9 +21,12 @@
  * (blank = null = the code default of one at a time) — the in-service
  * run cap only concurrent-safe daemons define (the deep-agents summary
  * generation today), independent of the heartbeat's Max parallel
- * process cap. The RESIDENT switch splits the fleet: on = an
+ * process cap. Start time is OPTIONAL (blank = null = the code fallback
+ * 15:30) — the daily freq's "HH:MM" Asia/Shanghai start time, what time
+ * to run given a due date (the arrangement's daily boundary; the
+ * RESIDENT switch splits the fleet: on = an
  * always-live daemon (the resident supervisor / ensure-up path keeps
- * it up; no freq — cadence does not apply); off = a one-time task
+ * it up; no freq / no start time — cadence does not apply); off = a one-time task
  * whose Freq orchestrates when it starts. Priority (blank = derive
  * from resident/freq + domain) is the orchestration give-way rank:
  * higher wins conflicts — a build stops for a download, less frequent
@@ -37,7 +40,7 @@
  * cluster view is read-only — server control lives on the Service
  * Monitor page.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Alert,
   Autocomplete,
@@ -77,6 +80,7 @@ import ClusterServersTable from "@/config/components/ClusterServersTable";
 import ConfigServiceTable from "@/config/components/ConfigServiceTable";
 import RuleTextField from "@/config/components/RuleTextField";
 import {
+  CLOCK_OR_NULL,
   DOTTED_NAME,
   FREE_TEXT_OR_NULL,
   INT_GTE0_OR_NULL,
@@ -86,6 +90,7 @@ import {
   firstRuleError,
 } from "@/config/components/fieldRules";
 import { fmtDateTimeShanghai } from "@/shared/datetime";
+import ConciseText from "@/shared/components/ConciseText";
 
 /** The NON-RESIDENT task cadences (the retired "always" labeling is
  *  the Resident switch now — a resident always lives, no freq). */
@@ -111,7 +116,7 @@ const DIR_FILTER_DEFAULT_DIR = "analysis";
  *  config tree. */
 interface ParallelOption {
   entry: string;
-  kind: "scope" | "sub-scope" | "service";
+  kind: "scope" | "sub-scope" | "service" | "tier";
 }
 
 /** Editable form state — strings while typing; blank numeric → NaN
@@ -126,8 +131,17 @@ interface ServiceForm {
   maxParallelRuns: string;
   includedParallel: string[];
   excludedParallel: string[];
+  /** dependent_prev_task — the tasks whose data must be loaded before
+   *  this one starts (the nightly task engine's dependency graph, the
+   *  2026-12-13 orchestration consolidation): service names, rooted
+   *  dotted prefixes, or bare orchestration tier names. */
+  dependentPrevTask: string[];
   isResident: boolean;
   freq: string;
+  /** "HH:MM" while typing; blank = null (the code fallback 15:30).
+   *  A resident carries none (no cadence — kept but ignored while the
+   *  switch is on, like freq). */
+  startTime: string;
   priority: string;
   schedule: string;
   notes: string;
@@ -140,8 +154,10 @@ const EMPTY_FORM: ServiceForm = {
   maxParallelRuns: "",
   includedParallel: [],
   excludedParallel: [],
+  dependentPrevTask: [],
   isResident: false,
   freq: "on_demand",
+  startTime: "",
   priority: "",
   schedule: "",
   notes: "",
@@ -155,8 +171,10 @@ function toForm(e: ServiceConfigEntry): ServiceForm {
     maxParallelRuns: e.maxParallelRuns == null ? "" : String(e.maxParallelRuns),
     includedParallel: e.includedParallelServices,
     excludedParallel: e.excludedParallelServices,
+    dependentPrevTask: e.dependentPrevTask,
     isResident: e.isResident,
     freq: e.freq ?? "on_demand",
+    startTime: e.startTime ?? "",
     priority: String(e.priority),
     schedule: e.schedule ?? "",
     notes: e.notes ?? "",
@@ -192,6 +210,33 @@ function listCellSx(list: string[]): object {
   return list.length > 0
     ? { fontFamily: "monospace", fontSize: "0.75rem" }
     : { color: "text.disabled" };
+}
+
+/** The "Depends on" cell text: the dependent_prev_task list joined
+ *  (ConciseText truncates + tooltips the long ones — a strategy names
+ *  every analysis task it reads); null when empty, so the shared
+ *  placeholder renders. */
+function dependsOnText(list: string[]): string | null {
+  return list.length > 0 ? list.join(", ") : null;
+}
+
+/** The grouped dropdown header the service-config Autocompletes share
+ *  (scope | sub-scope | service | tier — an uppercase caption over the
+ *  group's items). */
+function renderGroup(params: { key: string; group: string; children: ReactNode }) {
+  return (
+    <li key={params.key}>
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        sx={{ pl: 2, textTransform: "uppercase" }}
+        component="div"
+      >
+        {params.group}
+      </Typography>
+      <ul style={{ margin: 0, padding: 0 }}>{params.children}</ul>
+    </li>
+  );
 }
 
 export default function ServiceConfigPage() {
@@ -288,6 +333,25 @@ export default function ServiceConfigPage() {
       parallelOptions.filter((o) => !form?.includedParallel.includes(o.entry)),
     [parallelOptions, form?.includedParallel],
   );
+  // dependent_prev_task dropdown options: the parallel vocabulary PLUS
+  // the bare orchestration TIER names (a tier = every task of that tier
+  // file — "downloads_daily" = the full daily downloads), read off the
+  // rows' own source_ref (scripts/orchestration/<tier>.json): the SAME
+  // set the API's PUT validates against (readOrchestrationTiers). A
+  // task never names itself.
+  const dependentOptions = useMemo<ParallelOption[]>(() => {
+    const tiers = new Set<string>();
+    for (const r of rows ?? []) {
+      const m = /(?:^|;\s*)scripts\/orchestration\/([A-Za-z0-9_-]+)\.json/.exec(
+        r.sourceRef,
+      );
+      if (m) tiers.add(m[1]);
+    }
+    return [
+      ...parallelOptions.filter((o) => o.entry !== form?.service),
+      ...[...tiers].sort().map((tier) => ({ entry: tier, kind: "tier" as const })),
+    ];
+  }, [parallelOptions, rows, form?.service]);
 
   const save = useCallback(async () => {
     if (form == null) return;
@@ -295,6 +359,7 @@ export default function ServiceConfigPage() {
       ["Service", DOTTED_NAME, form.service],
       ["Max parallel", INT_GTE1, form.maxParallel],
       ["Max parallel runs", INT_GTE1_OR_NULL, form.maxParallelRuns],
+      ["Start time", CLOCK_OR_NULL, form.startTime],
       ["Priority", INT_GTE0_OR_NULL, form.priority],
       ["Source ref", REL_PATH_LIST, form.sourceRef],
     ]);
@@ -313,10 +378,16 @@ export default function ServiceConfigPage() {
         form.maxParallelRuns.trim() === "" ? null : Number(form.maxParallelRuns),
       includedParallelServices: form.includedParallel,
       excludedParallelServices: form.excludedParallel,
+      dependentPrevTask: form.dependentPrevTask,
       isResident: form.isResident,
-      // A resident carries no freq — cadence does not apply (it always
-      // lives); the server rejects a non-null freq on a resident.
+      // A resident carries no freq / no start time — cadence does not
+      // apply (it always lives); the server rejects a non-null freq or
+      // startTime on a resident.
       freq: form.isResident ? null : form.freq,
+      startTime:
+        form.isResident || form.startTime.trim() === ""
+          ? null
+          : form.startTime.trim(),
       priority: form.priority.trim() === "" ? null : Number(form.priority),
       schedule: form.schedule === "" ? null : form.schedule,
       notes: form.notes === "" ? null : form.notes,
@@ -373,7 +444,7 @@ export default function ServiceConfigPage() {
         {view === "processes" && (
           <Typography variant="caption" color="text.secondary">
             {rows != null
-              ? `${rows.length} services · process cap + parallel-runs cap + parallel-run lists + resident flag / start cadence · source: database/sql/monitoring/static/service_config/`
+              ? `${rows.length} services · process cap + parallel-runs cap + parallel-run lists + resident flag / start cadence / daily start time · source: database/sql/monitoring/static/service_config/`
               : "loading…"}
           </Typography>
         )}
@@ -434,6 +505,8 @@ export default function ServiceConfigPage() {
                 <TableCell>Excluded parallel</TableCell>
                 <TableCell>Kind</TableCell>
                 <TableCell>Freq</TableCell>
+                <TableCell>Start time</TableCell>
+                <TableCell>Depends on</TableCell>
                 <TableCell align="right">Priority</TableCell>
                 <TableCell>Schedule</TableCell>
                 <TableCell>Notes</TableCell>
@@ -470,9 +543,17 @@ export default function ServiceConfigPage() {
                   <TableCell sx={defaultEntry.freq == null ? { color: "text.disabled" } : undefined}>
                     {freqCellText(defaultEntry.freq)}
                   </TableCell>
+                  <TableCell sx={{ color: "text.disabled" }}>—</TableCell>
+                  <TableCell sx={{ maxWidth: 260 }}>
+                    <ConciseText text={dependsOnText(defaultEntry.dependentPrevTask)} />
+                  </TableCell>
                   <TableCell align="right">{defaultEntry.priority}</TableCell>
-                  <TableCell>{defaultEntry.schedule ?? "—"}</TableCell>
-                  <TableCell>{defaultEntry.notes ?? "—"}</TableCell>
+                  <TableCell sx={{ maxWidth: 360 }}>
+                    <ConciseText text={defaultEntry.schedule} />
+                  </TableCell>
+                  <TableCell sx={{ maxWidth: 360 }}>
+                    <ConciseText text={defaultEntry.notes} />
+                  </TableCell>
                   <TableCell sx={{ fontFamily: "monospace", fontSize: "0.75rem" }}>
                     {defaultEntry.sourceRef}
                   </TableCell>
@@ -496,9 +577,19 @@ export default function ServiceConfigPage() {
                   <TableCell sx={r.freq == null ? { color: "text.disabled" } : undefined}>
                     {freqCellText(r.freq)}
                   </TableCell>
+                  <TableCell sx={r.startTime == null ? { color: "text.disabled" } : { fontFamily: "monospace" }}>
+                    {r.startTime ?? "—"}
+                  </TableCell>
+                  <TableCell sx={{ maxWidth: 260 }}>
+                    <ConciseText text={dependsOnText(r.dependentPrevTask)} />
+                  </TableCell>
                   <TableCell align="right">{r.priority}</TableCell>
-                  <TableCell>{r.schedule ?? "—"}</TableCell>
-                  <TableCell>{r.notes ?? "—"}</TableCell>
+                  <TableCell sx={{ maxWidth: 360 }}>
+                    <ConciseText text={r.schedule} />
+                  </TableCell>
+                  <TableCell sx={{ maxWidth: 360 }}>
+                    <ConciseText text={r.notes} />
+                  </TableCell>
                   <TableCell sx={{ fontFamily: "monospace", fontSize: "0.75rem" }}>
                     {r.sourceRef}
                   </TableCell>
@@ -507,7 +598,7 @@ export default function ServiceConfigPage() {
               ))}
               {rows != null && visible.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={12} align="center">
+                  <TableCell colSpan={14} align="center">
                     <Typography variant="caption" color="text.secondary" sx={{ my: 2, display: "inline-block" }}>
                       No service matches “{query}”
                     </Typography>
@@ -613,6 +704,14 @@ export default function ServiceConfigPage() {
               </TextField>
             )}
             <RuleTextField
+              rule={CLOCK_OR_NULL}
+              label="Start time"
+              value={form?.startTime ?? ""}
+              onChange={(v) => setForm((f) => (f == null ? f : { ...f, startTime: v }))}
+              hint="daily freq only · what time to run given a due date, HH:MM Asia/Shanghai (downloads 15:30, the nightly chain 21:00) · blank = the code fallback 15:30"
+              sx={{ width: 170, fontFamily: "monospace" }}
+            />
+            <RuleTextField
               rule={INT_GTE0_OR_NULL}
               label="Priority"
               value={form?.priority ?? ""}
@@ -643,19 +742,7 @@ export default function ServiceConfigPage() {
                 helperText="whitelist of parallel-run companions — runs alongside these AND not the excluded ones · empty = unrestricted"
               />
             )}
-            renderGroup={(params) => (
-              <li key={params.key}>
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ pl: 2, textTransform: "uppercase" }}
-                  component="div"
-                >
-                  {params.group}
-                </Typography>
-                <ul style={{ margin: 0, padding: 0 }}>{params.children}</ul>
-              </li>
-            )}
+            renderGroup={renderGroup}
           />
           <Autocomplete
             multiple
@@ -678,19 +765,30 @@ export default function ServiceConfigPage() {
                 helperText="may NOT run in parallel with — wins over a less-specific inclusion (name > sub-scope > scope) · empty = no exclusions"
               />
             )}
-            renderGroup={(params) => (
-              <li key={params.key}>
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ pl: 2, textTransform: "uppercase" }}
-                  component="div"
-                >
-                  {params.group}
-                </Typography>
-                <ul style={{ margin: 0, padding: 0 }}>{params.children}</ul>
-              </li>
+            renderGroup={renderGroup}
+          />
+          <Autocomplete
+            multiple
+            options={dependentOptions}
+            groupBy={(o) => o.kind}
+            getOptionLabel={(o) => o.entry}
+            isOptionEqualToValue={(o, v) => o.entry === v.entry}
+            value={dependentOptions.filter((o) =>
+              form?.dependentPrevTask.includes(o.entry),
             )}
+            onChange={(_, values) =>
+              setForm((f) =>
+                f == null ? f : { ...f, dependentPrevTask: values.map((v) => v.entry) },
+              )
+            }
+            renderInput={(params) => (
+              <TextField
+                {...params}
+                label="Dependent prev task"
+                helperText="starts once the data of every task here is loaded (the nightly task engine's dependency graph) · a tier name (downloads_daily) = every task of that tier · empty = starts on its own verdict"
+              />
+            )}
+            renderGroup={renderGroup}
           />
           <RuleTextField
             rule={FREE_TEXT_OR_NULL}

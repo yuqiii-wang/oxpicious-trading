@@ -41,4 +41,13 @@ conda activate base
 
 cd "$_repo"
 bash scripts/stream_watchdog.sh
+
+# The PDF layout engine's GPU runtime (a venv beside the conda base
+# carrying the onnxruntime-gpu wheel — _common/pdf_to_md/gpu_runtime.py):
+# pre-check at every boot and (re)build it in the background when it is
+# missing or broken. Never blocks the fleet start; a failed set-up
+# records a Caution row of its own.
+mkdir -p logs
+bash scripts/pdf_gpu_runtime_setup.sh --if-missing >> logs/pdf_gpu_runtime_setup.log 2>&1 &
+
 echo "wsl_boot_services: fleet starter done at $(date '+%F %T')"

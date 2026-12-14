@@ -19,19 +19,18 @@
 import React from "react";
 import type { EChartsOption } from "echarts";
 import type { ThemeMode } from "@/store/filters";
-import type { MarketBetaChartResponse } from "@shared/types";
 import { axisColors, commonLegend, commonGrid, commonDataZoom } from "@/theme/chart-palette";
 import { baseChartOption, commonTooltip } from "@/shared/charts/base-chart";
 import { variantColorOf } from "@/theme/group-colors";
 import { fmtNum } from "@/lib/series";
 import { fmtDate, fmtMonth } from "@/shared/datetime";
-import type { PoolSize, PerIndustryAggregation } from "./types";
+import type { PoolSize, PerIndustryAggregation, MergedChartData } from "./types";
 import { BENCHMARK_COLORS } from "./constants";
 import { classifyPoolSize, rebaseTo100 } from "./helpers";
 import { renderReactElement } from "@/lib/react-tooltip-renderer";
 
 export function buildIndustryChartOption(
-  data: MarketBetaChartResponse,
+  data: MergedChartData,
   allDates: string[],
   visibleLo: number,
   visibleHi: number,

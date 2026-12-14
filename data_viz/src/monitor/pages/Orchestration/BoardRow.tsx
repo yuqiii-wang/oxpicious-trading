@@ -1,29 +1,34 @@
 /**
- * BoardRow — one service row of the Orchestration page's three section
- * tables (running / to-run queue / recently no need). The whole row
+ * BoardRow — one service row of the Orchestration page's two section
+ * tables (running / to-run queue; the "Recently no need" rows moved
+ * into the merged MaintainerSchedulePanel 2026-12-08). The whole row
  * click toggles the expansion: the monitor-scope shared ServiceRunTrend
  * (the service's daily run-count curve; click a day for its run list,
  * each run click opens its log in the page-level LogViewerDialog). The
  * cells shown depend on the section variant (each section renders its
- * own matching table head); all three share the p95 run-duration cell
- * (the duration 95% of the last 20 completed runs finished within) and
- * the last completed run's duration cell.
+ * own matching table head); both share the p95 run-duration cell,
+ * the last completed run's duration cell and the trailing progress
+ * cell (the chunk-ledger bar of a task that ran through the chunk
+ * engine — em dash otherwise).
  * A service the DATA PRE-CHECK arranged shows its reading instead of
- * the calendar boundary — the queue's why-due chip and the no-need
- * reason — with the absent / staged sessions in the tooltip.
+ * the calendar boundary — the queue's why-due chip — with the absent /
+ * staged sessions in the tooltip.
  */
 import { Box, Chip, Collapse, TableCell, TableRow, Tooltip } from "@mui/material";
 import { ExpandLess, ExpandMore } from "@mui/icons-material";
 import { fmtDateTimeShanghai } from "@/shared/datetime";
 import type {
   OrchestrationBoardTask,
-  OrchestrationPreCheckDetail,
   ServiceAuditEntry,
 } from "@/lib/api-client/monitor";
 import { fmtAge, liveAge } from "@/monitor/fmt";
 import ServiceRunTrend from "@/monitor/components/service-run-trend";
+import RepairProgress from "@/monitor/components/repair-progress";
+import DependsOnLine from "@/monitor/components/depends-on-line";
+import DependencyChainStrip from "@/monitor/components/dependency-chain";
+import { preCheckTip } from "./preCheckTip";
 
-export type BoardSection = "running" | "queue" | "noNeed";
+export type BoardSection = "running" | "queue";
 
 /** The pre-check bases a queue chip names (the label codes, readably). */
 const BASIS_LABEL: Record<string, string> = {
@@ -32,31 +37,6 @@ const BASIS_LABEL: Record<string, string> = {
   csv_missing: "csv missing",
   check_failed: "check failed",
 };
-
-function mmdd(dates: string[] | undefined): string {
-  return (dates ?? []).map((s) => s.slice(5)).join(", ");
-}
-
-/** The pre-check's session lists as tooltip lines: the probed window
- *  and table slices, the absent sessions, and which of them have a
- *  final source csv. */
-function preCheckTip(task: OrchestrationBoardTask): string {
-  const d: OrchestrationPreCheckDetail | null = task.missingDetail;
-  if (d == null) return "";
-  return [
-    `pre-check (${d.kind ?? "?"}) ${d.from ?? ""} .. ${d.to ?? ""}`,
-    (d.tables ?? []).length > 0 ? `tables: ${(d.tables ?? []).join(", ")}` : null,
-    (d.missing?.length ?? 0) > 0 ? `absent: ${mmdd(d.missing)}` : null,
-    (d.csv_present?.length ?? 0) > 0 ? `csv staged: ${mmdd(d.csv_present)}` : null,
-    (d.csv_missing?.length ?? 0) > 0 ? `no final csv: ${mmdd(d.csv_missing)}` : null,
-    ...Object.entries(d.slice_missing ?? {}).map(
-      ([table, list]) => `${table} lacks ${mmdd(list)}`,
-    ),
-    d.error ?? null,
-  ]
-    .filter((s): s is string => s != null && s !== "")
-    .join("\n");
-}
 
 /** Whether the data pre-check (not the calendar rule) arranged the task. */
 const isPreChecked = (task: OrchestrationBoardTask): boolean =>
@@ -97,12 +77,102 @@ export default function BoardRow({
           .filter((s): s is string => s != null)
           .join(" · ")
       : null;
+  // The chunk-progress repair (2026-12-05): a repair with a ledger —
+  // running or interrupted (the interrupted one resumes past its done
+  // chunks on the next drive) — shows its compact bar next to the chip;
+  // its tooltip answers "is it all finished?" and lists what remains
+  // (the units + remaining sample joined 2026-12-06). Every section
+  // carries it: a running row is when the progress is watched, and a
+  // not-due row is where a finished / unfinished crawl sits between
+  // its fires (the queue keeps the non-daily verdict chip beside it).
+  const repairBar =
+    task.ndRunState != null && task.ndChunksTotal > 0 ? (
+      <RepairProgress
+        runState={task.ndRunState}
+        chunkKind={task.ndChunkKind}
+        chunksTotal={task.ndChunksTotal}
+        chunksDone={task.ndChunksDone}
+        chunksFailed={task.ndChunksFailed}
+        unitsTotal={task.ndUnitsTotal}
+        unitsDone={task.ndUnitsDone}
+        unitsFailed={task.ndUnitsFailed}
+        finished={task.ndLedgerFinished}
+        remainingChunks={task.ndRemainingChunks}
+        remainingUnits={task.ndRemainingUnits}
+        compact
+      />
+    ) : null;
   const freqTip = [
     task.schedule,
+    task.dependentPrevTask.length > 0
+      ? `depends on: ${task.dependentPrevTask.join(", ")}`
+      : null,
     task.sourceRef != null ? `config: ${task.sourceRef}` : null,
   ]
     .filter((s): s is string => s != null && s !== "")
     .join("\n");
+  // The task engine's verdict on a queued row (2026-12-13): a task
+  // starts once the data of every service_config dependent_prev_task
+  // entry is loaded — the "waits for …" chip names what is not, so the
+  // queue reads as an ordered graph, not an undifferentiated list. A
+  // row the engine finds READY (all data loaded) says so instead: what
+  // the next drive starts first.
+  const waitsOn = task.taskPlan?.waitingOn ?? [];
+  const waitsOnChip =
+    section === "queue" && waitsOn.length > 0 ? (
+      <Tooltip
+        title={`waits for: ${waitsOn.join(", ")} — starts once their data is loaded (service_config dependent_prev_task)`}
+      >
+        <Chip
+          size="small"
+          variant="outlined"
+          color="info"
+          label={`waits for ${waitsOn.length} · ${waitsOn.slice(0, 2).join(", ")}${waitsOn.length > 2 ? "…" : ""}`}
+        />
+      </Tooltip>
+    ) : section === "queue" && task.taskPlan?.state === "ready" ? (
+      <Tooltip title={task.taskPlan.reason}>
+        <Chip size="small" variant="outlined" color="success" label="ready" />
+      </Tooltip>
+    ) : section === "queue" &&
+      task.taskPlan?.state === "not_due" &&
+      !task.failed &&
+      task.taskPlan.reason != null &&
+      task.taskPlan.reason !== "data present / within its window" ? (
+      // A HELD row (the queue face's honest hold lines, 2026-12-13):
+      // a persisting gap scheduled to its next start, the 1h rerun
+      // window, or a calendar row ahead of its own start_time — the
+      // tooltip carries when / why it will go. A FAILED row shows the
+      // failed chip instead (its backoff line rides that tooltip).
+      <Tooltip title={task.taskPlan.reason}>
+        <Chip size="small" variant="outlined" color="default" label="held" />
+      </Tooltip>
+    ) : null;
+  // A FAILED row (2026-12-13, user-directed "if a task failed, it
+  // should still be in the to run queue … added a col status said
+  // failed"): its newest audit outcome is a non-normal exit — it stays
+  // in the queue until a run exits normally, and the Status column
+  // says so. The tooltip carries the failure time and the queue face's
+  // hold line (the 1h failure backoff) when the maintainer served one.
+  const failedChip =
+    section === "queue" && task.failed === true ? (
+      <Tooltip
+        title={`last run failed${task.lastFailureAt != null ? ` ${fmtDateTimeShanghai(task.lastFailureAt)}` : ""}${task.taskPlan?.reason ? ` — ${task.taskPlan.reason}` : ""} — stays in the queue until a run exits normally`}
+      >
+        <Chip size="small" color="error" label="failed" />
+      </Tooltip>
+    ) : null;
+  // A REPAIR row (2026-12-13 "the maintainer can re-prioritize tasks"):
+  // the pre-check found missing data and the arranger stored the row at
+  // repair priority — the queue and the task engine run it before the
+  // routine rows of its band. The chip makes that visible beside the
+  // raised number in the P column.
+  const repairChip =
+    section === "queue" && task.taskPlan?.missingData === true ? (
+      <Tooltip title="due on missing data — stored at repair priority (its service_config rank + 50): the queue runs repairs first">
+        <Chip size="small" variant="outlined" color="warning" label="repair" />
+      </Tooltip>
+    ) : null;
   const serviceCell = (
     <TableCell sx={{ fontFamily: "monospace" }}>
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
@@ -170,6 +240,7 @@ export default function BoardRow({
             <TableCell>
               {fmtAge(liveAge(task.beatAt, nowMs) ?? task.beatAgeS)}
             </TableCell>
+            <TableCell>{repairBar ?? "—"}</TableCell>
           </>
         )}
         {section === "queue" && (
@@ -181,7 +252,7 @@ export default function BoardRow({
             {p95RunCell}
             {lastRunCell}
             <TableCell align="right">
-              <Tooltip title="the service_config priority — downloads outrank non-downloads, then frequency (the give-way rank)">
+              <Tooltip title="the QUEUE priority: the service_config priority — downloads outrank non-downloads, then frequency — plus 50 while the row is due on missing data (the arranger's repair bonus, 2026-12-13: repairs run first). The give-way rank itself stays the service_config one.">
                 <span>{task.priority}</span>
               </Tooltip>
             </TableCell>
@@ -205,7 +276,18 @@ export default function BoardRow({
               </Tooltip>
             </TableCell>
             <TableCell>
-              {isPreChecked(task) ? (
+              {task.reason != null && task.reason.startsWith("past due") ? (
+                <Tooltip
+                  title={`due ${fmtDateTimeShanghai(task.dueAt)} — not run yet; queued for next pass${task.arrangedAt != null ? ` (last arranged ${fmtDateTimeShanghai(task.arrangedAt)})` : ""}`}
+                >
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color="warning"
+                    label={`past due · ${fmtDateTimeShanghai(task.dueAt)}`}
+                  />
+                </Tooltip>
+              ) : isPreChecked(task) ? (
                 <Tooltip title={preCheckTip(task)}>
                   <Chip
                     size="small"
@@ -225,61 +307,60 @@ export default function BoardRow({
               )}
             </TableCell>
             <TableCell>
-              {ndTip != null ? (
-                <Tooltip title={ndTip}>
-                  <Chip
-                    size="small"
-                    variant="outlined"
-                    color={task.ndState === "missing" ? "error" : "default"}
-                    label={task.ndState}
-                  />
-                </Tooltip>
-              ) : (
-                "—"
-              )}
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                {failedChip}
+                {repairChip}
+                {waitsOnChip}
+                {repairBar}
+              </Box>
             </TableCell>
-          </>
-        )}
-        {section === "noNeed" && (
-          <>
-            {freqCell}
-            {p95RunCell}
-            {lastRunCell}
             <TableCell>
+              {/* Non-daily as a plain true/false (2026-12-13,
+                  user-directed — the status chips that used to sit here
+                  moved to the Status column): the task's service_config
+                  freq — false for daily, true for every other cadence,
+                  — when unconfigured. The tooltip keeps the non-daily
+                  completeness detail (state, missing, attempts, next
+                  check) for the tasks that carry a row. */}
               <Tooltip
                 title={
-                  task.lastSuccessAt != null
-                    ? `last successful exit ${fmtDateTimeShanghai(task.lastSuccessAt)}`
-                    : "no successful exit on record"
+                  ndTip ??
+                  (task.ndState != null
+                    ? `non-daily completeness: ${task.ndState}`
+                    : "service_config freq")
                 }
               >
                 <span>
-                  {task.lastSuccessAt != null
-                    ? fmtDateTimeShanghai(task.lastSuccessAt)
-                    : "never"}
+                  {task.freq == null
+                    ? "—"
+                    : task.freq === "daily"
+                      ? "false"
+                      : "true"}
                 </span>
               </Tooltip>
-            </TableCell>
-            <TableCell>{fmtDateTimeShanghai(task.dueAt)}</TableCell>
-            <TableCell>
-              {isPreChecked(task) && preCheckTip(task) !== "" ? (
-                <Tooltip title={preCheckTip(task)}>
-                  <span style={{ cursor: "help" }}>{task.reason ?? "—"}</span>
-                </Tooltip>
-              ) : (
-                (task.reason ?? "—")
-              )}
             </TableCell>
           </>
         )}
       </TableRow>
       <TableRow>
         <TableCell
-          colSpan={section === "queue" ? 10 : 8}
+          colSpan={section === "queue" ? 11 : 9}
           sx={{ py: 0, border: 0 }}
         >
           <Collapse in={open} unmountOnExit>
             <Box sx={{ px: 4, py: 1.5 }}>
+              {/* The to-run queue row's horizontal chain graph (2026-12-13,
+                  user-directed: clicking a queued task draws its previous
+                  dependency tasks, each with its live state, beside the
+                  run-trend history below). */}
+              {section === "queue" && (
+                <DependencyChainStrip service={task.service} />
+              )}
+              {/* What the config says this task waits for (2026-12-13):
+                  the service_config dependent_prev_task — the nightly
+                  task engine starts it once every entry's data is
+                  loaded. */}
+              <DependsOnLine list={task.dependentPrevTask} />
               <ServiceRunTrend service={task.service} onOpenLog={onOpenLog} />
             </Box>
           </Collapse>

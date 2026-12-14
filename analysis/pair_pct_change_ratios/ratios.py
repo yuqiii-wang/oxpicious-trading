@@ -253,11 +253,15 @@ async def _fetch_industry_universe(conn) -> Set[str]:
 #  Incremental targeting
 # ---------------------------------------------------------------------------
 async def _plan_target_grid_dates(
-    conn, stride: int, grid_dates: List[datetime.date],
+    conn, read_conn, stride: int, grid_dates: List[datetime.date],
     *, force: bool, filtered: bool, universe: Set[str],
     subjects: Sequence[str],
 ) -> List[datetime.date]:
     """Which dates this run must (re)materialize.
+
+    ``conn`` carries the OWN probes (the TABLE grid/benchmark rows);
+    ``read_conn`` — the caller's lag-gated read route — carries the SRC
+    probes (calendar frontier, source-gap and writable-date checks).
 
     force / filtered (--code): every grid date (truncate-and-rebuild /
     recompute+upsert the chosen subject industries).
@@ -280,15 +284,17 @@ async def _plan_target_grid_dates(
     if force or filtered or not grid_dates:
         return list(grid_dates)
 
+    # OWN grid rows — stays on the run conn
     rows = await conn.fetch(
         f'SELECT DISTINCT date FROM {TABLE} WHERE "interval" = $1 '
         f"AND grain = {_GRAIN_INDUSTRY}", stride)
     existing = {r["date"] for r in rows}
     target = [d for d in grid_dates if d not in existing]
 
-    frontier = await fetch_calendar_frontier(conn)
+    # SRC reads (stats calendar + closes) — rides the lag-gated read conn
+    frontier = await fetch_calendar_frontier(read_conn)
     if frontier is not None and frontier > grid_dates[-1]:
-        gap = await conn.fetchval(
+        gap = await read_conn.fetchval(
             f"SELECT COUNT(DISTINCT date) FROM {SOURCE_TABLE} "
             f"WHERE date > $1 AND date <= $2", grid_dates[-1], frontier)
         if gap is not None and gap <= RECENT_STRIDE_GRACE_TRADING_DAYS:
@@ -296,6 +302,7 @@ async def _plan_target_grid_dates(
         target.append(frontier)  # mutable live off-grid frontier sample
     target = sorted(set(target))
 
+    # OWN benchmark codes — stays on the run conn
     rows = await conn.fetch(
         f'SELECT DISTINCT benchmark_code FROM {TABLE} '
         f'WHERE "interval" = $1 AND grain = {_GRAIN_INDUSTRY}', stride)
@@ -306,7 +313,7 @@ async def _plan_target_grid_dates(
               f"from {TABLE} (universe grew) — healing FULL history")
         target = list(grid_dates)
 
-    rows = await conn.fetch(f"""
+    rows = await read_conn.fetch(f"""
         SELECT DISTINCT b.date FROM {SOURCE_TABLE} b
         JOIN stats.sec_classification sc
             ON sc.code = b.code AND sc.type = 'index'
@@ -326,13 +333,19 @@ async def _plan_target_grid_dates(
 #  Runner
 # ---------------------------------------------------------------------------
 async def run_pair_pct_change_ratios(
-    conn, *, force: bool = False, stride: int = INTERVAL_DAYS,
+    conn, read_conn, *, force: bool = False, stride: int = INTERVAL_DAYS,
     codes: Optional[Sequence[str]] = None,
 ) -> None:
     """Materialize analysis.pair_pct_change_ratios on the stride grid.
 
+    ``conn`` carries the writes and the OWN-target reads (the TABLE
+    grid/benchmark probes in the planner); ``read_conn`` — the caller's
+    lag-gated read route — carries the SRC loads (stats calendars,
+    closes, industry universe).
+
     Args:
       conn: asyncpg connection (caller owns lifecycle).
+      read_conn: lag-gated read connection for SOURCE-table reads.
       force: truncate + full recompute when True.
       stride: grid stride in trading days (PK member "interval").
       codes: filtered mode — recompute ALL grid dates for these subject
@@ -342,12 +355,14 @@ async def run_pair_pct_change_ratios(
     t0 = time.time()
     logger.info(f"\n[0/3] Resolving industry universes + stride grid "
           f"(stride={stride})...")
-    grid_dates = await fetch_grid_dates(conn, stride)
+    # SRC read (stats calendar) — rides the lag-gated read conn
+    grid_dates = await fetch_grid_dates(read_conn, stride)
     if not grid_dates:
         logger.info("    -> empty global calendar; nothing to do.")
         return
 
-    universe = await _fetch_industry_universe(conn)
+    # SRC read (stats classification) — rides the lag-gated read conn
+    universe = await _fetch_industry_universe(read_conn)
     subjects = sorted(universe)
     if codes is not None:
         unknown = [c for c in codes if c not in universe]
@@ -365,7 +380,7 @@ async def run_pair_pct_change_ratios(
         await truncate_table_async(conn, TABLE)
 
     target = await _plan_target_grid_dates(
-        conn, stride, grid_dates, force=force, filtered=filtered,
+        conn, read_conn, stride, grid_dates, force=force, filtered=filtered,
         universe=universe, subjects=subjects,
     )
     logger.info(f"    -> {len(subjects)} subject industries (= benchmark "
@@ -386,7 +401,9 @@ async def run_pair_pct_change_ratios(
         LOOKBACK_TRADING_DAYS, ref=min(target))
     logger.info(f"\n[1/3] Fetching closes from {start_date.isoformat()} "
           f"(lookback {LOOKBACK_TRADING_DAYS} trading days)...")
-    closes_pct = await _fetch_closes_pct(conn, start_date, MARKET_BENCHMARKS)
+    # SRC read (stats closes) — rides the lag-gated read conn
+    closes_pct = await _fetch_closes_pct(
+        read_conn, start_date, MARKET_BENCHMARKS)
     if closes_pct.empty:
         logger.info("    -> no closes in the lookback window; nothing "
           "to do.")
@@ -397,7 +414,8 @@ async def run_pair_pct_change_ratios(
     # the last grid date (the mutable off-grid trailing sample — keeps
     # the chart current between grid dates; a stride of 20 trading days
     # is otherwise up to a month stale at the right edge).
-    frontier = await fetch_calendar_frontier(conn)
+    # SRC read (stats calendar) — rides the lag-gated read conn
+    frontier = await fetch_calendar_frontier(read_conn)
     sample_ns = grid_ns
     if frontier is not None and frontier > grid_dates[-1]:
         frontier_ns = np.asarray(

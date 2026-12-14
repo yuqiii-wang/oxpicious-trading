@@ -229,12 +229,17 @@ class StrategyRunner:
         # land on visible candles. stats.<sec>_basic_stats can run ahead of the
         # analysis build (live intraday partial bars), which would otherwise
         # place the last-day sell beyond the chart's last candlestick.
-        horizon = await self.conn.fetchval(
-            "SELECT MAX(date) FROM analysis.mov_ave_spreads_detail "
-            "WHERE sec_type = $1",
-            # the detail table's sec_type stores its static.label_dim SMALLINT code
-            SEC_TYPE_CODE[sec_type],
-        )
+        if sec_type == "debt":
+            from strategy._common.debt_series import DebtSeriesLoader
+
+            horizon = await DebtSeriesLoader(self.conn).fetch_horizon()
+        else:
+            horizon = await self.conn.fetchval(
+                "SELECT MAX(date) FROM analysis.mov_ave_spreads_detail "
+                "WHERE sec_type = $1",
+                # the detail table's sec_type stores its static.label_dim SMALLINT code
+                SEC_TYPE_CODE[sec_type],
+            )
         if horizon is not None:
             logger.info(f"    -> analysis horizon cap: {horizon}")
 

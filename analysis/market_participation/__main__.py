@@ -106,7 +106,8 @@ class MarketParticipationAnalysis(DataAnalysis):
                         len(missing), lo, hi)
 
         # ---- [mp2/4] fetch + compute ----------------------------------
-        sources = ParticipationSources(self.conn)
+        # SRC fetches — replica via the lag gate
+        sources = ParticipationSources(self.read_conn)
         totals = await sources.fetch_exchange_totals(None, None)
         breadth = await sources.fetch_breadth_daily(None, None)
         logger.info("[mp2/4] %s turnover row(s), %s breadth row(s).",
@@ -167,7 +168,8 @@ class MarketParticipationAnalysis(DataAnalysis):
         have = await self.conn.fetch(
             f"SELECT date FROM {TABLE}")
         have_dates = {r["date"] for r in have}
-        source = await self.conn.fetch(
+        # SRC read — replica via the lag gate
+        source = await self.read_conn.fetch(
             "SELECT DISTINCT ss.date AS date "
             "FROM stats.exchange_trading_amt ss "
             "JOIN stats.exchange_trading_amt sz "

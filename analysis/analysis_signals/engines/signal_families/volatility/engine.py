@@ -91,7 +91,7 @@ class VolatilityTailEntry(RuleEntry):
     OHLCV_BOOST = False
 
     async def fetch_frame(self) -> pd.DataFrame:
-        return await fetch_volatility_inputs(self.conn, self.sec_type,
+        return await fetch_volatility_inputs(self.read_conn, self.sec_type,
                                              self.codes)
 
     def run(self, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:

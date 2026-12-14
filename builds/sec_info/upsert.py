@@ -1,8 +1,8 @@
 """DB upsert functions for builds.sec_info.
 
 Writes four targets:
-  1. stats.sec_owners      — truncate + rebuild from sec_owners.json (moved
-                             here from builds.classification.sector_industry.owners)
+  1. stats.sec_issuers      — truncate + rebuild from sec_issuers.json (moved
+                             here from builds.classification.sector_industry.issuers)
   2. stats.sec_info        — latest-value snapshot per code (missing-data:
                              only upsert codes whose new report_date is newer
                              than the stored last_report_date, or new codes)
@@ -61,40 +61,40 @@ class SecInfoUpsert:
         self.conn = conn
 
     # ============================================================================
-    # sec_owners  (moved from builds.classification.sector_industry.owners)
+    # sec_issuers  (moved from builds.classification.sector_industry.issuers)
     # ============================================================================
-    async def upsert_owners(
+    async def upsert_issuers(
         self,
-        owners: List[Dict[str, Any]],
+        issuers: List[Dict[str, Any]],
         verbose: bool = True,
     ) -> None:
-        """Rebuild stats.sec_owners from the curated sec_owners.json each run.
+        """Rebuild stats.sec_issuers from the curated sec_issuers.json each run.
 
         Truncate + rebuild keeps the table in sync with hand edits (stale entries
         removed when the JSON is edited).  Safe to run independently of
-        builds.classification — sec_classification.owner_id is a logical (non-FK)
+        builds.classification — sec_classification.issuer_id is a logical (non-FK)
         reference, so the table can be rebuilt at any time.
         """
-        if not owners:
+        if not issuers:
             if verbose:
-                logger.info("    [DB] No owners to load — skipping stats.sec_owners")
+                logger.info("    [DB] No issuers to load — skipping stats.sec_issuers")
             return
-        owner_rows = [{
-            "owner_id": o["owner_id"],
+        issuer_rows = [{
+            "issuer_id": o["issuer_id"],
             "name": o.get("name", ""),
             # type stores its static.label_dim SMALLINT code (the
             # label-code contract) — map the JSON's string once here.
             "type": SEC_OWNER_TYPE_CODE.get(o.get("type")),
             "aliases": list(o.get("aliases", [])),
             "full_names": list(o.get("full_names", [])),
-        } for o in owners]
-        await truncate_table_async(self.conn, "stats.sec_owners")
+        } for o in issuers]
+        await truncate_table_async(self.conn, "stats.sec_issuers")
         # Conflict-free by construction: the truncate above emptied the table,
         # so the rebuild takes the COPY fast path.
-        inserted = await copy_insert_async(self.conn, "stats.sec_owners", owner_rows)
+        inserted = await copy_insert_async(self.conn, "stats.sec_issuers", issuer_rows)
         if verbose:
-            logger.info(f"    [DB] Inserted {inserted:,} owner rows into "
-                  f"stats.sec_owners")
+            logger.info(f"    [DB] Inserted {inserted:,} issuer rows into "
+                  f"stats.sec_issuers")
 
     async def fetch_existing_sec_info(self) -> Dict[str, datetime.date]:
         """Return {code: last_report_date} for all rows currently in sec_info."""

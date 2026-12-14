@@ -41,6 +41,32 @@ export interface NonDailyTaskRow {
   lastCheckAt: string | null;
   lastRerunAt: string | null;
   nextCheckAt: string | null;
+  /** The chunk-progress repair (2026-12-05): the chunked-run state
+   *  (idle | running | interrupted | done | failed) + the ledger's
+   *  counts — the repair progress bar's data. */
+  runState: string | null;
+  chunkKind: string | null;
+  runStartedAt: string | null;
+  runUpdatedAt: string | null;
+  chunksTotal: number;
+  chunksDone: number;
+  chunksFailed: number;
+  chunksPending: number;
+  /** The ledger's data-unit level (2026-12-06): one report period per
+   *  code for the report crawls — the fine grain of "what is done, what
+   *  remains". */
+  unitsTotal: number;
+  unitsDone: number;
+  unitsFailed: number;
+  unitsPending: number;
+  /** "Is it all finished?" — every ledger row (chunks and units) done.
+   *  Null = the task never ran through the chunk engine. */
+  ledgerFinished: boolean | null;
+  /** What remains, failed first, capped: the not-done chunks at the
+   *  resume grain, the not-done units ('<parent>/<unit>') at the data
+   *  grain. */
+  remainingChunks: string[];
+  remainingUnits: string[];
   freq: string | null;
   schedule: string | null;
 }
@@ -84,6 +110,21 @@ router.get("/non-daily", wrapAsync(async (_req: Request, res: Response) => {
       lastCheckAt: task.last_check_at,
       lastRerunAt: task.last_rerun_at,
       nextCheckAt: task.next_check_at,
+      runState: task.run_state_label,
+      chunkKind: task.chunk_kind,
+      runStartedAt: task.run_started_at,
+      runUpdatedAt: task.run_updated_at,
+      chunksTotal: task.chunks_total ?? 0,
+      chunksDone: task.chunks_done ?? 0,
+      chunksFailed: task.chunks_failed ?? 0,
+      chunksPending: task.chunks_pending ?? 0,
+      unitsTotal: task.units_total ?? 0,
+      unitsDone: task.units_done ?? 0,
+      unitsFailed: task.units_failed ?? 0,
+      unitsPending: task.units_pending ?? 0,
+      ledgerFinished: task.ledger_finished ?? null,
+      remainingChunks: task.remaining_chunks ?? [],
+      remainingUnits: task.remaining_units ?? [],
       freq: entry?.freq ?? null,
       schedule: entry?.schedule ?? null,
     };

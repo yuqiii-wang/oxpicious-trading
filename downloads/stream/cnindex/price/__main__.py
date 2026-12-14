@@ -74,7 +74,7 @@ from downloads.stream.cnindex.price._cnindex_api import (
     COL_PRECLOSE,
 )
 from _common.db_commons import bulk_upsert, get_db_connection
-from _common.service_heartbeat import register_pipeline
+from _common.service_heartbeat import register_pipeline, start_time_clock_for
 from _common._holidays_and_weekdays import is_trading_day
 
 logger = setup_logger("cnindex_stream")
@@ -88,7 +88,11 @@ SERVICE = "downloads.stream.cnindex.price"
 SLEEP_SEC = sleep_sec_for(SERVICE, "page")
 
 # Scheduling time points (two fetch windows per trading day, post-close).
-FIRST_WINDOW_START = time(16, 0)    # 1st fetch: 16:00–16:30
+# The first window's start lives in the service's service_config
+# start_time (2026-12-08 migration of the hardcoded 16:00) — the literal
+# is the fail-soft fallback; the 16:30 second-window edge stays a literal
+# (window structure, not a start boundary).
+FIRST_WINDOW_START = start_time_clock_for(SERVICE, fallback=time(16, 0))
 SECOND_WINDOW_START = time(16, 30)  # 2nd fetch: after 16:30
 
 # Non-trading-day sleep cadence (checked periodically).

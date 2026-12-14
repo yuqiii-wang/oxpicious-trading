@@ -376,6 +376,21 @@ def load_sse_index_history(verbose: bool = True,
 
     combined = pd.concat(dfs, ignore_index=True)
 
+    # The SSE list endpoint pads securities it has NO quote for with an
+    # all-zero row (2026-10-19: 000867/000869 carried 前收/开盘/最高/最低/
+    # 今收 all 0.0 — a HK-feed hole, not a bar). An index close is never
+    # zero, so a close<=0 row is that padding: drop it HERE, before the
+    # dedupe — otherwise the zero row wins the (date, code) dedup over
+    # another arm's good row and lands as a fake flat/zero bar.
+    close_real = safe_to_numeric(combined["close"])
+    keep_bar = close_real.notna() & (close_real > 0)
+    if not bool(keep_bar.all()):
+        n_pad = int((~keep_bar).sum())
+        combined = combined[keep_bar]
+        if verbose:
+            logger.info(f"    [SSE] dropped {n_pad} no-quote padding row(s) "
+                        f"(close<=0)")
+
     # Deduplicate by (date, code) — multiple trend files for the same date
     # should not happen, but guard anyway.
     combined = combined.drop_duplicates(subset=["date", "code"], keep="last")

@@ -1,9 +1,12 @@
-﻿/**
- * Futures Analysis page — CFFEX futures basis + correlation analysis.
+/**
+ * Futures Analysis page — futures basis + correlation analysis (CFFEX index &
+ * bond + offshore HKEX/SGX China A50).
  *
  * Layout:
- *   • Header — title + subtitle + back button + Refresh
- *   • Product selector (IC/IF/IH/IM index or T/TF/TL/TS bond)
+ *   • SecNavShell (`futures` scope) — venue (All / CFFEX / HKEX / SGX) ×
+ *     contract type (股指期货 / 国债期货) → product chips + CodeSearchBar +
+ *     Refresh + back button
+ *   • Future | History view toggle
  *   • FuturesCharts — 3 plots:
  *       1. Futures price curves (identical to Data Viz) with gap_price_vs_underlying
  *          added to the tooltip for each contract.
@@ -17,54 +20,57 @@ import {
   Alert,
   Box,
   CircularProgress,
-  FormControl,
-  IconButton,
-  InputLabel,
-  MenuItem,
-  Select,
-  type SelectChangeEvent,
   Stack,
   ToggleButton,
   ToggleButtonGroup,
-  Typography,
 } from "@mui/material";
-import { ArrowBack } from "@mui/icons-material";
-import { useNavigate } from "react-router-dom";
-import RefreshButton from "@/components/RefreshButton";
 import {
-  fetchFuturesProducts,
+  SecNavShell,
+  useSecNav,
+  createFuturesThemesSource,
+  venueForFuturesProduct,
+  type SecNavThemesSource,
+} from "@/shared/components/sec-nav";
+import {
   fetchFuturesCombined,
   invalidateCacheForPrefix,
 } from "@/lib/api-client";
-import type {
-  FuturesProduct,
-  FuturesCombinedResponse,
-} from "@shared/types";
+import type { FuturesCombinedResponse } from "@shared/types";
 import { FuturesCharts } from "./FuturesCharts";
 
-const DEFAULT_PRODUCT = "IF";
 type ViewMode = "future" | "history";
 
-export default function FuturesAnalysisPage() {
-  const navigate = useNavigate();
+const FUTURES_THEMES_SOURCES: { futures: SecNavThemesSource } = {
+  futures: createFuturesThemesSource(),
+};
 
-  const [products, setProducts] = useState<FuturesProduct[]>([]);
-  const [product, setProduct] = useState<string>(DEFAULT_PRODUCT);
+export default function FuturesAnalysisPage() {
+  const nav = useSecNav({
+    themesSources: FUTURES_THEMES_SOURCES,
+    defaultSecType: "futures",
+    dataLabel: "futures",
+    partialSearch: true,
+    onInvalidateCache: () => {
+      invalidateCacheForPrefix("/api/futures/");
+      invalidateCacheForPrefix("/api/analysis/futures/");
+    },
+  });
+
+  const product = nav.searchCode ?? "";
+  const refreshKey = nav.refreshKey;
+
   const [data, setData] = useState<FuturesCombinedResponse | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("future");
-  const [refreshKey, setRefreshKey] = useState(0);
-
-  // Load products list
-  useEffect(() => {
-    fetchFuturesProducts()
-      .then((r) => setProducts(r.products))
-      .catch((e: Error) => setError(e.message));
-  }, [refreshKey]);
 
   // Load combined data for the selected product
   useEffect(() => {
+    if (!product) {
+      setData(null);
+      setLoading(nav.loading);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -79,12 +85,10 @@ export default function FuturesAnalysisPage() {
         setError(e.message);
         setLoading(false);
       });
-    return () => { cancelled = true; };
-  }, [product, refreshKey]);
-
-  const handleProductChange = (e: SelectChangeEvent<string>) => {
-    setProduct(e.target.value);
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [product, refreshKey, nav.loading]);
 
   const handleViewModeChange = (
     _e: React.MouseEvent<HTMLElement>,
@@ -93,113 +97,78 @@ export default function FuturesAnalysisPage() {
     if (value !== null) setViewMode(value);
   };
 
-  const handleRefresh = () => {
-    invalidateCacheForPrefix("/api/futures/");
-    invalidateCacheForPrefix("/api/analysis/futures/");
-    setRefreshKey((k) => k + 1);
-  };
-
-  const productLabel =
-    products.find((p) => p.product_code === product)?.name ?? product;
+  const productLabel = product
+    ? (nav.findItemName(product) ?? data?.product_name ?? product)
+    : "—";
+  const venue = product ? venueForFuturesProduct(product) : "";
   const underlyingLabel =
     data?.underlying_name && data?.underlying_code
-      ? `underlying ${data.underlying_code} (${data.underlying_name})`
+      ? ` · underlying ${data.underlying_code} (${data.underlying_name})`
       : "";
+  const subtitle = (
+    <>
+      {product ? `${product} ${productLabel}` : "—"}
+      {venue ? ` · ${venue}` : ""}
+      {data ? ` · ${data.contract_type === "bond" ? "bond" : "index"} future` : ""}
+      {underlyingLabel}
+    </>
+  );
 
   return (
-    <Stack spacing={2}>
-      {/* Header */}
-      <Box
-        sx={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          gap: 2,
-          flexWrap: "wrap",
-        }}
-      >
-        <Box>
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-            <IconButton
-              onClick={() => navigate("/analysis/derivatives")}
-              size="small"
-              aria-label="back to derivatives"
-            >
-              <ArrowBack />
-            </IconButton>
-            <Typography variant="h5" sx={{ fontWeight: 700 }}>
-              Futures Analysis
-            </Typography>
-          </Box>
-          <Typography variant="body2" color="text.secondary">
-            {productLabel} · {data?.contract_type === "bond" ? "bond" : "index"} future{" "}
-            {underlyingLabel}
-          </Typography>
-        </Box>
-        <RefreshButton
-          onClick={handleRefresh}
-          loading={loading}
-          label="Refresh"
-          tooltip="Refresh futures data (bypass cache)"
-        />
-      </Box>
-
-      {/* Controls */}
-      <Box
-        sx={{
-          display: "flex",
-          gap: 2,
-          flexWrap: "wrap",
-          alignItems: "center",
-        }}
-      >
-        <FormControl size="small" sx={{ minWidth: 200 }}>
-          <InputLabel id="futures-analysis-product-label">Product</InputLabel>
-          <Select
-            labelId="futures-analysis-product-label"
-            value={product}
-            label="Product"
-            onChange={handleProductChange}
-          >
-            {products.map((p) => (
-              <MenuItem key={p.product_code} value={p.product_code}>
-                {p.product_code} · {p.name}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-
-        <ToggleButtonGroup
-          value={viewMode}
-          exclusive
-          onChange={handleViewModeChange}
-          size="small"
+    <SecNavShell
+      nav={nav}
+      title="Futures Analysis"
+      subtitle={subtitle}
+      backPath="/analysis/derivatives"
+      backLabel="back to derivatives"
+      secTypes={["futures"]}
+      refreshTooltip="Refresh futures data (bypass cache)"
+      errorPrefix="futures products"
+      hideContentWhileLoading={false}
+    >
+      <Stack spacing={2}>
+        {/* View toggle */}
+        <Box
+          sx={{
+            display: "flex",
+            gap: 2,
+            flexWrap: "wrap",
+            alignItems: "center",
+          }}
         >
-          <ToggleButton value="future">Future</ToggleButton>
-          <ToggleButton value="history">History</ToggleButton>
-        </ToggleButtonGroup>
-      </Box>
-
-      {/* Loading / Error */}
-      {loading && (
-        <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
-          <CircularProgress size={32} />
+          <ToggleButtonGroup
+            value={viewMode}
+            exclusive
+            onChange={handleViewModeChange}
+            size="small"
+          >
+            <ToggleButton value="future">Future</ToggleButton>
+            <ToggleButton value="history">History</ToggleButton>
+          </ToggleButtonGroup>
         </Box>
-      )}
-      {error && (
-        <Alert severity="error" variant="filled">
-          Failed to load futures data: {error}
-        </Alert>
-      )}
 
-      {/* Charts */}
-      {!loading && !error && data && (
-        <FuturesCharts
-          product={product}
-          combinedData={data}
-          viewMode={viewMode}
-        />
-      )}
-    </Stack>
+        {/* Loading / Error */}
+        {loading && (
+          <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
+            <CircularProgress size={32} />
+          </Box>
+        )}
+        {error && (
+          <Alert severity="error" variant="filled">
+            Failed to load futures data: {error}
+          </Alert>
+        )}
+
+        {/* Charts */}
+        {!loading && !error && data && product && (
+          <FuturesCharts
+            product={product}
+            combinedData={data}
+            viewMode={viewMode}
+            refreshKey={refreshKey}
+          />
+        )}
+      </Stack>
+    </SecNavShell>
   );
 }

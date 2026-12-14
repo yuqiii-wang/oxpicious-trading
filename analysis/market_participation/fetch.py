@@ -16,9 +16,10 @@ from _common.sql_views import render_sql_view
 
 
 class ParticipationSources:
-    """The pipeline's source readers. Both views carry epoch float8
-    dates (the cudf-safe DB-read convention) converted at the frame
-    boundary via epoch_col_to_dt64."""
+    """The pipeline's source readers — constructed with the run's
+    lag-gated read connection (both methods are SRC stats.* reads).
+    Both views carry epoch float8 dates (the cudf-safe DB-read
+    convention) converted at the frame boundary via epoch_col_to_dt64."""
 
     def __init__(self, conn) -> None:
         self.conn = conn

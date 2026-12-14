@@ -65,6 +65,8 @@ from downloads.etf.huatai_pb._endpoints import (
     build_proxy,
 )
 
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
+
 logger = setup_logger("huatai_pb_dividends")
 SERVICE = "downloads.etf.huatai_pb.dividends"
 
@@ -174,47 +176,63 @@ class HuataiPbDividendsDownload(DownloadJob):
         proxy = build_proxy(SERVICE, sleep_sec)
         stats = RunStats()
 
-        for code in codes:
-            csv_path = out_dir / f"huatai_pb_dividends_{code}.csv"
-            if not force and is_fresh_within(csv_path, hours=FRESH_HOURS):
-                logger.info("[div %s] cached (fresh within %dh)", code, FRESH_HOURS // 24)
-                stats.skipped_cached += 1
-                continue
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # fund — a killed / preempted run resumes past its done funds
+        # (the freshness guard re-skips them instantly either way)
+        progress = ChunkProgressSync(SERVICE, "code")
+        resume = progress.begin(ChunkPlan(chunk_kind="code", chunks=codes))
 
-            resp = proxy.get(
-                session, PRODUCT_PAGE_URL.format(code=code),
-                headers=None, logger=logger, log_tag=f"[div {code}]")
-            if resp is None or resp.status_code != 200:
-                logger.warning("[div %s] page fetch failed, skipping", code)
-                stats.failed += 1
-                continue
+        try:
+            for code in resume.todo:
+                progress.chunk_started(code)
+                csv_path = out_dir / f"huatai_pb_dividends_{code}.csv"
+                if not force and is_fresh_within(csv_path, hours=FRESH_HOURS):
+                    logger.info("[div %s] cached (fresh within %dh)", code, FRESH_HOURS // 24)
+                    stats.skipped_cached += 1
+                    progress.chunk_done(code)
+                    continue
 
-            # The response carries no charset — resp.text would decode as
-            # ISO-8859-1 mojibake; the pages are UTF-8.
-            page_html = resp.content.decode("utf-8", errors="replace")
-            raw_path = raw_dir / f"huatai_pb_page_{code}_{date.today():%Y%m%d}.html"
-            raw_path.write_text(page_html, encoding="utf-8")
+                resp = proxy.get(
+                    session, PRODUCT_PAGE_URL.format(code=code),
+                    headers=None, logger=logger, log_tag=f"[div {code}]")
+                if resp is None or resp.status_code != 200:
+                    logger.warning("[div %s] page fetch failed, skipping", code)
+                    stats.failed += 1
+                    progress.chunk_failed(code, "page fetch failed")
+                    continue
 
-            rows = parse_dividend_rows(page_html)
-            if not rows:
-                logger.warning("[div %s] no 分红 rows parsed from page", code)
-                stats.empty += 1
-                continue
+                # The response carries no charset — resp.text would decode as
+                # ISO-8559-1 mojibake; the pages are UTF-8.
+                page_html = resp.content.decode("utf-8", errors="replace")
+                raw_path = raw_dir / f"huatai_pb_page_{code}_{date.today():%Y%m%d}.html"
+                raw_path.write_text(page_html, encoding="utf-8")
 
-            frame = pd.DataFrame({
-                "code": code,
-                "year": [r["year"] for r in rows],
-                "record_date": [r["record_date"] for r in rows],
-                "pay_date": [r["pay_date"] for r in rows],
-                "dividend_per_10_units": [r["dividend_per_10_units"] for r in rows],
-            })
-            frame = frame[DIVIDEND_COLS]
-            frame.to_csv(csv_path, index=False, encoding=CSV_ENCODING)
-            stats.downloaded += 1
-            logger.info("[div %s] saved %s (%d records, %s → %s)",
-                        code, csv_path.name, len(frame),
-                        frame["record_date"].iloc[-1],
-                        frame["record_date"].iloc[0])
+                rows = parse_dividend_rows(page_html)
+                if not rows:
+                    logger.warning("[div %s] no 分红 rows parsed from page", code)
+                    stats.empty += 1
+                    progress.chunk_done(code, "no dividend rows")
+                    continue
+
+                frame = pd.DataFrame({
+                    "code": code,
+                    "year": [r["year"] for r in rows],
+                    "record_date": [r["record_date"] for r in rows],
+                    "pay_date": [r["pay_date"] for r in rows],
+                    "dividend_per_10_units": [r["dividend_per_10_units"] for r in rows],
+                })
+                frame = frame[DIVIDEND_COLS]
+                frame.to_csv(csv_path, index=False, encoding=CSV_ENCODING)
+                stats.downloaded += 1
+                logger.info("[div %s] saved %s (%d records, %s → %s)",
+                            code, csv_path.name, len(frame),
+                            frame["record_date"].iloc[-1],
+                            frame["record_date"].iloc[0])
+                progress.chunk_done(code)
+        except KeyboardInterrupt:
+            logger.warning("Interrupted by user")
+        finally:
+            progress.finish(success=stats.failed == 0)
 
         summary = stats.to_dict(out_dir=str(out_dir), funds=len(codes))
         logger.info("Done dividends: %s", summary)

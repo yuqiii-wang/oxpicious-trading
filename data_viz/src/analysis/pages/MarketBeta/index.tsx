@@ -1,27 +1,35 @@
 /**
  * Market Beta analysis page (default export).
  *
- * Plots each industry's member INDEX VALUES directly, rebased to 100 at the
- * start of the displayed (zoom) window. Rebased-to-100 makes member indices
- * comparable regardless of absolute price level — e.g. CSI 500 (~5500pts)
- * and SSE 50 (~2600pts) plot on a common scale, so a +10% move on either
- * looks equally large. The LINE rebasing is computed CLIENT-SIDE from raw
- * daily closes.
+ * FOUR top-level views (2026-12-12 consolidation of the former seven —
+ * ETF contribution / stock attribution folded into Attribution, market
+ * trend / participation folded into Market, per-index PerfAttr folded in
+ * as Attribution's 4th tab):
  *
- * ADDITIONALLY overlays the server-precomputed MEAN and ±1σ VARIANCE band
- * across member indices for the user-selected pool_size slice
- * (small <51 stocks / mid <301 / large / all). The mean/var are anchored at
- * the START OF ALL HISTORY (per-index first available close, fixed server-side).
- * When the client-side slider narrows, the lines re-rebase to the slider's
- * window-start but the mean/var overlay STAYS anchored at history start —
- * they are aligned only at full slider range.
+ *   Beta & Excess (default) — the page's namesake market-model view: rolling
+ *   OLS β, full-window β/α/R²/capture/TE stats, the rebased-vs-benchmark /
+ *   cumulative-excess chart and the daily-return scatter (BetaView).
  *
- * BROAD-MARKET indices (BROAD_CSI, BROAD_SSE, BROAD_SZSE, BROAD_STAR) are
- * classified as industries under the FIN sector and are aggregated IDENTICALLY.
+ *   Industry Correlation — the multi-line member close chart (rebased to 100
+ *   at the visible window start) + PE / trading-amount sub-plots + pairwise
+ *   correlation. Its chart fetch is BATCHED (one request per selection).
  *
- * COMPOSITION-ONLY: the API only returns indices that have at least one
- * stats.sec_composition snapshot. Indices WITHOUT composition data are never
- * loaded — every member index plotted here has a known stock_num.
+ *   Attribution — sub-tabs: Shared-weight (benchmark price + shades +
+ *   per-industry attribution bars), ETF contribution, Stock distribution,
+ *   Per-index PerfAttr (paginated PerfAttrPanel cards).
+ *
+ *   Market — sub-tabs: Trend & Hypes (4 broad indices + Hypes & Drains) and
+ *   Participation (whole-market turnover / breadth).
+ *
+ * Fetching is VIEW-SCOPED: the (batched) member chart fetch only runs for
+ * the views that consume it (Industry Correlation + the PerfAttr tab), the
+ * beta series only for Beta & Excess, and the Market / Attribution
+ * components self-fetch on mount — no view warms another view's data.
+ *
+ * The member-index chart rebases lines to 100 at the start of the displayed
+ * (zoom) window; the server-precomputed MEAN/±1σ overlay stays anchored at
+ * history start. COMPOSITION-ONLY: the API only returns indices with at
+ * least one stats.sec_composition snapshot.
  *
  * Built on the shared analysis nav kit (@/shared/components/sec-nav):
  *   • SecNavShell — header (sec_type toggle + CodeSearchBar rendered
@@ -31,17 +39,6 @@
  *     over SecClassificationNav: multi-select L2 industries (across sectors),
  *     multi-select L3 index codes, and non-exclusive LEFT/RIGHT columns so
  *     industry + strategy selections merge into one view.
- *
- * Per industry (one plot):
- *   • Lines  = one per member index (filtered by pool_size toggle), rebased
- *              to 100 at the start of the visible (zoom) window.
- *   • Overlay = mean line (dashed, thicker) + ±1σ variance band (shaded)
- *              from the precomputed aggregation for the selected pool_size.
- *   • Slider = bottom, controls the visible range [startIdx, endIdx] in the
- *              shared date axis. Rebase point recomputes for the LINES only.
- *   • Toggle = All / Small / Mid / Large pool-size filter (filters both
- *              lines and overlay).
- *   • Tooltip = per-index actual close (raw value) + rebased % + stock_num.
  */
 import { useDocs } from "@/shared/docs";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -58,35 +55,16 @@ import {
 import { SecNavShell, useSecNav } from "@/shared/components/sec-nav";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
 import {
-  SEC_TYPE_SHAPE,
-  type NavScopeGroup,
-} from "@/shared/components/sec-classification/navScope";
-
-/** Market Participation's tree-less Scope row (the market-wide "all"
- *  shape — one fixed option, so the row itself stays hidden). */
-const PARTICIPATION_SCOPE_GROUP: NavScopeGroup = {
-  key: "participation",
-  options: [
-    {
-      value: "all",
-      label: "All",
-      tree: SEC_TYPE_SHAPE.all.tree,
-      hideExchange: SEC_TYPE_SHAPE.all.hideExchange,
-    },
-  ],
-  value: "all",
-  onChange: () => { /* fixed — the row is hidden */ },
-};
-import {
   fetchMarketBetaThemes,
-  fetchMarketBetaChart,
+  fetchMarketBetaCharts,
   fetchMarketBetaChartByCode,
+  fetchMarketBetaBenchmarks,
   fetchIndustryAttributionBenchmarks,
   fetchMarketBetaStrategyThemes,
   invalidateCacheForPrefix,
 } from "@/lib/api-client";
 import type {
-  MarketBetaChartResponse,
+  MarketBetaIndustryChart,
   MarketBetaIndex,
   IndustryAttributionBenchmarkEntry,
 } from "@shared/types";
@@ -99,6 +77,15 @@ import { MarketTrendChart } from "./MarketTrendChart";
 import { IndexAllocationView } from "./IndexAllocationView";
 import { StockAttributionView } from "./StockAttributionView";
 import { MarketParticipationChart } from "./MarketParticipationChart";
+import { BetaView } from "./BetaView";
+import type { MergedChartData } from "./types";
+
+/** Top-level views (see the module docstring). */
+type ViewMode = "beta" | "correlation" | "attribution" | "market";
+/** Attribution view's sub-tabs. */
+type AttributionTab = "shared" | "etf" | "stock" | "perf";
+/** Market view's sub-tabs. */
+type MarketTab = "trend" | "participation";
 
 /** Nav trees endpoints (index-only — market beta merges member indices). */
 const THEMES_SOURCES = {
@@ -124,11 +111,11 @@ export default function MarketBetaPage() {
       invalidateCacheForPrefix("/api/analysis/market-beta/");
       invalidateCacheForPrefix("/api/analysis/industry-correlations");
       invalidateCacheForPrefix("/api/analysis/industry-benchmark-attribution");
-      invalidateCacheForPrefix("/api/analysis/industry-attribution-bars");
+      invalidateCacheForPrefix("/api/analysis/industry-attribution");
       invalidateCacheForPrefix("/api/analysis/industry-etf-contribution");
       invalidateCacheForPrefix("/api/analysis/industry-stock-attribution");
-      // Index Allocation view fetches per-code attribution + charts from the
-      // perf-attr endpoints — invalidate those too so Refresh covers all modes.
+      // The PerfAttr tab fetches per-code attribution + charts from the
+      // perf-attr endpoints — invalidate those too so Refresh covers all tabs.
       invalidateCacheForPrefix("/api/analysis/perf-attr/");
     },
   });
@@ -146,26 +133,33 @@ export default function MarketBetaPage() {
   // member indices into one plot.
   const [selectedItemCodes, setSelectedItemCodes] = useState<string[]>([]);
 
-  const [chartDataList, setChartDataList] = useState<MarketBetaChartResponse[]>([]);
+  const [chartDataList, setChartDataList] = useState<MarketBetaIndustryChart[]>([]);
   const [chartLoading, setChartLoading] = useState(false);
   const [chartError, setChartError] = useState<string | null>(null);
 
-  // Top-level view mode toggle: "correlation" shows the existing
-  // multi-line price + PE + amount + pairwise-correlation charts; "attribution"
-  // swaps them for a benchmark price chart (1st plot, clickable to pick a
-  // date) + one per-industry attribution bar chart per selected industry
-  // (2nd plot onward — sourced from analysis.industry_attributions);
-  // "stock_attribution" shows the rise/drop audit (per-industry histograms
-  // of member stocks counted into the 12 daily pct-change buckets).
-  const [view, setView] = useState<"correlation" | "attribution" | "etf_contribution" | "market_trend" | "index_allocation" | "stock_attribution" | "participation">("correlation");
-  // Benchmark dropdown list (fetched once when entering attribution mode).
+  // Top-level view mode toggle (default: the page's namesake beta view).
+  const [view, setView] = useState<ViewMode>("beta");
+  // Sub-tabs.
+  const [attrTab, setAttrTab] = useState<AttributionTab>("shared");
+  const [marketTab, setMarketTab] = useState<MarketTab>("trend");
+
+  // Benchmark dropdown list (shared by the Beta & Attribution views;
+  // fetched once per refresh cycle when either is active).
   const [attributionBenchmarks, setAttributionBenchmarks] = useState<IndustryAttributionBenchmarkEntry[]>([]);
-  // The selected benchmark code (drives the 1st plot). Defaults to 000300
-  // (沪深300 — the most common broad-market index).
+  // The fetch can take tens of seconds on a cold cache — surfaced on the
+  // benchmark Autocomplete (loading dropdown row), never silent.
+  const [benchmarksLoading, setBenchmarksLoading] = useState(false);
+  // The selected benchmark code. Defaults to 000300 (沪深300 — the most
+  // common broad-market index).
   const [selectedBenchmarkCode, setSelectedBenchmarkCode] = useState<string | null>("000300");
   // The as-of date for the attribution plots — set by clicking a date on the
   // benchmark price chart (1st plot). Null → latest available.
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+
+  // The correlation view's benchmark overlay series (fetched ONCE per
+  // selection/refresh when that view is active — they used to ride inside
+  // every per-industry chart response).
+  const [benchmarkSeries, setBenchmarkSeries] = useState<MarketBetaIndex[]>([]);
 
   const slugToIndustryId = useMemo(() => {
     const m = new Map<string, string>();
@@ -215,9 +209,9 @@ export default function MarketBetaPage() {
 
   // Compute strategy theme industry_ids from strategyId/themeSlug. When a
   // strategy is selected, its themes' industry_ids are fetched the SAME way
-  // as industry IDs (getMarketBetaChart queries by industry_id, and
-  // strategy-primary indices carry their theme as industry_id). When no
-  // theme is selected, ALL themes under the strategy are included.
+  // as industry IDs (the chart queries by industry_id, and strategy-primary
+  // indices carry their theme as industry_id). When no theme is selected,
+  // ALL themes under the strategy are included.
   const selectedStrategyThemeIds = useMemo(() => {
     if (!nav.strategyId) return [];
     const strat = nav.strategies.find((s) => s.sector_id === nav.strategyId);
@@ -229,9 +223,10 @@ export default function MarketBetaPage() {
     return strat.industries.map((t) => t.industry_id);
   }, [nav.strategyId, nav.themeSlug, nav.strategies]);
 
-  // Array of { id, label } for the BenchmarkPriceChart's selectedIndustries
-  // prop. Resolves each selected industry_id to its display label. Includes
-  // BOTH industry IDs (LEFT column) and strategy theme IDs (RIGHT column).
+  // Array of { id, label } for the BenchmarkPriceChart / BetaView /
+  // StockAttributionView selectedIndustries props. Resolves each selected
+  // industry_id to its display label. Includes BOTH industry IDs (LEFT
+  // column) and strategy theme IDs (RIGHT column).
   const selectedIndustries = useMemo(() => {
     const result = selectedIndustryIds.map((id) => {
       const slugEntry = Array.from(slugToIndustryId.entries()).find(
@@ -279,10 +274,10 @@ export default function MarketBetaPage() {
 
   // Combined set of industry IDs to fetch: selected industries (LEFT column)
   // PLUS selected strategy theme IDs (RIGHT column). Strategy themes are
-  // fetched the SAME way as industries — getMarketBetaChart queries
-  // by industry_id, and strategy-primary indices carry their theme as
-  // industry_id. When neither is selected, fall back to finding industries
-  // from L3-selected codes.
+  // fetched the SAME way as industries — the chart queries by industry_id,
+  // and strategy-primary indices carry their theme as industry_id. When
+  // neither is selected, fall back to finding industries from L3-selected
+  // codes.
   const effectiveIndustryIds = useMemo(() => {
     const ids = new Set<string>();
     for (const id of selectedIndustryIds) ids.add(id);
@@ -323,12 +318,18 @@ export default function MarketBetaPage() {
     );
   }, [selectedItemCodes, nav.sectors, selectedStrategyThemeIds]);
 
-  // Fetch chart data: by industry (normal/multi-select) PLUS by code (for
-  // strategy-primary indexes not in the sectors tree), or clear when nothing
-  // selected.
+  // VIEW-SCOPED member chart fetch: the BATCHED chart endpoint (one request,
+  // one benchmark payload — formerly one request per industry, each carrying
+  // duplicate benchmark series) runs ONLY for the views that consume it —
+  // Industry Correlation and the Attribution view's Per-index PerfAttr tab
+  // (its top plot + panel list resolve from these slices). Kept when the
+  // user switches away so returning to the view is instant.
+  const needsChartFetch =
+    view === "correlation" || (view === "attribution" && attrTab === "perf");
   const effectiveIdsKey = effectiveIndustryIds.join(",");
   const strategyCodesKey = strategyOnlyCodes.join(",");
   useEffect(() => {
+    if (!needsChartFetch) return;
     if (effectiveIndustryIds.length === 0 && strategyOnlyCodes.length === 0) {
       setChartDataList([]);
       return;
@@ -336,16 +337,16 @@ export default function MarketBetaPage() {
     let cancelled = false;
     setChartLoading(true);
     setChartError(null);
-    const byIndustry = effectiveIndustryIds.map((id) =>
-      fetchMarketBetaChart(id),
-    );
+    const byIndustry = effectiveIndustryIds.length > 0
+      ? fetchMarketBetaCharts(effectiveIndustryIds)
+      : Promise.resolve<MarketBetaIndustryChart[]>([]);
     const byCode = strategyOnlyCodes.map((code) =>
       fetchMarketBetaChartByCode(code),
     );
-    Promise.all([...byIndustry, ...byCode])
-      .then((results) => {
+    Promise.all([byIndustry, ...byCode])
+      .then(([industries, ...codeSlices]) => {
         if (cancelled) return;
-        setChartDataList(results);
+        setChartDataList([...industries, ...codeSlices]);
         setChartLoading(false);
       })
       .catch((e: Error) => {
@@ -355,12 +356,26 @@ export default function MarketBetaPage() {
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveIdsKey, strategyCodesKey, nav.refreshKey]);
+  }, [needsChartFetch, effectiveIdsKey, strategyCodesKey, nav.refreshKey]);
 
-  // Merge multiple industries' chart data into a single
-  // MarketBetaChartResponse. When only one industry is selected, the
-  // merge is a passthrough (preserves the mean/var overlay). When multiple
-  // are selected:
+  // The correlation view's benchmark overlay series — fetched once per
+  // selection/refresh while that view is active.
+  useEffect(() => {
+    if (view !== "correlation") return;
+    let cancelled = false;
+    fetchMarketBetaBenchmarks()
+      .then((benchmarks) => {
+        if (!cancelled) setBenchmarkSeries(benchmarks);
+      })
+      .catch(() => {
+        // Non-fatal — the overlay dropdown just stays empty.
+      });
+    return () => { cancelled = true; };
+  }, [view, nav.refreshKey]);
+
+  // Merge the industry slices + the benchmark overlay series into a single
+  // MergedChartData. When only one industry is selected, the merge is a
+  // passthrough (preserves the mean/var overlay). When multiple are selected:
   //   • indices are concatenated (de-duplicated by code — an index may carry
   //     multiple industry tags and would otherwise appear once per tag).
   //   • Each index's name is prefixed with "[industry_short] " so the legend
@@ -368,19 +383,12 @@ export default function MarketBetaPage() {
   //   • The merged `aggregation` is empty (per-industry means can't be combined
   //     across industries), BUT the un-merged `chartDataList` is passed
   //     through to the plot, which builds per-industry mean curves from it.
-  //   • benchmarks come from the first response (they're identical across
-  //     industries — same hardcoded broad-market list).
   //   • industry_label lists all source industries joined by " + ".
   // L3 individual-index selection narrows the DISPLAYED LINES only; the
   // per-industry mean/±σ aggregation always aggregates ALL member indices.
-  const mergedChartData = useMemo<MarketBetaChartResponse | null>(() => {
+  const mergedChartData = useMemo<MergedChartData | null>(() => {
     if (chartDataList.length === 0) return null;
     // Set of selected L3 codes (uppercased) for filtering. Empty = no filter.
-    // L3 individual-index selection NARROWS THE DISPLAYED LINES ONLY — the
-    // per-industry mean/±σ aggregation is ALWAYS preserved (it aggregates ALL
-    // member indices of the selected industries, not just the L3 subset), so
-    // the "Mean only" overlay and PE/Trading-Amount sub-plots stay anchored
-    // to the full industry pool.
     const selectedCodeSet = new Set(
       selectedItemCodes.map((c) => c.toUpperCase()),
     );
@@ -389,16 +397,15 @@ export default function MarketBetaPage() {
       const base = chartDataList[0];
       // Narrow displayed lines to the L3-selected codes, but KEEP aggregation
       // (mean/±σ still aggregates every member index of the industry).
-      if (hasCodeFilter) {
-        const filtered = base.indices.filter((idx) =>
-          selectedCodeSet.has(idx.code.toUpperCase()),
-        );
-        return { ...base, indices: filtered };
-      }
-      return base;
+      const indices = hasCodeFilter
+        ? base.indices.filter((idx) =>
+            selectedCodeSet.has(idx.code.toUpperCase()),
+          )
+        : base.indices;
+      return { ...base, indices, benchmarks: benchmarkSeries };
     }
 
-    const multi = chartDataList.length > 1;
+    const multi = true;
     const seenCodes = new Set<string>();
     const mergedIndices: MarketBetaIndex[] = [];
     for (const d of chartDataList) {
@@ -442,18 +449,18 @@ export default function MarketBetaPage() {
         .join(" + "),
       indices: finalIndices,
       aggregation: [], // dropped — see comment above
-      benchmarks: chartDataList[0]?.benchmarks ?? [],
+      benchmarks: benchmarkSeries,
     };
-  }, [chartDataList, slugToIndustryId, slugToIndustryLabel, strategyThemeIdToLabel, selectedItemCodes]);
+  }, [chartDataList, benchmarkSeries, slugToIndustryId, slugToIndustryLabel, strategyThemeIdToLabel, selectedItemCodes]);
 
   const multiIndustry = chartDataList.length > 1;
 
-  // Fetch the benchmark list for the attribution dropdown once when the user
-  // first enters attribution mode (or on refresh). The list is small (~145
-  // codes) and stable so we only fetch it once per refresh cycle.
+  // Fetch the benchmark list for the Beta / Attribution dropdown once per
+  // refresh cycle when either view is active (the list is small and stable).
   useEffect(() => {
-    if (view !== "attribution" || attributionBenchmarks.length > 0) return;
+    if ((view !== "attribution" && view !== "beta") || attributionBenchmarks.length > 0) return;
     let cancelled = false;
+    setBenchmarksLoading(true);
     fetchIndustryAttributionBenchmarks()
       .then((resp) => {
         if (cancelled) return;
@@ -462,27 +469,13 @@ export default function MarketBetaPage() {
       .catch(() => {
         // Non-fatal — the dropdown will be empty but the default
         // selectedBenchmarkCode (000300) still works via the price endpoint.
+      })
+      .finally(() => {
+        if (!cancelled) setBenchmarksLoading(false);
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, nav.refreshKey]);
-
-  // ---- Market Participation mode is WHOLE-MARKET: the classification nav
-  // (industry/index selection) does not concern it. Entering the mode drives
-  // the shared nav to its "all" scope (the locked all-exchange row — the
-  // existing allMode contract) and clears the page-local multi-selects;
-  // leaving restores the index scope (trees reload from cache). The mode
-  // panel itself renders regardless of selection (see the render gate).
-  useEffect(() => {
-    if (view === "participation") {
-      setSelectedIndustrySlugs([]);
-      setSelectedItemCodes([]);
-      if (nav.secType !== "all") nav.setSecType("all");
-    } else if (nav.secType === "all") {
-      nav.setSecType("index");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
 
   // Sector change only updates the row-2 browsing context — it does NOT clear
   // the multi-select selection (industries picked from other sectors persist).
@@ -552,7 +545,6 @@ export default function MarketBetaPage() {
         ? `${strat.sector_label} / ${strat.industries.find((t) => t.industry_slug === nav.themeSlug)?.industry_label ?? strat.sector_label}`
         : strat.sector_label
       : null;
-    if (view === "participation") return "All Market";
     if (indPart && stratPart) return `${indPart} + ${stratPart}`;
     if (indPart) return indPart;
     if (stratPart) return stratPart;
@@ -567,30 +559,12 @@ export default function MarketBetaPage() {
       backPath="/analysis/commons"
       backLabel="back to commons"
       subtitle={docs.text("ui.market-beta.page", { label: headerLabel })}
-      // Index-only page with no code search, and no Scope row either: the
-      // universe is fixed here — Market Participation's market-wide scope
-      // is a VIEW below the nav, not a sec_type (its tree-less nav rides
-      // the view switch in the navSlot).
+      // Index-only page with no code search and no Scope row: the universe
+      // is fixed (all indices, multi-select industries).
       disableSearch
       refreshTooltip="Refresh market-beta data (bypass cache)"
       errorPrefix="market-beta data"
       navSlot={
-        // Market Participation holds the nav in its market-wide "all"
-        // scope — the tree-less Scope row only (the SEC_TYPE_SHAPE all
-        // shape; the old allMode contract).
-        view === "participation" ? (
-          <SecClassificationNav
-            scope={[PARTICIPATION_SCOPE_GROUP]}
-            sectors={nav.sectors}
-            sectorId={nav.sectorId}
-            industrySlug={nav.industrySlug}
-            exchange={nav.exchange}
-            onSectorChange={nav.handleSectorChange}
-            onIndustryChange={nav.handleIndustryChange}
-            onExchangeChange={nav.handleExchangeChange}
-            loading={nav.loading}
-          />
-        ) : (
         <SecClassificationNav
           selection="multi"
           pick="both"
@@ -613,19 +587,11 @@ export default function MarketBetaPage() {
           onMultiItemSelected={setSelectedItemCodes}
           loading={nav.loading}
         />
-        )
       }
     >
-      {/* Top-level view-mode toggle — rendered UNGATED: "Market
-          Participation" is whole-market (needs no classification
-          selection), so the toggle must stay reachable while that mode
-          holds the nav in its "all" scope. The other modes:
-          "Industry Correlation" (existing multi-line price + PE + amount +
-          pairwise-correlation charts) vs "Benchmark Attribution"
-          (benchmark price chart as 1st plot + per-industry attribution bar
-          charts from analysis.industry_attributions as 2nd+ plots; a
-          benchmark dropdown selects the 1st plot's benchmark, and clicking
-          a date on it sets the as-of date for the bars below). */}
+      {/* Top-level view toggle + the shared benchmark dropdown (Beta &
+          Attribution both pick the benchmark). The Market view ignores the
+          selection (whole-market panels) but keeps the nav usable. */}
       <Box
         sx={{
           display: "flex",
@@ -641,22 +607,29 @@ export default function MarketBetaPage() {
           value={view}
           exclusive
           size="small"
-          onChange={(_, v: "correlation" | "attribution" | "etf_contribution" | "market_trend" | "index_allocation" | "stock_attribution" | "participation" | null) => {
+          onChange={(_, v: ViewMode | null) => {
             if (v) setView(v);
           }}
         >
+          <ToggleButton value="beta">Beta &amp; Excess</ToggleButton>
           <ToggleButton value="correlation">Industry Correlation</ToggleButton>
-          <ToggleButton value="attribution">Benchmark Attribution</ToggleButton>
-          <ToggleButton value="etf_contribution">ETF Contribution</ToggleButton>
-          <ToggleButton value="market_trend">Market Trend</ToggleButton>
-          <ToggleButton value="index_allocation">Index Allocation</ToggleButton>
-          <ToggleButton value="stock_attribution">Stock Attribution</ToggleButton>
-          <ToggleButton value="participation">Market Participation</ToggleButton>
+          <ToggleButton value="attribution">Attribution</ToggleButton>
+          <ToggleButton value="market">Market</ToggleButton>
         </ToggleButtonGroup>
-        {view === "attribution" && (
+        {/* The batched member-chart fetch can take tens of seconds on a cold
+            cache — surface it beside the toggle so no view refetches
+            silently. */}
+        {chartLoading && (
+          <Box sx={{ display: "flex", alignItems: "center" }}>
+            <CircularProgress size={18} />
+          </Box>
+        )}
+        {(view === "beta" || view === "attribution") && (
           <Autocomplete
             size="small"
             options={attributionBenchmarks}
+            loading={benchmarksLoading}
+            loadingText="Loading benchmarks…"
             getOptionLabel={(b) =>
               `${b.benchmark_name} (${b.benchmark_code})${b.is_broad_market === true ? " ★" : ""}`
             }
@@ -682,66 +655,79 @@ export default function MarketBetaPage() {
         )}
       </Box>
 
-      {/* Market Participation is whole-market — render it WITHOUT the
-          classification-selection gate; every other mode keeps the
-          selection gate (warning when nothing picked). */}
-      {view === "participation" ? (
-        <MarketParticipationChart />
-      ) : (
+      {/* ---- Beta & Excess (default view) ---- */}
+      {view === "beta" && (
+        <BetaView
+          benchmarkCode={selectedBenchmarkCode}
+          selectedIndustries={selectedIndustries}
+          refreshKey={nav.refreshKey}
+        />
+      )}
+
+      {/* ---- Industry Correlation ---- */}
+      {view === "correlation" && (
         <>
           {effectiveIndustryIds.length === 0 && selectedItemCodes.length === 0 && (
             <Alert severity="warning">Select one or more industries to see the member indices.</Alert>
           )}
           {(effectiveIndustryIds.length > 0 || selectedItemCodes.length > 0) && (
             <>
-            {view === "correlation" && (
-              <>
-                {chartLoading && (
-                  <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
-                    <CircularProgress size={28} />
-                  </Box>
-                )}
-                {chartError && (
-                  <Alert severity="error" sx={{ py: 0.5 }}>{chartError}</Alert>
-                )}
-                {!chartLoading && !chartError && mergedChartData && (
-                  <MarketBetaPlot
-                    data={mergedChartData}
-                    multiIndustry={multiIndustry}
-                    numIndustries={chartDataList.length}
-                    chartDataList={chartDataList}
-                    selectedIndustryIds={effectiveIndustryIds}
-                    selectedItemCodes={selectedItemCodes}
-                  />
-                  )}
-              </>
-            )}
+              {chartLoading && (
+                <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
+                  <CircularProgress size={28} />
+                </Box>
+              )}
+              {chartError && (
+                <Alert severity="error" sx={{ py: 0.5 }}>{chartError}</Alert>
+              )}
+              {!chartLoading && !chartError && mergedChartData && (
+                <MarketBetaPlot
+                  data={mergedChartData}
+                  multiIndustry={multiIndustry}
+                  numIndustries={chartDataList.length}
+                  chartDataList={chartDataList}
+                  selectedIndustryIds={effectiveIndustryIds}
+                  selectedItemCodes={selectedItemCodes}
+                />
+              )}
+            </>
+          )}
+        </>
+      )}
 
-            {view === "attribution" && (
-              <Stack spacing={1.5}>
-                {/* 1st plot: Benchmark price chart with non-this-industry green/red shades.
-                    The shades show, for each selected industry, what the
-                    benchmark's price would be if the industry's shared stocks
-                    were removed. Green shade = non-industry above benchmark
-                    (industry was a drag); red shade = below (industry was a
-                    boost). Toggle switches between Percentage (rebased to 100)
-                    and Absolute (raw prices). The chart is clickable — clicking
-                    a date sets the as-of date for the bar charts below. */}
+      {/* ---- Attribution (4 sub-tabs) ---- */}
+      {view === "attribution" && (
+        <>
+          <ToggleButtonGroup
+            value={attrTab}
+            exclusive
+            size="small"
+            sx={{ mb: 1 }}
+            onChange={(_, v: AttributionTab | null) => {
+              if (v) setAttrTab(v);
+            }}
+          >
+            <ToggleButton value="shared">Shared-weight</ToggleButton>
+            <ToggleButton value="etf">ETF Contribution</ToggleButton>
+            <ToggleButton value="stock">Stock Distribution</ToggleButton>
+            <ToggleButton value="perf">Per-index PerfAttr</ToggleButton>
+          </ToggleButtonGroup>
+          {effectiveIndustryIds.length === 0 && selectedItemCodes.length === 0 && attrTab !== "perf" && (
+            <Alert severity="warning">Select one or more industries to see the attribution panels.</Alert>
+          )}
+          <Stack spacing={1.5}>
+            {attrTab === "shared" && (effectiveIndustryIds.length > 0 || selectedItemCodes.length > 0) && (
+              <>
+                {/* 1st plot: Benchmark price chart with non-this-industry green/red
+                    shades + per-industry attribution bar charts (one per selected
+                    industry). Clicking a date on the price chart sets the as-of
+                    date for the bars below. */}
                 <BenchmarkPriceChart
                   benchmarkCode={selectedBenchmarkCode}
                   selectedDate={selectedDate}
                   onDateSelect={(d) => setSelectedDate(d)}
                   selectedIndustries={selectedIndustries}
                 />
-
-                {/* 2nd+ plots: Per-industry benchmark attribution bar charts.
-                    One plot per selected industry; each bar = one benchmark.
-                    Shows the benchmark's contribution (return × shared weight)
-                    and both shared weight metrics as grouped bars. Includes
-                    an All/Sector toggle (identical to PerfAttr's fluctuation
-                    chart) to show/hide broad-market benchmarks. The selected
-                    benchmark (from the dropdown) is highlighted. Same date as
-                    the BenchmarkPriceChart above. */}
                 {selectedIndustries.map((ind) => (
                   <IndustryBenchmarkAttributionChart
                     key={ind.id}
@@ -751,38 +737,17 @@ export default function MarketBetaPage() {
                     selectedBenchmarkCode={selectedBenchmarkCode}
                   />
                 ))}
-              </Stack>
+              </>
             )}
-
-            {view === "etf_contribution" && (
-              <Stack spacing={1.5}>
-                {/* 1st plot: Multi-ETF price chart with cascading rebase.
-                    Each ETF tracking a member index of the selected industries
-                    is plotted as a separate line, rebased to 100 at its own
-                    first available date. Later-listed ETFs start at the MEAN
-                    of already-active ETFs on their first date (cascading
-                    rebase) so they blend in rather than jumping to 100. The
-                    chart is clickable — clicking a date sets the as-of date
-                    for the bar charts below.
-
-                    In-plot controls (top-right): a "Trading Amt" MA dropdown
-                    (MA5 / MA20) and a merged toggle that switches between the
-                    price-trend curve being prominent (trading-amt bars + MA
-                    lowkey) vs the trading-amt bars + MA being prominent (price
-                    curve lowkey). The plot is never hidden — only the relative
-                    emphasis flips. */}
+            {attrTab === "etf" && selectedIndustryIds.length > 0 && (
+              <>
+                {/* Multi-ETF price chart with cascading rebase + per-industry
+                    ETF contribution bar charts. */}
                 <IndustryEtfPriceChart
                   industryIds={selectedIndustryIds}
                   selectedDate={selectedDate}
                   onDateSelect={(d) => setSelectedDate(d)}
                 />
-
-                {/* 2nd+ plots: Per-industry ETF contribution bar charts.
-                    One plot per selected industry; each bar = one ETF showing
-                    its trading amount (capital flow, colored by return
-                    direction) and its % share of the industry total ETF
-                    trading amount. Same date as the IndustryEtfPriceChart
-                    above. */}
                 {selectedIndustries.map((ind) => (
                   <IndustryEtfContributionChart
                     key={ind.id}
@@ -791,29 +756,41 @@ export default function MarketBetaPage() {
                     date={selectedDate}
                   />
                 ))}
-              </Stack>
+              </>
             )}
-
-            {view === "market_trend" && (
-              <MarketTrendChart />
-            )}
-
-            {view === "index_allocation" && (
-              <IndexAllocationView
-                chartDataList={chartDataList}
-                selectedItemCodes={selectedItemCodes}
-              />
-            )}
-
-            {view === "stock_attribution" && (
+            {attrTab === "stock" && selectedIndustries.length > 0 && (
               <StockAttributionView
                 industries={selectedIndustries}
                 refreshKey={nav.refreshKey}
               />
             )}
+            {attrTab === "perf" && (effectiveIndustryIds.length > 0 || selectedItemCodes.length > 0) && (
+              <IndexAllocationView
+                chartDataList={chartDataList}
+                selectedItemCodes={selectedItemCodes}
+              />
+            )}
+          </Stack>
+        </>
+      )}
 
-            </>
-          )}
+      {/* ---- Market (2 sub-tabs; whole-market — no selection gate) ---- */}
+      {view === "market" && (
+        <>
+          <ToggleButtonGroup
+            value={marketTab}
+            exclusive
+            size="small"
+            sx={{ mb: 1 }}
+            onChange={(_, v: MarketTab | null) => {
+              if (v) setMarketTab(v);
+            }}
+          >
+            <ToggleButton value="trend">Trend &amp; Hypes</ToggleButton>
+            <ToggleButton value="participation">Participation</ToggleButton>
+          </ToggleButtonGroup>
+          {marketTab === "trend" && <MarketTrendChart />}
+          {marketTab === "participation" && <MarketParticipationChart />}
         </>
       )}
     </SecNavShell>

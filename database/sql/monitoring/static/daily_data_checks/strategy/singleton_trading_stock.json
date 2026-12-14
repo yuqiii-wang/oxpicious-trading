@@ -1,0 +1,7 @@
+{
+  "view": "server_cluster/maintainer/daily_check/strategy/singleton_trading_stock",
+  "params": {
+    "strategy_name": "portfolio:ad+bollinger+cmf+custom+ma_cross+macd+mfi+momentum+mov_rsi+rebound+rf_break+volatility+vwap_ft10"
+  },
+  "notes": "strategy_daily step 4 (important stocks singleton portfolio): active strategy_identity end_date per covered important stock (stats.sec_importance_ranks rank <= 1) vs stats.stock_basic_stats frontier (1-day slack)."
+}

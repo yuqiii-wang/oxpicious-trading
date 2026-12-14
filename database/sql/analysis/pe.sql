@@ -133,6 +133,22 @@ CREATE INDEX IF NOT EXISTS idx_pe_date
 CREATE INDEX IF NOT EXISTS idx_pe_sec_type_date
     ON analysis.pe (sec_type, date);
 
+-- Sec_type/code-led covering path for the valuation frontier reads
+-- (2026-12-09, monitor.sql_audit): the valuation daily-check's source
+-- arm (analysis_signals frontier per (sec_type, code)) and the
+-- pe_and_dividends incremental missing-key planner read MAX(date) /
+-- (code, date) per (sec_type, code) — through the code-led PK or
+-- idx_pe_sec_type_date every row paid a heap visit for the pe / date
+-- columns. This index carries date in the key (DESC = the frontier is
+-- the first entry per code), so both reads go index-only. The
+-- `pe IS NOT NULL` partial matches the readers' own pe filter; pe is
+-- NOT NULL by this table's contract, so the predicate indexes every row
+-- the table can hold (verified non-duplicate of idx_pe_sec_type_code,
+-- which lacks the date key).
+CREATE INDEX IF NOT EXISTS idx_pe_sec_type_code_date_live
+    ON analysis.pe (sec_type, code, date DESC)
+WHERE pe IS NOT NULL;
+
 COMMENT ON TABLE  analysis.pe        IS 'Per-(code, sec_type, date) RAW price-to-earnings ratio (no smoothing; 2026-09 split from the former combined analysis.pe_and_dividends). Sources per sec_type: index = stats.index_valuation.pe; etf = stats.etf_basic_stats.pe (pre-computed by builds.etf via harmonic-weighted constituent PE); stock = stats.stock_basic_stats.pe (pre-computed by builds.stock); industry = stats.industry_basic_stats.mean_pe (pool ''all'' — the build''s cross-sectional AVG of member-index raw PE, already a ratio so no rebasing). Rows exist only for source days with a valid (strictly positive) PE — invalid (<= 0 / NULL) PE days have NO row. Built by analysis.pe_and_dividends; all INSERTs in Python per project rule.';
 COMMENT ON COLUMN analysis.pe.sec_type IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry, code = stats.sec_classification.industry_id).';
 COMMENT ON COLUMN analysis.pe.code     IS 'Security code (bare index code e.g. 000300; ETF bare e.g. 159001; stock ticker with exchange suffix e.g. 600008.SS; sec_type=3: industry_id e.g. BANKS).';

@@ -477,6 +477,87 @@ def grouped_rolling_agg(
 #  Grouped (optionally centered) rolling quantile (analysis path)
 # ---------------------------------------------------------------------------
 
+# Kernel route threshold. The _thresholds breakeven model is built for
+# cuDF transfers (its fixed overhead = cudf JIT + H2D), not for these
+# disk-cached numba kernels — after the prewarm the kernel path's fixed
+# cost is one factorize + one stable argsort, far under the model's
+# 800k-row breakeven for a quantile-like profile. 50k rows keeps tiny
+# per-subject frames on the direct pandas path (instant there) and
+# routes every production frame (the high_low_pct 692k-row frame, the
+# signal-family engines) to the kernels.
+_KERNEL_MIN_ROWS = 50_000
+
+_kernel_route_logged = False
+
+
+def _log_kernel_route_once(message: str) -> None:
+    global _kernel_route_logged
+    if _kernel_route_logged:
+        return
+    _kernel_route_logged = True
+    logger.info("[rolling kernel] %s (logged once per run; later "
+                "calls are silent)", message)
+
+
+def _group_codes(df: pd.DataFrame, group_keys: list[str]) -> np.ndarray:
+    """Composite int64 group code per row (HOST ndarray).
+
+    Each key column is factorized (a cudf-native hash op under
+    cudf.pandas) and unwrapped once; the rare multi-key case combines
+    the codes with a host np.unique inverse. Any labeling works — the
+    kernel bridge groups by equality only.
+    """
+    from _common.df_utils.sanitize import host_array
+
+    keys: list[np.ndarray] = []
+    for k in group_keys:
+        codes = pd.factorize(df[k], sort=False)[0]
+        keys.append(
+            host_array(np.asarray(codes)).astype(np.int64, copy=False))
+    if len(keys) == 1:
+        return keys[0]
+    combined, _ = np.unique(np.stack(keys, axis=1), axis=0,
+                            return_inverse=True)
+    return np.asarray(combined, dtype=np.int64).ravel()
+
+
+def _rolling_kernel_result(
+    kind: str,
+    df: pd.DataFrame,
+    group_keys: list[str],
+    s: pd.Series,
+    *,
+    window: int,
+    min_periods: int,
+    q: float | None = None,
+    center: bool = False,
+) -> pd.Series:
+    """Run the numba kernel bridge, wrap as a REAL pandas Series aligned
+    to df.index (the ``_fsproxy_slow`` exit — a plain
+    ``pd.Series(ndarray, index=...)`` is the banned mid-flow hybrid
+    under cudf.pandas; same pattern as rsi.py ``_grouped_ewm_gpu``)."""
+    from _common.df_utils.kernels.numba_rolling_quantile import (
+        grouped_rolling_quantile_kernel,
+        grouped_rolling_rank_pct_kernel,
+    )
+    from _common.df_utils.sanitize import host_array
+
+    codes = _group_codes(df, group_keys)
+    values = host_array(
+        s.to_numpy(dtype=np.float64, na_value=np.nan)
+    ).astype(np.float64, copy=False)
+    if kind == "quantile":
+        out = grouped_rolling_quantile_kernel(
+            values, codes, window=window, min_periods=min_periods, q=q,
+            center=center)
+    else:
+        out = grouped_rolling_rank_pct_kernel(
+            values, codes, window=window, min_periods=min_periods)
+    return getattr(pd.Series, "_fsproxy_slow", pd.Series)(
+        out, index=host_array(df.index)
+    )
+
+
 def grouped_rolling_quantile(
     df: pd.DataFrame,
     group_keys: str | list[str],
@@ -500,12 +581,16 @@ def grouped_rolling_quantile(
     span two groups. Near group edges the window is naturally truncated
     on the missing side (counts against min_periods).
 
-    cuDF lacks rolling-quantile support, so under cudf.pandas this op
-    transparently falls back to CPU pandas (one CPU pass per call — the
-    accepted convention since the retired builds.market_hypes build and
-    the mov_ave_spread high_low_pct / pe_and_dividends pct_bands steps).
+    ROUTING (2026-12-02): cuDF lacks rolling-quantile support entirely,
+    so under cudf.pandas this op previously fell back to CPU pandas —
+    ONE CPU PASS PER CALL (6,948 ``[cudf fallback]`` lines in the
+    temp_scripts logs; 36 passes per high_low_pct frame). At or above
+    ``_KERNEL_MIN_ROWS`` the call now routes to the disk-cached numba
+    CUDA/njit kernel (``kernels.numba_rolling_quantile`` — bit-identical
+    to the pandas result, per-case A/B verified); any kernel failure or
+    a smaller frame keeps the pandas path below (unchanged behavior).
     NaN input values are skipped by the rolling window and count against
-    min_periods.
+    min_periods (both paths).
 
     Relocated 2026-09 from builds.market_hypes.compute
     ._grouped_rolling_quantile (the build was retired by the
@@ -516,6 +601,18 @@ def grouped_rolling_quantile(
     if isinstance(group_keys, str):
         group_keys = [group_keys]
     s = pd.to_numeric(df[col], errors="coerce")
+    if s.shape[0] >= _KERNEL_MIN_ROWS:
+        try:
+            result = _rolling_kernel_result(
+                "quantile", df, group_keys, s, window=window,
+                min_periods=min_periods, q=q, center=center)
+            _log_kernel_route_once(
+                "numba rolling quantile/rank kernels active")
+            return result
+        except Exception as exc:
+            _log_kernel_route_once(
+                f"kernel path failed ({type(exc).__name__}: {exc}); "
+                f"staying on the pandas fallback")
     res = (
         s.groupby([df[k] for k in group_keys], sort=False)
         .rolling(window=window, min_periods=min_periods, center=center)
@@ -549,11 +646,13 @@ def grouped_rolling_rank_pct(
     semantics ``study_kit.studies.trailing_pct_rank`` and the
     mov_ave_spreads_detail ``{gap}_pct_rank`` columns share.
 
-    cuDF lacks rolling-rank support, so under cudf.pandas this op
-    transparently falls back to CPU pandas (one CPU pass per call —
-    the accepted convention documented on ``grouped_rolling_quantile``
-    since the high_low_pct / pct_bands steps). NaN input values are
-    skipped by the rolling window and count against min_periods.
+    ROUTING (2026-12-02): cuDF lacks rolling-rank support entirely, so
+    under cudf.pandas this op previously fell back to CPU pandas (342
+    ``[cudf fallback]`` lines). At or above ``_KERNEL_MIN_ROWS`` the
+    call routes to the disk-cached numba kernel (bit-identical,
+    A/B-verified); failure or a smaller frame keeps the pandas path
+    below. NaN input values are skipped by the rolling window and count
+    against min_periods (both paths).
 
     Added 2026-11-08 for analysis.mov_ave_spread
     ``compute_gap_trailing_stats`` (the trailing-252d spread stats).
@@ -561,6 +660,18 @@ def grouped_rolling_rank_pct(
     if isinstance(group_keys, str):
         group_keys = [group_keys]
     s = pd.to_numeric(df[col], errors="coerce")
+    if s.shape[0] >= _KERNEL_MIN_ROWS:
+        try:
+            result = _rolling_kernel_result(
+                "rank_pct", df, group_keys, s, window=window,
+                min_periods=min_periods)
+            _log_kernel_route_once(
+                "numba rolling quantile/rank kernels active")
+            return result
+        except Exception as exc:
+            _log_kernel_route_once(
+                f"kernel path failed ({type(exc).__name__}: {exc}); "
+                f"staying on the pandas fallback")
     res = (
         s.groupby([df[k] for k in group_keys], sort=False)
         .rolling(window=window, min_periods=min_periods)

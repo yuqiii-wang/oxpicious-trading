@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from datetime import date
 
 from _common.db_commons import (
@@ -80,7 +81,12 @@ from _common.db_commons import (
     copy_or_upsert_split_async,
 )
 from _common.df_utils import host_array
-from _common.labels import PORTFOLIO_TYPE_CODE, SEC_TYPE_CODE, SIGNAL_TYPE_CODE
+from _common.labels import (
+    NO_ACTION_SUB_TYPE_CODE,
+    PORTFOLIO_TYPE_CODE,
+    SEC_TYPE_CODE,
+    SIGNAL_TYPE_CODE,
+)
 from _common.sql_views import frag, render_sql_view
 
 from analysis.analysis_signals import config as cfg
@@ -91,7 +97,6 @@ from analysis.analysis_signals.audit import (
     audit_portfolio_groups,
 )
 from analysis.analysis_signals.engines.no_action import (
-    evaluate_family,
     positive_fired_rows,
 )
 from analysis.analysis_signals.engines.signal_families import (
@@ -105,7 +110,6 @@ RULES_TABLE = "analysis_signals.signal_rules"
 HISTORY_TABLE = "analysis_signals.history_signals"
 TREND_TABLE = "analysis.trend_days"
 PERF_TABLE = "analysis_signals.history_signal_performance"
-NO_ACTION_TABLE = "analysis_signals.no_action_signals"
 PORTFOLIO_TABLE = "analysis_signals.portfolio_signal_rules"
 PORTFOLIO_PERF_TABLE = \
     "analysis_signals.history_portfolio_signal_performance"
@@ -117,10 +121,12 @@ RULES_PK = ["code", "sec_type", "signal_type", "signal_sub_type",
 # row (FALSE, real action) registers independently of the positive row
 HISTORY_PK = ["code", "sec_type", "signal_type", "signal_sub_type",
               "date", "time", "is_in_portfolio"]
-NO_ACTION_PK = ["code", "sec_type", "signal_type", "signal_sub_type",
-                "action", "reason_code", "date", "time"]
 PERF_PK = ["code", "sec_type", "signal_type", "signal_sub_type",
            "trend", "regime_state", "action", "date"]
+# the no-action marks' sub-type codes (the 7000+ block) — how the run
+# identifies its own emitted marks among the history rows (the audit +
+# the conservatism log); NO_ACTION_SUB_TYPE_LABELS derives the words
+NO_ACTION_SUB_CODES = frozenset(NO_ACTION_SUB_TYPE_CODE.values())
 PORTFOLIO_PERF_PK = ["code", "portfolio_type", "portfolio_sub_type", "date"]
 PORTFOLIO_HISTORY_PK = ["code", "sec_type", "portfolio_type",
                         "portfolio_sub_type", "signal_type",
@@ -159,14 +165,6 @@ def _source_horizon_sql(label: str, sec_type: str) -> tuple[str, tuple]:
                 "analysis.mov_ave_spreads_detail WHERE sec_type = $1 "
                 "AND code = ANY($2) GROUP BY code",
                 (SEC_TYPE_CODE[sec_type],))
-    if label == "options_wall":
-        return ("SELECT underlying_code AS code, max(date) AS latest FROM "
-                "analysis.options_spot_daily WHERE underlying_code = ANY($1)"
-                " GROUP BY 1", ())
-    if label == "options_vix":
-        return ("SELECT underlying_code AS code, max(date) AS latest FROM "
-                "analysis.options_vol_index WHERE underlying_code = ANY($1)"
-                " GROUP BY 1", ())
     if label == "rf_break":
         return ("SELECT code, max(date) AS latest FROM "
                 "analysis.mov_ave_spreads_roof_floor_estimates "
@@ -202,6 +200,31 @@ def _source_horizon_sql(label: str, sec_type: str) -> tuple[str, tuple]:
                 "analysis.volatility "
                 "WHERE sec_type = $1 AND code = ANY($2) GROUP BY code",
                 (SEC_TYPE_CODE[sec_type],))
+    if label in cfg.MONEY_FLOW_FAMILIES:
+        # the families' value source: the ma-spread money_flow table
+        # (analysis.mov_ave_money_flow — over the rows that carry the
+        # family's OHLCV inputs, config MONEY_FLOW_READY_SQL). The view's
+        # ONLY $ param is the trailing code list the caller appends (the
+        # shared call signature's second leg) — the render's own params
+        # are dropped: a strict render needs a value for every slot.
+        view = render_sql_view(
+            "analysis/analysis_signals/run/money_flow_source_horizon",
+            sec_type_code=frag(str(SEC_TYPE_CODE[sec_type])),
+            ready=frag(cfg.MONEY_FLOW_READY_SQL[label]),
+            codes=None,
+        )
+        return view.sql, ()
+    if label == "seesaw":
+        # the family's value sources: the base closes (the RSI + the
+        # adaptive bars compute at the fetch boundary — the bollinger
+        # convention) AND the 10Y yield series (the see-saw gauge's
+        # debt side, stats.debt_treasury — the gauge is NULL before
+        # its first publication, so the horizon is the EARLIER of the
+        # two frontiers per code). ANY source growth forces the rebuild
+        return ("SELECT code, least(max(date), (SELECT max(date) FROM "
+                "stats.debt_treasury WHERE cb_10y IS NOT NULL)) AS latest "
+                f"FROM {_BASE_STATS_TABLE[sec_type]} WHERE close IS NOT "
+                "NULL AND code = ANY($1) GROUP BY code", ())
     if label == "hedge_pairs":
         # the trio's value sources: the legs' composite closes, the
         # market's closes, the offsets estimates — ANY source growth
@@ -234,25 +257,32 @@ def _source_horizon_sql(label: str, sec_type: str) -> tuple[str, tuple]:
 async def family_is_current(conn, sec_type: str, label: str,
                             codes: list[str]) -> bool:
     """Whether the family's rules were BUILT with data at least as new
-    as the requested codes' value-source horizon. The rules scope is
-    wiped and re-inserted every run, so its max(created_at) IS the last
-    build time — comparing trigger dates would never skip (triggers
-    are sparse; a quiet code would look stale forever). The scope is
-    the REQUESTED codes (code-scoped since 2026-11-30): a whole-type
-    max let a scoped run — the hedge_pairs DEBT-ONLY mode — read the
-    industry pairs' fresh build as its own and skip."""
+    as the requested codes' value-source horizon. Compares the source
+    horizon against the family's OWN tier (NOT is_in_portfolio) in
+    signal_rules (live scope non-empty) and history_signal_performance
+    (max measured data-horizon date — never signal_rules.created_at::date,
+    because a UTC wall-clock run on day T over T-1 data stamps
+    created_at = T and falsely skips day T once T's bars arrive, and an
+    unfiltered signal_rules query lets hedge_pairs' is_in_portfolio=TRUE
+    mov_rsi registrations mask standalone mov_rsi staleness). Scoped to
+    the REQUESTED codes so a scoped run (--debt-only / --codes) checks
+    only its own slice."""
     sql, leading = _source_horizon_sql(label, sec_type)
     rows = await conn.fetch(sql, *leading, sorted(codes))
     horizon = max((r["latest"] for r in rows), default=None)
     if horizon is None:
         return False  # no source data at all — nothing to be current on
-    st = SEC_TYPE_CODE[sec_type]
-    sig = SIGNAL_TYPE_CODE[label]
-    rules_n, built = await conn.fetchrow(
-        f"SELECT count(*), max(created_at::date) FROM {RULES_TABLE} "
-        f"WHERE sec_type = $1 AND signal_type = $2 AND code = ANY($3)",
-        st, sig, sorted(codes),
+    view = render_sql_view(
+        "analysis/analysis_signals/run/family_freshness",
+        sec_type=SEC_TYPE_CODE[sec_type],
+        signal_type=SIGNAL_TYPE_CODE[label],
+        codes=sorted(codes),
     )
+    row = await conn.fetchrow(view.sql, *view.params)
+    if row is None:
+        return False
+    rules_n = row["rules_n"]
+    built = row["built_date"]
     return (rules_n or 0) > 0 and built is not None and built >= horizon
 
 
@@ -401,6 +431,45 @@ async def _write_trend_days(conn, sec_type: str, frame,
     return len(rows)
 
 
+def _drop_non_finite_history_rows(history_rows: list[dict], label: str,
+                                  sec_type: str) -> list[dict]:
+    """The history write's non-finite net (2026-12-08, the ETF-universe
+    widening crash): a row whose `signal` / `signal_reference` came out
+    inf or NaN cannot enter history_signals' NUMERIC columns — PG
+    rejects Infinity outright (the whole batch dies, killing the run
+    mid-family) — so the row is DROPPED here with a WARNING naming the
+    code, instead of taking the nightly chain down. The engines never
+    intend a non-finite trigger value; a row here is a degenerate-input
+    artifact (the boll_std flat-window σ guard is the in-engine
+    counterpart), never data to repair by hand."""
+    kept: list[dict] = []
+    dropped: dict[str, dict] = {}
+    for row in history_rows:
+        finite = True
+        for col in ("signal", "signal_reference"):
+            v = row.get(col)
+            if isinstance(v, float) and not math.isfinite(v):
+                finite = False
+                dropped.setdefault(row.get("code"), {})[col] = v
+                break
+        if finite:
+            kept.append(row)
+    if dropped:
+        logger.warning(
+            "[%s] %s: dropped %d non-finite history row(s) at %s — "
+            "degenerate trigger values (signal/signal_reference inf/NaN) "
+            "cannot enter history_signals: %s",
+            label, sec_type, len(history_rows) - len(kept),
+            ", ".join(f"{c}({d})" for c, d in list(dropped.items())[:6]),
+            "code:col=value samples: "
+            + "; ".join(
+                f"{c}.{col}={v}" for c, d in list(dropped.items())[:3]
+                for col, v in d.items()
+            ),
+        )
+    return kept
+
+
 async def fetch_cell_births(conn, entry) -> dict[tuple, dict[tuple, date]]:
     """The SIGNAL-CLUSTER PROBATION's cell-birth map (2026-11-18,
     engines/reject.py): each measured cell's FIRST-EVER
@@ -428,20 +497,33 @@ async def fetch_cell_births(conn, entry) -> dict[tuple, dict[tuple, date]]:
 async def run_family(conn, label: str, sec_type: str, codes: list[str],
                      force: bool = False, boost: bool | None = None,
                      no_action: bool = True,
-                     debt_only: bool = False) -> tuple[int, int]:
+                     debt_only: bool = False,
+                     read_conn=None) -> tuple[int, int]:
     """Run one family's entries over the shared prepared frame and
     write both tables. Returns (n_rules, n_history) rows written.
     ``boost`` (None = each entry's class default) forces the ohlcv
     boost off (the --no-boost A/B switch). ``no_action`` (the
-    --no-no-action A/B switch) disables the NO-ACTION overlay tier —
-    with it off, the positive tables must stay bit-identical (the
-    tier's isolation bar). ``debt_only`` (2026-11-30, the --debt-only
+    --no-no-action A/B switch) drops the family's NO-ACTION rule
+    entry (engines/no_action/entry.py — the invalidation rules as
+    independent sub signal type rules since the 2026-12-13
+    migration): with it off the positive rows stay identical and the
+    no-action sub types' rows simply never emit (the tier's
+    isolation bar). ``debt_only`` (2026-11-30, the --debt-only
     switch — hedge_pairs alone): the SCOPED run of the family's DEBT
     mode; ``codes`` are the debt pair codes, every wipe / freshness
     test / portfolio rewrite stays inside them, the shared market
     cells' references in the untouched rows are remapped after the
     write, and the orphan audit — which reads the other pairs' rows
-    as orphans by design of a scoped run — is skipped."""
+    as orphans by design of a scoped run — is skipped.
+    ``read_conn`` — the lag-gated read route the INPUT fetches ride
+    (the entries' fetch_frame + the regime join: stats.* and the other
+    pipelines' analysis.* value sources; mirrors DataAnalysis's
+    read_conn split). None (default) rides ``conn`` itself. EVERYTHING
+    that touches this run's OWN tables — the freshness gate
+    (family_is_current vs signal_rules / history_signal_performance),
+    the cell births, the trend_days frontier, the nextval draw, every
+    DELETE / COPY / upsert, the post-write orphan audit — stays on
+    ``conn`` so a replica read here would never see stale rows."""
     st = SEC_TYPE_CODE[sec_type]
     if debt_only and label != "hedge_pairs":
         raise ValueError(f"--debt-only is a hedge_pairs mode, not {label}")
@@ -453,12 +535,21 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
                     f"data horizon with a live rules scope — skip")
         return 0, 0
 
-    entries = SIGNAL_FAMILY_ENTRIES[label]
-    entry0 = entries[0](conn, sec_type, codes, boost=boost)
+    entries = list(SIGNAL_FAMILY_ENTRIES[label])
+    if not no_action:
+        # the --no-no-action A/B switch: drop the family's no-action
+        # rule entry (the negatives' sub types never emit — the new
+        # isolation bar is "the positive rows stay identical, the
+        # no-action sub types' rows appear only tier-on")
+        entries = [cls for cls in entries
+                   if not getattr(cls, "FIRED_AWARE", False)]
+    entry0 = entries[0](conn, sec_type, codes, boost=boost,
+                        read_conn=read_conn)
     entry0.debt_only = debt_only
     frame = await entry0.prepare_frame()
     rules_rows: list[dict] = []
     history_rows: list[dict] = []
+    used_entries: list = []
     if frame.empty:
         logger.warning(f"[{label}] {sec_type}: empty input frame — nothing "
                        f"to do")
@@ -469,17 +560,29 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
             # fetch-time side state its run() needs (the hedge family's
             # component frame); the later entries are stateless
             entry = entry0 if i == 0 \
-                else entry_cls(conn, sec_type, codes, boost=boost)
+                else entry_cls(conn, sec_type, codes, boost=boost,
+                               read_conn=read_conn)
             entry.debt_only = debt_only
             # the SIGNAL-CLUSTER PROBATION's births (engines/reject.py):
             # one async read per entry instance, stashed for the sync
             # run_cells (a cell born within the past
             # REJECT_FIRST_APPEARANCE_DAYS traded rows may not reject)
             entry.reject_cell_births = await fetch_cell_births(conn, entry)
-            r, h = entry.run(frame)
+            if getattr(entry_cls, "FIRED_AWARE", False):
+                # the family's NO-ACTION rule entry (engines/no_action/
+                # entry.py — 2026-12-13 migration): runs LAST (registry
+                # order), receiving the accumulated fired rows — the
+                # OVERLAY basis (a mark exists only on a fired day) —
+                # and returns STANDARD rows merged below (each mark
+                # under its rule's OWN sub type, negative confidence;
+                # the REGISTRATION cells beside the positive cells)
+                r, h = entry.run(frame, history_rows)
+            else:
+                r, h = entry.run(frame)
             r, h, boost_report = entry.finalize_boost(r, h)
             rules_rows.extend(r)
             history_rows.extend(h)
+            used_entries.append(entry)
             boost_note = ""
             if boost_report.get("enabled"):
                 sides = boost_report.get("sides", {})
@@ -503,18 +606,19 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
                 logger.info(f"[{label}] {sec_type}: wrote {n_trend} "
                             f"trend days")
 
-    # the NO-ACTION overlay tier (engines/no_action — 2026-11-18):
-    # computed AFTER the positive entries, INDEPENDENT of their
-    # verdicts (the frame + the fired rows in, the tier's OWN table
-    # out — the positive tables above stay bit-identical, the A/B
-    # bar). STANDALONE families only (the portfolio tier is out of
-    # scope v1). The audit digest re-measures each rule's marked vs
-    # kept populations on the frame's forward blend — logged below.
+    # the NO-ACTION marks (2026-12-13 migration): the fired-aware
+    # entry already merged them into rules_rows/history_rows above —
+    # each under its rule's OWN sub type (the 7000+ block) at the
+    # fixed negative confidence. Identified by the sub-type codes for
+    # the audit + the conservatism log below; the per-reason
+    # marked-vs-kept digest rides the entry instance.
     no_action_rows: list[dict] = []
     no_action_digest: dict = {}
-    if no_action and label not in FAMILY_PORTFOLIO_TYPE:
-        no_action_rows, no_action_digest = evaluate_family(
-            label, frame, history_rows)
+    for e in used_entries:
+        if getattr(e, "FIRED_AWARE", False):
+            no_action_digest.update(e.audit_digest or {})
+    no_action_rows = [r for r in history_rows
+                      if r.get("signal_sub_type") in NO_ACTION_SUB_CODES]
 
     # signal_rules: current-state — wipe THE RUN'S CODE SCOPES of the
     # family's signal_type(s), insert fresh. CODE-SCOPED and
@@ -589,6 +693,10 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
     # portfolio families' orchestrating events carry the
     # _portfolio_event_members payload peeled into
     # portfolio_history_signals before the COPY
+    # the non-finite net (2026-12-08): a degenerate trigger value must
+    # not kill the whole batch at the NUMERIC write (see the helper)
+    history_rows = _drop_non_finite_history_rows(history_rows, label,
+                                                 sec_type)
     portfolio_events: list[dict] = []
     for row in history_rows:
         members = row.pop("_portfolio_event_members", None)
@@ -627,35 +735,6 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
         await copy_or_upsert_split_async(
             conn, HISTORY_TABLE, history_rows, key_columns=HISTORY_PK,
             date_column="date",
-        )
-
-    # no_action_signals: the overlay tier's OWN table — the
-    # history_signals lifecycle minus the portfolio tier axis (force:
-    # purge the (sec_type, signal_type, codes) scopes then key-
-    # chunked COPY; incremental: split upsert past max date). The
-    # tier never touches a positive table — this is its only write.
-    if no_action_rows:
-        for row in no_action_rows:
-            row["rule_params"] = json.dumps(row["rule_params"])
-    if force:
-        for wipe_type, wipe_codes, tier in entry0.history_purge_scopes():
-            if tier is True:
-                continue  # the sourced portfolio tier — not ours
-            await chunked_purge_async(
-                conn, NO_ACTION_TABLE,
-                where_sql="sec_type = $1 AND signal_type = $2 "
-                          "AND code = ANY($3)",
-                params=(st, wipe_type, sorted(wipe_codes)),
-                key_column="code",
-            )
-        if no_action_rows:
-            await batched_copy_by_key_async(conn, NO_ACTION_TABLE,
-                                            no_action_rows, key="code",
-                                            label="no_action")
-    elif no_action_rows:
-        await copy_or_upsert_split_async(
-            conn, NO_ACTION_TABLE, no_action_rows,
-            key_columns=NO_ACTION_PK, date_column="date",
         )
 
     # history_signal_performance: the run's MEASURED snapshot per rule

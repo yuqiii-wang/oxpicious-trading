@@ -2,11 +2,13 @@
 (live.live_signals.analysis.fetch — one file per concern):
 
   _values    LiveValues / the SIGNAL_VALUE_SOURCE map / the sub_type
-             parser / resolve_value / resolve_threshold (the cell's
-             bar_def → its bar: bollinger's fixed ±kσ / mov_rsi's
-             adaptive percentile tail) — the value-bar SPACE (no SQL).
+             parsers / resolve_value / resolve_threshold (the cell's
+             bar_def → its bar: bollinger's fixed ±kσ / the mov_rsi +
+             mfi adaptive percentile tails / the vwap stretch band's
+             ±k) — the value-bar SPACE (no SQL).
   _sources   ValueSources — the code's CURRENT values (the latest RSI
-             row + the mov_rsi adaptive trailing-quantile bars), fetched
+             row, the money-flow row's day-close columns, and the tail
+             cells' adaptive trailing-quantile bars), fetched
              at most once per check, as-of bounded.
   _bars      AsOfBars — the as-of bar resolution (last intraday bar ON
              D, else the official daily close — the on-demand --date

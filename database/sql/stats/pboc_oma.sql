@@ -20,7 +20,7 @@
 -- ----------------------------------------------------------------------------
 -- kg entity (ns0 db_semantics_tables reads the payload below):
 -- description: The central bank's open-market policy announcements — the high-level notices that set the liquidity stance.
--- tags: central bank, 央行, policy, 政策, announcement, 公告, liquidity, 流动性
+-- tags: cn macro, 中国宏观, central bank, 央行, policy, 政策, announcement, 公告, liquidity, 流动性
 
 CREATE TABLE IF NOT EXISTS stats.pboc_oma (
     date                      DATE          NOT NULL,

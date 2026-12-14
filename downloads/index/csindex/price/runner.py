@@ -1,15 +1,22 @@
 """Main orchestrator for the csindex.com.cn quote download pipeline.
 
-Flow per index:
+Flow per index (4-step daily flow, plus end-of-sweep mop-up):
   1. Download full-range daily history via export Excel, from ``start_date``
      (default 2020-01-01) to today (skip if already cached).
   2. Download 1-month daily history via export Excel (incremental update;
      skip when the local CSVs already cover the newest publishable session,
      append missing dates to the csv).
-  3. Fetch PE (peg) series for the full range (skip when the PE cache
-     already covers the newest publishable session).
-  4. Merge full-range + 1m + PE into ``{indexCode}_history.csv``.
-  5. Fetch intraday granular ticks for the latest trading day (skip if unavailable).
+  3. Optional (``--refresh-history`` or ``--pe-only``): fetch PE (peg) series
+     for the full range (skip when the PE cache already covers the newest
+     publishable session).
+  4. Optional (``--refresh-history`` or ``--pe-only``): merge full-range +
+     1m + PE into ``{indexCode}_history.csv``.
+
+Intraday ticks are no longer fetched by the price sweep (dropped 2026-12-02):
+``stats.index_intraday_5min`` is owned by the live stream pollers, and no
+consumer reads ``temps/csindex/*_intraday_*.csv``. ``_intraday.py`` /
+``fetch_intraday`` stay exported from this package solely for
+``downloads.stream.csindex.price``.
 
 CONTENT FRESHNESS, NOT MTIME: the skip decisions for the daily-record
 steps (2 and 3) compare the local records against the newest session whose
@@ -29,8 +36,8 @@ until Monday).
 
 Targeted mode (``ensure_prev_trading_day=True`` — used by the "Build Yday
 Ref" UI button chain): only codes MISSING the expected session run the
-per-code pipeline (steps 1-2 + history merge; PE/intraday stay owned by
-the nightly run). Turns the common case (nightly run already fetched the
+per-code pipeline (steps 1-2; PE and history merge stay out of targeted
+mode). Turns the common case (nightly run already fetched the
 previous session) into a seconds-long local check instead of a ~500-code
 full sweep.
 
@@ -45,13 +52,18 @@ wave scheduler never holds two csindex steps in one wave). The sweep's
 fresh 1m rows ride ``{code}_1m.csv`` directly (the baseline build reads
 those) and converge into the history CSV on the next PE step's merge —
 the history CSV is the deep-history fallback, so a few days'
-convergence lag there costs nothing.
+convergence lag there costs nothing. The PE-only sweep STOPS at the
+throttle verdict (``downloads._common.gating``): once its requests have
+repeatedly failed the way a source rejecting the request volume fails,
+the remaining codes are left for the T+1 start instead of being paid
+into the source one by one — the pe service reads the sweep's tally off
+:attr:`CsindexQuoteRunner.last_tally` and records the throttled exit.
 
 Code motion only (2026-11-07): the former module-level
 ``download_index`` orchestrator and its ``_run_from2020`` / ``_run_1m`` /
 ``_run_pe`` step functions are now the methods of the same names on
 :class:`CsindexQuoteRunner` (bodies verbatim); the fetch layers are the
-``_export`` / ``_pe`` / ``_intraday`` / ``_history`` class instances held
+``_export`` / ``_pe`` / ``_history`` class instances held
 in ``__init__`` and the pure ``_expected_session`` helper stays
 module-level.
 """
@@ -75,6 +87,7 @@ from downloads._common import (
     MIN_VALID_BYTES,
     DEFAULT_START_DATE,
     AntiBotProxy,
+    RequestTally,
     RunStats,
     antibot_config_for,
     resolve_out_dir,
@@ -84,6 +97,7 @@ from downloads._common import (
     convert_xlsx_to_csv,
     load_classification_index_names,
 )
+from downloads._common.gating import ThrottleVerdict
 
 from ._config import (
     CSINDEX_BASE,
@@ -92,6 +106,7 @@ from ._config import (
     REFETCH_MIN_INTERVAL_HOURS,
     EOD_EXPECT_HOUR,
     MOPUP_BUDGET_MIN,
+    MOPUP_MAX_CONSECUTIVE_MISSES,
     SERVICE,
     SLEEP_SEC,
     logger,
@@ -106,7 +121,6 @@ from ._pe import (
     save_pe_cache,
     index_pe_by_date,
 )
-from ._intraday import CsindexQuoteIntraday
 from ._history import (
     CsindexQuoteHistory,
 )
@@ -133,13 +147,15 @@ class CsindexQuoteRunner:
     def __init__(self, service: Optional[str] = None) -> None:
         self.export = CsindexQuoteExport()
         self.pe = CsindexQuotePe()
-        self.intraday = CsindexQuoteIntraday()
         self.history = CsindexQuoteHistory()
         # Pacing/audit identity override — the weekly pe service drives
         # this runner with its OWN name so its requests pace and
         # attribute under downloads.index.csindex.pe (the price
         # module's SERVICE stays the default).
         self.service = service or SERVICE
+        # The request tally of the LAST download_index call (set there) —
+        # read by the pe service for its end-of-run throttle verdict.
+        self.last_tally: Optional[RequestTally] = None
 
     def download_index(
         self,
@@ -149,12 +165,17 @@ class CsindexQuoteRunner:
         start_date: str = DEFAULT_START_DATE,
         update_days: int = UPDATE_WINDOW_DAYS,
         sleep_sec: Optional[float] = None,
-        skip_intraday: bool = False,
         ensure_prev_trading_day: bool = False,
         refresh_history: bool = False,
         pe_only: bool = False,
     ) -> dict:
-        """Download iconic CSI index daily history (OHLCV + amount + PE).
+        """Download iconic CSI index daily history (OHLCV + amount + optional PE).
+
+        Runs the 4-step daily flow (from2020 cached-skip, 1m window, optional
+        PE fetch, optional history CSV merge) plus an end-of-sweep mop-up pass.
+        Intraday ticks are no longer fetched here (``stats.index_intraday_5min``
+        is owned by the live stream pollers; ``_intraday.py`` / ``fetch_intraday``
+        stay exported solely for ``downloads.stream.csindex.price``).
 
         ``refresh_history``: the nightly default skips the PE fetch +
         history merge entirely (the SSE trend / SZSE / CNINDEX / BSE
@@ -166,7 +187,7 @@ class CsindexQuoteRunner:
         ``pe_only``: the pe service's mode (``downloads.index.csindex.pe``,
         the weekly PE fetch) — per code run ONLY the incremental PE
         fetch + the history-CSV merge that folds it in (no from2020 /
-        1m / intraday / mop-up work; the price sweep is a SEPARATE
+        1m / mop-up work; the price sweep is a SEPARATE
         orchestration step — same src_host keeps the two
         serial, while the PE step shares its wave with unrelated-src
         steps). The PE series (indexCsiDsPe) has no other source, so it
@@ -176,9 +197,9 @@ class CsindexQuoteRunner:
         ``ensure_prev_trading_day``: targeted mode — skip ALL network work for
         codes whose local 1m/history CSV already contains the previous trading
         day (computed from the holiday calendar). Laggard codes run only the
-        from2020 (cached-skip) + 1m steps; PE / history-merge / intraday stay
-        owned by the nightly full run. The baseline build reads the 1m CSVs
-        directly, so yday rows land in the DB without the heavy extras.
+        from2020 (cached-skip) + 1m steps; PE / history-merge stay skipped.
+        The baseline build reads the 1m CSVs directly, so yday rows land in
+        the DB without the heavy extras.
         """
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "csindex", out_root)
 
@@ -252,6 +273,12 @@ class CsindexQuoteRunner:
             replace(antibot_config_for(self.service, "close"), base_sleep_sec=sleep_sec),
             audit_service=self.service,
         )
+        # The sweep's request-outcome tally, exposed for the caller's
+        # end-of-run verdict (the weekly pe service judges it against the
+        # throttle rules — downloads/_common/gating.ThrottleVerdict); the
+        # same object mutates in place, so a sweep that raises or is
+        # interrupted still leaves its counts readable.
+        self.last_tally = proxy.tally
 
         try:
             # Download-service routing by exchange (stats.sec_importance_ranks
@@ -273,7 +300,7 @@ class CsindexQuoteRunner:
                 logger.info("Exclusion rules: %d codes csindex.com.cn never "
                             "serves (skipped here): %s",
                             len(_csindex_excluded), sorted(_csindex_excluded))
-            for code in index_codes:
+            for pos, code in enumerate(index_codes):
                 name = _index_names.get(code, code)
 
                 if code in _szse_owned:
@@ -296,18 +323,37 @@ class CsindexQuoteRunner:
 
                 logger.info("== Index %s (%s) ==", code, name)
 
+                if pe_only:
+                    verdict = ThrottleVerdict.from_tally(proxy.tally)
+                    if verdict.throttled:
+                        # The sweep's requests repeatedly failed the way a
+                        # source rejecting the request volume fails (the
+                        # throttle rules — gating.ThrottleVerdict): stop
+                        # HERE instead of paying the remaining codes into
+                        # it. The codes left stay missing for the T+1
+                        # start, which the pe service's throttled exit
+                        # schedules. Checked before the host-block skip
+                        # below, whose `continue` would else carry the
+                        # sweep silently past every remaining code.
+                        logger.warning(
+                            "  [pe] source throttled (%s) — stopping the "
+                            "sweep at %s: %d code(s) left for the T+1 start",
+                            verdict.reason, code, len(index_codes) - pos - 1,
+                        )
+                        stats.failed += len(index_codes) - pos - 1
+                        break
+
                 if proxy.is_blocked(CSINDEX_BASE):
                     logger.warning("  [host-blocked] csindex.com.cn is blocked, skipping all tasks for %s", code)
-                    stats.failed += 4
+                    stats.failed += 3
                     continue
 
                 if pe_only:
                     # PE-only mode (the nightly PE orchestration step):
                     # the incremental PE fetch + the history-CSV merge
-                    # that folds it in — nothing else. The from2020/1m/
-                    # intraday sweep is a separate step; same src_host
-                    # keeps them serial, so this branch must never touch
-                    # those flows.
+                    # that folds it in — nothing else. The from2020/1m
+                    # sweep is a separate step; same src_host keeps them
+                    # serial, so this branch must never touch those flows.
                     if "csindex_pe" in exclusion_scopes("index", code):
                         # Exclusion store: the PE (peg) series never
                         # returns for this code — skip the fetch.
@@ -327,7 +373,7 @@ class CsindexQuoteRunner:
 
                 if proxy.is_blocked(CSINDEX_BASE):
                     logger.warning("  [host-blocked] csindex.com.cn blocked after from2020 download, skipping remaining tasks for %s", code)
-                    stats.failed += 3
+                    stats.failed += 2
                     continue
 
                 self._run_1m(session, code, update_start, update_end, out_dir, proxy,
@@ -335,13 +381,12 @@ class CsindexQuoteRunner:
 
                 if target_yyyymmdd is not None:
                     # Targeted mode stops after the daily rows: PE / history
-                    # merge / intraday are nightly-owned; the build reads the
-                    # 1m CSV directly.
+                    # merge stay skipped; the build reads the 1m CSV directly.
                     continue
 
                 if proxy.is_blocked(CSINDEX_BASE):
                     logger.warning("  [host-blocked] csindex.com.cn blocked after 1m download, skipping remaining tasks for %s", code)
-                    stats.failed += 2
+                    stats.failed += 1
                     continue
 
                 if not refresh_history:
@@ -354,22 +399,6 @@ class CsindexQuoteRunner:
                                 "increment; --refresh-history fetches)",
                                 code)
                     stats.skipped_cached += 1
-                    if not skip_intraday:
-                        if "stream" in exclusion_scopes("index", code):
-                            # Exclusion store: intraday ticks are never
-                            # available for this code from any streamer —
-                            # skip the fetch (same scope the csindex/cnindex
-                            # streamers exclude).
-                            logger.info("  [intraday] %s: excluded (intraday "
-                                        "never available) — skipped", code)
-                        else:
-                            intraday_data = self.intraday.fetch_intraday(session, code, proxy)
-                            if intraday_data is not None:
-                                saved = self.intraday.save_intraday(intraday_data, code, name, out_dir)
-                                if saved:
-                                    stats.files.append(str(saved))
-                            else:
-                                logger.info("  [intraday] %s: 1-day data not available, skipping", code)
                     continue
 
                 if "csindex_pe" in exclusion_scopes("index", code):
@@ -386,23 +415,6 @@ class CsindexQuoteRunner:
                 history_file = self.history.build_history_csv(code, name, out_dir, pe_records)
                 if history_file:
                     stats.files.append(str(history_file))
-
-                # --- Step 5: Intraday granular ticks (skip if unavailable) ---
-                if not skip_intraday:
-                    if "stream" in exclusion_scopes("index", code):
-                        # Exclusion store: intraday ticks are never
-                        # available for this code from any streamer —
-                        # skip the fetch.
-                        logger.info("  [intraday] %s: excluded (intraday "
-                                    "never available) — skipped", code)
-                    else:
-                        intraday_data = self.intraday.fetch_intraday(session, code, proxy)
-                        if intraday_data is not None:
-                            saved = self.intraday.save_intraday(intraday_data, code, name, out_dir)
-                            if saved:
-                                stats.files.append(str(saved))
-                        else:
-                            logger.info("  [intraday] %s: 1-day data not available, skipping", code)
 
             # ---- Mop-up pass (nightly full sweep only): one content-gated
             # retry of the 1m window for codes still missing the expected
@@ -424,10 +436,13 @@ class CsindexQuoteRunner:
                 if mopup_codes:
                     logger.info(
                         "Mop-up: %d codes still missing session %s — "
-                        "retrying 1m fetches (budget %.0f min, backoff bypassed)",
-                        len(mopup_codes), expected_yyyymmdd, MOPUP_BUDGET_MIN,
+                        "retrying 1m fetches (budget %.0f min, max %d "
+                        "consecutive misses, backoff bypassed)",
+                        len(mopup_codes), expected_yyyymmdd,
+                        MOPUP_BUDGET_MIN, MOPUP_MAX_CONSECUTIVE_MISSES,
                     )
                     mopup_done = 0
+                    consecutive_misses = 0
                     for code in mopup_codes:
                         if datetime.now() >= mopup_deadline:
                             logger.warning(
@@ -447,6 +462,20 @@ class CsindexQuoteRunner:
                                      proxy, stats, expected_yyyymmdd,
                                      bypass_backoff=True)
                         mopup_done += 1
+                        if self.history.csv_has_date(out_dir, code, expected_yyyymmdd):
+                            consecutive_misses = 0
+                        else:
+                            consecutive_misses += 1
+                            if consecutive_misses >= MOPUP_MAX_CONSECUTIVE_MISSES:
+                                logger.warning(
+                                    "  [mop-up] %d consecutive misses for "
+                                    "session %s — stopping mop-up early with "
+                                    "%d codes untried (CSIndex likely still "
+                                    "unpublished or out)",
+                                    consecutive_misses, expected_yyyymmdd,
+                                    len(mopup_codes) - mopup_done,
+                                )
+                                break
                     still = sum(
                         1 for c in mopup_codes
                         if not self.history.csv_has_date(out_dir, c, expected_yyyymmdd)

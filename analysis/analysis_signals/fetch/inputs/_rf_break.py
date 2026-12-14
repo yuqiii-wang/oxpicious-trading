@@ -22,6 +22,7 @@ computed on — the COALESCE(adj_close, close) ETF convention).
 """
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 import pandas as pd
@@ -36,13 +37,26 @@ from ._shared import (
     PATTERN_TABLE,
     PX_VOL_TABLE,
     RF_ESTIMATE_TABLE,
+    ReplicaFallbackReadConn,
     amt_ratio_fragments,
     finalize_input_frame,
 )
 
+logger = logging.getLogger(__name__)
+
+
 # the level column prefix per method: donchian roof{w}/floor{w},
 # median mroof{w}/mfloor{w}
 _METHOD_PREFIX = {"": "", "_med": "m"}
+
+# Chunk size per SQL round trip (2026-12-09): each chunk touches only
+# <=32 codes across the 67 GB partitioned estimates table and releases
+# all AccessShareLocks on the replica between chunks, preventing long
+# single-query lock holds from tripping max_standby_streaming_delay
+# (SQLSTATE 40001). Because ``sorted_codes`` is already sorted and each
+# chunk returns rows ordered by (code, date ASC), extending preserves
+# the exact global ordering.
+_FETCH_CODE_CHUNK = 32
 
 
 def _level_columns() -> list[str]:
@@ -52,6 +66,35 @@ def _level_columns() -> list[str]:
         for w in RF_BREAK_WINDOWS:
             cols.extend((f"{p}roof{w}", f"{p}floor{w}"))
     return cols
+
+
+async def _fetch_with_replica_retry(conn, sql: str, *params):
+    """``conn.fetch`` with replica-conflict failover: if ``conn`` is
+    already a :class:`ReplicaFallbackReadConn`, its own failover handles
+    SQLSTATE 40001 / 57014 / 57P0x / 08xxx directly; for raw replica
+    connections (e.g. direct caller), retry once on a temporary primary
+    connection."""
+    if isinstance(conn, ReplicaFallbackReadConn):
+        return await conn.fetch(sql, *params)
+    from _common.db_commons import get_db_connection_async
+    from _common.db_commons._router import _is_replica_unavailable_error
+
+    try:
+        return await conn.fetch(sql, *params)
+    except Exception as exc:  # noqa: BLE001 — narrowed by the retry check
+        if not _is_replica_unavailable_error(exc):
+            raise
+        in_recovery = await conn.fetchval("SELECT pg_is_in_recovery()")
+        if not in_recovery:
+            raise
+        logger.warning(
+            "[rf_break] replica read cancelled (%s) — retrying once on "
+            "the primary", exc)
+        primary = await get_db_connection_async()
+        try:
+            return await primary.fetch(sql, *params)
+        finally:
+            await primary.close()
 
 
 _RF_INPUT_COLUMNS = ["code", "date", "price", "pe"] + _level_columns() + [
@@ -104,11 +147,15 @@ async def fetch_rf_inputs(
         for p in (_METHOD_PREFIX[infix],)
     )
     method_codes = ",".join(str(m) for _, m in RF_BREAK_METHODS)
-    amt_select, amt_joins = amt_ratio_fragments(sec_type, base_alias="d")
+    amt_select, amt_joins = amt_ratio_fragments(
+        sec_type, base_alias="d", code_alias="req",
+    )
+    sorted_codes = sorted(codes)
+    # Render the template once (only the $1 codes array varies across chunks)
     # analysis/analysis_signals/fetch/inputs/_rf_break/rf_inputs
     view = render_sql_view(
         "analysis/analysis_signals/fetch/inputs/_rf_break/rf_inputs",
-        codes=sorted(codes),
+        codes=sorted_codes[:_FETCH_CODE_CHUNK],
         rf_estimate_table=frag(RF_ESTIMATE_TABLE),
         sec_type_code=frag(str(st_code)),
         method_codes=frag(method_codes),
@@ -119,7 +166,12 @@ async def fetch_rf_inputs(
         amt_select=frag(amt_select),
         amt_joins=frag(amt_joins),
     )
-    rows = await conn.fetch(view.sql, *view.params)
+    rows = []
+    for i in range(0, len(sorted_codes), _FETCH_CODE_CHUNK):
+        chunk = sorted_codes[i:i + _FETCH_CODE_CHUNK]
+        chunk_rows = await _fetch_with_replica_retry(conn, view.sql, chunk)
+        if chunk_rows:
+            rows.extend(chunk_rows)
     if not rows:
         return pd.DataFrame(columns=_RF_INPUT_COLUMNS)
     # amt_ratio is bucketed + dropped by the shared finalize step

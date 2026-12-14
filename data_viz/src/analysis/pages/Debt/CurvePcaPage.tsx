@@ -1,11 +1,12 @@
 /**
  * Debt — Treasury-Curve PCA page (/analysis/debt/curve-pca): the level /
  * slope / curvature principal components of the CGB curve's daily
- * changes — the cumulative scores, the variance shares, and the
- * loadings per tenor. The scores chart owns the dataZoom slider; the
- * shares chart follows it through the page's zoom broadcast (the
- * loadings chart is a static bar chart — no time axis, outside the
- * sync group).
+ * changes — the cumulative scores, the slope factor's variance share and
+ * the three-factor share (the evidenced slice; the near-constant level /
+ * curvature shares and the loadings panel were removed 2026-12-06, the
+ * study measuring no content in them). The scores chart owns the
+ * dataZoom slider; the shares chart follows it through the page's zoom
+ * broadcast.
  *
  * Nav (2026-11-29, user-directed "for debt … just for debt itself
  * analysis … should all add classification nav on debt mode"): the
@@ -20,18 +21,17 @@ import ChartCard from "@/shared/components/ChartCard";
 import { useChartData, useChartThemeMode } from "@/shared/charts/base-chart";
 import { stripZoomSlider } from "@/shared/charts/dataZoom";
 import { useDocs } from "@/shared/docs";
-import { fetchDebtCurvePca, fetchDebtCurvePcaLoadings } from "@/lib/api-client";
-import type { DebtCurvePcaLoadingsRow, DebtCurvePcaRow } from "@shared/types";
+import { fetchDebtCurvePca } from "@/lib/api-client";
+import type { DebtCurvePcaRow } from "@shared/types";
 import { SecNavShell } from "@/shared/components/sec-nav";
 import { CGB_INSTRUMENTS } from "./specs";
-import { buildCurvePcaLoadingsOption, buildCurvePcaScoresOption, buildCurvePcaSharesOption } from "./chartOption/curvePcaOption";
+import { buildCurvePcaScoresOption, buildCurvePcaSharesOption } from "./chartOption/curvePcaOption";
 import DebtSubChart from "./DebtSubChart";
 import { useChartSync } from "./useChartSync";
 import { CGB_CURVE, CGB_SCOPE_MESSAGE, curveScope, useDebtCurveNav } from "./navScope";
 
 // Identity-stable memo inputs (a fresh [] per render dirties the memos).
 const NO_SCORE_ROWS: DebtCurvePcaRow[] = [];
-const NO_LOADING_ROWS: DebtCurvePcaLoadingsRow[] = [];
 // Module-level: the scope predicate's identity must stay stable (it rides
 // the nav's default-pick effect deps).
 const CURVE_SCOPE = curveScope([CGB_CURVE]);
@@ -40,12 +40,10 @@ export default function DebtCurvePcaPage() {
   const themeMode = useChartThemeMode();
   const docs = useDocs();
   // Debt-mode nav: the yield-curve tree, scoped to the treasury curve. The
-  // panel's fetchers ride the page Refresh (refreshKey).
+  // panel's fetcher rides the page Refresh (refreshKey).
   const nav = useDebtCurveNav(CURVE_SCOPE, CGB_SCOPE_MESSAGE);
   const pca = useChartData(fetchDebtCurvePca, [nav.refreshKey]);
-  const loadings = useChartData(fetchDebtCurvePcaLoadings, [nav.refreshKey]);
   const rows = useMemo(() => pca.data?.rows ?? NO_SCORE_ROWS, [pca.data]);
-  const loadingRows = useMemo(() => loadings.data?.rows ?? NO_LOADING_ROWS, [loadings.data]);
   const axisDates = useMemo(() => rows.map((r) => r.date), [rows]);
   const scoresOption = useMemo(
     () => (axisDates.length > 0
@@ -59,12 +57,6 @@ export default function DebtCurvePcaPage() {
       : null),
     [axisDates, rows, themeMode],
   );
-  const loadingsOption = useMemo(
-    () => (loadingRows.length > 0
-      ? buildCurvePcaLoadingsOption(loadingRows, themeMode)
-      : null),
-    [loadingRows, themeMode],
-  );
   const { chartOnReady, chartEvents } = useChartSync(2);
   const spec = useMemo(() => ({
     intro: docs.text("ui.debt.curve-pca"),
@@ -73,7 +65,6 @@ export default function DebtCurvePcaPage() {
     notes: docs.notes("ui.debt.curve-pca"),
   }), [docs]);
   const error = pca.error ? `Failed to load curve PCA: ${pca.error}` : null;
-  const asOf = loadings.data?.as_of;
 
   return (
     <SecNavShell
@@ -81,7 +72,7 @@ export default function DebtCurvePcaPage() {
       title="Treasury-Curve PCA (主成分)"
       backPath="/analysis/debt"
       backLabel="Back to Debt analyses"
-      subtitle="level / slope / curvature principal components of the CGB curve's daily changes (1Y–30Y), point-in-time expanding-window loadings — level ~76% / slope ~12% / curvature ~5% of a day's variance (analysis.debt_curve_pca). The classification nav is scoped to the treasury curve — the one curve the PCA is defined on"
+      subtitle="level / slope / curvature principal components of the CGB curve's daily changes (1Y–30Y), point-in-time — the three factors rebuild ~93% of a day's variance; the slope share is the one per-factor share with measured regime content (analysis.debt_curve_pca). The classification nav is scoped to the treasury curve — the one curve the PCA is defined on"
       refreshTooltip="Refresh the curve tree + the PCA (bypass cache)"
       errorPrefix="Debt analytics"
       // The panel fetches its own rows — keep it mounted (no spinner swap)
@@ -104,41 +95,26 @@ export default function DebtCurvePcaPage() {
             emptyText="No curve PCA rows — run analysis.debt_analytics"
             height={280}
             aiAskTitle="Debt — Treasury-curve PCA"
-            aiAskSubtitle="level / slope / curvature · scores (bp), variance shares, loadings"
+            aiAskSubtitle="level / slope / curvature · scores (bp), slope share, top-3 share"
             aiAskSpec={spec}
-            extraOptions={[sharesOption, loadingsOption]}
+            extraOptions={[sharesOption]}
             onReady={chartOnReady(0)}
             onEvents={chartEvents[0]}
           />
           <DebtSubChart
             caption="Explained variance"
-            note="each factor's share of the daily yield-change variance (%) — the top three rebuild ~93% of a day's move"
+            note="the slope factor's share of the daily yield-change variance (%) — the one per-factor share kept (its beyond-calm regime ordering is the measured lead) — and the top-3 share, the part of a day's move the three factors rebuild (~93%)"
             option={sharesOption}
             loading={pca.loading}
             error={error}
             emptyText="No curve PCA rows — run analysis.debt_analytics"
             height={180}
             aiAskTitle="Debt — Treasury-curve PCA"
-            aiAskSubtitle="explained variance shares"
+            aiAskSubtitle="slope share · top-3 share"
             aiAskSpec={spec}
-            extraOptions={[scoresOption, loadingsOption]}
+            extraOptions={[scoresOption]}
             onReady={chartOnReady(1)}
             onEvents={chartEvents[1]}
-          />
-          <DebtSubChart
-            caption="Factor loadings"
-            note={asOf
-              ? `as of ${asOf} — unit-norm loadings per tenor: the yield change a tenor takes per unit of factor (level all +, slope long + / short −, curvature + at the 2Y belly)`
-              : "unit-norm loadings per tenor"}
-            option={loadingsOption}
-            loading={loadings.loading}
-            error={loadings.error ? `Failed to load curve PCA loadings: ${loadings.error}` : null}
-            emptyText="No loading rows — run analysis.debt_analytics"
-            height={220}
-            aiAskTitle="Debt — Treasury-curve PCA"
-            aiAskSubtitle="factor loadings per tenor"
-            aiAskSpec={spec}
-            extraOptions={[scoresOption, sharesOption]}
           />
         </Stack>
       </ChartCard>

@@ -1,0 +1,4 @@
+{
+  "view": "server_cluster/maintainer/daily_check/analysis/margins_industry_stock_composition",
+  "notes": "analysis_daily step 28 (analysis.margins.industry_stocks): analysis.margin_industry_stock_composition max(date) vs the stock margin source's frontier (stats.stock_liquidity_margin max(date)) — the build's own detect_missing_dates source. A lagging row means the nightly composition-margin pass stopped. STRICT (0-day): the build fills from the liquidity dates in the same nightly pass, compared at 07:00 the morning after."
+}

@@ -41,6 +41,17 @@ export interface ServiceConfigEntry {
    *  occasionally | on_demand — the one-time task's start cadence; null
    *  for a resident (always lives, cadence does not apply). */
   freq: string | null;
+  /** The service's own daily start time "HH:MM" Asia/Shanghai — what
+   *  time to run given a due date (the arrangement's daily due
+   *  boundary: downloads 15:30, the nightly-chain stages 21:00); null =
+   *  the code fallback 15:30 / a resident (no cadence at all). */
+  startTime: string | null;
+  /** The tasks whose data must be loaded before this one starts — the
+   *  nightly task engine's dependency graph (service_config
+   *  dependent_prev_task, 2026-12-13): service names, rooted dotted
+   *  prefixes, or bare orchestration tier names (downloads_daily =
+   *  every task of that tier file); empty = starts on its own verdict. */
+  dependentPrevTask: string[];
   /** The orchestration give-way rank — higher wins conflicts (a build
    *  stops for a download; less frequent gives way to more frequent; a
    *  resident outranks daily); derived from isResident/freq + service
@@ -239,7 +250,8 @@ export function fetchExtRequestConfig(): Promise<ExtRequestConfigResponse> {
 export type SecStaticsArea =
   | "rules"
   | "importance"
-  | "owners"
+  | "issuers"
+  | "macro"
   | "catalog"
   | "indices"
   | "meta";
@@ -256,6 +268,9 @@ export interface SecStaticsFile {
    *  from the file (shown inline in the path table). */
   codesCount?: number;
   sampleCodes?: string[];
+  /** importance_rules stock rank files only — index codes whose latest
+   *  constituents are dynamically included in this rank. */
+  includeIndexConstituents?: string[];
 }
 
 export function fetchSecStaticsFiles(): Promise<{
@@ -456,7 +471,7 @@ export function saveDeepAgentLimits(
 /** The closed secret_type vocabulary (mirror of
  *  static.label_dim 'secret_type'; the provider column's label domain
  *  is SELECTED BY the type — the audit pattern: llm / jev /
- *  tokenization / ocr → ext_llm_provider, web_search →
+ *  tokenization / ocr / pdf_parse → ext_llm_provider, web_search →
  *  ext_http_source). */
 export const SECRET_TYPES = [
   "llm",
@@ -464,6 +479,7 @@ export const SECRET_TYPES = [
   "jev",
   "tokenization",
   "ocr",
+  "pdf_parse",
 ] as const;
 export type SecretType = (typeof SECRET_TYPES)[number];
 
@@ -495,8 +511,9 @@ export interface SecretEntry {
   /** Decoded service tier (general | pro). */
   subType: SecretSubType;
   subTypeCode: number;
-  /** llm / jev: the model id (required); tokenization: the host's
-   *  model id (informational); web_search: the engine or null. */
+  /** llm / jev / ocr / pdf_parse: the model id (required);
+   *  tokenization: the host's model id (informational);
+   *  web_search: the engine or null. */
   modelName: string | null;
   /** Chat (llm) rows only: max context window in tokens; null =
    *  unspecified. */

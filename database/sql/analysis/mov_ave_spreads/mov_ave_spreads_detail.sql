@@ -81,11 +81,12 @@ DROP TABLE IF EXISTS analysis.mov_ave_spreads_detail CASCADE;
 --
 --  Gap values are stored as signed fractional ratios (e.g. 0.05 = +5%).
 --  NULL when either the numerator or denominator is NULL or non-positive.
---  σ values are in price units (not price²) so NUMERIC(10,6) holds them
---  without overflow for any realistic ETF / index / stock price.
+--  σ values are in price units (not price²) — declared NUMERIC(30,6)
+--  since the 2026-12-09 unit consolidation: the macro scope's closes are
+--  YUAN, so the price-unit slope / curvature / σ columns reach ~1e13+.
 -- ----------------------------------------------------------------------------
 CREATE TABLE analysis.mov_ave_spreads_detail (
-    sec_type        SMALLINT     NOT NULL,  -- label code (static.label_dim 'sec_type'): 0=etf 1=index 2=stock 3=industry
+    sec_type        SMALLINT     NOT NULL,  -- label code (static.label_dim 'sec_type'): 0=etf 1=index 2=stock 3=industry 5=macro
     code              TEXT         NOT NULL,
     date              DATE         NOT NULL,
 
@@ -131,23 +132,23 @@ CREATE TABLE analysis.mov_ave_spreads_detail (
     -- curvature = that slope's diff; NULL on the first/first-two dates of
     -- each code). ma{60,120, 252} slopes are still computed in-memory by
     -- the pipeline as trading_amt_ratios denominators but not persisted.
-    price_slope       NUMERIC(10,6), -- 1st derivative of price (1d leg)
-    ma5_slope         NUMERIC(10,6), -- 1st derivative of MA5
-    ma20_slope        NUMERIC(10,6), -- 1st derivative of MA20
+    price_slope       NUMERIC(30,6), -- 1st derivative of price (1d leg)
+    ma5_slope         NUMERIC(30,6), -- 1st derivative of MA5
+    ma20_slope        NUMERIC(30,6), -- 1st derivative of MA20
 
-    price_curvature   NUMERIC(10,6), -- 2nd derivative of price (1d leg)
-    ma5_curvature     NUMERIC(10,6), -- 2nd derivative of MA5
-    ma20_curvature    NUMERIC(10,6), -- 2nd derivative of MA20
+    price_curvature   NUMERIC(30,6), -- 2nd derivative of price (1d leg)
+    ma5_curvature     NUMERIC(30,6), -- 2nd derivative of MA5
+    ma20_curvature    NUMERIC(30,6), -- 2nd derivative of MA20
 
     -- 5 rolling population σ columns (in price units, Bollinger band width).
     -- σ_N[t] = sqrt( mean( (price[t-N+1..t] - mean(price[t-N+1..t]))^2 ) )
     -- using ddof=0 (population std, the Bollinger convention). NULL until
     -- the rolling window is fully populated (N consecutive rows).
-    std_5days         NUMERIC(10,6),
-    std_20days        NUMERIC(10,6),
-    std_60days        NUMERIC(10,6),
-    std_120days       NUMERIC(10,6),
-    std_252days       NUMERIC(10,6),
+    std_5days         NUMERIC(30,6),
+    std_20days        NUMERIC(30,6),
+    std_60days        NUMERIC(30,6),
+    std_120days       NUMERIC(30,6),
+    std_252days       NUMERIC(30,6),
 
     CONSTRAINT pk_mov_ave_spreads_detail PRIMARY KEY (code, sec_type, date)
 ) PARTITION BY HASH (code);
@@ -162,9 +163,19 @@ SELECT public.create_hash_partitions('analysis', 'mov_ave_spreads_detail', 16);
 -- benefit (PK B-tree already serves equality + range scans on the
 -- (sec_type, code, date) prefix).
 --
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the
+-- MAX(date)-per-sec_type freshness probes (strategy runner horizon cap,
+-- ma_cross rolling-latest key, the forecast horizon view) filter
+-- sec_type alone, which the code-led PK does not serve — 6.6s per probe
+-- over the 3.9 GB heap. Leading with sec_type (not date) keeps the
+-- MAX(date) an index scan on the sec_type's slice; NOT a PK duplicate
+-- (different leading column).
+CREATE INDEX IF NOT EXISTS idx_mov_ave_spreads_detail_sec_type_date
+    ON analysis.mov_ave_spreads_detail (sec_type, date);
+
 --
 COMMENT ON TABLE  analysis.mov_ave_spreads_detail              IS 'MA-spread detail (CORE): one row per (code, sec_type, date) with the 12 gap_value columns (5 Price/MA + 4 MA5/MA + 3 senior inter-MA legs) + the alignment aggregate (score 0..5 + its ma_alignment state) + 6 derivative columns (price + ma5/20 × slope/curvature) + 5 rolling price σ columns. The trading-amount metrics live in analysis.mov_ave_trading_amt; the per-gap trailing-252d pct_rank / zscore / stretched-verdict stats live in analysis.mov_ave_spreads_detail_trailing. sec_type ∈ {etf, index, stock, industry}.';
-COMMENT ON COLUMN analysis.mov_ave_spreads_detail.sec_type   IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry).';
+COMMENT ON COLUMN analysis.mov_ave_spreads_detail.sec_type   IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry), 5 = macro (US + Global macro series — stats.macro_classification codes: ust / SPX / DXY / GC / Au99.99 …).';
 COMMENT ON COLUMN analysis.mov_ave_spreads_detail.code         IS 'Ticker. ETFs bare 6-digit (e.g. "510050"); indices bare code (e.g. "000300"); stocks keep their exchange suffix (e.g. "600008.SS").';
 COMMENT ON COLUMN analysis.mov_ave_spreads_detail.date         IS 'Business date (trading day).';
 COMMENT ON COLUMN analysis.mov_ave_spreads_detail.price_vs_ma5 IS '(price - ma5) / ma5 — signed fractional gap (NULL when either is NULL/invalid).';

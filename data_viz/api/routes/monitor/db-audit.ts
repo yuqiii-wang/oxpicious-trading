@@ -543,9 +543,12 @@ router.get("/db/alerts/top", wrapAsync(async (req: Request, res: Response) => {
 //  per DISTINCT statement executed on the cluster (primary + replica,
 //  every client), keyed by sha256 of pg_stat_statements' normalized text
 //  (literals -> $n), with delta-accumulated call/time/row totals by
-//  database/sql_audit.py. order maps through a strict whitelist to the
-//  ORDER BY fragment (values only, never user text verbatim); q narrows
-//  to a text substring or a hash prefix.
+//  database/sql_audit.py. stmt_kind arrives DECODED like write_flag
+//  above (label-code contract: the write-vs-read kind the sampler
+//  classified from the normalized text's leading keyword). order maps
+//  through a strict whitelist to the ORDER BY fragment (values only,
+//  never user text verbatim); q narrows to a text substring or a hash
+//  prefix.
 // ---------------------------------------------------------------------------
 
 /** order param -> ORDER BY fragment (whitelist; anything else 400s). */
@@ -562,6 +565,7 @@ interface DbSqlRow {
   queryid: string | number | null;
   roles: string;
   instances: string;
+  stmt_kind: number;
   call_count: string | number;
   total_exec_ms: string;
   avg_exec_ms: string;
@@ -578,6 +582,10 @@ export interface DbSqlEntry {
   queryid: string | null;
   roles: string[];
   instances: string[];
+  /** db_stmt_kind code: 0 read | 1 write | 99 other — classified from
+   *  the normalized text's leading keyword by the sampler. */
+  stmtKind: number;
+  stmtKindLabel: string;
   callCount: number;
   totalExecMs: number;
   avgExecMs: number;
@@ -614,6 +622,8 @@ router.get("/db/sql", wrapAsync(async (req: Request, res: Response) => {
     queryid: r.queryid == null ? null : String(r.queryid),
     roles: r.roles.split(","),
     instances: r.instances.split(","),
+    stmtKind: r.stmt_kind,
+    stmtKindLabel: decodeLabel("db_stmt_kind", r.stmt_kind) ?? "other",
     callCount: Number(r.call_count),
     totalExecMs: Number(r.total_exec_ms),
     avgExecMs: Number(r.avg_exec_ms),
@@ -635,10 +645,11 @@ router.get("/db/sql", wrapAsync(async (req: Request, res: Response) => {
 //  Instance vitals — GET /db/instances?hours=24
 //  The panel beneath the per-table audit: the LATEST monitor.db_health
 //  row per instance (the 60s sampler database/db_health.py — reachability,
-//  latency, connections, cache hit, WAL shipping state + replay backlog,
-//  pg_wal size, container CPU/mem) plus the trailing connections /
-//  cache-hit / backlog trend. instance + replication_state arrive
-//  DECODED (domains db_instance / db_replication_state).
+//  latency, connections, cache hit, WAL shipping state + replay backlog
+//  + replay lag, pg_wal size, container CPU/mem) plus the trailing
+//  connections / cache-hit / backlog / lag trend. instance +
+//  replication_state arrive DECODED (domains db_instance /
+//  db_replication_state).
 // ---------------------------------------------------------------------------
 
 interface DbInstanceRow {
@@ -653,6 +664,7 @@ interface DbInstanceRow {
   cache_hit_ratio: string | null;
   replication_state: number | null;
   replay_backlog_bytes: string | number | null;
+  replay_lag_ms: string | number | null;
   wal_dir_bytes: string | number | null;
   cpu_pct: string | null;
   mem_pct: string | null;
@@ -664,6 +676,7 @@ interface DbInstanceTrendRow {
   active_connections: number | null;
   cache_hit_ratio: string | null;
   replay_backlog_bytes: string | number | null;
+  replay_lag_ms: string | number | null;
 }
 
 export interface DbInstanceVitals {
@@ -680,6 +693,7 @@ export interface DbInstanceVitals {
   replicationState: number | null;
   replicationStateLabel: string | null;
   replayBacklogBytes: number | null;
+  replayLagMs: number | null;
   walDirBytes: number | null;
   cpuPct: number | null;
   memPct: number | null;
@@ -691,6 +705,7 @@ export interface DbInstanceTrendPoint {
   activeConnections: number | null;
   cacheHitRatio: number | null;
   replayBacklogBytes: number | null;
+  replayLagMs: number | null;
 }
 
 export interface DbInstancesResponse {
@@ -731,6 +746,7 @@ router.get("/db/instances", wrapAsync(async (req: Request, res: Response) => {
     replicationStateLabel: decodeLabel("db_replication_state", r.replication_state),
     replayBacklogBytes:
       r.replay_backlog_bytes == null ? null : Number(r.replay_backlog_bytes),
+    replayLagMs: r.replay_lag_ms == null ? null : Number(r.replay_lag_ms),
     walDirBytes: r.wal_dir_bytes == null ? null : Number(r.wal_dir_bytes),
     cpuPct: r.cpu_pct == null ? null : Number(r.cpu_pct),
     memPct: r.mem_pct == null ? null : Number(r.mem_pct),
@@ -742,6 +758,7 @@ router.get("/db/instances", wrapAsync(async (req: Request, res: Response) => {
     cacheHitRatio: r.cache_hit_ratio == null ? null : Number(r.cache_hit_ratio),
     replayBacklogBytes:
       r.replay_backlog_bytes == null ? null : Number(r.replay_backlog_bytes),
+    replayLagMs: r.replay_lag_ms == null ? null : Number(r.replay_lag_ms),
   }));
   const body: DbInstancesResponse = {
     success: true,

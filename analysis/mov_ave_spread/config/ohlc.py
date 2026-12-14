@@ -28,6 +28,15 @@ OHLC_ANALYSIS_NAME = "mov_ave_spread_ohlc"
 #                  03_mov_ave_spreads_roof_and_floor_lines.sql);
 #                  change_since_last_low_Wd / days_since_last_low_Wd —
 #                  the mirror on the low side
+#   rise_Wd / rise_slope_Wd — the RISE leg off the whole-window extreme:
+#                  the whole period window's MINIMUM valid CLOSE (ties ->
+#                  earliest); rise_slope = (today_close - low_Wd) /
+#                  trading days since it (>= 0 by construction). rise is
+#                  the static.label_dim 'extreme_leg' code: 1 extending =
+#                  today_close strictly above the trough, 0 at_extreme =
+#                  equal to it.
+#   fall_Wd / fall_slope_Wd — the mirror FALL leg off the window's
+#                  MAXIMUM valid close; fall_slope <= 0 by construction.
 # HALF-SPLIT 1st ANCHORS + DYNAMIC 2nd RANGE: the window [date-W+1,
 # date] is cut in half — h = L // 2 with L the window length in
 # trading-day positions (for odd L the 2nd half gets the extra day);
@@ -101,6 +110,10 @@ OHLC_COLUMNS = (
     "days_since_last_high",
     "change_since_last_low",
     "days_since_last_low",
+    "rise_over_period",
+    "rise_slope_over_period",
+    "fall_over_period",
+    "fall_slope_over_period",
 )
 
 
@@ -119,6 +132,8 @@ def ohlc_wide_columns(w: int) -> tuple:
         f"high_line_slope_{w}d", f"low_line_slope_{w}d",
         f"change_since_last_high_{w}d", f"days_since_last_high_{w}d",
         f"change_since_last_low_{w}d", f"days_since_last_low_{w}d",
+        f"rise_{w}d", f"rise_slope_{w}d",
+        f"fall_{w}d", f"fall_slope_{w}d",
     )
 
 
@@ -182,7 +197,20 @@ OHLC_DESCRIPTION = (
     "high anchor date; change/days_since_last_low are the mirror on the "
     "low side (positive = above the floor anchor). Each side NULL when "
     "its window has no anchor of that side (change also NULL when the "
-    "winning anchor's intraday value is missing). Source: same "
+    "winning anchor's intraday value is missing). The rise/fall legs "
+    "measure the move off the WHOLE-window extreme (not the half-split "
+    "anchors): the window's minimum/maximum valid CLOSE, ties -> "
+    "earliest. rise_slope_over_period = (today_close - window_low) / "
+    "trading days since the low (>= 0 by construction) and "
+    "fall_slope_over_period = (today_close - window_high) / trading "
+    "days since the high (<= 0) — the trendline from the extreme to "
+    "`date`, in price units per trading day; NULL when the window has "
+    "no valid close or the extreme IS today (0-day distance). "
+    "rise_over_period / fall_over_period are the legs' static.label_dim "
+    "'extreme_leg' codes: 1 extending = the close has moved off the "
+    "extreme (strictly above the trough / below the peak), 0 at_extreme "
+    "= the close sits exactly on it; NULL when the window holds no "
+    "valid close. Source: same "
     "DataFrame as the mov_ave_spread parent pipeline (no second DB "
     "round-trip). The sec_type column discriminates the source universe "
     "('etf' | 'index' | 'stock')."

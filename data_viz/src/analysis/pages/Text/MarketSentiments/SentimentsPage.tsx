@@ -58,6 +58,13 @@
  *         industry_id; strategy/theme pick → the member entities' ids plus
  *         the theme's own id), and the BenchmarkPriceChart's industry
  *         shades key on the same id space; and
+ *       - News — the news-corpus classification (THEMES_SOURCES.text, added
+ *         2026-12-08, user-directed "classification nav scope add news
+ *         scope"): the dataviz News page's trees over article counts (no
+ *         exchange row, the L1 rows' All (N) tag = the unscoped pick). The
+ *         corpus industry_ids use the same tag space as the feed rows, so a
+ *         pick scopes the feed through the SAME useClassificationScope
+ *         mapping.
  *   • the SAME BenchmarkPriceChart 1st plot (benchmark dropdown over the
  *     analysis.industry_attributions benchmarks, default 000300;
  *     green/red non-this-industry shades for the picked industries;
@@ -263,10 +270,14 @@ export default function SentimentsPage({
   const [attributionBenchmarks, setAttributionBenchmarks] = useState<
     IndustryAttributionBenchmarkEntry[]
   >([]);
+  // The fetch can take tens of seconds on a cold cache — surfaced on the
+  // dropdown's loading row, never silent.
+  const [benchmarksLoading, setBenchmarksLoading] = useState(false);
   // The selected benchmark code (drives the price chart). Defaults to 000300
   // (沪深300 — the most common broad-market index).
   useEffect(() => {
     let cancelled = false;
+    setBenchmarksLoading(true);
     fetchIndustryAttributionBenchmarks()
       .then((resp) => {
         if (cancelled) return;
@@ -275,6 +286,9 @@ export default function SentimentsPage({
       .catch(() => {
         // Non-fatal — the dropdown is empty but the default 000300 still
         // works via the price endpoint.
+      })
+      .finally(() => {
+        if (!cancelled) setBenchmarksLoading(false);
       });
     return () => { cancelled = true; };
   }, []);
@@ -292,9 +306,11 @@ export default function SentimentsPage({
   };
   const secTypeGroup: NavScopeGroup<SecNavSecType> = {
     key: "secType",
-    options: (["index", "industry"] as const).map((t) => ({
+    options: (["index", "industry", "text"] as const).map((t) => ({
       value: t,
-      label: SEC_TYPE_LABELS[t],
+      // The text sec_type IS the news scope — the corpus classification
+      // (chips count news articles); label it by its corpus, not "Text".
+      label: t === "text" ? "News" : SEC_TYPE_LABELS[t],
       tree: SEC_TYPE_SHAPE[t].tree,
       hideExchange: SEC_TYPE_SHAPE[t].hideExchange,
     })),
@@ -333,7 +349,11 @@ export default function SentimentsPage({
             strategy-theme; Industry shows the industry entities (code =
             industry_id) under their classification — a pick scopes the feed
             identically in both (the entity ids ARE the feed's industry
-            tags). Click a date on the benchmark chart (or a calendar dot)
+            tags). News loads the news-corpus classification (the dataviz
+            News page's trees): chips count news ARTICLES per industry /
+            theme, the L1 rows' All (N) tag is the unscoped pick, and a pick
+            scopes this page's feed by the same industry ids. Click a date on
+            the benchmark chart (or a calendar dot)
             to window the feed to ±120 days around that day; the strip has
             no slider of its own — the benchmark chart's slider windows the
             dots. Market: the nav folds to its Scope row (tree-less) and the
@@ -345,11 +365,12 @@ export default function SentimentsPage({
             falls back to its own slider. ${cardsNote} The heading's "?"
             asks with this page's keyword-audit metrics (read against the
             sibling page's audit for AI-vs-news tone divergence).`}
-      // Sec_type group (in the nav's Scope row): Index (classified indices)
-      // vs Industry (the industry entities) — both scope the feed the same
-      // way; DISABLED while Market holds (the market feed ignores the
+      // Sec_type group (in the nav's Scope row): Index (classified indices),
+      // Industry (the industry entities) and News (the news-corpus
+      // classification — see THEMES_SOURCES.text) — all scope the feed the
+      // same way; DISABLED while Market holds (the market feed ignores the
       // classification). No code search — the page has no per-code trend.
-      secTypes={["index", "industry"]}
+      secTypes={["index", "industry", "text"]}
       disableSearch
       refreshTooltip="Refresh classification trees + the feed (bypass cache)"
       errorPrefix={`${dataLabel} data`}
@@ -411,6 +432,8 @@ export default function SentimentsPage({
             <Autocomplete
               size="small"
               options={attributionBenchmarks}
+              loading={benchmarksLoading}
+              loadingText="Loading benchmarks…"
               getOptionLabel={(b) =>
                 `${b.benchmark_name} (${b.benchmark_code})${b.is_broad_market === true ? " ★" : ""}`
               }

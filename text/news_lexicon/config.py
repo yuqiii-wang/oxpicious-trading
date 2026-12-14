@@ -14,9 +14,8 @@ DESCRIPTION = (
     "static.fin_sentiment_dict dictionary (unit-based, negation-aware, "
     "degree-adverb tiers — the CFSD paper's rule, 姜富伟等 2021) and "
     "flags the disagreement against the article's LLM digestion score "
-    "(sign mismatch AND |llm - lex| >= 2). The disagreement halves the "
-    "article's weight in the daily news-text blend "
-    "(text.news_text_daily)."
+    "(sign mismatch AND |llm - lex| >= 2) — an audit flag of its own "
+    "(text.news_text_daily dropped the lexicon blend 2026-12-12)."
 )
 
 # --- Tables ------------------------------------------------------------------

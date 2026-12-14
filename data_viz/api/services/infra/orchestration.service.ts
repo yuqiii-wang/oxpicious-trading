@@ -39,35 +39,57 @@ const ORCHESTRATION_DIR = path.resolve(
 );
 
 /** Tier run order — the display mirror of the maintainer's canonical
- *  NIGHTLY_CHAIN (server_cluster/maintainer/pipeline.py; per
- *  scripts/orchestration/README.md "What runs when"): monitoring →
- *  downloads (daily/weekly/monthly/quarterly/semiannual/once — the
- *  weekend tier is NOT in the trading-day chain: the maintainer's
- *  weekend_downloads job drives it Saturday nights) → builds
- *  (daily/semiannual/once/monthly — monthly importance ranks AFTER the
- *  daily/once builds) → news (the zhihu / gov crawls + builds.text) →
- *  analysis → strategy (daily/once — plus the weekend tier: the weekly
- *  Train Model then the full --force strategy run, driven Saturday
- *  nights by the maintainer's strategy_weekend job, not in the chain).
+ *  chain (server_cluster/maintainer/pipeline.py — DAILY_CHAIN, then
+ *  NON_DAILY_CHAIN; per scripts/orchestration/README.md "What runs
+ *  when"). The DAILY pass first (21:00 China time, trading days):
+ *  monitoring → the daily downloads → the DAILY builds (right after the
+ *  daily downloads since 2026-12-04 — only the daily downloads gate the
+ *  builds) → news (the zhihu / gov crawls + builds.text) → analysis →
+ *  strategy. Then the NON-DAILY tiers on their own lane (2026-12-11,
+ *  user-directed "non-daily task do not block daily tasks" — the
+ *  maintainer's non_daily_tiers job drives them once the daily pass has
+ *  ended, never in front of a daily tier): the non-daily downloads
+ *  (weekly/monthly/quarterly/semiannual/once) → the cadence builds
+ *  (semiannual/once/monthly — monthly importance ranks AFTER the
+ *  daily/once builds) → the monthly premium-curve review tier → the
+ *  one-time strategy backtest. The weekend tier is NOT in the trading-
+ *  day chain: the maintainer's weekend_downloads job drives it Saturday
+ *  nights (strategy_weekend: the full incremental strategy run, driven
+ *  Saturday nights by the strategy_weekend job).
+ *  news_weekend is not in the chain either — the maintainer's
+ *  news_weekend job drives it after strategy_weekend in the same 20:00
+ *  Saturday group (the weekend mode of the news-and-AI-daily feature:
+ *  builds.text.weekend_impact checking what the week's accumulated
+ *  news and QA could have impact on the financial market; the weekday
+ *  news_daily tier stays in the chain).
+ *  crypto_daily is not in the chain either — the maintainer's
+ *  crypto_daily job drives it at 12:00 China time on NON-trading days
+ *  (the crypto bars are UTC-day bars on a 24/7 market; the trading-day
+ *  nights are the chain's own downloads_daily step 31 → builds_daily
+ *  step 12).
  *  Tiers not listed here sort alphabetically after the known ones. */
 const TIER_RUN_ORDER = [
   "monitoring_occasionally",
   "downloads_daily",
+  "builds_daily",
+  "news_daily",
+  "analysis_daily",
+  "strategy_daily",
   "downloads_weekly",
   "downloads_weekend",
   "downloads_monthly",
   "downloads_quarterly",
   "downloads_semiannually",
   "downloads_once",
-  "builds_daily",
   "builds_semiannually",
   "builds_once",
   "builds_monthly",
-  "news_daily",
-  "analysis_daily",
-  "strategy_daily",
-  "strategy_weekend",
+  "analysis_weekly",
+  "analysis_monthly",
   "strategy_once",
+  "strategy_weekend",
+  "news_weekend",
+  "crypto_daily",
 ];
 
 /** Cadence suffixes a tier name can end with (the non-resident freq

@@ -27,6 +27,7 @@ from asyncpg import Connection
 
 from _common.labels import (
     ACTION_CODE,
+    NO_ACTION_SUB_TYPE_CODE,
     SEC_TYPE_CODE,
     SEC_TYPE_LABEL,
     SIGNAL_TYPE_CODE,
@@ -104,14 +105,19 @@ class ActiveSignalStore:
     ) -> list[dict]:
         """The code's ACTIVE RULE CELLS (the current threshold set): every
         analysis_signals.signal_rules row of the LIVE-WIRED families (the
-        SIGNAL_VALUE_SOURCE keys — mov_rsi / bollinger; the options and
-        ma_cross families are not live-evaluable and never ride this set).
+        SIGNAL_VALUE_SOURCE keys — mov_rsi / bollinger / vwap / mfi; the
+        options and ma_cross families are not live-evaluable and never
+        ride this set, and the cmf / ad families have no entry in the map
+        — their crosses / divergences have no level-breach expression).
         Each row carries its own action, its (trend, regime) cell key and
         its CONSTANT rule definition — the bar definition
-        (rule_params.bar_def: rolling_quantile for mov_rsi's per-code
-        percentile tail / fixed_sigma for bollinger's ±k) and the
-        confidence SCALE (rule_params.confidence: depth_factor /
-        depth_cap). The confidence BASE is the cell's MEASURED dir_ave —
+        (rule_params.bar_def: rolling_quantile for the mov_rsi / mfi
+        per-code percentile tails / fixed_sigma for bollinger's ±k /
+        vwap_stretch for the stretch band) and the confidence SCALE
+        (rule_params.confidence: depth_factor / depth_cap), plus the
+        stretch band's k (rule_params.k — vwap_stretch's constant rides
+        rule_params TOP level, not the bar_def). The confidence BASE is
+        the cell's MEASURED dir_ave —
         the latest history_signal_performance snapshot at-or-before
         ``as_of`` (the 2026-10-19 split, slimmed 2026-10-20 to the cell's
         own measure block; None as_of = the latest snapshot), merged
@@ -120,19 +126,34 @@ class ActiveSignalStore:
         gate.sample_floor constant — the digest left the slimmed snapshot;
         the live evaluator applies it like the history writer does). The live tier decides buy/sell
         from THESE, never from family logic. wait rows are EXCLUDED — they
-        are the strategy tier's observational records (options_wall's
-        VRP-declined twin; the starvation wait era ended 2026-10-19 —
-        under-floor cells now trade at a reduced confidence), never a live
+        are the strategy tier's observational records (the starvation
+        wait era ended 2026-10-19 — under-floor cells now trade at a
+        reduced confidence), never a live
         bar; the is_in_portfolio tier rows are excluded too (the schema's
         tier flag — the hedge family's mov_rsi SOURCE layer rides it since
         the 2026-10-24 fresh trio; those cells fire only inside their
-        portfolio coordination, never standalone). The shared
+        portfolio coordination, never standalone). The NO-ACTION rule
+        sub types (2026-12-13) are excluded as well — not live-wired,
+        no bar to breach. The shared
         VARIANT-AXIS cells (2026-10-26: is_pe_boosted / is_ohlcv_boosted
         TRUE) left the schema 2026-11-01 (the axes unlinked from the PKs
         and the emitters) — no exclusion needed any more."""
         live_type_codes = [
             SIGNAL_TYPE_CODE[t] for t in sorted(SIGNAL_VALUE_SOURCE)
         ]
+        # the NO-ACTION rule sub types (the 7000+ block, 2026-12-13
+        # migration) ride the same signal_rules table as their family's
+        # positive cells — a mov_rsi / bollinger registration row would
+        # otherwise enter the active set and meet an evaluator that has
+        # no bar for it. They are NOT live-wired (no SIGNAL_VALUE_SOURCE
+        # entry — the cmf/ad precedent: the invalidation conditions
+        # have no level-breach expression) — excluded explicitly here,
+        # never relied on the eval-time bar-derivation skip. (The
+        # fetch_active_codes view needs no such exclusion: a no-action
+        # registration row exists only where a mark was emitted, and a
+        # mark exists only on a fired day — the family's positive rows
+        # put the code in the universe regardless.)
+        no_action_sub_codes = sorted(NO_ACTION_SUB_TYPE_CODE.values())
         # NOT migrated to a sql_views template: the original binds as_of as
         # $4 while it appears FIRST in the SQL text (inside the LATERAL join)
         # — the loader numbers slots by first-use order, so the rendered text
@@ -151,6 +172,7 @@ class ActiveSignalStore:
             f"       s.rule_params->'bar_def'    AS bar_def, "
             f"       s.rule_params->'confidence' AS confidence, "
             f"       s.rule_params->>'window'    AS window, "
+            f"       s.rule_params->>'k'         AS k, "
             f"       perf.base_pct, perf.sample_scale "
             f"FROM {SIGNALS_TABLE} s "
             f"LEFT JOIN LATERAL ( "
@@ -173,6 +195,7 @@ class ActiveSignalStore:
             f"  AND s.signal_type = ANY($3) "
             f"  AND s.action <> {ACTION_CODE['wait']} "
             f"  AND NOT s.is_in_portfolio "
+            f"  AND s.signal_sub_type <> ALL($5) "
             f"ORDER BY s.signal_type, s.signal_sub_type, s.trend, "
             f"         s.regime_state, s.action",
             # the stored sec_type / signal_type columns are SMALLINT label
@@ -180,6 +203,7 @@ class ActiveSignalStore:
             # and the returned codes decode to the labels the rest of the
             # live tier speaks (SIGNAL_VALUE_SOURCE / the live row write)
             SEC_TYPE_CODE[sec_type], code, live_type_codes, as_of,
+            no_action_sub_codes,
         )
         out: list[dict] = []
         for r in rows:
@@ -222,6 +246,8 @@ class ActiveSignalStore:
                                      "sample_scale": float(sample_scale)}
             if rec["window"] is not None:
                 rec["window"] = int(rec["window"])
+            if rec.get("k") is not None:
+                rec["k"] = float(rec["k"])
             out.append(rec)
         return out
 

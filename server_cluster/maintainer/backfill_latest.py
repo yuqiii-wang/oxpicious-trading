@@ -55,6 +55,7 @@ from _common._holidays_and_weekdays import (
 )
 from _common.caution_log import record_service_error
 from _common.db_commons import get_db_connection_async
+from _common.service_heartbeat import start_time_in_config
 from _common.sql_views import render_sql_view
 from server_cluster.maintainer.jobs import (MaintenanceJob, MissedFireGuard,
                                             PassAudit)
@@ -209,6 +210,10 @@ class LatestSessionBackfillJob(MaintenanceJob):
     morning-after repair for a died-mid-write nightly fire."""
 
     name = "latest_session_backfill"
+    audits_self = True
+    audit_service = AUDIT_SERVICE
+    catch_up_priority = 85
+    lane = "orchestration"
     description = ("Daily 07:15 missing-session backfill: check the "
                    "latest CLOSED session's coverage per daily-bar "
                    "family (index/stock/etf/futures), purge a partial "
@@ -220,7 +225,27 @@ class LatestSessionBackfillJob(MaintenanceJob):
     def __init__(self, pipeline: NightlyPipelineJob) -> None:
         super().__init__()
         self._pipeline = pipeline
-        self.fire_at = os.environ.get(FIRE_AT_ENV, DEFAULT_FIRE_AT)
+        # Fire time: env override → the job's service_config start_time
+        # (server_cluster/maintainer/backfill_latest.json — the
+        # 2026-12-08 migration of the hardcoded DEFAULT_FIRE_AT) → the
+        # constant as the fail-soft fallback.
+        self.fire_at = (os.environ.get(FIRE_AT_ENV)
+                        or start_time_in_config(AUDIT_SERVICE)
+                        or DEFAULT_FIRE_AT)
+
+    def catch_up_hold(self) -> str | None:
+        """The startup catch-up stands aside while the nightly chain is
+        running or resuming — this job's repair IS a force chain pass
+        through the shared pipeline instance, and a second chain would
+        refuse on the chain lock. The repair then waits for its normal
+        07:15 fire (the daily check cautions a partial session
+        meanwhile)."""
+        last = self._pipeline.last_pass()
+        if last.running or (last.exists and last.ended is None):
+            return ("the nightly chain is running / resuming — the "
+                    "backfill's force pass would refuse on the chain "
+                    "lock")
+        return None
 
     def _run(self) -> tuple[list[str], str]:
         started = datetime.now(timezone.utc)

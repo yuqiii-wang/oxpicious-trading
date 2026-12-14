@@ -24,7 +24,9 @@ explicit codes (``_common.code_scope.CodeScope``).
 
 The :class:`ForecastNextDayPipeline` entry class (a
 :class:`StrategyPipeline` subclass) owns the runtime + connection
-lifecycle; the work lives in run(). Bootstrap-first layout: the
+lifecycle; the per-code forecast is ``ForecastService``
+(``strategy.forecast_next_day.sync``) — the one implementation, shared
+with the singleton run's hook (``ForecastSyncRunner``, 2026-12-14). Bootstrap-first layout: the
 runtime setup runs before this module's analysis-importing imports
 (values/evaluation pull the analysis configs).
 """
@@ -41,29 +43,20 @@ from _common.data_pipeline import bootstrap_runtime
 bootstrap_runtime()
 
 from _common.code_scope import CodeScope  # noqa: E402
-from _common.labels import SEC_TYPE_CODE  # noqa: E402
-
+from strategy._common.constants import VALID_STRATEGY_SEC_TYPES  # noqa: E402
+from strategy._common.fetch import validate_important_stock_codes  # noqa: E402
 from strategy._common.strategy_base import StrategyPipeline  # noqa: E402
 from strategy.forecast_next_day import (  # noqa: E402
-    SCENARIO_FAMILIES,
     SKIPPED_FAMILIES,
 )
-from strategy.forecast_next_day.evaluation import (  # noqa: E402
-    ForecastCellEvaluator,
-    PositionState,
-    ScenarioBars,
+from strategy.forecast_next_day.debt_forecast import (  # noqa: E402
+    fetch_debt_curve_contexts,
 )
 from strategy.forecast_next_day.fetch import (  # noqa: E402
     ForecastFetch,
-    build_scenario_bars,
 )
-from strategy.forecast_next_day.scenarios import SigmaLadder  # noqa: E402
 from strategy.forecast_next_day.strategy_link import StrategyFreshness  # noqa: E402
-from strategy.forecast_next_day.values import ScenarioValues  # noqa: E402
-from strategy.forecast_next_day.writer import (  # noqa: E402
-    ForecastRow,
-    ForecastWriter,
-)
+from strategy.forecast_next_day.sync import ForecastService  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -79,9 +72,9 @@ class ForecastNextDayPipeline(StrategyPipeline):
 
     def add_arguments(self, parser) -> None:
         parser.add_argument(
-            "--sec-type", choices=("index", "etf", "stock"),
+            "--sec-type", choices=VALID_STRATEGY_SEC_TYPES,
             default="index",
-            help="The forecast's security class.",
+            help="The forecast's security class (index / etf / stock / debt).",
         )
         CodeScope.add_arg(parser)
         parser.add_argument(
@@ -100,8 +93,21 @@ class ForecastNextDayPipeline(StrategyPipeline):
     def apply_args(self) -> None:
         self.scope = CodeScope.parse(self.args.codes)
         self.sec_type = self.args.sec_type
+        if self.sec_type == "stock" and self.scope.is_all:
+            raise SystemExit(
+                "stock forecast runs are enabled for important stocks "
+                "(importance_rank <= 1) only — pass --codes important or "
+                "explicit rank 0-1 stock codes"
+            )
 
     def header_fields(self) -> dict:
+        if self.sec_type == "debt":
+            return {
+                "sec_type": self.sec_type,
+                "scope": self.scope.describe(),
+                "families": "debt_rf_reject+debt_rf_touch+debt_rf_trendline_reject",
+                "skipped": "—",
+            }
         return {
             "sec_type": self.sec_type,
             "scope": self.scope.describe(),
@@ -109,16 +115,89 @@ class ForecastNextDayPipeline(StrategyPipeline):
             "skipped": "+".join(SKIPPED_FAMILIES),
         }
 
+    async def _run_debt(self, fetch: ForecastFetch) -> None:
+        conn = self.conn
+        sec_label = "debt"
+
+        codes = await self.scope.resolve(conn, sec_label)
+        logger.info(
+            "scope: %s — %d debt curve×tenor series",
+            self.scope.describe(), len(codes),
+        )
+        if not codes:
+            logger.warning("empty debt code scope — done")
+            return
+
+        contexts = await fetch_debt_curve_contexts(conn, codes)
+        anchors = {
+            code: ctx.anchor_date
+            for code, ctx in contexts.items()
+            if ctx.yields
+        }
+        if not anchors:
+            logger.warning("no debt yield history for the run's codes — done")
+            return
+
+        # --force regenerates every anchored code (the service runs the
+        # SCOPE purge — each code's whole forecast history — just before
+        # it writes); the default skips the codes whose registered anchor
+        # is already current.
+        if self.args.force:
+            existing: dict = {}
+        else:
+            existing = await fetch.fetch_existing_anchors(
+                sec_label, sorted(anchors),
+            )
+        todo = [
+            code for code in sorted(anchors)
+            if existing.get(code) != anchors[code]
+        ]
+        logger.info(
+            "anchors: %d debt series with data, %d to forecast (%d current, skipped)",
+            len(anchors), len(todo), len(anchors) - len(todo),
+        )
+        if not todo:
+            return
+
+        freshness = StrategyFreshness(_REPO_ROOT)
+        if not self.args.skip_strategy:
+            await freshness.ensure_fresh(
+                fetch, conn, sec_label,
+                {code: anchors[code] for code in todo},
+            )
+        strategy_name = freshness.strategy_name(sec_label)
+
+        summary = await ForecastService(conn).forecast_debt(
+            sec_label, todo, contexts,
+            {code: anchors[code] for code in todo},
+            strategy_name, purge="scope" if self.args.force else None,
+        )
+        logger.info(
+            "debt forecast registered: %d row(s) across %d series — %d "
+            "scenarios (%d summary rows), %d fired signal(s) %s",
+            summary["rows"], summary["codes"], summary["scenarios"],
+            summary["scenarios"],
+            summary["rows"] - summary["scenarios"],
+            summary["fired"] or "—",
+        )
+
     async def run(self) -> None:
         conn = self.conn
         fetch = ForecastFetch(conn)
-        writer = ForecastWriter(conn)
         sec_label = self.sec_type
-        sec_code = SEC_TYPE_CODE[sec_label]
+        if sec_label == "debt":
+            await self._run_debt(fetch)
+            return
 
         # 0. the run's scope — the PASSED code list (the sec_type's full
         # universe by default), resolved at run time
         codes = await self.scope.resolve(conn, sec_label)
+        if sec_label == "stock":
+            try:
+                await validate_important_stock_codes(conn, codes)
+            except ValueError as exc:
+                logger.error("error: %s", exc)
+                raise SystemExit(2) from None
         logger.info("scope: %s — %d %s code(s) with a close row",
                     self.scope.describe(), len(codes), sec_label)
         if not codes:
@@ -137,8 +216,11 @@ class ForecastNextDayPipeline(StrategyPipeline):
             return
 
         # 2. the incremental skip (or the --force purge + regenerate)
+        # --force regenerates every anchored code (the service runs the
+        # SCOPE purge — each code's whole forecast history — just before
+        # it writes); the default skips the codes whose registered anchor
+        # is already current.
         if self.args.force:
-            await fetch.purge_scope(sec_label, sorted(anchors))
             existing: dict = {}
         else:
             existing = await fetch.fetch_existing_anchors(
@@ -164,107 +246,26 @@ class ForecastNextDayPipeline(StrategyPipeline):
                 fetch, conn, sec_label,
                 {code: anchors[code] for code in todo},
             )
-        strategy_name = freshness.strategy_name()
+        strategy_name = freshness.strategy_name(sec_label)
 
-        # 4. the per-run reads (the TODO codes only); the anchor is the
-        # confidence-base as-of bound, so the cells fetch runs per
-        # anchor group (codes share the horizon in the usual aligned run)
-        by_anchor: dict = {}
-        for code in todo:
-            by_anchor.setdefault(anchors[code], []).append(code)
-        cells_by_code: dict = {}
-        for anchor, group in sorted(by_anchor.items()):
-            cells_by_code.update(
-                await fetch.fetch_active_cells(sec_label, group, anchor),
-            )
-        rsi_hist = await fetch.fetch_rsi_history(sec_label, todo)
-        mom_hist = await fetch.fetch_momentum_history(sec_label, todo)
-        vol_hist = await fetch.fetch_vol_history(sec_label, todo)
-        ema_hist = await fetch.fetch_ema_history(sec_label, todo)
-        bars_by_code = build_scenario_bars(
-            cells_by_code, rsi_hist, mom_hist, vol_hist,
+        # 4-7. the per-run reads, the σ ladder + scenario evaluation per
+        # code, and the register write — the ONE implementation
+        # (ForecastService), shared with the singleton run's hook
+        summary = await ForecastService(conn).forecast_equity(
+            sec_label, todo, closes_by_code,
+            {code: anchors[code] for code in todo},
+            strategy_name, purge="scope" if self.args.force else None,
         )
-
-        # 5. the day context + the pickup preconditions
-        trends: dict = {}
-        regimes: dict = {}
-        for anchor, group in sorted(by_anchor.items()):
-            t, r = await fetch.fetch_day_context(sec_label, group, anchor)
-            trends.update(t)
-            regimes.update(r)
-        positions = await fetch.fetch_position_state(
-            strategy_name, sec_label, closes_by_code,
-        )
-
-        # 6. the σ ladder + the scenario evaluation per code
-        ladder = SigmaLadder()
-        rows: list[ForecastRow] = []
-        fired_by_family: dict[str, int] = {}
-        for code in todo:
-            dates, closes = closes_by_code[code]
-            specs = ladder.scenarios(code, anchors[code], closes)
-            if not specs:
-                logger.warning(
-                    "[%s] underivable σ ladder (%d closes) — skipped",
-                    code, len(closes),
-                )
-                continue
-            ewma_series = [
-                v for v in vol_hist.get(code, {}).get("ewma_vol", [])
-                if v is not None
-            ]
-            ema12, ema26 = ema_hist.get(code, ([], []))
-            values = ScenarioValues(
-                closes, ema12, ema26,
-                ewma_series[-1] if ewma_series else None,
-            )
-            evaluator = ForecastCellEvaluator(
-                cells_by_code.get(code, []),
-                bars_by_code.get(code, ScenarioBars(
-                    rsi={}, momentum={}, momentum_sigma={},
-                    volatility={}, volatility_sigma={},
-                )),
-                trends.get(code),
-                regimes.get(code, 0),
-            )
-            position = positions.get(code) or PositionState(
-                ladder_len=len(closes),
-            )
-            sigma_pct = specs[0].sigma_20d * 100.0
-            logger.info(
-                "[%s] anchor %s close %.2f σ20 %.4f%% — %d active "
-                "cells, trend=%s regime=%s, position_open=%s",
-                code, anchors[code], closes[-1], sigma_pct,
-                len(cells_by_code.get(code, [])),
-                trends.get(code), regimes.get(code, 0),
-                position.position_open,
-            )
-            for spec in specs:
-                fired = evaluator.evaluate(
-                    values, spec.forecast_close, position,
-                )
-                rows.append(ForecastRow.summary(spec, sec_code,
-                                                strategy_name))
-                for trigger_no, sig in enumerate(fired, start=1):
-                    rows.append(ForecastRow.fired(
-                        spec, sec_code, strategy_name, trigger_no, sig,
-                    ))
-                    fired_by_family[sig.signal_type] = \
-                        fired_by_family.get(sig.signal_type, 0) + 1
-
-        # 7. the register write + the run summary
-        n_rows = await writer.upsert(rows)
-        n_summary = sum(1 for r in rows if r.trigger_no == 0)
         logger.info(
             "forecast registered: %d row(s) across %d code(s) — %d "
             "scenarios (%d summary rows), %d fired signal(s) %s; "
             "not-evaluable families skipped: %s",
-            n_rows, len(todo), n_summary, n_summary,
-            n_rows - n_summary,
-            dict(sorted(fired_by_family.items())) or "—",
+            summary["rows"], summary["codes"], summary["scenarios"],
+            summary["scenarios"],
+            summary["rows"] - summary["scenarios"],
+            summary["fired"] or "—",
             ", ".join(SKIPPED_FAMILIES),
         )
-
 
 if __name__ == "__main__":
     ForecastNextDayPipeline().execute()

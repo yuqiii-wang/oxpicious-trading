@@ -1,0 +1,17 @@
+-- SQL write action — text.news_digestions market-RELEVANCE verdict (backfill).
+-- Executed by llm_agents/news_digestions/verdict_backfill.py
+-- (VerdictBackfill.run, executemany, one row per read).
+--
+-- Writes ONLY the two columns of this verdict: everything the digesting
+-- engines produced stays untouched, and so do the other verdicts' reads.
+-- p_market NULL was the queue marker, so the write also takes the row out
+-- of the next run's market queue (a False verdict is a completed read,
+-- never re-read).
+--
+-- Params (asyncpg $n, in order):
+--   $1 p_market   DOUBLE PRECISION — the jev noul read P(财经新闻或投资者讨论), in [0, 1]
+--   $2 is_market  BOOLEAN — the read at/above the read's gate
+--   $3 news_id    BIGINT — the digestion row
+UPDATE text.news_digestions
+   SET p_market = $1, is_market = $2
+ WHERE news_id = $3

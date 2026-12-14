@@ -99,9 +99,23 @@ logger = setup_logging("industry")
 # ---------------------------------------------------------------------------
 
 # Step 1 — load per-(date, code, industry_id, OHLC, pe, stock_num) rows.
-# stock_num is looked up via LATERAL latest-snapshot per code (no date
-# filter — temporal extrapolation: the current pool_size classification
-# is used as a proxy for historical membership).
+# stock_num is the per-code sec_composition stock count (COUNT(DISTINCT
+# stock_code) over the code's composition rows — NO date filter: temporal
+# extrapolation, the current pool_size classification is used as a proxy
+# for historical membership).
+#
+# stock_counts is MATERIALIZED and joined plainly (2026-12-09 slow-SQL
+# audit, monitor.sql_audit d9cbc976 — 18 calls x 8.7s nightly): the
+# former inlined-CTE-into-LATERAL shape re-ran the GroupAggregate once
+# per OUTPUT row (plain-EXPLAIN cost 15.0e9; the materialized form runs
+# the aggregate ONCE per call and hash/merge joins its ~1.2k-row result —
+# measured family cost 33-147ms in temp_scripts/sql_audit_study/
+# report_B_sec_comp_latest.md). The grouping stays GROUP BY code — the
+# all-snapshot distinct count — NOT the market-beta chart's latest-
+# snapshot DISTINCT ON: the 2026-12-09 probe (fix_probes_20261209.py P1)
+# measured the two semantics differing for 120 of 427 index codes, so
+# the grouping change would alter stock_num and shift pool_size
+# classifications. Output rows are unchanged by this rewrite.
 #
 # DUMMY-INDEX FILTER: synthetic DUMMY_* indices (sec_classification.is_dummy
 # = TRUE — placeholder parents for orphan ETFs) are skipped when empty,
@@ -122,7 +136,7 @@ logger = setup_logging("industry")
 #                     (df = df[df["close"] > 0]) so the anchor matches the
 #                     row pandas would pick as "first" after sorting.
 _LOAD_INDEX_DATA_SQL_TEMPLATE = """
-    WITH stock_counts AS (
+    WITH stock_counts AS MATERIALIZED (
         SELECT code,
                COUNT(DISTINCT stock_code) AS stock_num
         FROM stats.sec_composition
@@ -145,12 +159,8 @@ _LOAD_INDEX_DATA_SQL_TEMPLATE = """
         ON sc.code = ib.code AND sc.type = 'index'
     LEFT JOIN stats.index_valuation iv
         ON iv.code = ib.code AND iv.date = ib.date
-    LEFT JOIN LATERAL (
-        SELECT stock_num
-        FROM stock_counts sc2
-        WHERE sc2.code = ib.code
-        LIMIT 1
-    ) latest ON true{first_close_join}
+    LEFT JOIN stock_counts latest
+        ON latest.code = ib.code{first_close_join}
     WHERE sc.industry_id IS NOT NULL
       AND sc.industry_id <> ''
       AND sc.is_active = TRUE

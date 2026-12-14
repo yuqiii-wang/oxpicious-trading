@@ -13,6 +13,7 @@ _EXPORTS = {
     "HostBlockTracker": "host_block_tracker",
     "StatsItem": "stats_item",
     "SubPageLinks": "sub_page_links",
+    "XlsFetch": "xls_fetch",
     "YearArchive": "year_archive",
 }
 

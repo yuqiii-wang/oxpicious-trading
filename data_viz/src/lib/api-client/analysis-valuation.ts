@@ -1,5 +1,5 @@
 /**
- * Analysis Commons — Valuation universe (PE ∪ Dividend Yield, Index + ETF
+ * Analysis Commons — Valuation universe (PE ∪ Dividends, Index + ETF
  * + Stock). The SHARED nav/codes endpoints consumed by BOTH the PE and
  * Dividends pages' SecCodesPageShell (2026-09-29; formerly the pe-named
  * /api/analysis/pe/codes|themes|strategy-themes). analysis.pe and
@@ -8,6 +8,10 @@
  * pages. All endpoints require a `sec_type` query param ('etf' | 'index' |
  * 'stock') and rely on the LRU TTL cache only (no version check; the
  * analysis schema is recomputed offline by the Python build script).
+ *
+ * The SIGNALS VALUATION page's rules / curves / performance readers live
+ * in analysis-signals-valuation.ts (migrated 2026-12-08) — this module
+ * keeps ONLY the shared universe endpoints.
  */
 import { fetchJson } from "./_cache";
 import type {

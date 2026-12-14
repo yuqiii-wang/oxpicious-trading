@@ -3,7 +3,7 @@
     "service": "downloads.macro.us_index",
     "request_type": "default",
     "resource_type": 0,
-    "sleep_sec": 5,
+    "sleep_sec": 300,
     "sleep_jitter": 0.5,
     "poll_interval_sec": null,
     "max_retries": null,
@@ -16,11 +16,16 @@
     "host_block_cooldown_sec": 600,
     "settle_sleep_sec": null,
     "urls": {
+      "sina_us_kline": "https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/var%20t=/US_MinKService.getDailyK",
+      "sina_us_page": "https://finance.sina.com.cn/stock/usstock/",
+      "sina_hq_url": "https://hq.sinajs.cn/list={symbols}",
+      "tencent_kline": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+      "tencent_quote_page": "https://gu.qq.com/",
       "eastmoney_kline": "https://push2his.eastmoney.com/api/qt/stock/kline/get",
       "eastmoney_quote_page": "https://quote.eastmoney.com/globalindex/"
     },
-    "notes": "US equity index daily klines (stats.us_index): eastmoney push2his kline GET per index-year window — 100.SPX (标普500/S&P 500), 100.NDX (纳斯达克/NASDAQ COMPOSITE, not the NDX 100), 100.DJIA (道琼斯/Dow Jones); OHLC + composite volume as published. Russell 2000 is NOT on the eastmoney global board (fs=m:100 list probed 2026-11-28) — deferred, not fetched from another src. Base sleep 5 s, ~21 year-requests per run (2026-11-28).",
-    "source_ref": "downloads/macro/us_index/__main__.py; downloads/macro/us_index/_endpoints.py",
-    "updated_at": "2026-11-28T00:00:00.000000+00:00"
+    "notes": "US equity index daily klines (stats.us_index: SPX / IXIC / DJI). Split into one-time archive (downloads.macro.us_index.archive: sina -> tencent -> eastmoney full 2020+ history) and daily incremental (downloads.macro.us_index: tencent 10-day settled tail ~2KB -> sina 1-day quote hq.sinajs.cn gb_inx/gb_ixic/gb_dji 800B -> sina kline tail). Base sleep 300 s (5 min, jitter 0.5) (2026-12-03).",
+    "source_ref": "downloads/macro/us_index/__main__.py; downloads/macro/us_index/archive.py; downloads/macro/us_index/_endpoints.py",
+    "updated_at": "2026-12-03T00:00:00.000000+00:00"
   }
 ]

@@ -11,6 +11,8 @@ One file per table family:
   holiday             — non-trading-day risk table
   price_vs_amt        — Price × Amount state registry + px_vol calibration
   high_low_pct        — high/low percentile bands + excursion streaks
+  money_flow          — the volume-weighted money-flow indicators (VWAP /
+                        MFI / CMF / A-D) + the ohlcv_input mode
 
 Every public name is re-exported here, so consumers keep the flat
 ``from analysis.mov_ave_spread.config import X`` import.
@@ -40,6 +42,7 @@ from analysis.mov_ave_spread.config.pipeline import (
     SPREAD_VERDICT_COLUMNS,
     SEC_TYPES,
     SEC_TYPE_IDENTITY_TABLE,
+    RECENT_TRADING_DAYS_BY_SEC_TYPE,
     TECH_STATS_EMA_COLUMNS,
     TECH_STATS_MA_COLUMNS,
 )
@@ -177,14 +180,33 @@ from analysis.mov_ave_spread.config.high_low_pct import (
     HIGH_LOW_PCT_TABLE,
     HIGH_LOW_PCT_TYPES,
 )
+from analysis.mov_ave_spread.config.money_flow import (
+    MONEY_FLOW_AD_COLUMNS,
+    MONEY_FLOW_AD_OSC_FAST,
+    MONEY_FLOW_AD_OSC_SLOW,
+    MONEY_FLOW_AMOUNT_MAX_ABS,
+    MONEY_FLOW_ANALYSIS_NAME,
+    MONEY_FLOW_CMF_COLUMNS,
+    MONEY_FLOW_CMF_WINDOWS,
+    MONEY_FLOW_COLUMNS,
+    MONEY_FLOW_DESCRIPTION,
+    MONEY_FLOW_INPUT_MODE,
+    MONEY_FLOW_MFI_COLUMNS,
+    MONEY_FLOW_MFI_WINDOWS,
+    MONEY_FLOW_PRICE_MAX_ABS,
+    MONEY_FLOW_TABLE,
+    MONEY_FLOW_VWAP_COLUMNS,
+    MONEY_FLOW_VWAP_ROLLING_WINDOWS,
+    MONEY_FLOW_VWAP_SD_WINDOW,
+)
 
 __all__ = [
     # pipeline
     "ANALYSIS_NAME", "CODES_SUMMARY_TABLE", "DESCRIPTION", "DETAIL_TABLE",
     "TRAILING_TABLE",
     "MA_DERIV_WINDOWS", "MA_WINDOWS", "NUMERIC_MAX_ABS",
-    "NUMERIC_WIDE_MAX_ABS", "PAIRS", "SEC_TYPES",
-    "SEC_TYPE_IDENTITY_TABLE", "TECH_STATS_EMA_COLUMNS",
+    "NUMERIC_WIDE_MAX_ABS", "PAIRS", "RECENT_TRADING_DAYS_BY_SEC_TYPE",
+    "SEC_TYPES", "SEC_TYPE_IDENTITY_TABLE", "TECH_STATS_EMA_COLUMNS",
     "TECH_STATS_MA_COLUMNS",
     # ema
     "EMA_ANALYSIS_NAME", "EMA_CURVATURE_COLUMNS", "EMA_DERIV_WINDOWS",
@@ -246,6 +268,16 @@ __all__ = [
     "HIGH_LOW_PCT_MIN_PERIODS", "HIGH_LOW_PCT_PERIODS",
     "HIGH_LOW_PCT_ROWS_PER_PAIR", "HIGH_LOW_PCT_STREAKS_COLUMNS",
     "HIGH_LOW_PCT_STREAKS_DESCRIPTION", "HIGH_LOW_PCT_STREAKS_NAME",
-    "HIGH_LOW_PCT_STREAKS_TABLE", "HIGH_LOW_PCT_TABLE",
+    "HIGH_LOW_PCT_TABLE",
     "HIGH_LOW_PCT_TYPES",
+    # money flow (vwap / mfi / cmf / a-d)
+    "MONEY_FLOW_AD_COLUMNS", "MONEY_FLOW_AD_OSC_FAST",
+    "MONEY_FLOW_AD_OSC_SLOW", "MONEY_FLOW_AMOUNT_MAX_ABS",
+    "MONEY_FLOW_ANALYSIS_NAME", "MONEY_FLOW_CMF_COLUMNS",
+    "MONEY_FLOW_CMF_WINDOWS", "MONEY_FLOW_COLUMNS",
+    "MONEY_FLOW_DESCRIPTION", "MONEY_FLOW_INPUT_MODE",
+    "MONEY_FLOW_MFI_COLUMNS", "MONEY_FLOW_MFI_WINDOWS",
+    "MONEY_FLOW_PRICE_MAX_ABS", "MONEY_FLOW_TABLE",
+    "MONEY_FLOW_VWAP_COLUMNS", "MONEY_FLOW_VWAP_ROLLING_WINDOWS",
+    "MONEY_FLOW_VWAP_SD_WINDOW",
 ]

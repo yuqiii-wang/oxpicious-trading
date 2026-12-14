@@ -4,30 +4,33 @@
  * old /api/analysis/<topic> paths are NOT kept — the moved clients point
  * at /api/text/<topic> directly).
  *
- *  GET /api/text/news-audit/providers?limit=8&source=
- *  GET /api/text/news-audit/content?limit=8&industry_id=
- *  GET /api/text/news-audit/coverage?limit_days=20
- *  POST /api/text/news-audit/run
- *    The 5-day provider/content/daily-coverage audits of the news corpus
- *    (text.news_provider_audit / news_content_audit / news_coverage_audit)
- *    + the run trigger spawning `python -m text.news_audit` — see
- *    news-audit.ts.
+ *  GET /api/text/news-text-states/chart | /mapping-stats
+ *    The daily news-mood panel (text.news_text_daily — one row per
+ *    trading day and source class) readers — see news-text-states.ts.
+ *    (The scopes / events / disagreement / strong-neg-events /
+ *    recent-levels readers were removed 2026-12-12 with the industry /
+ *    sector scopes they served; /source-classes followed the same day,
+ *    with the chart it served.)
  *
- *  GET /api/text/news-text-states/scopes | /chart | /events |
- *      /disagreement | /strong-neg-events | /recent-levels
- *    The daily news-text state panel (text.news_text_daily) readers —
- *    see news-text-states.ts.
+ *  GET /api/text/news-topics/topics | /trending | /calendar | /keywords |
+ *      /series | /ladder | /underlyings
+ *    The keyword-presence panel per news topic (text.news_topic_* —
+ *    built by text.news_topics): what the corpus talked about each
+ *    trading day and by how much more than usual, each topic beside its
+ *    underlying's live same-day move — see news-topics.ts.
+ *
+ *  (The News Audit endpoints — /api/text/news-audit/* — were removed
+ *  2026-12-05 with the News Audit page; the text.news_audit pipeline and
+ *  its tables remain, serving the news feed's blocklist.)
  */
 
 import { Router } from "express";
-import newsAuditRouter from "./news-audit.js";
 import newsTextStatesRouter from "./news-text-states.js";
+import newsTopicsRouter from "./news-topics.js";
 
 const router = Router();
 
-router.use(newsAuditRouter);
 router.use(newsTextStatesRouter);
-
-export { NEWS_AUDIT_RUN_TAG } from "./news-audit.js";
+router.use(newsTopicsRouter);
 
 export default router;

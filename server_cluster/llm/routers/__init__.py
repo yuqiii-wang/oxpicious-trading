@@ -10,6 +10,8 @@ and inference logic stays in :mod:`..manager` / :mod:`..backends`.
                    contract (noul / choice / score)
   ocr.py           POST /v1/ocr — image transcription (image files in,
                    the extracted text out)
+  pdf_parse.py     POST /v1/pdf/parse — PDF parsing (page / table-crop
+                   images in, layout blocks / table text out)
   models_admin.py  GET /v1/models, retrieve, POST load|offload
   tokenization.py  POST /v1/tokenization/segment
   ops.py           GET /health, GET /stats, POST /control
@@ -20,9 +22,11 @@ and inference logic stays in :mod:`..manager` / :mod:`..backends`.
 ``app.create_app`` includes the routers — the app factory is the only
 place that knows the whole surface.
 """
-from . import chat, jev, models_admin, ocr, ops, tokenization
+from . import (chat, jev, models_admin, ocr, ops, pdf_parse,
+               tokenization)
 
-ROUTER_MODULES = (chat, jev, ocr, models_admin, tokenization, ops)
+ROUTER_MODULES = (chat, jev, ocr, pdf_parse, models_admin, tokenization,
+                  ops)
 
-__all__ = ["ROUTER_MODULES", "chat", "jev", "ocr", "models_admin",
-           "ops", "tokenization"]
+__all__ = ["ROUTER_MODULES", "chat", "jev", "ocr", "pdf_parse",
+           "models_admin", "ops", "tokenization"]

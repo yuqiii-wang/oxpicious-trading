@@ -32,6 +32,7 @@
  */
 import SecCodesPageShell from "@/analysis/pages/shared/SecCodesPageShell";
 import { useDocs } from "@/shared/docs";
+import { MACRO_NAV_SOURCE } from "@/shared/components/sec-nav";
 import {
   fetchMovAveSpreadCodes,
   fetchMovAveSpreadThemes,
@@ -45,7 +46,9 @@ import { MaSpreadPanel } from "./MaSpreadPanel";
 
 /** Nav trees endpoints per sec_type (all MA-Spread scoped). Industry
  *  renders the industry entities under their classification (sector →
- *  industry LEFT, strategy → theme RIGHT). */
+ *  industry LEFT, strategy → theme RIGHT). Macro renders the US + Global
+ *  + CN macro series tree off stats.macro_classification (MACRO_NAV_SOURCE —
+ *  no strategy column, no exchange row). */
 const THEMES_SOURCES: Record<MaSpreadSecType, SecNavThemesSource> = {
   etf: {
     themes: (exchange) => fetchMovAveSpreadThemes("etf", exchange),
@@ -63,6 +66,7 @@ const THEMES_SOURCES: Record<MaSpreadSecType, SecNavThemesSource> = {
     themes: (exchange) => fetchMovAveSpreadThemes("industry", exchange),
     strategyThemes: (exchange) => fetchMovAveSpreadStrategyThemes("industry", exchange),
   },
+  macro: MACRO_NAV_SOURCE,
 };
 
 export default function MaSpreadPage() {
@@ -75,7 +79,7 @@ export default function MaSpreadPage() {
       backLabel="back to commons"
       subtitle={(headerLabel) => docs.text("ui.ma-spread.page", { label: headerLabel })}
       themesSources={THEMES_SOURCES}
-      secTypes={["etf", "index", "stock", "industry"]}
+      secTypes={["etf", "index", "stock", "industry", "macro"]}
       // All MA-Spread endpoints share the "/api/analysis/mov-ave-spread/" prefix.
       onInvalidateCache={() => invalidateCacheForPrefix("/api/analysis/mov-ave-spread/")}
       fetchCodes={(secType, exchange) => fetchMovAveSpreadCodes(secType, exchange)}

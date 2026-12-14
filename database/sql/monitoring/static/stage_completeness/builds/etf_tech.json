@@ -1,0 +1,5 @@
+{
+  "view": "server_cluster/maintainer/stage_completeness/builds/etf_tech",
+  "tier": "builds_daily",
+  "notes": "ETF tech-stats per-code lag vs the code's own bars frontier (1-day stagger slack): a lagging code means the nightly build stopped for it — the analysis stage would run on panels missing its newest session. The StageGate data phase reads it before the analysis tiers."
+}

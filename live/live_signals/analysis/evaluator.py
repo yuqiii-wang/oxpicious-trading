@@ -25,6 +25,15 @@ qualifying observation while the breach persists. The evaluator only
      breach depth amplifies the cell's measured base_pct; the identical
      formula the history writer applies).
 
+The money-flow families ride the same shape (2026-12-08): the vwap
+stretch cells compare the stored vwap_20_dev σ-depth z against the
+cell's ±k (rule_params.k), the mfi tail cells compare the stored
+mfi_{W} against the per-code adaptive MFI tail — while the vwap cross /
+bounce cells, the cmf / ad families and the mfi fswing / divergence
+cells stay out (crosses, range structures and pivot patterns have no
+value×threshold expression — skipped as not comparable, never
+invented).
+
 Missing current value / underivable bar / no trend context ⇒ skipped,
 never invented.
 
@@ -232,25 +241,34 @@ class AnalysisEvaluator:
 
         # The code's current values — fetched ONCE, shared by every
         # cell (only the sources the active types actually consume are
-        # queried), plus the mov_rsi cells' adaptive percentile bars
-        # (the trailing-2520d quantiles, one fetch keyed by the cells'
-        # (window, tail_pct) needs). as_of bounds every source to its
-        # latest row at-or-before D (the replay never peeks at later
-        # data).
+        # queried), plus the tail cells' ADAPTIVE percentile bars (the
+        # trailing-2520d quantiles, one fetch per family keyed by the
+        # cells' (window, tail_pct) needs — mov_rsi over the RSI
+        # history, mfi over the stored MFI series). as_of bounds every
+        # source to its latest row at-or-before D (the replay never
+        # peeks at later data).
         rsi_bar_windows: set[int] = set()
         rsi_bar_pcts: set[int] = set()
+        mf_bar_windows: set[int] = set()
+        mf_bar_pcts: set[int] = set()
         for sig in cells:
             bar_def = sig.get("bar_def") or {}
             if bar_def.get("kind") != "rolling_quantile":
                 continue
+            pcts = (mf_bar_pcts if sig.get("signal_type") == "mfi"
+                    else rsi_bar_pcts)
+            windows = (mf_bar_windows if sig.get("signal_type") == "mfi"
+                       else rsi_bar_windows)
             if sig.get("window") is not None:
-                rsi_bar_windows.add(int(sig["window"]))
-            rsi_bar_pcts.add(int(bar_def["tail_pct"]))
+                windows.add(int(sig["window"]))
+            pcts.add(int(bar_def["tail_pct"]))
         values: LiveValues = await self._sources.fetch_current_values(
             sec_type, code,
             {sig["signal_type"] for sig in cells}, as_of,
             rsi_bar_windows=rsi_bar_windows or None,
             rsi_bar_pcts=rsi_bar_pcts or None,
+            mf_bar_windows=mf_bar_windows or None,
+            mf_bar_pcts=mf_bar_pcts or None,
         )
         values.close = close
 

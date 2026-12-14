@@ -11,6 +11,9 @@
 --  hex of the extension's NORMALIZED statement text (literals replaced by
 --  $n placeholders), so the same templated query with different params is
 --  ONE audited identity no matter which role/instance/connection ran it.
+--  Each row also carries its write-vs-read kind (stmt_kind, domain
+--  db_stmt_kind), classified from the normalized text's leading keyword
+--  at write time.
 --
 --  Stats are DELTA-ACCUMULATED by the sampler: each pass diffs the
 --  extension's cumulative counters (calls, total_exec_time, rows) against
@@ -38,6 +41,7 @@ CREATE TABLE IF NOT EXISTS monitor.sql_audit (
     queryid        bigint,                    -- PG's own normalized-parse-tree hash (cross-reference; changes across major upgrades, latest sample wins)
     roles          text         NOT NULL,     -- roles seen in the latest sample, comma-joined (e.g. postgres,readonly_analytics)
     instances      text         NOT NULL,     -- instances that ran it in the latest sample (primary / replica / primary,replica)
+    stmt_kind      smallint     NOT NULL,    -- db_stmt_kind: 0 read | 1 write | 99 other — classified at write time from the normalized text's leading keyword
     call_count     bigint       NOT NULL DEFAULT 0,   -- cumulative executions since first_seen (sampler-accumulated deltas)
     total_exec_ms  numeric(18,3) NOT NULL DEFAULT 0, -- cumulative execution time
     avg_exec_ms    numeric(14,3) NOT NULL DEFAULT 0, -- total_exec_ms / call_count, recomputed each upsert
@@ -83,6 +87,17 @@ COMMENT ON COLUMN monitor.sql_audit.roles IS
     'comma-joined — a historical record of earlier roles is not kept '
     '(roles rarely change for a given text; postgres writes, '
     'readonly_analytics reads).';
+
+COMMENT ON COLUMN monitor.sql_audit.stmt_kind IS
+    'Write-vs-read kind of the statement (domain db_stmt_kind): '
+    '0 read | 1 write | 99 other — classified by the sampler at write '
+    'time from the normalized text''s leading keyword (SELECT/TABLE/'
+    'VALUES/SHOW/EXPLAIN read; INSERT/UPDATE/DELETE/MERGE/COPY/DDL and '
+    'the maintenance verbs write; utility statements SET/BEGIN/COMMIT/...'
+    ' other; a WITH statement is a write when it carries a '
+    'data-modifying keyword — writable CTEs put the DML at top level '
+    'after the parenthesized CTE list). Same text, same hash, same '
+    'kind — reclassified never.';
 
 COMMENT ON COLUMN monitor.sql_audit.call_count IS
     'Cumulative executions since first_seen, accumulated from per-pass '

@@ -13,11 +13,11 @@ every sec_classification row by looking them up from the in-memory catalog
 at upsert time (in each leaf upsert module).  No separate catalog table is
 needed — the former stats.sec_sector_industry_map has been DROPPED.
 
-NOTE: stats.sec_owners is no longer upserted here — it has been MOVED to
-builds.sec_info (``python -m builds.sec_info``).  The in-memory owner
-matchers (load_owners + build_owner_matchers + match_etf_owner) are still
-used above this layer to populate the logical sec_classification.owner_id
-reference; no DB sec_owners table is needed at classification time.
+NOTE: stats.sec_issuers is no longer upserted here — it has been MOVED to
+builds.sec_info (``python -m builds.sec_info``).  The in-memory issuer
+matchers (load_issuers + build_issuer_matchers + match_etf_issuer) are still
+used above this layer to populate the logical sec_classification.issuer_id
+reference; no DB sec_issuers table is needed at classification time.
 
 ``force`` — when True, truncates stats.sec_classification entirely before
 upserting, removing stale rows (e.g. ETFs no longer in the CSV, indices no
@@ -101,10 +101,10 @@ class SectorIndustryUpsert:
             "WHERE parent_index_code IS NULL"
         )
 
-        # NOTE: stats.sec_owners is now populated by builds.sec_info (run separately).
-        # The logical sec_classification.owner_id reference is matched in-memory
-        # above this layer (build_owner_matchers + match_etf_owner), so no DB
-        # sec_owners row needs to exist at classification time.
+        # NOTE: stats.sec_issuers is now populated by builds.sec_info (run separately).
+        # The logical sec_classification.issuer_id reference is matched in-memory
+        # above this layer (build_issuer_matchers + match_etf_issuer), so no DB
+        # sec_issuers row needs to exist at classification time.
 
         # --- 1. Upsert indices + index tags ---
         await upsert_indices(self.conn, catalog, state["indices"], verbose=verbose)

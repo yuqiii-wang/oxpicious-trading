@@ -43,7 +43,7 @@ COMMENT ON COLUMN stats.futures_basic_stats.prev_settlement IS 'Previous settlem
 COMMENT ON COLUMN stats.futures_basic_stats.change        IS 'Change = close - previous settlement (涨跌1 = 今收盘 - 前结算).';
 COMMENT ON COLUMN stats.futures_basic_stats.change_pct    IS 'Percentage change vs previous settlement (涨跌2 = % change).';
 COMMENT ON COLUMN stats.futures_basic_stats.trading_shares IS 'Trading volume in contracts (成交量).';
-COMMENT ON COLUMN stats.futures_basic_stats.trading_amount IS 'Trading turnover in yuan (成交金额).';
+COMMENT ON COLUMN stats.futures_basic_stats.trading_amount IS 'Trading turnover in yuan (元) — CFFEX publishes 成交金额 in 万元, scaled ×1e4 at build time (2026-12-09 unit consolidation; the offshore SGX/HKEX families publish no amount — 0/NULL).';
 COMMENT ON COLUMN stats.futures_basic_stats.open_interest IS 'Open interest at end of day (持仓量, contracts).';
 COMMENT ON COLUMN stats.futures_basic_stats.open_interest_change IS 'Change in open interest vs previous day (持仓变化).';
 COMMENT ON COLUMN stats.futures_basic_stats.delta         IS 'Delta (always NULL for futures — CFFEX reports "--" which maps to NULL).';

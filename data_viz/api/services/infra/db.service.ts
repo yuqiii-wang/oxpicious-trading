@@ -62,10 +62,16 @@ types.setTypeParser(1114, (val: string) => val); // TIMESTAMP WITHOUT TIME ZONE
 let _envLoaded = false;
 function loadDbEnv(): void {
   if (_envLoaded) return;
-  // The .env file lives at <repo>/database/.env — three levels above this
-  // file's services/ directory (data_viz/api/services → repo root).
+  // The .env file lives at <repo>/database/.env — FOUR levels above this
+  // file's directory (services/infra → services → api → data_viz → repo
+  // root). The three ups below date from when this file sat directly in
+  // services/; after the move into infra/ they silently resolved the
+  // nonexistent data_viz/database/.env, the replica env vars never loaded,
+  // and getReplicaDbConfig() fell back to the primary — every API page
+  // read ran on the primary (the 2026-12-13 DB workload audit finding).
   const envPath = path.resolve(
     import.meta.dirname ?? __dirname,
+    "..",
     "..",
     "..",
     "..",

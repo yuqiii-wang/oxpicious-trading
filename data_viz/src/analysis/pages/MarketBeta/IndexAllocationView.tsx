@@ -18,8 +18,8 @@
  *
  * ---- Mapping: classification-nav selection → target indices ----------
  * The Market Beta page fetches `chartDataList` (one
- * MarketBetaChartResponse per selected industry, including
- * strategy-only codes fetched by code). Each response carries `indices[]`
+ * MarketBetaIndustryChart slice per selected industry, including
+ * strategy-only codes fetched by code). Each slice carries `indices[]`
  * with `{ code, name, rows:[{date, close}] }`. The target index set for
  * this view is resolved as:
  *   • L3 multi-select non-empty (selectedItemCodes) → narrow to JUST those

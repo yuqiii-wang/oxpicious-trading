@@ -12,6 +12,9 @@ Source data produced by the downloads side:
   - temps/chinamoney/frr_his_*.csv       (written directly from the
     FrrHis JSON records by downloads — the repo fixing rates 回购定盘利率
     of stats.debt_repo_fixing)
+  - temps/chinamoney/cds/cds_his_<cds_index>_*.csv (same — the month
+    chunks of the CFETS-SHCH CDS指数 family of stats.debt_cds;
+    <cds_index> = the static.label_dim 'cds_index' labels)
 """
 from __future__ import annotations
 
@@ -31,3 +34,4 @@ PBOC_OMA_CSV: str = os.path.join(
 SHIBOR_DIR: str = os.path.join(PROJECT_ROOT, "temps", "shibor")
 CHINABOND_DIR: str = os.path.join(PROJECT_ROOT, "temps", "chinabond")
 CHINAMONEY_DIR: str = os.path.join(PROJECT_ROOT, "temps", "chinamoney")
+CDS_DIR: str = os.path.join(CHINAMONEY_DIR, "cds")

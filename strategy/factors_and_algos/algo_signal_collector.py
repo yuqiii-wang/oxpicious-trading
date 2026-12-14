@@ -17,11 +17,24 @@ selects MACD.
 
 MIXED: multiple algos with non-zero weights. The collector fetches each
 algo's data INDEPENDENTLY (each owns its table joins), applies each algo's
-signals on its own DataFrame, then weight-blends the per-algo
-``signal_confidence`` into one signed value clipped to [-100, 100]. NETTING:
-when algos disagree (some BUY, some SELL) on the same bar, the NET signal
-(w_sum × conf) decides the side — net positive → BUY, net negative → SELL.
-This is the composite-strategy netting rule.
+signals on its own DataFrame, then combines the per-algo
+``signal_confidence`` through the CONVOLUTION KERNELS
+(``_kernel.pipeline.KernelPipeline``): one gate kernel over the families
+at t, five history 1-D kernels at t-1..t-5, amplification on agreement,
+nullification on disagreement — combined into one signed value clipped to
+[-100, 100]. The gate is the ONLY action source: a bar with no weighted
+gate signal triggers nothing. This is the kernel comb (2026-12-12,
+user-directed — the former weight-matrix blend is removed).
+
+THE TODAY KERNELS (2026-12-13, user-directed "only Today"): valuation,
+risk and position SCALE the gate/history decision's confidence at today
+only — cheap valuation, low risk and a low position encourage the BUY
+and discourage the SELL, the opposite states the other way. Each has a
+kernel weight and is inert at 0 (the default). The valuation and risk
+curves are fetched with the frame when the run's kernel reads them
+(``_fetch_mixed`` → ``_kernel.fetch``); the position is the strategy's
+own rolling book (``_kernel.position``). The CUSTOM rules join the gate
+as a today-only family: never a history lag input.
 
 Per-algo contribution visibility
 -------------------------------
@@ -59,30 +72,76 @@ the two-phase mixed flow:
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 
-from _common.df_utils import host_array, py_date_array, safe_columns
+from _common.df_utils import host_array, safe_columns
 
 from strategy._trading.engine import (
     run_backtest as _run_backtest_engine,
     compute_daily_rows as _compute_daily_rows,
 )
 from strategy.factors_and_algos import get_algo
+from strategy.factors_and_algos._algo.analysis_source import AnalysisSignalAlgoBase
 from strategy.factors_and_algos._algo.tuning import (
     SIGNAL_CONFIDENCE_THRESHOLD,
     tune_signals,
 )
 from strategy.factors_and_algos._algo.registry import short_name
-from strategy.factors_and_algos._comb import CombPipeline, CombParams, coerce_comb
-from strategy.factors_and_algos._comb.adhoc import (
-    AdhocActionPlanner,
-    inject_trim_actions,
-    wrap_reason_fn,
+from strategy.factors_and_algos._kernel import (
+    KernelParams,
+    KernelSources,
+    coerce_kernel,
 )
-from strategy.factors_and_algos._comb.guard import EquityGuard
-from strategy.factors_and_algos.portfolio import blend_signal_confidence
+from strategy.factors_and_algos._kernel.data_definitions import (
+    STATE_AMPLIFY,
+    STATE_GATE,
+    STATE_INACTIVE,
+    STATE_NULLIFY,
+)
+from strategy.factors_and_algos._kernel.fetch import KernelSourceFetcher
+from strategy.factors_and_algos._kernel.pipeline import KernelPipeline
+
+
+class FamilySignalCache:
+    """Per-segment cache of the families' signal frames (2026-12-14).
+
+    A mixed blend recomputes every family's ``apply_signals`` on its own
+    frame each call — right for a strategy run (two passes: the baseline
+    and the FT stress), pure spend for the kernel trainer, which blends
+    the SAME segment frames a few hundred times while only the kernel
+    weights change (39% of a study evaluation, 2026-12-14 probe). The
+    trainer installs one cache per segment; a family's ``(code, date,
+    sig)`` frame is computed once by the collector's own code path (so
+    the cached frame IS the frame an uncached blend would build — no
+    second implementation) and reused while the algo-param overrides the
+    blend passes stay the same.
+
+    The FT stress pass never goes through here (``run_ft_stress`` calls
+    the algo's ``apply_signals`` on the stressed OHLC directly), and
+    production runs install no cache.
+    """
+
+    def __init__(self) -> None:
+        self._frames: Dict[str, pd.DataFrame] = {}
+        self._overrides: Dict[str, dict] = {}
+
+    def get(self, algo_name: str, overrides: dict,
+            compute: Callable[[], pd.DataFrame]) -> pd.DataFrame:
+        """The family's signal frame — cached when ``overrides`` match the
+        ones it was built with, else ``compute()`` (and cache that)."""
+        cached = self._frames.get(algo_name)
+        if cached is not None and self._overrides.get(algo_name) == overrides:
+            return cached
+        frame = compute()
+        self._frames[algo_name] = frame
+        self._overrides[algo_name] = dict(overrides)
+        return frame
+
+    def clear(self) -> None:
+        self._frames.clear()
+        self._overrides.clear()
 
 
 class AlgoSignalCollector:
@@ -131,6 +190,37 @@ class AlgoSignalCollector:
 
         # Per-algo fetched dfs (MIXED mode only, populated by _fetch_mixed).
         self._mixed_dfs: Dict[str, pd.DataFrame] = {}
+
+        # The kernel comb's SOURCE curves (MIXED mode, 2026-12-13): the
+        # valuation / risk curves the next mixed fetch reads are the ones
+        # ``_kernel_sources_cfg`` names — set by the run before the fetch
+        # (PortfolioRunner hands it the resolved kernel; the trainer
+        # turns it on). None, or a kernel whose valuation and risk
+        # kernels are inert, fetches no source at all: the default path
+        # pays nothing for the today kernels.
+        self._kernel_sources_cfg: Optional[KernelParams] = None
+        #: The curves the LAST mixed fetch actually carried (set by
+        # _fetch_mixed; read by every blend on that frame — a kernel
+        # whose curve was not fetched reads neutral).
+        self._kernel_sources: Optional[KernelSources] = None
+        #: Optional per-segment family-signal cache (the kernel trainer
+        #: installs one — ``FamilySignalCache``); None on a strategy run,
+        #: where every blend recomputes the families' signals.
+        self._family_signal_cache: Optional[FamilySignalCache] = None
+
+    def set_kernel_sources_cfg(self, cfg: KernelParams) -> None:
+        """Name the kernel whose valuation / risk curves the next mixed
+        fetch reads (the run's resolved kernel). Call it BEFORE the
+        fetch."""
+        self._kernel_sources_cfg = cfg
+
+    def set_family_signal_cache(
+        self, cache: Optional[FamilySignalCache],
+    ) -> None:
+        """Install (``None`` removes) the blend's family-signal cache —
+        the kernel trainer's per-segment reuse of the families' signal
+        frames."""
+        self._family_signal_cache = cache
 
     # ------------------------------------------------------------------
     # Mode helpers
@@ -193,12 +283,28 @@ class AlgoSignalCollector:
         ohlc_frames: List[pd.DataFrame] = []
         ohlc_cols = ["open_price", "high_price", "low_price", "close_price"]
         key_cols = ["sec_type", "code", "date"]
+        # Shared bars for the analysis-signal algos: every
+        # AnalysisSignalAlgoBase reads the SAME basic_stats OHLC for the
+        # same scope, so the first fetch's bars frame is passed to the
+        # rest (their event legs merge onto it client-side) instead of
+        # re-fetching the identical bars block once per algo per pass
+        # (monitor.sql_audit: 1,424 duplicate bars calls, 3.3s each).
+        # Debt/oracle algos own their sources and fetch as before.
+        shared_bars: Optional[pd.DataFrame] = None
 
         for algo_name, weight in self._active.items():
             algo = self._algos[algo_name]
-            df = await algo.fetch_signal_data(conn, sec_type, codes)
+            if shared_bars is not None and isinstance(algo, AnalysisSignalAlgoBase):
+                df = await algo.fetch_signal_data(
+                    conn, sec_type, codes, bars=shared_bars)
+            else:
+                df = await algo.fetch_signal_data(conn, sec_type, codes)
             if df.empty:
                 continue
+            if shared_bars is None and isinstance(algo, AnalysisSignalAlgoBase):
+                shared_bars = df[
+                    [c for c in key_cols if c in df.columns] + ohlc_cols
+                ].copy()
             self._mixed_dfs[algo_name] = df
             # Extract OHLC + keys for the merge frame.
             keep = [c for c in key_cols if c in df.columns] + ohlc_cols
@@ -222,7 +328,25 @@ class AlgoSignalCollector:
                 if dup in merged.columns:
                     merged[col] = merged[col].fillna(merged[dup])
                     merged = merged.drop(columns=[dup])
-        return merged.sort_values(["code", "date"]).reset_index(drop=True)
+        merged = merged.sort_values(["code", "date"]).reset_index(drop=True)
+        return await self._attach_kernel_sources(conn, sec_type, codes, merged)
+
+    async def _attach_kernel_sources(
+        self, conn, sec_type: str, codes: list, df: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Carry the today kernels' source curves on the unified frame
+        (the as-of valuation + risk ranks, ``_kernel.fetch``) when the
+        run's kernel reads them; otherwise the frame passes through and
+        no source query runs."""
+        cfg = self._kernel_sources_cfg
+        self._kernel_sources = None
+        if cfg is None or not (
+                cfg.valuation.weight > 0.0 or cfg.risk.weight > 0.0):
+            return df
+        sources = KernelSources.resolve(cfg, sec_type)
+        ranks = await KernelSourceFetcher().fetch(conn, sec_type, codes, sources)
+        self._kernel_sources = sources
+        return KernelSourceFetcher.attach(df, ranks)
 
     # ------------------------------------------------------------------
     # Apply + consolidate — weight the per-algo signal_confidence
@@ -245,14 +369,17 @@ class AlgoSignalCollector:
         return self._blend_signals(df, params)
 
     def _blend_signals(self, df: pd.DataFrame, params: dict) -> pd.DataFrame:
-        """Weight-blend per-algo signal_confidence (mixed mode).
+        """Combine per-algo signal_confidence through the kernels (mixed).
 
         Each algo's ``signal_confidence`` is computed on its own stored df
         (from ``_fetch_mixed``) using its DEFAULT_PARAMS merged with any
         matching keys from ``params`` (so trading-layer overrides propagate
         if the algo reads them). The per-algo signals are merged on
-        (code, date) into the unified OHLC df, then blended by weight into
-        ``signal_confidence`` (clipped to [-100, 100]).
+        (code, date) into the unified OHLC df, then the kernel comb
+        (``KernelPipeline``: gate + five lag kernels + amplify / nullify)
+        writes ``signal_confidence`` (clipped to [-100, 100]). With the
+        kernel disabled the plain equal-weight blend runs (the neutral
+        fallback — same as the default kernel's gate).
         """
         if df.empty or not self._mixed_dfs:
             # No per-algo data (all algos returned empty) — emit zero signal.
@@ -263,8 +390,7 @@ class AlgoSignalCollector:
         # Re-entry hygiene (FT stress re-runs apply_signals on the FINAL
         # blended frame): drop stale contribution columns so the fresh
         # sig_<algo> merge and the algo_conf_<algo> rename below never
-        # collide with suffixed duplicates. The adhoc payload column is
-        # dropped for the same reason (it belongs to a previous plan).
+        # collide with suffixed duplicates.
         stale = [c for c in safe_columns(df)
                  if c.startswith(("algo_conf_", "algo_w_", "adhoc_"))]
         if stale:
@@ -273,10 +399,7 @@ class AlgoSignalCollector:
         # Build per-algo signal frames: (code, date, sig_<algo>).
         sig_frames: List[pd.DataFrame] = []
         algo_names: List[str] = []
-        # Recorded bp evidence per family — the comb stack's sizing input
-        # (the flat ±100 replay otherwise ignores the analysis tier's
-        # stamped confidence).
-        bp_stash: dict = {}
+        cache = self._family_signal_cache
         for algo_name, df_algo in self._mixed_dfs.items():
             algo = self._algos[algo_name]
             # Merge the algo's DEFAULT_PARAMS with any matching keys from the
@@ -285,38 +408,30 @@ class AlgoSignalCollector:
             param_keys = getattr(algo, "ALGO_PARAM_KEYS", ())
             overrides = {k: v for k, v in params.items() if k in param_keys}
             algo_params = algo.build_params(overrides)
-            df_algo = algo.apply_signals(df_algo.copy(), algo_params)
-            col = f"sig_{algo_name}"
-            # The sig frame materializes through the REAL pandas ctor
-            # (host boundary — the rows_to_df convention). The former
-            # slice+rename kept a cudf.pandas proxy whose axes re-unwrap
-            # to raw cudf indexes inside the merge's slow path, and
-            # pandas' concat then rejected them with
-            # "TypeError: all inputs must be Index" (000015, 2026-11-26).
-            # A real-pandas sig keeps the merge on the host fast path for
-            # both real-pandas and proxy left sides (3 columns, one host
-            # pass per family — negligible next to the backtest compute).
-            sig = pd.DataFrame._fsproxy_slow({
-                "code": host_array(df_algo["code"]),
-                "date": host_array(df_algo["date"]),
-                col: host_array(df_algo["signal_confidence"]),
-            })
+
+            def _compute(df_algo=df_algo, algo=algo,
+                         algo_params=algo_params, algo_name=algo_name):
+                df_algo = algo.apply_signals(df_algo.copy(), algo_params)
+                col = f"sig_{algo_name}"
+                # The sig frame materializes through the REAL pandas ctor
+                # (host boundary — the rows_to_df convention). The former
+                # slice+rename kept a cudf.pandas proxy whose axes re-unwrap
+                # to raw cudf indexes inside the merge's slow path, and
+                # pandas' concat then rejected them with
+                # "TypeError: all inputs must be Index" (000015, 2026-11-26).
+                # A real-pandas sig keeps the merge on the host fast path for
+                # both real-pandas and proxy left sides (3 columns, one host
+                # pass per family — negligible next to the backtest compute).
+                return pd.DataFrame._fsproxy_slow({
+                    "code": host_array(df_algo["code"]),
+                    "date": host_array(df_algo["date"]),
+                    col: host_array(df_algo["signal_confidence"]),
+                })
+
+            sig = (cache.get(algo_name, overrides, _compute)
+                   if cache is not None else _compute())
             sig_frames.append(sig)
             algo_names.append(algo_name)
-            if "hist_confidence" in df_algo.columns:
-                sub = df_algo[df_algo["hist_confidence"].notna()]\
-                    [["code", "date", "hist_confidence"]]
-                # Stash keys carry python dates (host-array pass): the
-                # frame's date column is datetime64[us] and the comb
-                # policies' lookups speak datetime.date — mixed key types
-                # hash differently and miss silently.
-                codes_h = host_array(sub["code"]).tolist()
-                dates_h = py_date_array(sub["date"])
-                vals_h = host_array(sub["hist_confidence"]).tolist()
-                bp_stash[algo_name] = {
-                    (c, d): float(v)
-                    for c, d, v in zip(codes_h, dates_h, vals_h)
-                }
 
         if not sig_frames:
             df["signal_confidence"] = 0.0
@@ -327,96 +442,38 @@ class AlgoSignalCollector:
         for sig in sig_frames:
             df = df.merge(sig, on=["code", "date"], how="left")
 
-        # Comb stack (2026-11-17 measured champion, default ON): the
-        # pipeline applies the pre-blend family transforms + adaptive
-        # weights and writes algo_w_<algo> columns for the reason
-        # builder. The transformed sig_<algo> columns stay on the frame
-        # (renamed below). ``_comb_guard`` is the pass-2 equity-guard
-        # state threaded by run_backtest (in-memory only, never stored).
-        comb: CombParams = coerce_comb(params.get("comb"))
-        if comb is not None and comb.enabled:
-            # Reject-tier evidence stash ({family: {(code, date):
-            # (rej_action, rej_bp)}}) — built ONLY when the reject
-            # policy is enabled (zero overhead on the default path;
-            # the stash is empty during the tier's probation anyway).
-            rej_stash: dict = {}
-            if comb.reject.enabled:
-                for algo_name, df_algo in self._mixed_dfs.items():
-                    if "rej_action" not in safe_columns(df_algo):
-                        continue
-                    sub = df_algo[df_algo["rej_action"].notna()][
-                        ["code", "date", "rej_action", "rej_confidence"]]
-                    codes_h = host_array(sub["code"]).tolist()
-                    dates_h = py_date_array(sub["date"])
-                    acts_h = host_array(sub["rej_action"]).tolist()
-                    confs_h = host_array(sub["rej_confidence"]).tolist()
-                    rej_stash[algo_name] = {
-                        (c, d): (float(a), float(v))
-                        for c, d, a, v in zip(codes_h, dates_h, acts_h, confs_h)
-                    }
-            # No-action overlay evidence stash ({family: {(code, date):
-            # (na_action, na_bp)}} — the marks on FIRED positive days)
-            # — same gating: built ONLY when the no-action policy is
-            # enabled (zero default-path overhead).
-            na_stash: dict = {}
-            if comb.no_action.enabled:
-                for algo_name, df_algo in self._mixed_dfs.items():
-                    if "na_action" not in safe_columns(df_algo):
-                        continue
-                    sub = df_algo[df_algo["na_action"].notna()][
-                        ["code", "date", "na_action", "na_confidence"]]
-                    codes_h = host_array(sub["code"]).tolist()
-                    dates_h = py_date_array(sub["date"])
-                    acts_h = host_array(sub["na_action"]).tolist()
-                    confs_h = host_array(sub["na_confidence"]).tolist()
-                    na_stash[algo_name] = {
-                        (c, d): (float(a), float(v))
-                        for c, d, a, v in zip(codes_h, dates_h, acts_h, confs_h)
-                    }
-            # Signal-amplification evidence stash ({family: {(code,
-            # date): (buy_bp_sum, sell_bp_sum)}} — the amplifier tier's
-            # per-day Σ amplify_bp for the family+side, from the fetch's
-            # amp_bp_buy / amp_bp_sell mirror columns). Built ONLY when
-            # the amplifier policy is enabled; the default-path overhead
-            # is one column check per algo. rows_to_df hands NULL sums
-            # back as NaN (a day with only one bound side) — NaN is a
-            # ZERO sum here, never a factor input (a NaN leaking through
-            # _factor's clamp would read as the CAP factor).
-            amp_stash: dict = {}
-            if comb.amplifier.enabled:
-                for algo_name, df_algo in self._mixed_dfs.items():
-                    if "amp_bp_buy" not in safe_columns(df_algo):
-                        continue
-                    sub = df_algo[df_algo["amp_bp_buy"].notna()
-                                  | df_algo["amp_bp_sell"].notna()][
-                        ["code", "date", "amp_bp_buy", "amp_bp_sell"]]
-                    codes_h = host_array(sub["code"]).tolist()
-                    dates_h = py_date_array(sub["date"])
-                    buys_h = host_array(sub["amp_bp_buy"]).tolist()
-                    sells_h = host_array(sub["amp_bp_sell"]).tolist()
-                    entries = {}
-                    for c, d, b_raw, s_raw in zip(
-                            codes_h, dates_h, buys_h, sells_h):
-                        b = float(b_raw) if b_raw == b_raw else 0.0
-                        s = float(s_raw) if s_raw == s_raw else 0.0
-                        entries[(c, d)] = (b, s)
-                    amp_stash[algo_name] = entries
-            df = CombPipeline(comb).blend(
-                df, algo_names, bp_stash,
-                guard_state=params.get("_comb_guard"),
-                rej_stash=rej_stash or None,
-                na_stash=na_stash or None,
-                amp_stash=amp_stash or None,
+        # The kernel comb (2026-12-12, user-directed): the gate kernel +
+        # the five history 1-D kernels + amplify / nullify — the ONLY
+        # combiner. ``coerce_kernel`` tolerates a stale/missing block
+        # (the neutral kernel: the naive gate, history off). The TODAY
+        # kernels (valuation / risk / position, 2026-12-13) scale the
+        # result at weight > 0 — inert at the default 0. The blend reads
+        # the engine's own gates (the blend dust threshold + the SELL
+        # holding gate): the position kernel's book mirrors them.
+        kernel: KernelParams = coerce_kernel(params.get("kernel"))
+        if kernel.enabled:
+            threshold = float(
+                params.get("conf_threshold", SIGNAL_CONFIDENCE_THRESHOLD)
+                or SIGNAL_CONFIDENCE_THRESHOLD
             )
-            # Same rename as the equal path below — build_signal_reason
+            min_hp = params.get("min_holding_period")
+            df = KernelPipeline(kernel, self._kernel_sources).blend(
+                df, algo_names,
+                conf_threshold=threshold,
+                min_holding_period=(
+                    int(min_hp) if min_hp is not None else None),
+            )
+            # Same rename as the disabled path — build_signal_reason
             # reads algo_conf_<algo> (+ the pipeline's algo_w_<algo>
-            # per-bar weights) from the row.
+            # gate shares + kernel_* evidence) from the row.
             for name in algo_names:
                 df = df.rename(columns={f"sig_{name}": f"algo_conf_{name}"})
             return df
 
-        # Vectorized weight-blend. Missing (NaN) per-algo signals -> 0.
-        blended = pd.Series(0.0, index=df.index)
+        # Kernel disabled: the plain equal-weight fallback. Missing
+        # (NaN) per-algo signals -> 0. Derived from df so real-pandas
+        # vs cudf.pandas proxy alignment always stays in the same realm.
+        blended = df[f"sig_{algo_names[0]}"].fillna(0.0) * 0.0
         for name in algo_names:
             w = self._norm_weights.get(name, 0.0)
             if w == 0:
@@ -501,12 +558,87 @@ class AlgoSignalCollector:
         has_sell = any(c["c"] < 0 for c in contributions)
         netted = has_buy and has_sell
 
+        # The kernel comb's decision state (evidence columns written by
+        # the KernelPipeline; absent on the disabled-kernel fallback).
+        _STATE_LABELS = {
+            STATE_INACTIVE: "inactive",
+            STATE_GATE: "gate",
+            STATE_AMPLIFY: "amplify",
+            STATE_NULLIFY: "nullify",
+        }
+        kernel_data: dict = {}
+        kernel_note = ""
+        # The amplification factor rides the run's params (the resolved
+        # kernel dump — the config sourcing wrote it whole).
+        kernel_amplify = 1.0
+        k_raw = params.get("kernel")
+        if isinstance(k_raw, dict):
+            try:
+                kernel_amplify = float(k_raw.get("amplify", 1.0))
+            except (TypeError, ValueError):
+                kernel_amplify = 1.0
+        raw_state = row.get("kernel_state") if hasattr(row, "get") else None
+        if raw_state is not None:
+            try:
+                state_code = int(float(raw_state))
+            except (TypeError, ValueError):
+                state_code = None
+            if state_code is not None and state_code in _STATE_LABELS:
+                def _ev_opt(col):
+                    """An evidence column as a float — None when the
+                    column is absent or NaN (an optional reading)."""
+                    try:
+                        v = float(row.get(col))
+                    except (TypeError, ValueError):
+                        return None
+                    return v if v == v else None
+
+                def _ev(col):
+                    v = _ev_opt(col)
+                    return 0.0 if v is None else round(v, 2)
+
+                gate_v = _ev("kernel_gate")
+                hist_v = _ev("kernel_hist")
+                kernel_data = {
+                    "state": _STATE_LABELS[state_code],
+                    "gate": gate_v,
+                    "hist": hist_v,
+                    "amplify": kernel_amplify,
+                }
+                kernel_note = (
+                    f" | gate {gate_v:+.1f} · hist {hist_v:+.1f} → "
+                    f"{_STATE_LABELS[state_code]}")
+                # The today kernels' evidence (written only when the
+                # blend ran its today stage): the three scores, their
+                # weighted tilt and the factor it applied to this
+                # decision's confidence. ``kernel_scale`` is the factor
+                # ACTUALLY applied (after the gate-control clamp kept
+                # the fired decision inside [threshold, 100]); the
+                # 1 ± tilt form is the fallback for a frame blended
+                # before that column existed.
+                tilt = _ev_opt("kernel_tilt")
+                if tilt is not None:
+                    scale = _ev_opt("kernel_scale")
+                    if scale is None:
+                        scale = 1.0 + (tilt if side == "BUY" else -tilt)
+                    pos_v = _ev_opt("kernel_pos")
+                    kernel_data["today"] = {
+                        "val": _ev("kernel_val"),
+                        "risk": _ev("kernel_risk"),
+                        "pos": None if pos_v is None else round(pos_v, 2),
+                        "tilt": round(tilt, 2),
+                        "scale": round(scale, 4),
+                    }
+                    kernel_note += f" · today tilt {tilt:+.2f} ×{scale:.2f}"
+
         mix_data = {
             "algos": contributions,
             "blended": blended,
             "netted": netted,
             "side": side,
         }
+        if kernel_data:
+            mix_data["kernel"] = kernel_data
         json_prefix = f"__MIX__{json.dumps(mix_data, ensure_ascii=False)}__"
 
         # Human-readable summary (shown in the cell, truncated with ellipsis).
@@ -516,7 +648,8 @@ class AlgoSignalCollector:
                 f"{c['a']} w={c['w']:.0%} c={c['c']:+.1f}→{c['n']:+.1f}"
             )
         label = f"MIXED {side}" + (" (netted)" if netted else "")
-        human = f"{label}: {', '.join(parts)} | Σ={blended:+.1f}"
+        human = (f"{label}: {', '.join(parts)} | Σ={blended:+.1f}"
+                 f"{kernel_note}")
         return f"{json_prefix}{human}"
 
     # ------------------------------------------------------------------
@@ -536,47 +669,46 @@ class AlgoSignalCollector:
         When ``params["fault_tolerance"] > 0``, a post-hoc stress pass runs
         after the baseline backtest (see :func:`run_ft_stress`). The baseline
         decisions are returned unchanged with ``ft_stressed_conf`` annotated.
+
+        The two halves are public on their own — :meth:`apply_signals`
+        then :meth:`backtest_signals` — so a study can read the blended
+        ``signal_confidence`` between them (the kernel trainer keys its
+        evaluation memo on it); this method is exactly their sum.
         """
         if not df.empty:
-            # Equity-guard 2-pass (mixed + comb + U4 on): pass 1 blends +
-            # runs the engine to learn the pooled PnL path, pass 2 re-blends
-            # from the ORIGINAL per-family signals with the guard applied
-            # pre-blend (a post-blend guard would be a no-op — the engine
-            # reads the blended column).
-            comb: Optional[CombParams] = (
-                None if self.is_binary else coerce_comb(params.get("comb"))
-            )
-            if (comb is not None and comb.enabled
-                    and comb.equity_guard.enabled
-                    and params.get("_comb_guard") is None):
-                df = self._apply_with_equity_guard(
-                    df, params, sec_type, codes, comb)
-            else:
-                df = self.apply_signals(df, params)
+            df = self.apply_signals(df, params)
+        return self.backtest_signals(df, params, sec_type, codes)
+
+    def backtest_signals(
+        self,
+        df: pd.DataFrame,
+        params: dict,
+        sec_type: str,
+        codes: list,
+        *,
+        signal_reason_fn: Optional[Callable] = None,
+    ) -> List[Dict[str, Any]]:
+        """The second half of :meth:`run_backtest`: dust-tune the blended
+        ``signal_confidence`` the frame already carries, run the engine,
+        and annotate the FT stress. ``signal_reason_fn`` defaults to this
+        collector's :meth:`build_signal_reason`; a study passes its own
+        (the reason text is per-decision overhead a search never reads)."""
+        if not df.empty:
             # Base signal tuning (inherited by the mixed-mode collector):
             # zero out sub-threshold |signal_confidence| so dust trades
-            # are ignored by the engine. Applied AFTER the blend so the
-            # threshold gates the FINAL consolidated signal (param-driven,
-            # matching AlgoBase.run_backtest). BINARY algos that consume
-            # no dust threshold (``DUST_FILTER`` False — the oracle
-            # full-fidelity replay) skip the filter entirely; a params
-            # ``conf_threshold`` is then inert.
+            # are ignored by the engine. Applied AFTER the kernel comb so
+            # the threshold gates the FINAL consolidated signal
+            # (param-driven, matching AlgoBase.run_backtest). BINARY algos
+            # that consume no dust threshold (``DUST_FILTER`` False — the
+            # oracle full-fidelity replay) skip the filter entirely; a
+            # params ``conf_threshold`` is then inert.
             threshold = float(
                 params.get("conf_threshold", SIGNAL_CONFIDENCE_THRESHOLD)
                 or SIGNAL_CONFIDENCE_THRESHOLD
             )
             if getattr(self, "DUST_FILTER", True):
                 df = tune_signals(df, threshold=threshold)
-            # Ad-hoc actions (mixed only): the strategy's self-proposed
-            # trims, planned on a pass-A engine run of this final frame
-            # and injected as SELL-only signals on zero-signal bars.
-            if (comb is not None and comb.enabled
-                    and comb.adhoc_actions.enabled):
-                df = self._apply_adhoc_actions(
-                    df, params, sec_type, codes, comb, threshold)
-        reason_fn = self.build_signal_reason
-        if "adhoc_payload" in safe_columns(df):
-            reason_fn = wrap_reason_fn(reason_fn)
+        reason_fn = signal_reason_fn or self.build_signal_reason
         # Engine params — binary algos that pin the holding gate
         # (``TUNES_MIN_HOLDING`` False — the oracle full-fidelity replay)
         # run the engine with ``min_holding_period`` = 1 so the SELL gate
@@ -605,99 +737,9 @@ class AlgoSignalCollector:
             )
         return decisions
 
-    def _apply_adhoc_actions(
-        self, df: pd.DataFrame, params: dict, sec_type: str, codes: list,
-        comb: CombParams, threshold: float,
-    ) -> pd.DataFrame:
-        """Ad-hoc action 2-pass (``_comb/adhoc.py``). Pass A runs the
-        engine on the final blended + dust-tuned frame (stub reasons —
-        decisions feed the plan only); the planner walks each code's
-        pass-A daily rows with a shadow book and emits trims for
-        zero-signal bars; the trims are injected as negative
-        ``signal_confidence`` (partial SELLs) plus an ``adhoc_payload``
-        column the wrapped reason fn renders. Family signals are never
-        overridden; the engine's own min_holding_period gate still
-        applies to the injected SELLs."""
-        pass_a = _run_backtest_engine(
-            df, params, sec_type, codes,
-            signal_reason_fn=lambda row, side, p, c: "adhoc-pass",
-        )
-        by_code: dict = {}
-        for d in pass_a:
-            by_code.setdefault(d["code"], []).append(d)
-        daily_rows_by_code: dict = {}
-        for code, block in df.groupby("code", sort=False):
-            dec = by_code.get(code, [])
-            if not dec:
-                continue
-            dec.sort(key=lambda d: d["exec_date"])
-            for i, d in enumerate(dec, start=1):
-                d["decision_no"] = i
-            first_buy = next((d for d in dec if d["side"] == "BUY"), None)
-            if first_buy is None:
-                continue
-            daily_rows_by_code[code] = _compute_daily_rows(
-                block, dec, float(first_buy["fill_price"]))
-        if not daily_rows_by_code:
-            return df
-        planner = AdhocActionPlanner(
-            comb.adhoc_actions,
-            conf_threshold=threshold,
-            # 5 = singleton_trading.STRATEGY_PARAMS default; pass A above
-            # already ran the engine, so the params key exists anyway.
-            min_holding_period=int(params.get("min_holding_period", 5) or 5),
-        )
-        plan = planner.build_plan(df, daily_rows_by_code, by_code)
-        if not plan:
-            return df
-        return inject_trim_actions(df, plan)
-
-    def _apply_with_equity_guard(
-        self, df: pd.DataFrame, params: dict, sec_type: str, codes: list,
-        comb: CombParams,
-    ) -> pd.DataFrame:
-        """2-pass equity guard (Part 6 U4). Pass 1: the full comb WITHOUT
-        the guard, tuned + engine-run (stub reasons — pass-1 decisions are
-        discarded), pooling ``total_pnl`` by trade_date across every code in
-        the run. Pass 2: re-blend from the original per-family signals with
-        the guard state applied pre-blend (threaded via the in-memory
-        ``_comb_guard`` params key — never persisted)."""
-        threshold = float(
-            params.get("conf_threshold", SIGNAL_CONFIDENCE_THRESHOLD)
-            or SIGNAL_CONFIDENCE_THRESHOLD
-        )
-        df1 = tune_signals(self.apply_signals(df, params), threshold=threshold)
-        pass1_decisions = _run_backtest_engine(
-            df1, params, sec_type, codes,
-            signal_reason_fn=lambda row, side, p, c: "guard-pass",
-        )
-
-        pnl_by_date: dict = {}
-        by_code: dict = {}
-        for d in pass1_decisions:
-            by_code.setdefault(d["code"], []).append(d)
-        for code, block in df1.groupby("code", sort=False):
-            dec = by_code.get(code, [])
-            if not dec:
-                continue
-            dec.sort(key=lambda d: d["exec_date"])
-            for i, d in enumerate(dec, start=1):
-                d["decision_no"] = i
-            first_buy = next((d for d in dec if d["side"] == "BUY"), None)
-            if first_buy is None:
-                continue
-            anchor = float(first_buy["fill_price"])
-            for row in _compute_daily_rows(block, dec, anchor):
-                day = row["trade_date"]
-                pnl_by_date[day] = pnl_by_date.get(day, 0.0) + float(
-                    row.get("total_pnl") or 0.0)
-
-        state = EquityGuard(comb.equity_guard).build_state(pnl_by_date)
-        return self.apply_signals(df, {**params, "_comb_guard": state})
-
     def compute_daily_rows(self, code_df, decisions, anchor_price):
         """Delegate to the signal-agnostic engine helper."""
         return _compute_daily_rows(code_df, decisions, anchor_price)
 
 
-__all__ = ["AlgoSignalCollector"]
+__all__ = ["AlgoSignalCollector", "FamilySignalCache"]

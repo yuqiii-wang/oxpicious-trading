@@ -14,9 +14,11 @@ database/sql/analysis/debt_*.sql):
                                    CGB yield change (股债跷跷板): rolling
                                    corr / beta per tenor per window,
                                    expanding + calendar-year corr
-  analysis.debt_curve_pca (+       the level / slope / curvature PCA
-    analysis.debt_curve_pca_       factors of the treasury curve (point-
-    loadings)                      in-time loadings, cumulative scores)
+  analysis.debt_curve_pca          the level / slope / curvature PCA
+                                   factors of the treasury curve (point-
+                                   in-time, cumulative scores + the
+                                   slope factor's variance share and
+                                   the three-factor share)
   analysis.debt_carry              each CGB tenor's carry over the DR007
                                    fixing + one-year roll-down + sum
   analysis.debt_ncd_policy_spread  the 1Y NCD yields vs the MLF / 7D OMO
@@ -43,6 +45,29 @@ database/sql/analysis/debt_*.sql):
                                    'roof_floor_method' registry —
                                    trendline/donchian/quantile/channel/
                                    boll/median) at each session
+  analysis.debt_policy_bound       the POLICY-BOUND signal (政策利率边
+                                   界): each series' yield spread to the
+                                   policy LABEL rate (the 7D OMO step,
+                                   then the overnight 1.25% from
+                                   2026-11-02), its trailing-504 band +
+                                   percentile rank, and the Touch-type
+                                   stance machine on the rank — the
+                                   Short-Term Movs panel's Policy Bound
+                                   type (the served rows; the client
+                                   evaluator retired 2026-12-06)
+  analysis.debt_seesaw_signal      the STOCK-BOND SEE-SAW signal (股债
+                                   跷跷板, 2026-12-07): each series' own
+                                   see-saw rules — BUY on the yield-high
+                                   turn (back inside its trailing-year
+                                   band after >= 5 rows above), SELL on
+                                   the equity driver's blow-off (000300
+                                   RSI past its top-tail bar) while the
+                                   yield sits in its bottom-third zone —
+                                   + the driver state and the see-saw
+                                   corr gauges per row; the Short-Term
+                                   Tech debt panel's Stock-Bond See-Saw
+                                   type (the equity side is the
+                                   analysis_signals `seesaw` family)
 
 Serves GET /api/analysis/debt/* (the Analysis "Debt" page).
 
@@ -94,7 +119,9 @@ from analysis.debt_analytics.steps.cn_us_spread import CnUsSpreadStep
 from analysis.debt_analytics.steps.curve_pca import CurvePcaStep
 from analysis.debt_analytics.steps.equity_premium import EquityPremiumStep
 from analysis.debt_analytics.steps.ncd_policy_spread import NcdPolicySpreadStep
+from analysis.debt_analytics.steps.policy_bound import PolicyBoundStep
 from analysis.debt_analytics.steps.roof_floor import RoofFloorStep
+from analysis.debt_analytics.steps.seesaw_signal import SeesawSignalStep
 from analysis.debt_analytics.steps.stock_bond_seesaw import StockBondSeesawStep
 from analysis.debt_analytics.steps.yield_streaks import YieldStreaksStep
 from analysis.debt_analytics.writer import DebtTableWriter
@@ -125,10 +152,9 @@ ANALYSIS_DESCRIPTION = (
     "determination per RSI window (30 primary / 25 secondary)."
 )
 
-# --force truncate order: the FK child (the PCA loadings) before its
-# parent, then the independent tables.
+# --force truncate order: all independent tables (the PCA loadings
+# FK child was removed with its table, 2026-12-06).
 TABLES_FORCE_ORDER: tuple[str, ...] = (
-    config.CURVE_PCA_LOADINGS_TABLE,
     config.CURVE_PCA_TABLE,
     config.EQUITY_PREMIUM_TABLE,
     config.STOCK_BOND_SEESAW_TABLE,
@@ -138,6 +164,9 @@ TABLES_FORCE_ORDER: tuple[str, ...] = (
     config.YIELD_STREAKS_TABLE,
     config.DEBT_ROOF_FLOOR_LINES_TABLE,
     config.DEBT_ROOF_FLOOR_ESTIMATES_TABLE,
+    config.DEBT_RSI_RANKS_TABLE,
+    config.POLICY_BOUND_TABLE,
+    config.SEESAW_SIGNAL_TABLE,
 )
 
 # Tables whose frame carries DATE columns other than `date` — the
@@ -243,14 +272,16 @@ class DebtAnalytics(DataAnalysis):
         # ---- [da1/4] the run's code scope (the PASSED --codes value —
         # every index code unless narrowed), then the sources (full
         # history) ----------------------------------------------
-        codes = await self.scope.resolve(self.conn, "index")
+        # SRC read — replica via the lag gate
+        codes = await self.scope.resolve(self.read_conn, "index")
         logger.info("[da1/4] per-index scope: %s — %d code(s)",
                     self.scope.describe(), len(codes))
         if not codes:
             logger.warning("[da1/4] empty code scope — the two per-index "
                            "tables build no rows; the market-level tables "
                            "still run")
-        sources = DebtSources(self.conn, cfg)
+        # SRC fetches — replica via the lag gate
+        sources = DebtSources(self.read_conn, cfg)
         calendar = await sources.fetch_calendar()
         pe = await sources.fetch_index_pe(codes)
         bars = await sources.fetch_index_close(codes)
@@ -278,15 +309,15 @@ class DebtAnalytics(DataAnalysis):
                     f"{len(omo_7d):,}", f"{len(us):,}")
 
         # ---- [da2/4] compute (point-in-time over the full history) -----
-        pca_scores, pca_loadings = CurvePcaStep(cfg, curve).build()
-        rf_lines, rf_estimates = RoofFloorStep(cfg, curve, credit_all).build()
+        pca_scores = CurvePcaStep(cfg, curve).build()
+        rf_lines, rf_estimates, rf_rsi_ranks = RoofFloorStep(
+            cfg, curve, credit_all).build()
         outputs = (
             (config.EQUITY_PREMIUM_TABLE,
              EquityPremiumStep(cfg, pe, curve).build()),
             (config.STOCK_BOND_SEESAW_TABLE,
              StockBondSeesawStep(cfg, bars, curve).build()),
             (config.CURVE_PCA_TABLE, pca_scores),
-            (config.CURVE_PCA_LOADINGS_TABLE, pca_loadings),
             (config.CARRY_TABLE, CarryStep(cfg, curve, fixing).build()),
             (config.NCD_POLICY_SPREAD_TABLE,
              NcdPolicySpreadStep(cfg, ncd, calendar, mlf_tenders, omo_7d).build()),
@@ -295,6 +326,13 @@ class DebtAnalytics(DataAnalysis):
              YieldStreaksStep(cfg, curve, credit).build()),
             (config.DEBT_ROOF_FLOOR_LINES_TABLE, rf_lines),
             (config.DEBT_ROOF_FLOOR_ESTIMATES_TABLE, rf_estimates),
+            (config.DEBT_RSI_RANKS_TABLE, rf_rsi_ranks),
+            (config.POLICY_BOUND_TABLE,
+             PolicyBoundStep(cfg, curve, credit_all, omo_7d).build()),
+            (config.SEESAW_SIGNAL_TABLE,
+             SeesawSignalStep(cfg, curve, credit_all,
+                              await sources.fetch_index_close(
+                                  (cfg.seesaw_signal_driver_code,))).build()),
         )
         for table, frame in outputs:
             logger.info("[da2/4] %-36s %s row(s).", table, f"{len(frame):,}")
@@ -345,7 +383,8 @@ class DebtAnalytics(DataAnalysis):
         logger.info("=" * 78)
 
         # ---- [da1/4] the sources of the two per-index tables -------------
-        sources = DebtSources(self.conn, cfg)
+        # SRC fetches — replica via the lag gate
+        sources = DebtSources(self.read_conn, cfg)
         pe = await sources.fetch_index_pe((code,))
         bars = await sources.fetch_index_close((code,))
         curve = await sources.fetch_treasury_curve()

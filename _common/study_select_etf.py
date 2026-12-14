@@ -32,7 +32,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
-from _common.db_commons import get_db_connection
+from _common.db_commons import get_routed_connection
 
 # ---------------------------------------------------------------------------
 # Classification — loaded from the sec_classification/ shard tree
@@ -185,14 +185,13 @@ def load_combined():
         ORDER BY i.code, i.date
     """
 
-    conn = get_db_connection()
-    try:
+    # SRC read — lag-gated routed connection (replica while its WAL
+    # backlog is small, else primary).
+    with get_routed_connection(query) as conn:
         with conn.cursor() as cur:
             cur.execute(query)
             rows = cur.fetchall()
             col_names = [desc[0] for desc in cur.description]
-    finally:
-        conn.close()
 
     if not rows:
         logger.error(f"    [FATAL] No ETF data found in database. "

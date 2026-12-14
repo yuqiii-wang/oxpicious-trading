@@ -2,8 +2,9 @@
  * Roof/floor tooltip rows (the pair chart) — the enabled OHLC-window
  * overlay's rolling O/H/L at the hovered date plus its (top, 2nd)
  * extrema with dates (the four points that determine the roof/floor
- * trendlines), the DB-persisted line slopes, and the move since each
- * side's LAST anchor.
+ * trendlines), the DB-persisted line slopes, the move since each side's
+ * LAST anchor, the rise/fall legs — and, in the Gaps row's mode, the
+ * gap legs (the close's distance from the window's range low/high).
  */
 import React from "react";
 import { fmtNum } from "@/lib/series";
@@ -102,5 +103,62 @@ export function appendRoofFloorRows(
     children.push(
       sinceRow("ohlcSinceLastLow", "Since last low", loChg, loDays),
     );
+  }
+  // The rise/fall legs off the WHOLE-window extreme (the 2026-12
+  // columns): the 'extreme_leg' state (1 extending / 0 at_extreme) and
+  // the trendline slope from the window's lowest (rise) / highest
+  // (fall) close to this date. NULL until the rise/fall backfill
+  // reaches the row — the row is omitted then.
+  const fmtLegSlope = (v: number | null): string =>
+    v == null ? "—" : `${fmtVal(helpers.isPctSlope ? v * helpers.slopeScale : v)}/d`;
+  const riseState = A.rise[idx];
+  const riseSlope = A.riseSlope[idx];
+  const fallState = A.fall[idx];
+  const fallSlope = A.fallSlope[idx];
+  if (riseSlope != null || fallSlope != null) {
+    children.push(
+      React.createElement(Row, {
+        key: "ohlcRiseFallLegs",
+        style: { opacity: 0.85 },
+      }, [
+        "Legs: ",
+        React.createElement("span", {
+          key: "rise",
+          style: { color: "#1E88E5", fontWeight: 600 },
+        }, `rise ${riseState != null ? (riseState === 1 ? "extending" : "at low") : "—"} ${fmtLegSlope(riseSlope)}`),
+        " · ",
+        React.createElement("span", {
+          key: "fall",
+          style: { color: "#FB8C00", fontWeight: 600 },
+        }, `fall ${fallState != null ? (fallState === 1 ? "extending" : "at high") : "—"} ${fmtLegSlope(fallSlope)}`),
+      ]),
+    );
+  }
+  // The Gaps row's gap legs (read-time derived gap_low/gap_high): the
+  // close's distance from the window's rolling MIN/MAX valid close —
+  // the same whole-window extremes the slope lines anchor to. Gaps mode
+  // only (the Trendlines row's tooltip keeps the Δ-since-anchor rows).
+  if (ctx.roofFloorMode === "gaps") {
+    const gapLow = A.gapLow[idx];
+    const gapHigh = A.gapHigh[idx];
+    if (gapLow != null || gapHigh != null) {
+      children.push(
+        React.createElement(Row, {
+          key: "ohlcRangeGaps",
+          style: { opacity: 0.85 },
+        }, [
+          "Gap: ",
+          React.createElement("span", {
+            key: "gapLow",
+            style: { color: "#1E88E5", fontWeight: 600 },
+          }, `since low ${fmtSince(gapLow)}`),
+          " · ",
+          React.createElement("span", {
+            key: "gapHigh",
+            style: { color: "#FB8C00", fontWeight: 600 },
+          }, `since high ${fmtSince(gapHigh)}`),
+        ]),
+      );
+    }
   }
 }

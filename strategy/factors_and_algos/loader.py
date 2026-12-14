@@ -58,6 +58,17 @@ _LOAD_SOURCE_SQL = """
     LIMIT 1
 """
 
+_LOAD_BATCH_SQL = """
+    SELECT DISTINCT ON (sec_code)
+           sec_code, start_date, end_date, is_default, params
+    FROM strategy.algo_configs
+    WHERE sec_type = $1
+      AND sec_code = ANY($2::text[])
+      AND strategy_name = $3
+      AND $4::date BETWEEN start_date AND end_date
+    ORDER BY sec_code, start_date DESC
+"""
+
 
 class ConfigSource(BaseModel):
     """Provenance of the algo_configs row a run actually loaded.
@@ -162,6 +173,47 @@ async def load_config_source(
     )
 
 
+async def load_algo_configs_batch(
+    conn,
+    sec_type: str,
+    sec_codes: list[str],
+    strategy_name: str,
+    target_date: Optional[datetime.date] = None,
+) -> dict[str, tuple[Optional[dict], ConfigSource]]:
+    """Batch-load the active ``algo_configs`` row (params + ConfigSource)
+    for every code in ``sec_codes`` in ONE query.
+
+    Same selection rule as :func:`load_algo_config` /
+    :func:`load_config_source` (newest ``start_date`` whose range
+    contains ``target_date``). Codes with no matching row are omitted
+    from the returned dict (they resolve to code defaults).
+    """
+    if not sec_codes:
+        return {}
+    if target_date is None:
+        target_date = datetime.date.today()
+    rows = await conn.fetch(
+        _LOAD_BATCH_SQL, sec_type, list(sec_codes), strategy_name, target_date,
+    )
+    out: dict[str, tuple[Optional[dict], ConfigSource]] = {}
+    for row in rows:
+        params = _coerce_params(row["params"])
+        raw_version = (params or {}).get("params_version", 1)
+        try:
+            version = int(raw_version)
+        except (TypeError, ValueError):
+            version = 1
+        source = ConfigSource(
+            strategy_name=strategy_name,
+            start_date=row["start_date"],
+            end_date=row["end_date"],
+            is_default=bool(row["is_default"]),
+            params_version=version,
+        )
+        out[str(row["sec_code"])] = (params, source)
+    return out
+
+
 async def load_params(
     conn,
     algo_name: str,
@@ -236,7 +288,7 @@ async def ensure_default_config(
 
     Idempotent: skips when a default row already exists for this
     (sec_type, sec_code, strategy_name). Trained rows
-    (``is_default = FALSE``, written by ``_optm_engine.persist``) do
+    (``is_default = FALSE``, written by ``_kernel.train.persist``) do
     NOT suppress this — both coexist so the UI can show the algo
     defaults next to the trained configs. Returns True iff a row was
     inserted.
@@ -257,6 +309,7 @@ async def ensure_default_config(
 __all__ = [
     "ConfigSource",
     "load_algo_config",
+    "load_algo_configs_batch",
     "load_config_source",
     "load_params",
     "ensure_default_config",

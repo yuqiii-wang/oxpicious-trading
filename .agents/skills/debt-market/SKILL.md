@@ -1,6 +1,6 @@
 ---
 name: debt-market
-description: China debt / money-market domain map for the oxpicious-trading repo — the stats.debt_* tables + v_debt_daily (PBoC OMO reverse repo, outright repo 买断式逆回购, MLF, repo lifecycle, SHIBOR, ChinaBond/CGB yield curve, LPR) plus stats.pboc_oma policy notices, the builds/bond pipeline that fills them, GET /api/debt, the data_viz Debt page panels, and the derived analysis.debt_* tier (analysis.debt_analytics → the Analysis app's Debt tab at /analysis/debt: equity-bond premium 股债性价比, curve PCA, carry & roll-down, NCD vs policy rates), and the classification nav's debt mode over the bond SECURITIES (sector DEBT 债券 — bond indices + bond ETFs, section 8). Use whenever working on anything debt/bond/liquidity related — 债券, 国债, 逆回购, 买断式逆回购, MLF, SHIBOR, LPR, 央行公开市场操作, 公开市场业务公告, yield curve, the Debt Market page, /api/debt, a new debt_*/pboc_oma metric, or the debt analytics (DR007 carry, 骑乘, PCA factors, 股债性价比, NCD−MLF) — even if the user just says "debt", "bond", "债", "rates", or names one instrument.
+description: China debt / money-market domain map for the oxpicious-trading repo — the stats.debt_* tables + v_debt_daily (PBoC OMO reverse repo, outright repo 买断式逆回购, MLF, repo lifecycle, SHIBOR, ChinaBond/CGB yield curve, LPR) plus stats.pboc_oma policy notices, the builds/bond pipeline that fills them, GET /api/debt, the data_viz Debt page panels (the MARKET side) and the Macro page's CN region /dataviz/macro (the PBoC POLICY side — the OMO / outright repo / MLF / LPR panels + the notices strip, split from the Debt page 2026-12-04 and merged with the US / Global macro tabs into the one nav-driven Macro page the same day; its series are the CN branch of stats.macro_classification, typed `macro` through stats.v_cn_macro_series) — plus, in that CN region since 2026-12-05, the PBoC MONTHLY STATISTICS (社会融资规模 AFRE flow + stock, 存款性公司概览 money & credit M0/M1/M2, 官方储备资产, 境外人民币资产: the stats.pboc_* month-end tables + stats.v_pboc_monthly, the builds/pboc_stats pipeline fed by downloads.macro.pboc.stats, GET /api/pboc/stats and the seven monthly panels), and the derived analysis.debt_* tier (analysis.debt_analytics → the Analysis app's Debt tab at /analysis/debt: equity-bond premium 股债性价比, curve PCA, carry & roll-down, NCD vs policy rates), and the classification nav's debt mode over the bond SECURITIES (sector DEBT 债券 — bond indices + bond ETFs, section 8). Use whenever working on anything debt/bond/liquidity related — 债券, 国债, 逆回购, 买断式逆回购, MLF, SHIBOR, LPR, 央行公开市场操作, 公开市场业务公告, yield curve, the Debt Market page, the Macro page's CN region, /api/debt, a new debt_*/pboc_oma metric, or the debt analytics (DR007 carry, 骑乘, PCA factors, 股债性价比, NCD−MLF) — even if the user just says "debt", "bond", "债", "rates", "cn macro", or names one instrument — or anything of the PBoC monthly statistics (社会融资 / 社融 / AFRE, M0 / M1 / M2, 货币信贷, 存款性公司概览, 官方储备 / 外汇储备 / 黄金储备, 境外人民币资产, pboc_stats, /api/pboc).
 ---
 
 # Debt market (PBoC liquidity + rates) conventions
@@ -22,7 +22,41 @@ established vocabulary:
 
 - **Pipeline** `builds/bond` (`python -m builds.bond`) — named "bond"
 - **DB tables** `stats.debt_*` + `stats.pboc_oma` — named "debt"
-- **UI page** "Debt Market" at `/dataviz/debt` + API `/api/debt`
+- **UI — TWO pages since 2026-12-04** (user-directed "the cn macro sits in
+  parallel with global macro and us macro in data viz as a new tag with
+  classified cn macro" + "study what is more for debt vs for cn macro, the
+  split some into cn macro", then "merge the three cn us global macro as
+  one macro in data viz UI, then classification nav show scope macro by
+  which to dynamically show the content"), split by the policy-vs-market
+  line: the **Debt Market** page `/dataviz/debt` = the MARKET side (SHIBOR,
+  repo fixings FR/FDR, ChinaBond yield curves, CDS); the PBoC POLICY side =
+  the **CN region** (L1 `CN` 中国宏观) of the one **Macro** page
+  `/dataviz/macro` — the former Global Macro / US Macro / CN Macro tabs
+  merged the same day: the classification nav (scope `macro`: region →
+  asset class → series) picks the panels of the US / Global / CN regions
+  (`data_viz/src/dataviz/features/macro/regions.ts`; `/dataviz/usmacro`
+  and `/dataviz/cnmacro` redirect there). The CN region has TWO SIDES, each
+  mounted only when the selection resolves to one of its panels
+  (`features/cnmacro/CnMacroRegion.tsx`; user-directed 2026-12-05 "put PBoC
+  Open Market Announcements in a proper place for it is always present
+  regardless of what industry clicked"): the **policy side** = the
+  公开市场业务公告 notices strip ABOVE the OMO 7d/1d + repo lifecycle,
+  Outright Repo / MLF and LPR panels (the strip annotates those charts — a
+  社会融资 / 货币信贷 / 官方储备 pick shows neither the strip nor the daily
+  payload's fetch), and — since 2026-12-05 — the **monthly statistics**
+  side (seven panels, `features/cnmacro/monthly/`; the head-tag section
+  below).
+  Debt and the CN region's policy panels read the same `GET /api/debt` (+
+  `/api/debt/oma`) — those panels have NO endpoint of their own and are
+  covered by the same `data_viz.debt` daily check; the monthly section has
+  its own endpoint (`GET /api/pboc/stats`) and its own non-daily check
+  (`builds/pboc_stats` → `pboc_stats_fresh`, max age 65 days). The
+  PBoC-side series are ALSO the CN branch of the macro classification:
+  `stats.macro_classification` L1 `CN` 中国宏观 → 政策利率 / 流动性投放 /
+  社会融资 / 货币信贷 / 官方储备 / 境外人民币资产 (48 series, typed `macro`
+  = `sec_type` 5), defined once in `stats.v_cn_macro_series` (see the
+  head-tag section below).
+- **API** `/api/debt` (shared by both pages)
 - **Derived tier** `analysis/debt_analytics` → `analysis.debt_*` → the
   Analysis app's "Debt" tab at `/analysis/debt` + `/api/analysis/debt/*`
   (section 7 — the same "debt" name, one level up)
@@ -34,6 +68,13 @@ Chain: download scripts produce source CSVs (`instruments_combined.csv`,
 reconstructs one row per trading day (JOIN on
 date, `database/sql/stats/99_reconstruct_views.sql`) → `GET /api/debt` →
 `DebtPage.tsx` panels.
+
+Monthly chain (the CN region's monthly statistics, 2026-12-05):
+`downloads.macro.pboc.stats` (the PBoC 调查统计司 five monthly tables, one
+living year file each under `temps/pboc_stats/`) → `builds/pboc_stats`
+(`stats.pboc_monthly_identity` + five `stats.pboc_*` satellites) →
+`stats.v_pboc_monthly` (77 columns, one row per month-end) →
+`GET /api/pboc/stats` → the CN region's `features/cnmacro/monthly/` panels.
 
 ### Table inventory
 
@@ -48,14 +89,199 @@ date, `database/sql/stats/99_reconstruct_views.sql`) → `GET /api/debt` →
 | `stats.debt_shibor` | SHIBOR fixings, 8 tenors O/N…1Y | view+API narrow to 6 (skip 2w, 9m) |
 | `stats.debt_treasury` | CGB yield curve, cb_0d…cb_50y (17 tenors) | view+API narrow to 1y/5y/10y/30y |
 | `stats.debt_credit_curve` | ChinaBond CREDIT curves, LONG format `(date, credit_curve, tenor)` × yield_pct + spread_pct | 12 curves (mtn/lgbv/t2/ncd × 3 grades), codes via `credit_curve`/`bond_tenor` label_dim domains; NOT in v_debt_daily (own long grain) |
+| `stats.debt_cds` | ChinaMoney CDS indexes (CFETS-SHCH CDS指数), LONG format `(date, cds_index, tenor)` × index_bp (added 2026-12-04) | 5 indexes (high_grade / private_ent / yrd / sci_tech / carbon_neutral) × 8 tenors 3M..5Y quoted in bp; codes via `cds_index`/`bond_tenor` label_dim domains; NOT in v_debt_daily (own long grain); source `downloads.bond.cds` (daily snapshot + paged CDSIndexHis month chunks, ONE calendar month per request / ~50 rows per page, history starts 2025-12-03) + `downloads.bond.cds.archive` (downloads_once full-depth walk); `cds.py` builder is a LEAF_SPECS leaf with its own 3-column PK |
 | `stats.debt_lpr` | monthly LPR 1Y + 5Y+ | one row per announcement date, sparse by design |
 | `stats.pboc_oma` | PBoC policy notices 公开市场业务公告 | PK `(date, title)`, **no FK to debt_identity** (announcements can fall on non-trading days) |
 
+### Domain head-tag vocabulary — `cn macro` vs `debt` (KG banners, user-directed 2026-12-04)
+
+The family's KG payloads (the `-- tags:` banner line each DDL file carries,
+per `kg-db-semantics`) hold exactly ONE domain head tag — the former single
+`debt, 债券` head was split by each item's semantics:
+
+- **`cn macro, 中国宏观`** — what the PBoC DOES: its operations and
+  administered rates, never a market-traded price. `stats.debt_omo`,
+  `stats.debt_outright_repo`, `stats.debt_mlf`, `stats.debt_repo` (the
+  injected-liquidity stock), `stats.debt_lpr`, `stats.pboc_oma`, and its
+  published monthly STATISTICS: `stats.pboc_monthly_identity`,
+  `stats.pboc_afre_flow`, `stats.pboc_afre_stock`,
+  `stats.pboc_depository_corp_survey`, `stats.pboc_official_reserve`,
+  `stats.pboc_overseas_rmb_assets` + the view `stats.v_pboc_monthly`.
+- **`debt, 债券`** — the debt & rates MARKET: market-determined fixings,
+  curves, credit and everything derived from them. `stats.debt_shibor`,
+  `stats.debt_repo_fixing` (FR/FDR are market quotes even though FDR007
+  anchors on the policy rate), `stats.debt_treasury`,
+  `stats.debt_credit_curve`, `stats.debt_cds`, `stats.debt_calendar`,
+  `stats.debt_identity`, `static.debt_classification`, every
+  `analysis.debt_*` table and `analysis.oracle_signals` (the debt-curve
+  oracle — it carries the head too, though "oracle" leads its own tags).
+  The hand-seeded `stats.v_debt_daily` view entity stays here: it IS the
+  debt-market record.
+
+The line is the same policy-vs-market split section 2 draws (OMO/LPR =
+policy side; SHIBOR/CGB yields = market side). A NEW table's banner picks
+its head by that test — administered / operated by the PBoC → `cn macro`;
+traded / fixed by the market → `debt`. Instrument-level tags (逆回购, MLF,
+流动性, 央行 …) always stay on both sides, so cross-domain queries still
+hit. Verify after retagging: `python -m llm_agents.kg.static_rules` (or
+let the read-time freshness gate pick banner edits up), then probe
+`llm.kg_entities` — the standing check is
+`temp_scripts/kg_debt_tags_split_check_2026-12-04.py`.
+
+**The split is a UI + classification split too (2026-12-04).** The
+`cn macro` side is the CN region (L1 中国宏观) of the DataViz **Macro**
+page (`/dataviz/macro` — the PBoC panels, mounted by the classification
+nav's selection; see section 1) AND the CN branch of the macro
+classification, typed `macro` end to end:
+
+- `database/sec_statics/macro_classification.json` L1 `CN` 中国宏观 → L2
+  `CN_POLICY_RATE` 政策利率 (`omo_rate`, `omo_rate_1d`, `mlf_rate`,
+  `lpr_1y`, `lpr_5y`) + `CN_LIQUIDITY` 流动性投放 (`omo_quantity`,
+  `omo_quantity_1d`, `repo_net_injection`, `repo_cumulative`,
+  `outright_repo_quantity`, `mlf_quantity`) — the PBoC policy side, with
+  `macro_source` codes 4–8 naming the backing table (`debt_omo`,
+  `debt_repo`, `debt_outright_repo`, `debt_mlf`, `debt_lpr`) — and, since
+  2026-12-05, the four MONTHLY-statistics classes: `CN_SOCIAL_FINANCING`
+  社会融资 (the 11 AFRE flow items + `afre_stock` /
+  `afre_stock_growth_pct`), `CN_MONEY_CREDIT` 货币信贷 (`m2`, `m1`, `m0`,
+  their `*_yoy_pct`, `quasi_money`, `domestic_credit`, the three
+  `claims_on_*`, `net_foreign_assets`), `CN_OFFICIAL_RESERVE` 官方储备
+  (`reserve_fx`, `reserve_gold`, `reserve_gold_10k_oz`,
+  `reserve_imf_position`, `reserve_sdr_holdings`, `reserve_other`,
+  `reserve_total`) and `CN_FOREIGN_HOLDING` 境外人民币资产 (the four
+  `overseas_*` holdings + `overseas_total`) — `macro_source` codes 9–13
+  (`pboc_afre_flow`, `pboc_afre_stock`, `pboc_official_reserve`,
+  `pboc_depository_corp_survey`, `pboc_overseas_rmb_assets`). 48 CN
+  series in all; a monthly code IS its `stats.v_pboc_monthly` column.
+- `stats.v_cn_macro_series` (`database/sql/stats/cn_macro_series.sql`) is
+  the SINGLE home of the CN series' physical definition — one
+  `(code, date, close, open, high, low, is_ohl_estimated)` branch per
+  series (close = the level, a rate or an amount; NULL OHLC; a row only
+  where the column is not NULL). Every macro consumer reads that view —
+  never re-enumerate the PBoC columns: `stats.v_macro_series_identity`
+  (the macro run scope's identity), the mov_ave_spread source fetch +
+  `config/price_sources.py`, the MA-Spread chart source
+  (`api/services/analysis/mov-ave-spreads/sec-sources.ts`), and the
+  classification coverage (`builds/classification/sector_industry/macro/
+  coverage.sql` groups the identity view by code). ADDING a CN series = one
+  item in the JSON + one branch in the view (+ a `macro_source` label if it
+  comes from a new table), then two runs THROUGH THE SERVICE API (Monitor ▸
+  Run / `POST /api/monitor/stream/run` — never hand `python -m`,
+  `service-run-trigger`): `builds.classification` (the nav serves
+  `stats.macro_classification`, which only this build refreshes) and
+  `analysis.mov_ave_spread` with args `--sec-type macro --backfill` (the
+  additive history convergence; a plain nightly run only computes the
+  newest dates and logs the rest as backlog).
+- Sparse series carry observation dates only (LPR monthly; `mlf_rate` /
+  `mlf_quantity` end 2024-08-26 in this repo → inactive by coverage →
+  hidden from the macro nav, which serves `is_active = TRUE` only).
+- `stats.pboc_oma` (notices) is NOT a series: it is the Macro page's
+  CN-region notices strip.
+
+### The PBoC monthly statistics (2026-12-05) — 社会融资 / 货币信贷 / 官方储备 / 境外人民币资产
+
+The PBoC 调查统计司 publishes five monthly tables; each is one
+`stats.pboc_*` satellite keyed by `date` (calendar month-end, FK →
+`stats.pboc_monthly_identity`), joined by `stats.v_pboc_monthly` into one
+row per month-end from 2020-01:
+
+| Table | Content | Units |
+|---|---|---|
+| `stats.pboc_afre_flow` | 社会融资规模增量 — the total + its 10 published items (`afre_rmb_loans` … `afre_loans_written_off`) | 元 (2026-12-09 consolidation; published 亿元, ×1e8 at build) |
+| `stats.pboc_afre_stock` | 社会融资规模存量 — the total, its published YoY, and `<item>_stock` / `<item>_growth_pct` per item | 元 (published 万亿元, ×1e12) / % |
+| `stats.pboc_depository_corp_survey` | 存款性公司概览 — money (`m2`, `m1`, `m0`, `quasi_money`), deposits, credit (`domestic_credit`, the three `claims_on_*`), `net_foreign_assets` … | 元 (published 亿元, ×1e8) |
+| `stats.pboc_official_reserve` | 官方储备资产 — forex / gold / IMF position / SDR / other, each with its `*_sdr` twin, + `reserve_gold_10k_oz` | 亿美元, 亿SDR, 万盎司 — foreign-denominated, NEVER rescaled (the unit-consolidation exemption) |
+| `stats.pboc_overseas_rmb_assets` | 境外机构和个人持有境内人民币金融资产 — bonds / equities / loans / deposits | 元 (published 亿元, ×1e8) |
+
+- **Derived columns live in the build, never the UI**: `m0_yoy_pct` /
+  `m1_yoy_pct` / `m2_yoy_pct` and `overseas_total` (the exact four-way sum).
+- **M1 caliber break (2025-01)**: the PBoC redefined M1 (personal demand
+  deposits + non-bank payment provisions joined it) — the level jumps
+  670,959 → 1,124,457. The 2025 survey file carries a comparable-caliber
+  appendix for 2024 (`m1_comparable_balance`, `m1_comparable_yoy_pct`).
+  The build measures every 2025+ `m1_yoy_pct` against the comparable 2024
+  base, so 2025-01 reads +0.4% (the PBoC's own print), never +62%. The
+  deposit rows changed shape at 2025 (单位活期/定期存款 → 活期/定期存款;
+  个人存款 ends 2024) — hence the substituted series set (37, not 38).
+- **Living files**: every year file is republished under a new URL at each
+  monthly release (a republication may switch `.xls` ↔ `.xlsx`, and July's
+  AFRE total was revised 14,017 → 14,068). The downloader refreshes the
+  living years each run (`REFRESH_LOOKBACK_YEARS`, re-fetch in place when
+  the meta sidecar's `source_url` is stale); the build re-upserts the
+  newest `REFRESH_MONTHS = 3` month-ends on every run and the missing ones
+  (`--force` truncates the satellites, then the identity). Never delete
+  anything under `temps/pboc_stats/` — `paths.discover_source_files` picks
+  the newest-download original of a target and its converted CSVs.
+- **Parser quirks** (`builds/pboc_stats/csv_converter.py`): `afre_flow` is
+  months-in-ROWS, the rest months-in-COLUMNS; October prints as `2026.1`;
+  numbers carry NBSPs or an Excel text-prefix apostrophe (`'-3.00`); the
+  gold weight rides an unlabeled `7419万盎司` row; a numeric cell can be
+  `YYYY.M`-shaped (a gold value of `3695.82`), so a month header is
+  recognized by the month SEQUENCE it reads as, never by the token pattern.
+- **Orchestration**: `downloads.macro.pboc.stats` (downloads_monthly step
+  1) → `builds.pboc_stats` (builds_monthly step 2), monthly pass on the
+  1st; the non-daily check `pboc_stats_fresh` (65-day max age — the PBoC
+  publishes ~the 13th, a month after the reference month).
+- **Analysis coverage**: the 37 classified monthly codes are `macro`-typed
+  series of `analysis.mov_ave_spread` (its macro scope reads
+  `stats.v_macro_series_identity`). That pipeline keeps only the ACTIVE
+  universe — codes with an observation inside the scope's recent
+  trading-day window: 22 by default, 70 for `macro`
+  (`RECENT_TRADING_DAYS_BY_SEC_TYPE`, `analysis/mov_ave_spread/config/
+  pipeline.py`, 2026-12-05). A month-end series' newest row is 25
+  trading days old mid-month, 45 on a month's last trading day under the
+  1st-of-the-month pass, and the overseas table's (one month earlier)
+  67 — inside the default window every monthly code dropped out for part
+  of each month: skipped by incremental runs, purged-but-not-recomputed
+  by a force. A new code's history is converged by the SCOPED force
+  (`--sec-type macro --force` through the service API — never the
+  full-universe one), and verified per code, not per run.
+- **API / UI**: `GET /api/pboc/stats` (`data_viz/api/services/market/
+  pboc.service.ts`; views under `database/sql_views/data_viz/api/services/
+  pboc/`) serves all 76 numeric columns — selected, transformed and typed
+  from the ONE `PBOC_MONTHLY_FIELDS` list (`data_viz/shared/types.ts`). The
+  CN region mounts `features/cnmacro/monthly/` only when a monthly panel
+  is selected (`PbocMonthlySection`, its own fetch, own chart group
+  `cnmacro-monthly`); the seven panels — `afre-flow`, `afre-stock`,
+  `money`, `money-growth`, `credit`, `reserve`, `overseas` — declare their
+  classified codes in `features/cnmacro/panels.ts`
+  (`CN_MACRO_MONTHLY_PANELS`) from the palette's PBoC series constants.
+- **Series focus** (user-directed 2026-12-05 "should react to
+  classification nav clicked btn to only show that item plot"): the nav's
+  series (L3) pick reaches the region as `focusCode` (`MacroRegionProps`;
+  the resolver `features/macro/regions.ts` carries the canonical code on
+  its series branch) and every monthly panel plotting that code NARROWS to
+  it (`focusSeries` in `features/cnmacro/monthly/shared.ts`): the ONE
+  series on ONE visible axis named in its own unit — whatever axis it
+  usually rides (M0, the gold weight in 万盎司) — in its own color, the
+  legend dropped (`legendOverride`), the subtitle `focusNote` ("Focused on
+  … — pick the class to see the whole panel"). A panel that does not plot
+  the code is not mounted (the registry's `codes` decide). Two calibers of
+  one measure stay together — the `m1_yoy_pct` pick keeps the pre-revision
+  line and the revision markLine. The AFRE items are classified as their
+  FLOW codes only (`afre_*`; the `*_stock` item columns are view-only), so
+  an item pick narrows the flow panel alone and the stock panel narrows
+  only to its total / growth. `strictNullChecks` is OFF
+  (`data_viz/tsconfig.json`): a `focused.color` read on an UNfocused render
+  is a blank-page runtime TypeError, not a tsc error — guard every focused
+  read (`isColored(focused)` is null-safe by contract).
+  Chart rules learned here: a stacked-composition axis must start at ZERO
+  (`leftAxis(…, { fromZero: true })` — a scaled axis hides the stack's
+  bottom segment, e.g. an entire equities band), the AFRE items are 其中
+  (of which — the total line sits above the stack), and the M1 revision is
+  marked on both the level and the growth panel, data-driven from
+  `m1_comparable_balance`. AI-Ask docs: `ui.pboc.<panel>` in
+  `database/sql/static/docs/static/32_ui_pboc_monthly.sql`.
+
 ## 2. Financial semantics (units, cadence, markers)
 
-- **Units**: quantities are 亿 (100M yuan) straight from the source bulletins;
-  rates are all in %. Charts annotate `fmtNum(v) + "亿"` and `fmtPct(v)` —
-  keep that pairing for any new series.
+- **Units (2026-12-09 unit consolidation)**: every quantity column — the
+  debt money-market quantities (`omo_quantity*`, `mlf_quantity`,
+  `outright_repo_quantity`, `repo_*`) AND the PBoC monthly-statistics CNY
+  amounts — stores **yuan (元)**; the builds scale the sources' 亿元 /
+  万亿元 at parse (`builds._commons.units`). The UI converts for display:
+  charts annotate `fmtNum(v / 1e8) + "亿"` and `fmtPct(v)` — keep that
+  pairing for any new series. Reserve assets stay 亿美元 / 亿SDR / 万盎司.
 - **`omo_rate` is the 7-day reverse-repo POLICY rate** (the auction price, now
   a fixed rate) — not a market-determined fixing. SHIBOR/CGB yields are the
   market side; OMO/LPR are the policy side. Keep the two groups visually
@@ -107,6 +333,30 @@ date, `database/sql/stats/99_reconstruct_views.sql`) → `GET /api/debt` →
   `bond_tenor` for source-format noise. The T2/城投/中短票 curves are
   到期 (yield-to-maturity) type — the public site has no 行权 (to-call)
   variant.
+- **CDS indexes (`stats.debt_cds`, added 2026-12-04)**: the interbank
+  credit default swap index family chinamoney.com.cn/chinese/cdsindx
+  publishes (CFETS-SHCH CDS指数). LONG format, PK
+  `(date, cds_index, tenor)` — SMALLINT label codes (`cds_index` /
+  `bond_tenor` domains; ORDER BY tenor is the term structure as
+  everywhere). `index_bp` = the day's quote in basis points (the source's
+  价格(BP), field cdIndxVl) — a RISING quote = widening perceived credit
+  risk of the index basket (it tracks the cost of insuring the basket
+  against default). Five indexes: high_grade (CFETS-SHCH-GTHT高等级, the
+  strongest issuers), private_ent (民企, the stress gauge), yrd /
+  sci_tech / carbon_neutral (the three thematic CBR indexes); 民企 −
+  高等级 is the internal credit stratification read. Each index publishes
+  a SUBSET of the eight tenors (高等级 has no 9M; 民企/长三角 no 4Y) — a
+  missing (index, tenor) row is "not published", not a gap. The family
+  launched 2025-12-03 — `CDS_ANCHOR_START` in the downloader anchors both
+  services there because the CDSIndexHis endpoint serves nothing older.
+  Downloads caps: ONE calendar month per history request (只提供一个月
+  历史数据查询及下载 past the span) and ~50 rows per page (pageSize 100
+  403s) — hence per-index MONTH chunk files (`cds_his_<slug>_*.json+csv`,
+  trailing chunk keyed to its month end) under temps/chinamoney/cds/.
+  The daily cycle is snapshot-first (the static CDSIndex.json day-quote —
+  one request, all five indexes — merged into its month chunk) then the
+  ChunkCoverage-gated history walk; the archive (downloads_once
+  `downloads.bond.cds.archive`) re-walks every month chunk by overwrite.
 - **Credit incremental is OWN-KEY (pipeline step 2c)**: the credit table
   diffs against its own `(date, credit_curve, tenor)` key set. Its INSERT
   is deferred to step 5, after the identity rows —
@@ -162,8 +412,15 @@ A new debt column/tenor/panel is a cross-tier change. In order:
    a new COLUMN still needs `--force` once to backfill existing rows).
 6. **UI**: series const in `data_viz/src/theme/chart-palette.ts`
    (`SHIBOR_SERIES` / `CHINABOND_SERIES` / `LPR_SERIES` pattern: col + label +
-   MUTED_PALETTE color), then a panel in
-   `data_viz/src/dataviz/features/debt/DebtPage.tsx` built on `buildBaseOption`.
+   MUTED_PALETTE color), then a panel on the page that OWNS the side (the
+   2026-12-04 split, section 1): a MARKET-side metric in
+   `data_viz/src/dataviz/features/debt/DebtPage.tsx`, a PBoC-side one in
+   `data_viz/src/dataviz/features/cnmacro/` (both built on the debt
+   feature's `buildBaseOption`; the PBoC-side panels ride
+   `CNMACRO_CHART_GROUP`) — and declare the series on its panel in
+   `features/cnmacro/panels.ts`, or the Macro page's classification nav
+   cannot resolve the series to its panel. A PBoC-side series is ALSO a
+   CN macro classification item (the head-tag section above).
 7. **AI-Ask docs** (optional): a `ui.debt.<id>` row in
    `database/sql/static/docs/static/30_ui_derivatives_market.sql` (DELETE +
    INSERT seed per that file's convention), referenced via `useDocs()`.
@@ -179,38 +436,65 @@ A new debt column/tenor/panel is a cross-tier change. In order:
 The page inherits `ui-charts` (`BaseChart`, `baseChartOption`,
 `useChartThemeMode`); these are the family-specific rules:
 
-- **One fetch for the five rate/ops panels**: `fetchDebtDaily(undefined,
-  undefined)` → full history, `{dates, rows, minDate, maxDate}`; the OMA strip
-  fetches `/api/debt/oma` separately (small table, always full).
-- **Crosshair sync**: every panel passes `group="debt"` so ECharts links the
-  axisPointer across panels (the React mirror of matplotlib `sharex=True`).
+- **One fetch per page**: `fetchDebtDaily(undefined, undefined)` → full
+  history, `{dates, rows, minDate, maxDate}` — the Debt page's four market
+  panels and the Macro page's CN region each ride ONE such page-/region-
+  level fetch. A nav-driven REGION mounts each side's fetch only when one
+  of its panels is selected (the CN region: `CnPolicyPanels` — the strip,
+  the three PBoC policy panels and their `fetchDebtDaily` — vs
+  `PbocMonthlySection` with its own `fetchPbocStats()`): a component the
+  selection does not need must stay UNMOUNTED, because `useChartData` has
+  no skip — never leave a side mounted "always" (the OMA strip used to sit
+  above every class pick, 2026-12-05). The OMA strip fetches `/api/debt/oma`
+  separately (small table, always full) and belongs to the policy side.
+- **Crosshair sync**: every panel passes its page's connect group —
+  `group="debt"` (Debt) / `group="cnmacro"` (the Macro page's CN region;
+  its US and Global regions ride `usmacro` / `macro`), each registered
+  once in `src/main.tsx` — so ECharts links the axisPointer across the
+  page's / region's panels (the React mirror of matplotlib `sharex=True`).
+  A MONTH-END calendar rides its own group: the CN region's monthly panels
+  pass `cnmacro-monthly`.
 - **Date x ticks**: `dateTickFilter` (`shared/charts/dateTicks.ts`) with the
   zoom-aware granularity from `useDateTickGranularity` (month / quarter /
   year — it widens the ticks as the slider zooms in), wired through
   `buildBaseOption`'s `tickGranularity`. Don't replace it with ECharts auto
   interval. (The old fixed `quarterTickFilter` no longer exists.)
-- **PBoC ops as tooltip info, not markLines**: `buildMarkerMap` builds a
+- **PBoC ops as tooltip info, not markLines**: `buildMarkerMap`
+  (`data_viz/src/lib/debtMarkers.ts`, shared by BOTH pages) builds a
   date → info-strings map (outright repo, MLF, overnight ops incl. the 亿
-  quantities) shown inside the tooltip; `buildMarkerMarkLines` still exists
-  for dense vertical lines but the tooltip treatment is the default. Colors:
+  quantities) shown inside the tooltip — on the Debt page it is CONTEXT on
+  the market panels; `buildMarkerMarkLines` still exists for dense vertical
+  lines but the tooltip treatment is the default. Colors:
   MLF = `MUTED_PALETTE[1]` (orange), outright = `MUTED_PALETTE[3]` (red) —
   same convention as the Python side; keep both sides aligned.
-- **Sparse policy rates render as step lines** (LPR, overnight OMO):
-  `step: "end"` (the new rate is effective from the next day),
+- **Sparse policy rates render as step lines** (LPR, overnight OMO — the
+  Macro page's CN region): `step: "end"` (the new rate is effective from the next day),
   `connectNulls: true`, `showSymbol: false` plus a `symbolSize` function that
   returns 6 only when the value is non-null — markers appear exactly on
   announcement/operation days.
-- **Axis freeze across the OMO 1d/7d toggle**: compute min/max from the UNION
-  of both rate series with a 5% pad and pin them explicitly — otherwise the
-  sparse flat 1.65 overnight line rescales the axis on every switch.
+- **Axis freeze across the OMO 1d/7d toggle** (Macro page, CN region): compute
+  min/max from the UNION of both rate series with a 5% pad and pin them
+  explicitly — otherwise the sparse flat 1.65 overnight line rescales the
+  axis on every switch.
 - **Refresh**: `invalidateCacheForUrl("/api/debt")` + `refresh()` at page
-  level (one cache key covers all five panels); the OMA strip has its own
-  plot-level refresh button and cache key.
-- **AI-Ask specs** use `useDocs()` with doc ids `ui.debt.oml` (outright/MLF
-  panel), `ui.debt.omo-7d`, `ui.debt.omo-1d` (the toggle swaps doc ids),
-  `ui.debt.shibor`, `ui.debt.frr` (repo fixings panel), `ui.debt.cgb`,
-  `ui.debt.lpr` — plus the Analysis tab's four (section 7), all in the same
-  seed file.
+  level on the Debt page (the one cache key covers the page's `/api/debt`
+  panels — it is shared with the Macro page's CN region, so a refresh on
+  either re-reads for both); on the Macro page the nav's Refresh does it
+  (`invalidatePanelCaches` in `MacroPage.tsx`, then `refreshKey` re-runs the
+  region's fetch); the OMA
+  strip has its own plot-level refresh button and cache key; the monthly
+  section's `/api/pboc` cache rides the same `invalidatePanelCaches`.
+- **AI-Ask specs** use `useDocs()` with doc ids `ui.debt.oml`
+  (outright/MLF panel), `ui.debt.omo-7d`, `ui.debt.omo-1d` (the toggle swaps
+  doc ids), `ui.debt.lpr` — these four belong to the Macro page's CN-region
+  panels (the ids were kept on the 2026-12-04 move) — plus the Debt page's
+  `ui.debt.shibor`, `ui.debt.frr` (repo fixings panel), `ui.debt.cgb`, the
+  `ui.debt.credit-*` family, `ui.debt.cds`, and the Analysis tab's (section
+  7), all in the same seed file. The monthly panels use their own prefix,
+  `ui.pboc.<panel>` (`afre-flow` / `afre-stock` / `money` / `money-growth` /
+  `credit` / `reserve` / `overseas`), seeded by
+  `database/sql/static/docs/static/32_ui_pboc_monthly.sql` and read through
+  `usePanelDocs` (`features/cnmacro/monthly/shared.ts`).
 
 ## 6. Guardrails
 
@@ -250,11 +534,11 @@ the multi-chart pages), API `routes/analysis/debt.ts` +
 |---|---|---|
 | `analysis.debt_equity_premium` | `(code, date)` — the 10 study indices nightly + any index built on demand | 股债性价比: `100/PE − cb_10y` + rolling 756-row mean / std / z + expanding percentile (≥ 250 obs). Follows `analysis.pe`'s index stage (weekly PE cadence — trails the debt frontier by days, by design) |
 | `analysis.debt_stock_bond_seesaw` | `(code, date)` — the 10 study indices nightly + any index built on demand | 股债跷跷板 (added 2026-11-29): the index's daily return against the CGB yield CHANGE at 1Y / 5Y / 10Y / 30Y — rolling corr / beta over 20 / 60 / 120 rows (≥ half a window of pairs), the expanding corr (≥ 120 pairs) and the calendar-year YTD corr (≥ 20 pairs). POSITIVE = the see-saw (stocks up → yields up). Source `stats.index_basic_stats.close`; `corr_10y_60` is the headline |
-| `analysis.debt_curve_pca` | `date` | level / slope / curvature PCA of the treasury curve's DAILY CHANGES over the nine tenors 1Y–30Y. Point-in-time (expanding-window loadings, no look-ahead); scores cumulative since 2020-01-02, restated on named metrics (level → average yield, slope → 30Y−1Y, curvature → 2Y−½(1Y+30Y)); variance shares (~76 / 12 / 5 %) |
-| `analysis.debt_curve_pca_loadings` | `(date, tenor)` | the day's unit-norm loadings per tenor (`bond_tenor` SMALLINT code; FK → `debt_curve_pca(date)`) |
+| `analysis.debt_curve_pca` | `date` | level / slope / curvature PCA of the treasury curve's DAILY CHANGES over the nine tenors 1Y–30Y. Point-in-time (expanding-window fit, no look-ahead); scores cumulative since 2020-01-02, restated on named metrics (level → average yield, slope → 30Y−1Y, curvature → 2Y−½(1Y+30Y)); the variance shares kept are `var_share_slope` (the one per-factor share with measured content — the beyond-calm regime ordering, the 2026-12-06 study's lead) + `var_share_top3` (~93%, the decomposition-quality metric). SIMPLIFIED 2026-12-06 (user-directed "only keep evidenced data"): the near-constant `var_share_level` (~76) / `var_share_curvature` (~5) columns and the whole `analysis.debt_curve_pca_loadings` table (the day's per-tenor unit-norm loadings, a UI-panel-only companion never used by any study) were DROPPED — table dropped by one-time migration SQL, DDL file deleted, the loadings stay internal to the step (the projections need them). The 2026-12-06 study verdict (temp_scripts/treasury_curve_pca_signal_study*_2026-12-06.*): the card stays VIEW-ONLY — no signal family ships; the quadrant spread 牛陡>熊平 is real-yet-fragile at fwd20 and subsumed by the shipped level rule; the curvature/butterfly pocket's increment is unresolved (placebo + post-2024 concentration); the equity regime read and variance-share timing died under honest (block-bootstrap) CIs |
 | `analysis.debt_carry` | `date` | `carry_T = y_T − FDR007`; `rolldown_T = (y_T − y_{T−1Y}) × D_mod(T)` (par-bond modified duration, the one-year-shorter yield read LINEARLY between published tenors — a chord approximation of ChinaBond's Hermite curve); `excess_return_T` = carry + roll-down (1Y = carry only). FDR007 is the fixing, NOT the all-day DR007 weighted average |
 | `analysis.debt_ncd_policy_spread` | `date` | the 1Y NCD curves (AAA / AA+ / AA) against the MLF and 7D OMO policy-rate STEPS — the latest observation carried at most 62 calendar days, then NULL — plus the six spreads |
 | `analysis.debt_cn_us_spread` | `date` | 中美利差: the matched CGB / US Treasury yields (2Y / 5Y / 10Y / 30Y) + the CGB−UST spreads. The US leg rides `stats.us_treasury`'s US banking-day calendar → rows exist only on common dates (~1607 of 1722); spread_10y is the headline (negative since 2022) |
+| `analysis.debt_policy_bound` | `(curve, tenor, date)` | the POLICY-BOUND signal 政策利率边界 (added 2026-12-06): each ChinaBond yield series' spread to the policy LABEL rate P (the 7D OMO step through 2026-10-30, then the daily overnight reverse repo's fixed 1.25% from 2026-11-02 — 公告[2026]第13号 re-anchored the main policy rate; the single-rate MLF record ended 2025-02-25 and bounds nothing), its trailing-504-session band lines (P + q05/q95 of the PRIOR spreads — the NCD/bond yields' lower/upper bound vs policy), the spread's percentile rank, and the Touch-type stance machine on the rank (BUY entering the top zone ≥ 85%, SELL entering the floor zone ≤ 15% — the debt axiom; stance/event are 'action' codes 0 buy \| 1 sell). The Short-Term Movs debt panel's Policy Bound type renders THESE rows (user-directed "update py logic and sql, ui should do little computation" — the client-side evaluator shipped earlier the same day was retired). Study: `temp_scripts/debt_policy_bounds_stage{1,2,2b}_2026-12-06.py` — NCD mean-reverts both ways around the band (+0.46%/yr stance spread, placebo +0.04; never below policy since 2024, 2026 min +0.3bp), Credit ≥1Y pays the BUY side (+3.14%/yr, OOS +3.35, placebo +0.35) with sells negative, CGB reads context (+1.15% ≈ placebo — the 2022-23 high-spread regime put the 2024-02 floor event at +62bp); marker audit BUY 84–100th / SELL 9.5–19.5 local pct. Served `GET /api/analysis/debt/policy-bound`; rows reproduce the study's reference events exactly (`temp_scripts/verify_policy_bound_db_2026-12-06.py`) |
 
 Rules that are easy to get wrong:
 
@@ -300,8 +584,8 @@ Rules that are easy to get wrong:
   深证成指 has no PE anywhere in the repo) — superseded the same day by
   the full-universe rule (the table holds every index; a consumer asks
   for its slice: the hedge_pairs DEBT mode reads the FLAGSHIPS'
-  premiums, the ERP amplifier its `AMP_ERP_SOURCE_CODE` premium — section
-  10). The Equity-Bond Premium and the Stock-Bond See-Saw pages
+  premiums — section 10; the former ERP-amplifier read (the removed
+  signal-amplification tier's 沪深300 state) is gone 2026-12-09). The Equity-Bond Premium and the Stock-Bond See-Saw pages
   fire the on-demand run through the shared `AnalysisRunButton`
   (`POST /api/analysis/run-analysis`, module `debt_analytics`) whenever
   the selected index has NO rows or its series ends before
@@ -327,7 +611,7 @@ Rules that are easy to get wrong:
   was +0.257 against the table's +0.291). Lead/lag is not stored: the
   same-day pair is the correlation peak.
 - **Registration** (all done): orchestration `analysis_daily.json` step 9 (since 2026-11-29, BEFORE analysis_signals — was the last step, 17)
-  (needs builds_daily's `builds.bond` + step 3's `analysis.pe`; runs before the signals tier because the hedge_pairs DEBT mode's event context and the ERP amplifier read `analysis.debt_equity_premium`), the
+  (needs builds_daily's `builds.bond` + step 3's `analysis.pe`; runs before the signals tier because the hedge_pairs DEBT mode's event context reads `analysis.debt_equity_premium`), the
   service_config / orchestration_pre_checks / daily_data_checks JSONs under
   `database/sql/monitoring/static/`, `\ir` lines in
   `database/sql/analysis/00_init.sql`, KG edges in
@@ -342,6 +626,39 @@ Rules that are easy to get wrong:
   CN-US US-holiday gaps, the see-saw's warm-up). Palette consts:
   `CURVE_PCA_FACTOR_COLORS`, `CARRY_TENOR_SERIES`, `CNUS_SPREAD_SERIES`,
   `SEESAW_TENOR_SERIES`.
+- **RSI "periods" unit mode** (2026-12-02, user-directed; the
+  Movements card's units row `dates | periods` — the MaSpread RSI
+  Trends section carries the same row and the same counter): THE
+  INCREMENTAL PERIOD COUNTER. The picked pct is a target in PERIOD
+  units against the series' business-day count N ("a period counts as
+  one unit"): 10% asks for ceil(5% × N) rise + ceil(5% × N) drop
+  periods. The counter starts at the chip's own DAY threshold (the
+  date mode's cutoff) and widens it 5% at a time ("pick up another
+  5%") until BOTH sides reach the target, capped at 100% (`reached:
+  false` there). A PERIOD is a maximal run of consecutive same-side
+  qualifying days, at most 5 days (a longer run splits); the windows
+  run in FILL order — the active RSI window's periods take their
+  dates, the other windows fill only the other dates. HISTORY: the
+  first cut kept the date cutoff and only re-grouped its days, so the
+  two modes shaded the same dates (user: "period and date have the
+  same result") — on real ranks the tail days are LESS clustered than
+  that model assumes (000001 RSI(14): the 10% day threshold forms 71
+  periods = 4.2% of 1680 days), so a target stated as "a pct of all
+  periods" never widens; the day-count base is what makes a trend in a
+  tail shade ~3× the date mode (RSI(14) 10% → day threshold 35%, 584
+  days vs 168; cgb 10y RSI(30) lead 2% → 7%, 208 days vs ~35).
+  Serving is READ-TIME (pct + fill order are free UI params — never
+  persist periods): `debt/rsi_periods.sql` +
+  `mov-ave-spreads/extras/rsi_periods.sql` (the ladder × windows
+  classified in one pass, each date assigned to its first qualifying
+  window, the first step where both sides reach the target picked),
+  `GET /api/analysis/debt/rsi-periods?code=&tenor=&pct=&windows=`.
+  The canonical py statement is `analysis.trends.periods.RsiRankPeriods`
+  (the strict-run sibling of the episodes anatomy), A/B-validated
+  against both views on period sets AND the verdict's exact
+  day-threshold doubles (`temp_scripts/rsi_periods_ab_2026-12-02.py`;
+  both tiers compute `pct + 0.05 * k` and `ceil((t / 2) * n)` in the
+  same IEEE order — SQL spells `0.05::float8 * k`, never numeric).
 - **Nav scopes** (2026-11-29, user-directed "for all debt-equity related
   analysis plots … only broadmarket indexes are included, disable other
   index; implement for other cards as well" and "for debt, if it is just
@@ -443,7 +760,7 @@ no nav items.
   panel). On a `SecCodesPageShell` page that is all — the shell fetches the
   codes list once per underlying sec_type (index + etf, unfiltered by
   exchange) and hands every row its own `secType`. Offered on: Recent
-  Movements, Signal Amplification, PE, Dividends, MA-Spread.
+  Movements, PE, Dividends, MA-Spread.
 - **Coverage (2026-11-28).** 25 active bond indices + 70 active bond
   ETFs/LOFs = 95 items. MA-spread rows: all 25 indices + 55 ETFs.
   Dividend / PE rows: 36 ETFs and NO bond index — so PE and Dividends open
@@ -480,7 +797,7 @@ and it also carries the 调休 make-up weekends the interbank market works
 and the year-end valuation days only ChinaBond publishes. Use it to know
 which sessions exist; never to decide that a leaf is loaded.
 
-## 10. The equity side of the premium — the hedge_pairs DEBT mode + the ERP amplifier (2026-11-29; the DEBT rules rebuilt on the yield LEVEL + the SEE-SAW 2026-11-30)
+## 10. The equity side of the premium — the hedge_pairs DEBT mode (2026-11-29; the DEBT rules rebuilt on the yield LEVEL + the SEE-SAW 2026-11-30; the second consumer below, the ERP amplifier, was REMOVED 2026-12-09 with the signal-amplification feature)
 
 User-directed ("in Hedge Pairs signals, set up a new mode debt, in
 which yield curve and index curve and broadmarket curve three curves
@@ -856,17 +1173,14 @@ get used as signal amplification"). Two consumers of
   corr(index return, Δy) ≈ 0.0…0.10, image vol 0.4%), the 5Y+ legs the
   duration see-saw (+0.15…+0.22; the credit curves track the 5Y
   treasury) — so one flagship grade per family ships.
-- **ERP amplifier** (`signal_amplification/erp_anatomy.py`, parent type
-  `erp` = 3, sub vocabulary `signal_amplifier_erp`) — the premium as a
-  MARKET-level valuation state merged per DATE onto every code (the
-  NewsAnatomy precedent; source index = `AMP_ERP_SOURCE_CODE`, 沪深300).
-  As a stand-alone TRIGGER the premium has no edge at the 20-day
-  horizon; as an AMPLIFIER it does (`temp_scripts/
-  erp_signal_vs_amplifier_study_2026-11-29.py`): `erp_cheap` (z756 ≥ +1)
-  strengthens BUY (rf_break +1.47pp, mov_rsi +0.71, momentum +0.70,
-  crowdedness +0.98), `erp_rising` (above its 60-row mean) rf_break /
-  bollinger / mov_rsi BUY — 6 of 6 years, `erp_rich` (z ≤ −1) the
-  momentum SELL only; the RICH regime does NOT discount buys.
+- (REMOVED 2026-12-09 with the signal-amplification feature: the ERP
+  AMPLIFIER — the premium as a MARKET-level valuation state merged per
+  DATE onto every code, `signal_amplification/erp_anatomy.py` parent
+  `erp` = 3 / `signal_amplifier_erp`, source `AMP_ERP_SOURCE_CODE`
+  沪深300. As a stand-alone trigger it had no edge at the 20-day
+  horizon; the amplifier measurement lives in `temp_scripts/
+  erp_signal_vs_amplifier_study_2026-11-29.py` — do not re-introduce
+  without a new study.)
 - **Component-frame invariant** (`fetch_hedge_pair_components`): ONE
   row per (code, date) — the flagship closes include 000300, which is
   also the market series; carried twice it multiplied every industry

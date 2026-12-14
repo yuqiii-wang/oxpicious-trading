@@ -24,24 +24,24 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
-  Autocomplete,
   Box,
   Button,
   CircularProgress,
-  TextField,
-  ToggleButton,
-  ToggleButtonGroup,
   Typography,
 } from "@mui/material";
-import RefreshButton from "@/components/RefreshButton";
 import { DateSelector } from "@/shared/components/date-selector";
+import {
+  SecNavShell,
+  useSecNav,
+  createOptionsThemesSource,
+  type SecNavThemesSource,
+} from "@/shared/components/sec-nav";
 import OiSkewIntradayPanel from "@/live/features/options/OiSkewIntradayPanel";
 import { isWithinTradingHours } from "@/shared/datetime";
 import {
   fetchLiveOptionsDates,
   fetchLiveOiSkewIntraday,
   fetchLiveOptionsRunStatus,
-  fetchUnderlyings,
   invalidateCacheForPrefix,
   liveOptionsComputeTag,
   liveOptionsRefChainTags,
@@ -49,12 +49,11 @@ import {
   venueToTargetType,
   type OptionsVenue,
 } from "@/lib/api-client";
-import type {
-  LiveOptionsOiSkewResponse,
-  OptionsUnderlying,
-} from "@shared/types";
+import type { LiveOptionsOiSkewResponse } from "@shared/types";
 
-const VENUES: readonly OptionsVenue[] = ["SZSE", "SSE", "CFFEX"];
+const OPTIONS_THEMES_SOURCES: { options: SecNavThemesSource } = {
+  options: createOptionsThemesSource(),
+};
 // Default SSE: the only venue with a live options streamer today, so the
 // landing view has 5-min spot + volume-augmented OI out of the box.
 const DEFAULT_VENUE: OptionsVenue = "SSE";
@@ -64,48 +63,44 @@ const AUTO_REFRESH_MS = 5 * 60_000;
 const COMPUTE_POLL_MS = 5_000;
 
 export default function OptionsPage() {
-  const [venue, setVenue] = useState<OptionsVenue>(DEFAULT_VENUE);
+  const nav = useSecNav({
+    themesSources: OPTIONS_THEMES_SOURCES,
+    defaultSecType: "options",
+    defaultExchange: DEFAULT_VENUE,
+    dataLabel: "options",
+    onInvalidateCache: () => invalidateCacheForPrefix("/api/live-options/"),
+  });
+
+  const venue = (nav.exchange ?? DEFAULT_VENUE) as OptionsVenue;
   const targetType = venueToTargetType(venue);
-  const [underlyings, setUnderlyings] = useState<OptionsUnderlying[]>([]);
-  const [underlying, setUnderlying] = useState<OptionsUnderlying | null>(null);
+  const underlyingCode = nav.searchCode ?? "";
+  const underlyingName = underlyingCode
+    ? (nav.findItemName(underlyingCode) ?? underlyingCode)
+    : "";
+
   const [dates, setDates] = useState<string[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [resp, setResp] = useState<LiveOptionsOiSkewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [computing, setComputing] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [extraRefreshKey, setExtraRefreshKey] = useState(0);
+  const refreshKey = nav.refreshKey + extraRefreshKey;
 
-  // Underlyings for the venue (venue switch resets the selection).
+  // Reset date/response on venue switch.
   useEffect(() => {
-    let cancelled = false;
-    setUnderlyings([]);
-    setUnderlying(null);
     setDates([]);
     setSelectedDate("");
     setResp(null);
     setError(null);
-    fetchUnderlyings(targetType, venue)
-      .then((list) => {
-        if (cancelled) return;
-        setUnderlyings(list);
-        const first = list.length > 0 ? list[0] : null;
-        if (first) setUnderlying(first);
-      })
-      .catch((e: Error) => {
-        if (!cancelled) setError(`Failed to load option underlyings: ${e.message}`);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [venue, targetType]);
+  }, [venue]);
 
   // Available dates for the selected underlying (refreshKey re-checks so a
   // freshly streamed day appears; the current pick is kept when still valid).
   useEffect(() => {
-    if (!underlying) return;
+    if (!underlyingCode) return;
     let cancelled = false;
-    fetchLiveOptionsDates(underlying.code, targetType)
+    fetchLiveOptionsDates(underlyingCode, targetType)
       .then((r) => {
         if (cancelled) return;
         setDates(r.dates);
@@ -119,15 +114,15 @@ export default function OptionsPage() {
     return () => {
       cancelled = true;
     };
-  }, [underlying, targetType, selectedDate, refreshKey]);
+  }, [underlyingCode, targetType, selectedDate, refreshKey]);
 
   // The chart data itself.
   useEffect(() => {
-    if (!underlying) return;
+    if (!underlyingCode) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchLiveOiSkewIntraday(underlying.code, selectedDate || null, targetType)
+    fetchLiveOiSkewIntraday(underlyingCode, selectedDate || null, targetType)
       .then((r) => {
         if (cancelled) return;
         setResp(r);
@@ -141,11 +136,11 @@ export default function OptionsPage() {
     return () => {
       cancelled = true;
     };
-  }, [underlying, selectedDate, targetType, refreshKey]);
+  }, [underlyingCode, selectedDate, targetType, refreshKey]);
 
   const handleRefresh = useCallback(() => {
     invalidateCacheForPrefix("/api/live-options/");
-    setRefreshKey((k) => k + 1);
+    setExtraRefreshKey((k) => k + 1);
   }, []);
 
   // Auto-refresh: every 5 min during trading hours, latest view only.
@@ -161,8 +156,8 @@ export default function OptionsPage() {
   // state; on running → indicator on, running → done → refetch (the
   // REF_CHAIN latch pattern from the Market Movements page).
   const computeTag =
-    resp && resp.date && underlying
-      ? liveOptionsComputeTag(underlying.code, resp.date)
+    resp && resp.date && underlyingCode
+      ? liveOptionsComputeTag(underlyingCode, resp.date)
       : "";
   useEffect(() => {
     if (!computeTag) return;
@@ -214,7 +209,7 @@ export default function OptionsPage() {
       const result = await runLiveOptionsRefChain({
         snapshotDate: resp.snapshot_date,
         date: resp.date || selectedDate || undefined,
-        underlying: underlying?.code,
+        underlying: underlyingCode || undefined,
       });
       if (result.already_running) {
         setRefMessage("Yday ref process already running — waiting for it to finish…");
@@ -226,9 +221,9 @@ export default function OptionsPage() {
     } finally {
       setRefRunning(false);
       invalidateCacheForPrefix("/api/live-options");
-      setRefreshKey((k) => k + 1);
+      setExtraRefreshKey((k) => k + 1);
     }
-  }, [refRunning, resp, selectedDate, underlying]);
+  }, [refRunning, resp, selectedDate, underlyingCode]);
 
   // Remote-ref spinner recovery: poll ALL chain tags (download, build,
   // compute) on mount and every 5s while any is running, so a page refresh
@@ -253,7 +248,7 @@ export default function OptionsPage() {
           setRefRunning(false);
           setRefMessage("Yday ref finished — refreshed.");
           invalidateCacheForPrefix("/api/live-options");
-          setRefreshKey((k) => k + 1);
+          setExtraRefreshKey((k) => k + 1);
         }
       } catch {
         /* status poll is best-effort */
@@ -274,118 +269,82 @@ export default function OptionsPage() {
   // just the corner spinner (Market Movements' silent-refresh rule).
   const respMatchesSelection =
     !!resp &&
-    !!underlying &&
-    resp.underlying_code === underlying.code &&
+    !!underlyingCode &&
+    resp.underlying_code === underlyingCode &&
     (selectedDate === "" || resp.date === selectedDate);
   const freezePlot =
     refRunning ||
     computing ||
     (loading && !respMatchesSelection);
-  const freezeSubtitle = `Loading ${underlying ? `${underlying.code} ${underlying.name}` : ""} · ${
+  const freezeSubtitle = `Loading ${underlyingCode ? `${underlyingCode} ${underlyingName}` : ""} · ${
     selectedDate || "latest"
   }…`;
 
-  return (
-    <Box>
-      <Box
-        sx={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          gap: 2,
-          flexWrap: "wrap",
-        }}
-      >
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700 }}>
-            Live Data · Options
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Intraday OI-weighted moneyness skewness vs the underlying&apos;s
-            5-min spot · {underlying ? `${underlying.code} ${underlying.name}` : "—"} ·{" "}
-            {selectedDate || "—"}
-          </Typography>
-        </Box>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            value={venue}
-            onChange={(_, v: OptionsVenue | null) => {
-              if (v) setVenue(v);
-            }}
-          >
-            {VENUES.map((v) => (
-              <ToggleButton key={v} value={v} sx={{ px: 1.5, py: 0.25, fontSize: "0.7rem" }}>
-                {v}
-              </ToggleButton>
-            ))}
-          </ToggleButtonGroup>
-          <Autocomplete
-            size="small"
-            sx={{ minWidth: 260 }}
-            options={underlyings}
-            getOptionLabel={(o) => `${o.code} ${o.name}`}
-            isOptionEqualToValue={(o, v) => o.code === v.code}
-            value={underlying}
-            onChange={(_, v) => setUnderlying(v)}
-            renderInput={(params) => (
-              <TextField {...params} placeholder="Underlying" size="small" />
-            )}
-          />
-          <DateSelector
-            dates={dates}
-            value={selectedDate || null}
-            sx={{ "& .MuiInputBase-input": { fontSize: "0.8rem" } }}
-            onChange={(d) => setSelectedDate(d ?? "")}
-          />
-          {computing && (
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-              <CircularProgress size={14} />
-              <Typography variant="caption" color="text.secondary">
-                computing series…
-              </Typography>
-            </Box>
-          )}
-          <Button
-            size="small"
-            variant="outlined"
-            disabled={refRunning || !resp?.snapshot_date}
-            onClick={() => { void handleBuildRef(); }}
-            startIcon={refRunning ? <CircularProgress size={12} /> : null}
-            sx={{ height: 26, minWidth: 0, px: 1, fontSize: "0.7rem" }}
-            title={
-              resp?.snapshot_date
-                ? `Runs the yday-ref chain for the OI base the skewness estimator reads (snapshot ${resp.snapshot_date}): (1) downloads.options.sse.price — refresh contract-listing CSVs; (2) builds.options --date ${resp.snapshot_date} — force single-date rebuild of the prev-trading-day snapshot (a day the streamer died mid-session is accepted despite its non-final quotes); (3) live.options_intraday_skewness — recompute the on-screen series. Deduped by process-id-tag.`
-                : "Available once a series response with a snapshot date is loaded."
-            }
-          >
-            {refRunning ? "Building Yday Ref…" : "Build Yday Ref"}
-          </Button>
-          {refMessage && (
-            <Typography
-              variant="caption"
-              color={refRunning ? "text.secondary" : "text.primary"}
-              sx={{ maxWidth: 360 }}
-            >
-              {refMessage}
-            </Typography>
-          )}
-          <RefreshButton
-            onClick={handleRefresh}
-            loading={loading}
-            label="Refresh"
-            tooltip="Refresh intraday OI skew (bypass cache)"
-          />
-        </Box>
-      </Box>
+  const subtitle = (
+    <>
+      Intraday OI-weighted moneyness skewness vs the underlying&apos;s
+      5-min spot · {underlyingCode ? `${underlyingCode} ${underlyingName}` : "—"} ·{" "}
+      {selectedDate || "—"}
+    </>
+  );
 
-      {error && underlyings.length === 0 && (
-        <Alert severity="error" variant="filled" sx={{ mt: 2 }}>
-          {error}
-        </Alert>
+  const liveControlsBar = (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap", mb: 1.5 }}>
+      <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+        Date
+      </Typography>
+      <DateSelector
+        dates={dates}
+        value={selectedDate || null}
+        sx={{ "& .MuiInputBase-input": { fontSize: "0.8rem" } }}
+        onChange={(d) => setSelectedDate(d ?? "")}
+      />
+      {computing && (
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+          <CircularProgress size={14} />
+          <Typography variant="caption" color="text.secondary">
+            computing series…
+          </Typography>
+        </Box>
       )}
-      {!error && underlyings.length === 0 && (
+      <Button
+        size="small"
+        variant="outlined"
+        disabled={refRunning || !resp?.snapshot_date}
+        onClick={() => { void handleBuildRef(); }}
+        startIcon={refRunning ? <CircularProgress size={12} /> : null}
+        sx={{ height: 26, minWidth: 0, px: 1, fontSize: "0.7rem" }}
+        title={
+          resp?.snapshot_date
+            ? `Runs the yday-ref chain for the OI base the skewness estimator reads (snapshot ${resp.snapshot_date}): (1) downloads.options.sse.price — refresh contract-listing CSVs; (2) builds.options --date ${resp.snapshot_date} — force single-date rebuild of the prev-trading-day snapshot (a day the streamer died mid-session is accepted despite its non-final quotes); (3) live.options_intraday_skewness — recompute the on-screen series. Deduped by process-id-tag.`
+            : "Available once a series response with a snapshot date is loaded."
+        }
+      >
+        {refRunning ? "Building Yday Ref…" : "Build Yday Ref"}
+      </Button>
+      {refMessage && (
+        <Typography
+          variant="caption"
+          color={refRunning ? "text.secondary" : "text.primary"}
+          sx={{ maxWidth: 360 }}
+        >
+          {refMessage}
+        </Typography>
+      )}
+    </Box>
+  );
+
+  return (
+    <SecNavShell
+      nav={nav}
+      title="Live Data · Options"
+      subtitle={subtitle}
+      secTypes={["options"]}
+      refreshTooltip="Refresh intraday OI skew (bypass cache)"
+      hideContentWhileLoading={false}
+    >
+      {liveControlsBar}
+      {!nav.loading && !underlyingCode && (
         <Alert severity="info" sx={{ mt: 2 }}>
           No option underlyings for venue {venue}.
         </Alert>
@@ -401,6 +360,6 @@ export default function OptionsPage() {
           freezeSubtitle={freezeSubtitle}
         />
       </Box>
-    </Box>
+    </SecNavShell>
   );
 }

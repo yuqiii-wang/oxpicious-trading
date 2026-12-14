@@ -489,6 +489,10 @@ def add_derived_columns(df, etf_ohlcv=None, verbose=True):
     if verbose:
         logger.info(f"    → Computing implied volatility and Greeks for {len(df):,} rows …")
 
+    # Premium scale is the shared default (opt_scale = 1.0): settle is yuan
+    # per share, the same per-unit basis S / K take after the x1000 strike
+    # scale. (The x10000 divisor this call inherited from the pre-2025-07
+    # source shrank every premium 10,000x — ~0 / NULL IVs on every row.)
     iv, delta, theta, gamma, vega, rho = compute_iv_and_greeks(df)
     df["implied_vol"] = iv
     df["delta"] = delta

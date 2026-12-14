@@ -30,8 +30,9 @@
  * code jump — are refused with `refusal` (the current pick stands).
  */
 import { useEffect, useMemo, useState } from "react";
-import { findCodeInThemes, findCodeInStrategyThemes } from "@/components/CodeSearchBar";
+import { findCodeInThemes, findCodeInStrategyThemes, findPartialInThemes } from "@/components/CodeSearchBar";
 import type { SectorNode, StrategyNode } from "@shared/types";
+import { SEC_TYPE_SHAPE } from "@/shared/components/sec-classification/navScope";
 import type { SecNavSecType, SecNavState, UseSecNavOptions } from "./types";
 
 /** Suffix-insensitive code match (000001.SZ ≙ 000001). */
@@ -43,18 +44,31 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
   const {
     themesSources,
     defaultSecType = "index",
+    defaultExchange,
+    sourceKey,
     dataLabel = "classification",
     onInvalidateCache,
     isCodeAllowed,
     codeRefusedMessage = "Outside this page's scope",
     selection,
     pick,
+    partialSearch = false,
   } = options;
 
   const [secType, setSecTypeState] = useState<SecNavSecType>(defaultSecType);
   const [sectorId, setSectorId] = useState<string | null>(null);
   const [industrySlug, setIndustrySlug] = useState<string | null>(null);
-  const [exchange, setExchange] = useState<string | null>("PRIMARY");
+  const [exchange, setExchange] = useState<string | null>(
+    defaultExchange !== undefined
+      ? defaultExchange
+      : defaultSecType === "options"
+        ? "SZSE"
+        : defaultSecType === "futures"
+          ? "ALL"
+          : defaultSecType === "exchange"
+            ? "SS"
+            : "PRIMARY",
+  );
   const [strategies, setStrategies] = useState<StrategyNode[]>([]);
   const [strategyId, setStrategyId] = useState<string | null>(null);
   const [themeSlug, setThemeSlug] = useState<string | null>(null);
@@ -64,8 +78,6 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
   const [refusal, setRefusal] = useState<string | null>(null);
   const [searchCode, setSearchCode] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const isDebt = secType === "debt";
-  const isText = secType === "text";
 
   /** The code scope: a code passes when the page sets no gate or the
    *  predicate admits it. */
@@ -96,7 +108,15 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     setRefusal(null);
     setSectorId(null);
     setIndustrySlug(null);
-    setExchange("PRIMARY");
+    setExchange(
+      t === "options"
+        ? "SZSE"
+        : t === "futures"
+          ? "ALL"
+          : t === "exchange"
+            ? "SS"
+            : "PRIMARY",
+    );
     setStrategyId(null);
     setThemeSlug(null);
     setSearchCode(null);
@@ -119,10 +139,11 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    // The yield-curve tree has no listing venue (its exchange row is
-    // hidden), so the debt source is always asked for the unfiltered tree —
-    // same for the text corpus (an article has no listing venue either).
-    const treeExchange = isDebt || isText ? null : exchange;
+    // The exchange filter rides the scope's own shape (SEC_TYPE_SHAPE
+    // hideExchange): the scopes whose universe has no listing venue (the
+    // debt curves, the macro series, the text corpus) are always asked for
+    // the unfiltered tree.
+    const treeExchange = SEC_TYPE_SHAPE[secType].hideExchange ? null : exchange;
     Promise.all([source.themes(treeExchange), source.strategyThemes(treeExchange)])
       .then(([t, st]) => {
         if (cancelled) return;
@@ -135,6 +156,28 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
         if (strategyId && !st.some((s) => s.sector_id === strategyId)) {
           setStrategyId(null);
           setThemeSlug(null);
+        }
+        // Options & Futures scopes: a venue switch replaces the underlying /
+        // product list; keep searchCode on a valid code automatically so the
+        // page never blanks on a venue switch.
+        if (secType === "options" || secType === "futures") {
+          const allItems = t.flatMap((s) => s.industries.flatMap((i) => i.items));
+          if (secType === "futures" && t.length === 1) {
+            setSectorId(t[0].sector_id);
+          }
+          if (allItems.length > 0) {
+            const preferred =
+              secType === "futures"
+                ? (allItems.find((it) => it.code === "IF") ?? allItems[0])
+                : allItems[0];
+            setSearchCode((cur) =>
+              cur && allItems.some((it) => normCode(it.code) === normCode(cur))
+                ? cur
+                : preferred.code,
+            );
+          } else {
+            setSearchCode(null);
+          }
         }
         setLoading(false);
       })
@@ -149,7 +192,7 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     // themesSources is a module-level constant per page; sectorId/strategyId
     // are read only for the stale-selection prune (same idiom as the pages).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [secType, exchange, refreshKey]);
+  }, [secType, exchange, refreshKey, sourceKey]);
 
   // ---- Code search: resolve against BOTH the industry tree (LEFT column)
   //      and the strategy tree (RIGHT column). If found in the industry tree,
@@ -171,7 +214,7 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
       setThemeSlug(null);
       setSectorId(foundIndustry.sectorId);
       setIndustrySlug(foundIndustry.industrySlug);
-      setSearchCode(code);
+      setSearchCode(secType === "futures" ? foundIndustry.code : code);
       return;
     }
     const foundStrategy = findCodeInStrategyThemes(strategies, code);
@@ -186,8 +229,43 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
       setIndustrySlug(null);
       setStrategyId(foundStrategy.strategyId);
       setThemeSlug(foundStrategy.themeSlug);
-      setSearchCode(code);
+      setSearchCode(secType === "futures" ? foundStrategy.code : code);
       return;
+    }
+    if (partialSearch) {
+      // no exact code: a contiguous part of an item's code / name picks
+      // its first match across sectors, then strategies (holder entities,
+      // futures product names, margin industry labels)
+      const partial = findPartialInThemes(sectors, code);
+      if (partial) {
+        if (!codeAllowed(partial.code)) {
+          refuseCode(partial.code);
+          return;
+        }
+        setError(null);
+        setRefusal(null);
+        setStrategyId(null);
+        setThemeSlug(null);
+        setSectorId(partial.sectorId);
+        setIndustrySlug(partial.industrySlug);
+        setSearchCode(partial.code);
+        return;
+      }
+      const partialStrategy = findPartialInThemes(strategies, code);
+      if (partialStrategy) {
+        if (!codeAllowed(partialStrategy.code)) {
+          refuseCode(partialStrategy.code);
+          return;
+        }
+        setError(null);
+        setRefusal(null);
+        setSectorId(null);
+        setIndustrySlug(null);
+        setStrategyId(partialStrategy.sectorId);
+        setThemeSlug(partialStrategy.industrySlug);
+        setSearchCode(partialStrategy.code);
+        return;
+      }
     }
     setError(`Code not found in ${secType.toUpperCase()} ${dataLabel} data: ${code}`);
     setSearchCode(null);
@@ -226,7 +304,32 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     selection === "single" ||
     (selection === "multi" && pick === "items");
   const handleSectorChange = (id: string | null) => {
+    if (secType === "futures") {
+      // Futures always target one concrete product: widening to All keeps the
+      // active product, and switching contract type keeps it if present else
+      // selects that type's first product so the chart never blanks.
+      if (id !== sectorId) setIndustrySlug(null);
+      setSectorId(id);
+      if (id) {
+        const sec = sectors.find((s) => s.sector_id === id);
+        const secItems = sec?.industries.flatMap((i) => i.items) ?? [];
+        if (secItems.length > 0) {
+          setSearchCode((cur) =>
+            cur && secItems.some((it) => normCode(it.code) === normCode(cur))
+              ? cur
+              : secItems[0].code,
+          );
+        }
+      }
+      return;
+    }
     setSearchCode(null);
+    // A different sector cannot hold the current L2 pick — drop it with the
+    // switch, or the slug dangles: no L2 chip highlights and the L3 row
+    // lists nothing, yet the header still reads "sector (All)" and the
+    // codes-list pages show an empty list (the same prune the tree reload
+    // applies to a vanished L1 below).
+    if (id !== sectorId) setIndustrySlug(null);
     setSectorId(id);
     if (id && crossClears) {
       setStrategyId(null);
@@ -251,7 +354,7 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
     setThemeSlug(slug);
   };
   const handleExchangeChange = (ex: string | null) => {
-    setSearchCode(null);
+    if (secType !== "futures") setSearchCode(null);
     setExchange(ex);
   };
 
@@ -276,6 +379,9 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
   // ---- Active selection label (used in page subtitles) ---------------------
   const headerLabel = useMemo(() => {
     const activeSector = sectors.find((s) => s.sector_id === sectorId);
+    if (secType === "futures") {
+      return activeSector ? activeSector.sector_label : "All Futures";
+    }
     const activeIndustry = activeSector?.industries.find(
       (i) => i.industry_slug === industrySlug,
     );
@@ -292,7 +398,7 @@ export function useSecNav(options: UseSecNavOptions): SecNavState {
           : activeStrategy
             ? `${activeStrategy.sector_label} (All)`
             : "Select a sector or strategy";
-  }, [sectors, strategies, sectorId, industrySlug, strategyId, themeSlug]);
+  }, [secType, sectors, strategies, sectorId, industrySlug, strategyId, themeSlug]);
 
   // Display name for a code across BOTH trees (industry tree first).
   const findItemName = (code: string): string | undefined => {

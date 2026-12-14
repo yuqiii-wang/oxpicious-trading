@@ -30,6 +30,7 @@ import {
 } from "@/analysis/pages/shared/valuationNav";
 import { PAGE_SIZE } from "./constants";
 import { DividendsPanel } from "./DividendsPanel";
+import type { PeSecType } from "@shared/types";
 
 export default function DividendsPage() {
   const docs = useDocs();
@@ -49,7 +50,7 @@ export default function DividendsPage() {
       errorPrefix="Dividends data"
       defaultSecType="etf"
       pageSize={PAGE_SIZE}
-      renderCode={(c) => <DividendsPanel code={c.code} name={c.name} secType={c.secType} />}
+      renderCode={(c) => <DividendsPanel code={c.code} name={c.name} secType={c.secType as PeSecType} />}
     />
   );
 }

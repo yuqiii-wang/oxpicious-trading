@@ -160,9 +160,18 @@ DB — nullable exceptions noted):
                lists in both sheets, seeded ONLY in the both slice,
                2026-11-21)
   news_scope_kind market_all=0 market_recap=1 industry=2
-               (text.news_text_daily.scope_kind — which scope a daily
-               news-text metric row speaks for; industry rows are
-               EVENT-DAY rows only, 2026-11-22)
+               (text.news_text_daily.scope_kind — 0 market_all = the one
+               produced scope; 1-3 are legacy rows no longer produced
+               since the 2026-12-12 reshape)
+  news_source_class all=0 social=1 official=2 web=3
+               (text.news_text_daily.source_class — which kind of source
+               the day's mood is read from)
+  news_topic_kind industry=0 market_state=1 theme=2
+               (text.news_topic_presence.topic_kind — which family a
+               news topic of the keyword-presence panel belongs to)
+  news_trend_level none=0 elevated=1 burst=2 strong=3
+               (text.news_topic_presence.trend_level — how far a topic's
+               keyword presence rose above its own trailing baseline)
 
 PENDING domains (vocabulary registered in label_dim and the mirrors, but
 the target columns are STILL TEXT and the writers still emit strings —
@@ -202,6 +211,29 @@ REGIME_CODE: dict[str, int] = {"calm": 0, "hot": 1, "panic": 2, "quiet": 3,
                          "all": 4}  # 4 = the POOLED population (curves; and every ma_cross row since 2026-10-12 — the family is regime-free)
 SIDE_CODE: dict[str, int] = {"top": 0, "bottom": 1, "flat": 2}
 ACTION_CODE: dict[str, int] = {"buy": 0, "sell": 1, "wait": 2}  # 2 wait (renamed from no_action 2026-10-16) = a rule not trading yet — signal_rules' observational outcomes (the VRP-declined twin / the sample-starved cells)
+# the DEBT panel's Policy Bound event classes (2026-12-13 density study,
+# analysis.debt_policy_bound.event_rule — the episode-first hysteresis
+# machine on the yield−policy spread rank): which rule class fired.
+# band_entry_deep grades an entry that OPENS at the deep tier; deep_test
+# is the context marker for a fresh deep press while ALREADY held
+PB_RULE_CODE: dict[str, int] = {
+    "band_entry": 0,       # BUY: the rank enters the top zone (episode-first)
+    "band_entry_deep": 1,  # BUY: the entry opens at the deep tier (rank >= .95)
+    "hyst_exit": 2,        # SELL: the hysteresis exit (rank falls to <= .60 while held)
+    "deep_test": 3,        # BUY context: a fresh deep press while held (stance-neutral)
+}
+# the DEBT panel's Stock-Bond See-Saw event classes (2026-12-13 density
+# study, analysis.debt_seesaw_signal.event_rule): the yield-high turn
+# ladder + the driver's gated blow-off-floor rotation. The deep-floor
+# SELL grade was measured OUT (−0.114% vs its parent's −0.180% under
+# K=5 + the gate — the sub-tier adds no information; the event's own
+# yield_dlo_bp carries the floor context)
+SS_RULE_CODE: dict[str, int] = {
+    "high_turn": 0,        # BUY: back inside the year band after >= 3 rows above its top-10%
+    "high_turn_deep": 1,   # BUY grade: the ended streak was >= 5 rows above the top-5%
+    "high_turn_120": 2,    # BUY: the same turn on the trailing-120 quarter band
+    "blowoff_floor": 3,    # SELL: the driver blow-off episode-first (K=5) in the bottom-third zone, see-saw gate on
+}
 # the hindsight ORACLE tier's action vocabulary (2026-11-19,
 # analysis.oracle_signals.action — DECOUPLED from the rule tier): the
 # perfect-foresight decision per 5-trading-day unit. 2 no_action IS a
@@ -341,15 +373,15 @@ SIGNAL_TYPE_CODE: dict[str, int] = {
     # The reverse direction (equity -> bond) lives in the debt scope of
     # Short-Term Movs (analysis.debt_seesaw_signal).
     "seesaw": 19,
-    # simple (20, 2026-12-10): the SIMPLE rules tier — a lightweight
-    # signal family with its OWN table pair (analysis_signals.simple_rules
-    # + simple_signals, modelled on the signal tier's signal_rules +
+    # custom (20, 2026-12-10 as 'simple', renamed 2026-12-12): the CUSTOM rules tier — a lightweight
+    # signal family with its OWN table pair (analysis_signals.custom_rules
+    # + custom_signals, modelled on the signal tier's signal_rules +
     # history_signals), fired AS DEFINED (no trend/regime cells, no
     # measured gate/pooled verdict — the evidence is informational). NOT
     # in the SIGNAL_FAMILY_ENTRIES registry: its own module
-    # analysis.analysis_signals.simple (the valuation/risks tier shape),
-    # its own page /analysis/signals/simple. First rule: open_close_gap.
-    "simple": 20,
+    # analysis.analysis_signals.custom (the valuation/risks tier shape),
+    # its own page /analysis/signals/custom. First rule: open_close_gap.
+    "custom": 20,
 }
 # the family config grid (analysis_signals.signal_thresholds /
 # history_signals / signal_curves — converted 2026-10-11).
@@ -969,18 +1001,191 @@ SIGNAL_SUB_TYPE_THRESHOLD: dict[str, int] = {
     "ss14_2pct": 6505,
     "ss14_3pct": 6506,
     "ss14_5pct": 6507,
-    # simple 6600+ (2026-12-10): the SIMPLE rules tier's sub types.
-    # open_close_gap = the open-close-gap rule — BUY on a small-body day
-    # (|close - open| < 0.75σ of the body's own trailing 255-row std,
-    # shifted 1) after a ≥5-traded-day stretch with ≥75% down-semantics
-    # days ((close < open AND gap > 0.75σ) OR close < prev close); the
-    # cutoff = that most recent stretch's first day; SELL the exact
-    # mirror on up-semantics (exit timing). One sub type, both sides —
-    # the action column distinguishes (the bollinger pattern).
+    # custom 6600+ (2026-12-10): the CUSTOM rules tier's sub types.
+    # open_close_gap = the open-close-gap rule v3 — the day's GAP = its
+    # move in σ units on EITHER gauge (open-to-close |close-open| or
+    # close-to-close |close-prev|, each vs its own trailing 255-row
+    # std, shifted 1); the day's gap READING is the larger. BUY on a
+    # quiet day (gap < 0.6σ, both gauges) closing a ≥5-traded-day
+    # stretch with ≥60% down-gap days (a DOWN move > 0.6σ on either
+    # gauge) containing a displacement (≥1 day >1.25σ or ≥2 days >1σ,
+    # either gauge, direction-neutral); the cutoff = that most recent
+    # stretch's first day; SELL the exact mirror on up-gap days (exit
+    # timing). One sub type, both sides — the action column
+    # distinguishes (the bollinger pattern).
     "open_close_gap": 6600,
+    # ema6_slope_gap (2026-12-11 as ma5_slope_gap; EMA6 + rename
+    # 2026-12-12, user-directed "update to EMA6, and correct naming as
+    # well to EMA6, and there is existing EMA6 in analysis so do not
+    # duplicate calculation"): the custom tier's second rule — the
+    # narrow-gap fade of a consistent EMA6 trend stretch. The PREV
+    # stretch (>= EMA6_SLOPE_STRETCH_DAYS consecutive traded days,
+    # ending the day BEFORE the trigger) of CONSISTENT EMA6 slope sign
+    # (EMA6 = the PRECOMPUTED stats.*_tech_stats.ema6 — span 6, the
+    # recursive EMA whose recent days carry exponentially heavier
+    # weight, read never recomputed, the macd family's value-source
+    # precedent; was an SMA5 at the first build, an in-engine EMA5 for
+    # one day; slope = EMA6 vs its prior-row value — every
+    # daily slope the same sign); the trigger day's gap reading (the
+    # SAME shared gauge the open_close_gap rule reads — the larger of
+    # open-to-close and close-to-close, each vs its own trailing
+    # 255-row std, shifted 1) is NARROW: < EMA6_GAP_BAR (0.4σ, both
+    # gauges quiet). slope > 0 (a rising-EMA6 stretch) → SELL (exit
+    # timing); slope < 0 (a falling-EMA6 stretch) → BUY (reversal).
+    # One fire per stretch episode (the first narrow-gap day inside
+    # each consecutive qualifying run — the open_close_gap episode
+    # convention); the cutoff = the stretch's first day. One sub type,
+    # both sides — the action column distinguishes.
+    "ema6_slope_gap": 6601,
+    # ema6_slope_deacceleration (2026-12-12 as the SELL-ONLY
+    # 'ema6_slope_drop'; RENAMED + given the BUY MIRROR the same day,
+    # user-directed "rename EMA6 Slope Drop to EMA6 Slope
+    # Deacceleration, then mirror Sell for EMA6 Slope Deacceleration
+    # to implement for Buy as well"; the turn sub rule 6602
+    # 'ema6_slope_turn' REMOVED the same day): the custom tier's THIRD
+    # rule. The SAME shared EMA6 machinery (EMA6 = the precomputed
+    # tech_stats ema6, read never recomputed; slope = EMA6 vs its
+    # prior-row value) with a different TRIGGER: the PREV stretch is
+    # the last >= 2 consecutive traded days whose EMA6 slope sat on
+    # ONE side of its own trailing 255-row average (the mean of the
+    # PRIOR window's slopes, min 60, shifted 1 — the day's own slope
+    # never enters its own average) — all HIGHER (an above-average
+    # climb, the sell side) or all LOWER (a below-average decline, the
+    # buy side), ending the day BEFORE the trigger; the day's gap
+    # reading (the SAME shared gauge the open_close_gap rule reads —
+    # the larger of open-to-close and close-to-close, each vs its own
+    # trailing 255-row std, shifted 1) is BIG: > 1.0σ
+    # (EMA6_DEACC_GAP_BAR — the rule fires BEYOND the bar, unlike the
+    # two gap rules' quiet/narrow fires under theirs), AND the day is
+    # a REAL DEACCELERATION of its stretch's side: the curvature (the
+    # slope's own one-row change) turned AGAINST it beyond a
+    # 0.002%-of-close noise floor — NEGATIVE on the above-average
+    # climb (the rollover → SELL, exit timing; user-directed "do not
+    # sell if curve is accelerating, or almost unchange, i.e.,
+    # curvature changes signs"), POSITIVE on the below-average decline
+    # (the fall deaccelerating → BUY, reversal). Every qualifying day
+    # fires (fired as defined — a second big day inside the same
+    # above/below-average run fires again); the cutoff = the
+    # above/below-average stretch's first day; the recorded signal is
+    # the trigger day's gap in σ units vs reference 1.0 (excess
+    # POSITIVE — the fires sit beyond the bar). One sub type, both
+    # sides — the action column distinguishes.
+    "ema6_slope_deacceleration": 6603,
+    # no_jump (2026-12-13, user-directed "add a new family 'no jump',
+    # that is no action of sell nor buy if close to close has a large
+    # gap"): the custom tier's FOURTH rule and its NO-ACTION one. The
+    # CLOSE gauge alone: the day's close-to-close gap |close − prev
+    # close| vs its own trailing 510-row (2-year) std (min 60, shifted
+    # 1 — the day never sets its own bar) reads beyond 4.5σ (NO_JUMP_BAR)
+    # = a JUMP day, which records BOTH sides at the fixed NEGATIVE
+    # confidence −150bp: NO BUY and NO SELL — neither buy nor sell on a
+    # jump day (advice against the action, never the inverse action),
+    # direction-neutral — an up jump and a down jump alike; every
+    # qualifying day fires. THE BAR was set by a 2-year audit
+    # (2024-12-11..2026-12-11 over the three nightly scopes; the record
+    # rides every rule row's rule_params.audit — config.NO_JUMP_AUDIT):
+    # the SMALLEST bar whose jump days stay within 3% of the measurable
+    # days in every scope AND whose NEXT jump day comes within 5 traded
+    # rows at least twice as often as on the other days (the proof that
+    # the extremes cluster: at 4.5σ 37.0% vs a 7.5% base pooled, ≥ ×3.5
+    # in every scope-year). THE EX-RIGHTS GUARD: the stock series the
+    # tier reads is unadjusted, so a close-to-close move the board's
+    # daily limit cannot produce (a bonus-share ex-date, a relisting) is
+    # NO reading — neither a jump day nor inside the trailing σ. The
+    # cutoff = the code's PREVIOUS jump day
+    # (itself at the first jump), stretch_days the traded rows since it,
+    # side_share the jump-day density of that spacing; the recorded
+    # signal is the jump day's close gap in σ units vs reference 4.5
+    # (excess POSITIVE — the fires sit beyond the bar). One sub type,
+    # both sides — the action column distinguishes.
+    "no_jump": 6604,
+    # no-action 6605..6609 (2026-12-13, user-directed "about no jump in
+    # custom analysis signals, study and add history 5d or more day ema
+    # and ohlc and close to close gap as prior knowledge to make no
+    # action decision, such as already observed large rise/falls in
+    # earlier days, also study to improve the no action rules to
+    # increase more actions; also study only what usually no action
+    # rules should be, then implement as sub signal rules in custom
+    # signals"): the custom tier's ONE-SIDED no-action rules. The prior
+    # knowledge on a jump day (the earlier days' EMA6 move over the
+    # prior 5 rows, the day's turnover vs its own prior-252-row mean,
+    # the ETF breadth — the share of the universe jumping the same way)
+    # decides the side: each fires its ONE declined side at the fixed
+    # NEGATIVE confidence −150bp where that action measured a loss on
+    # >= 5 of six lenses (row mean / row hit / date-equal mean / the
+    # <= 2022 and >= 2023 halves / >= 2/3 of the years) and leaves the
+    # other side free; no_jump (6604) keeps the direction-neutral
+    # remainder. 6605 no_capitulation_sell: NO SELL on the DOWN jump
+    # that reverts (index: light turnover < 1.6x or EMA6 <= -4% over
+    # the prior 5 rows; stock: after such a fall; etf: a joined down
+    # jump, or a lone one without a large rise). 6606 no_breakout_sell:
+    # NO SELL on the UP jump that continues (index: under the 3x
+    # volume-climax bar; stock: any; etf: a joined up jump not landing
+    # on an observed large rise). 6607 no_climax_buy: NO BUY on an
+    # index up jump on a volume climax (>= 3x its own normal amount).
+    # 6608 no_lone_jump_buy: NO BUY on an ETF jump the market did not
+    # join (< 5% of the universe the same way) — an up jump, or a down
+    # jump after an observed large rise. 6609 no_panic_sell: the usual
+    # rule BEYOND the jump day — NO SELL on an ETF NON-jump day whose
+    # close sits >= 3% below its EMA6 (the panic-sell state). Each one
+    # declined side — the action column carries it.
+    "no_capitulation_sell": 6605,
+    "no_breakout_sell": 6606,
+    "no_climax_buy": 6607,
+    "no_lone_jump_buy": 6608,
+    "no_panic_sell": 6609,
+    # no-action 7000+ (2026-12-13, user-directed "migrate them out to
+    # as independent sub signal type rules ... follow the same set up
+    # logic as a proper rule as typical buy/sell signals but it is for
+    # no action with negative confidence score"): the INVALIDATION
+    # rules of engines/no_action as their OWN signal_sub_type under the
+    # family they invalidate (signal_type stays the family). Code =
+    # 7000 + the retired no_action_reason code (the overlay table's
+    # reason vocabulary — analysis_signals.no_action_signals retired
+    # with the migration); only the ACTIVE rules of
+    # NO_ACTION_ACTIVE_RULES carry codes; the declined buy/sell side
+    # rides the row's action + the NEGATIVE confidence (the ✕-crossed
+    # NO BUY / NO SELL conventions). 7019 stays reserved for the
+    # implemented-but-inactive ma_orderly_bounce_buy.
+    "rf_squeeze_break": 7007,
+    "rsi_squeeze_buy": 7008,
+    "mom_squeeze_buy": 7009,
+    "rebound_squeeze_buy": 7010,
+    "crowd_squeeze_buy": 7011,
+    "rsi_quiet_sell": 7012,
+    "boll_quiet_sell": 7013,
+    "ma_quiet_sell": 7014,
+    "macd_quiet_sell": 7015,
+    "macd_tiny_cross": 7016,
+    "rsi_chop_sell": 7017,
+    "rebound_volcontr_buy": 7018,
+    "rf_floor_quiet_buy": 7020,
+    "mom_lone_buy": 7021,
+    "mom_lone_sell": 7022,
+    "rsi_lone_buy": 7023,
+    "crowd_lone_sell": 7024,
+    "ma_thin_turnover_buy": 7025,
+    "macd_panic_sell": 7026,
+    "crowd_lone_washout_buy": 7027,
+    "crowd_quiet_sell": 7028,
 }
 SIGNAL_SUB_TYPE_CODE: dict[str, int] = {
     **SIGNAL_SUB_TYPE_SERIES, **SIGNAL_SUB_TYPE_THRESHOLD,
+}
+# the ACTIVE no-action rules' name -> their own signal_sub_type code
+# (the focused view the engines + the live active-set exclusion read;
+# a subset of SIGNAL_SUB_TYPE_CODE above — the 7000+ block)
+NO_ACTION_SUB_TYPE_CODE: dict[str, int] = {
+    name: SIGNAL_SUB_TYPE_CODE[name]
+    for name in (
+        "rf_squeeze_break", "rsi_squeeze_buy", "mom_squeeze_buy",
+        "rebound_squeeze_buy", "crowd_squeeze_buy", "rsi_quiet_sell",
+        "boll_quiet_sell", "ma_quiet_sell", "macd_quiet_sell",
+        "macd_tiny_cross", "rsi_chop_sell", "rebound_volcontr_buy",
+        "rf_floor_quiet_buy", "mom_lone_buy", "mom_lone_sell",
+        "rsi_lone_buy", "crowd_lone_sell", "ma_thin_turnover_buy",
+        "macd_panic_sell", "crowd_lone_washout_buy", "crowd_quiet_sell",
+    )
 }
 WEIGHTING_CODE: dict[str, int] = {"equal": 0, "amt": 1}
 PAIR_GRAIN_CODE: dict[str, int] = {"index": 0, "industry": 1}
@@ -1087,13 +1292,46 @@ VALUATION_TARGET_CODE: dict[str, int] = {"curve": 0, "underlying": 1}
 # house reading), imported verbatim from the margins analytics (the
 # stats.*_liquidity_margin rz_balance, the analysis.margin_index_series
 # index curve, the analysis.margin_industry_stats stock+ETF sum), in yuan.
-# v1 carries the margin type only; more risk families slot in after it.
-RISK_TYPE_CODE: dict[str, int] = {"margin": 0}
+# v1 carried the margin type only; 2026-12-12 adds 1 roof_floor_gap —
+# the Roof/Floor Gaps position (imported from the MA-Spread page's
+# Roof/Floor Gaps read: the close's position inside its trailing
+# 252-session roof/floor close range, the two gap lines folded into
+# one bounded gauge; the etf / index / stock scopes).
+RISK_TYPE_CODE: dict[str, int] = {"margin": 0, "roof_floor_gap": 1}
 # The RISK SUB TYPE of an analysis_signals.risk_rules /
-# analysis_signals.risk_performance row: WHICH RULE under the risk type —
-# one rule = one risk curve. 0 balance = the type's raw balance-level
-# curve, no parameter.
-RISK_SUB_TYPE_CODE: dict[str, int] = {"balance": 0}
+# analysis_signals.risk_performance row — and (since 2026-12-12,
+# user-directed "under the Roof/Floor Gaps implement another sub type
+# for slope, keep the current range position") a PK member of
+# analysis_signals.risk itself: the curve grain IS the rule grain, one
+# row per (code, sec_type, date, risk_type, risk_sub_type), each sub
+# type its own curve + own-history rank. WHICH RULE under the risk
+# type: 0 balance = the margin type's raw balance-level curve, no
+# parameter; 6..9 the roof_floor_gap type's close-in-range POSITION
+# curves, one per day range (2026-12-13, user-directed "for Roof/Floor
+# Gaps · range position, also split to 60d, 120d, 252d and 504d to map
+# Roof/Floor Gaps · slope" — the single-window `range_position` = code
+# 1 retired with the split, its rows purged and rebuilt at the new
+# codes) — where the close sits inside THAT window's roof/floor close
+# range in percent 0..100 (0 = the window floor, 100 = the window
+# roof); 2..5 the roof_floor_gap type's SIGNED SLOPE gauges, one per
+# day range (2026-12-12, user-directed "the since extreme should have
+# multiple days, e.g., 60d, 120d, 252d, 2y, etc, should build as in
+# diff sub type rules per day range") — the pace off the ACTIVE
+# extreme of that window's roof/floor range (climbing off the floor in
+# its upper half, falling off the roof in its lower half — in % per
+# session). BOTH day-range families' codes ascend by window and map
+# 1:1: 60d / 120d / 252d / 504d (2y), no parameter.
+RISK_SUB_TYPE_CODE: dict[str, int] = {
+    "balance": 0,
+    "slope_60d": 2,
+    "slope_120d": 3,
+    "slope_252d": 4,
+    "slope_504d": 5,
+    "range_position_60d": 6,
+    "range_position_120d": 7,
+    "range_position_252d": 8,
+    "range_position_504d": 9,
+}
 # The FORECAST HORIZON of an analysis_signals.risk_performance run
 # (the valuation evaluation's twin): over how many rows after an entry
 # the forward high / low are measured — 252 / 504 / 756 / 1260 rows
@@ -1101,11 +1339,13 @@ RISK_SUB_TYPE_CODE: dict[str, int] = {"balance": 0}
 RISK_HORIZON_CODE: dict[str, int] = {"1y": 0, "2y": 1, "3y": 2, "5y": 3}
 # The RISK SIDE of the entries an analysis_signals.risk_performance run
 # measures (risk does not trigger buy/sell — a rule's reading carries
-# sides). leveraged = the outer zone of the own-history rank at the
-# rule's leveraged end (the margin balance: the HIGH end — a heavy
-# balance is leveraged), deleveraged = the outer zone at the other (LOW)
-# end.
-RISK_SIDE_CODE: dict[str, int] = {"leveraged": 0, "deleveraged": 1}
+# sides; user-directed 2026-12-11 "in analysis signals risks, the side is
+# only named high/low" — the side vocabulary is the generic positional
+# pair, the rule's own reading says what each end means). high = the
+# outer zone of the own-history rank at the curve's HIGH end (the margin
+# balance: the leveraged side — a heavy balance is leveraged), low = the
+# outer zone at the LOW end (the deleveraged side).
+RISK_SIDE_CODE: dict[str, int] = {"high": 0, "low": 1}
 # The RISK TARGET of an analysis_signals.risk_performance run: WHICH
 # curve the forward high / low are measured on. 0 curve = the rule's own
 # risk curve (the margin balance level); 1 underlying = the security's
@@ -1291,10 +1531,14 @@ CDS_INDEX_CODE: dict[str, int] = {
 SEC_TYPE_CODE: dict[str, int] = {
     "etf": 0, "index": 1, "stock": 2, "industry": 3, "debt": 4, "macro": 5,
     # 6 exchange (2026-12-09, user-directed "add in classification a new
-    # scope exchange, that maps margins exchange"): the SIGNALS RISKS page's
-    # EXCHANGE scope — the two venues' official market-wide margin totals
-    # (analysis.exchange_margin_summary; codes 'SS' / 'SZ'). A SCOPE, not a
-    # security class (like debt / macro).
+    # scope exchange, that maps margins exchange") — the two venues'
+    # official market-wide margin totals (analysis.exchange_margin_summary;
+    # codes 'SS' / 'SZ'). A SCOPE, not a security class (like debt /
+    # macro). The SIGNALS RISKS page's margin type rode it 2026-12-09,
+    # narrowed away 2026-12-12 and — user-directed "for analysis signals
+    # risk margin, only industry and exchange are included, remove other
+    # scopes" — is back the same day as the margin type's second scope
+    # (its rz_balance total as its EMA6; no contributing-membership).
     "exchange": 6,
 }
 # monitor.src_data_audit.src_type — WHICH source dataset a coverage-audit
@@ -1322,6 +1566,41 @@ PORTFOLIO_MODE_CODE: dict[str, int] = {"singleton": 0, "pairs": 1, "multi": 2}
 PORTFOLIO_CATEGORY_CODE: dict[str, int] = {
     "debt_treasury": 0, "debt_credit": 1,
     "equity_defensive": 2, "equity_high_vol": 3,
+}
+# strategy.training_trials.stage — WHICH stage of the kernel trainer's
+# HIERARCHICAL search evaluated a trial (strategy/factors_and_algos/
+# _kernel/train/search.py: Stage A gate → Stage B history → Stage C
+# amplify → Stage D today — the valuation / risk / position confidence
+# scalers that read today only, 2026-12-13; the OOS ship gate stays the
+# final arbiter). NULL row = a pre-staged flat-sweep trial.
+TRAINING_STAGE_CODE: dict[str, int] = {
+    "baseline": 0, "gate": 1, "history": 2, "amplify": 3, "today": 4,
+}
+# analysis.holiday_events.kind + analysis.holiday_days.to_kind / from_kind
+# — the market-closure taxonomy of the holiday / weekend study
+# (analysis.holiday_study): weekend = the plain Sat-Sun closure with no
+# closed session; short_holiday = a public-holiday closure with 1..4
+# closed sessions; long_holiday = a golden week (5+ closed sessions —
+# 春节 / 国庆) OR two holiday closures bridged by fewer than 5 sessions
+# (people take leave to join them into one long break — user-directed
+# 2026-12-13)
+HOLIDAY_KIND_CODE: dict[str, int] = {
+    "weekend": 0, "short_holiday": 1, "long_holiday": 2,
+}
+# analysis.holiday_events.name / name_to + analysis.holiday_days.to_name /
+# from_name — the festival a public-holiday closure belongs to, rule-named
+# off its calendar span (the Oct-1 / Jan-1 / May-1 / Apr-4..6 anchors, the
+# Jan-Feb golden week, a May-20..Jun closure = dragon_boat, a September
+# one = mid_autumn). NULL = a weekend closure or a closure no rule names
+HOLIDAY_NAME_CODE: dict[str, int] = {
+    "new_year": 0, "spring_festival": 1, "qingming": 2, "labour_day": 3,
+    "dragon_boat": 4, "mid_autumn": 5, "national_day": 6,
+}
+# analysis.holiday_study_days.scope — WHICH codes of the sec_type a study
+# row's cross-section aggregates over: the run scope is a passed argument
+# (_common.code_scope.CodeScope.kind) and the row records it
+CODE_SCOPE_CODE: dict[str, int] = {
+    "all": 0, "important": 1, "test": 2, "codes": 3,
 }
 # external request audit (monitor.external_resource_audit) — sub_type's
 # domain is selected by resource_type (http -> ext_http_source,
@@ -1396,6 +1675,14 @@ DB_REPLICATION_STATE_CODE: dict[str, int] = {
 # database/db_table_audit.py: (ins+upd+del rows)/s over the sample window
 # vs the fixed amber/red thresholds. Code order is semantic: best -> worst.
 DB_WRITE_FLAG_CODE: dict[str, int] = {"ok": 0, "amber": 1, "red": 2}
+# SQL statement audit (monitor.sql_audit.stmt_kind) — the statement's
+# write-vs-read kind, classified by database/sql_audit.py at write time
+# from the normalized text's leading keyword (SELECT/TABLE/VALUES/SHOW/
+# EXPLAIN read; INSERT/UPDATE/DELETE/MERGE/COPY/DDL + the maintenance
+# verbs write; utility statements SET/BEGIN/COMMIT/... other). 99 =
+# other is the fallback sentinel — only utility / unrecognized
+# statements land there.
+DB_STMT_KIND_CODE: dict[str, int] = {"read": 0, "write": 1, "other": 99}
 # Maintainer backup audit (maintenance.src_data_backup) — the robocopy
 # batch's scope and outcome; status derives from robocopy's exit code
 # bits (0-3 ok, 4-7 mismatches present, 8+ copy failures / fatal).
@@ -1535,6 +1822,14 @@ ROOF_FLOOR_METHOD_CODE: dict[str, int] = {
     "trendline": 0, "donchian": 1, "quantile": 2,
     "channel": 3, "boll": 4, "median": 5,
 }
+# the rise/fall leg state off a whole-window extreme
+# (analysis.mov_ave_spreads_roof_and_floor_lines.rise_over_period /
+# fall_over_period) — rise anchors on the period window's lowest valid
+# close, fall on the highest; one domain serves both columns and the
+# column picks the reading (rise 1 = rising off the trough, fall 1 =
+# falling off the peak); 0 at_extreme = the close sits exactly on the
+# extreme (today is the trough/peak, or price returned to it)
+EXTREME_LEG_CODE: dict[str, int] = {"at_extreme": 0, "extending": 1}
 # rebound-audit outcome of a recorded extreme
 # (analysis.mov_ave_spreads_roof_floor_rebounds.outcome) — the audit's
 # funnel order: no rebound -> never retested -> held / broken / unresolved
@@ -1683,18 +1978,26 @@ PROVIDER_TYPE_CODE: dict[str, int] = {
 FIN_DICT_POLARITY_CODE: dict[str, int] = {
     "negative": 0, "positive": 1, "both": 2,
 }
-# text.news_text_daily.scope_kind — which scope a daily news-text metric
-# row speaks for (2026-11-22). Code order = market breadth: 0 market_all =
-# every digested article that day (vs the SSE Composite), 1 market_recap =
-# the BROAD_SSE-tagged recap subset (the CFSD source-class split), 2
-# industry = EVENT-DAY rows per industry_id (a row only on article-days —
-# the daily-index grain is infeasible at ~1-2 articles/industry-day), 3
-# sector = EVENT-DAY rows per sector_id (the industry rows rolled UP the
-# taxonomy to the L1 parent sector — text.news.sector_id; the same
-# event-day framing, denser per day because a sector pools its member
-# industries' coverage). Eleventh text/llm vocabulary
+# text.news_text_daily.scope_kind — which scope a daily news-text row
+# speaks for (2026-11-22; reshaped 2026-12-12): 0 market_all = THE
+# market scope, the only produced one (the digested articles about the
+# market, read vs the SSE Composite, split per news_source_class);
+# 1 market_recap (the BROAD_SSE-tagged recap subset), 2 industry and
+# 3 sector (the 2026-11 event-day rows) are LEGACY rows — no longer
+# produced, the codes stay so the stored rows keep decoding.
+# Eleventh text/llm vocabulary
 NEWS_SCOPE_KIND_CODE: dict[str, int] = {
     "market_all": 0, "market_recap": 1, "industry": 2, "sector": 3,
+}
+# text.news_text_daily.source_class — WHICH kind of source the day's
+# mood is read from (2026-12-12). The market link differs by class
+# (2023+ same-day r with the index return: social 0.66 / web 0.14 /
+# official 0.02), so each class carries its own row and is never
+# blended: 0 all = every class together, 1 social = provider_type
+# social_media, 2 official = provider_type prc_gov, 3 web =
+# provider_type web / ai_digest / other
+NEWS_SOURCE_CLASS_CODE: dict[str, int] = {
+    "all": 0, "social": 1, "official": 2, "web": 3,
 }
 # text.news_digestions.importance_rank — the article's policy-importance
 # rank (2026-12-07), the threshold-mapped jev score read over the 3-level
@@ -1709,6 +2012,22 @@ NEWS_SCOPE_KIND_CODE: dict[str, int] = {
 # "unimportant". Twelfth text/llm vocabulary
 NEWS_IMPORTANCE_CODE: dict[str, int] = {
     "general": 0, "ministry": 1, "central": 2,
+}
+
+# text.news_topic_presence (+ text.news_topic_keywords) — the keyword-
+# presence panel per news TOPIC (2026-12-13). A topic is one category of
+# the seeded keyword vocabulary (static.keyword_maps): industry rows
+# carry their industry_id TEXT, the other two kinds their code in
+# category_code (kw_market / kw_theme).
+NEWS_TOPIC_KIND_CODE: dict[str, int] = {
+    "industry": 0, "market_state": 1, "theme": 2,
+}
+
+# text.news_topic_presence.trend_level — how far the topic's presence
+# rose above its own trailing baseline that day (article floors ride the
+# z cuts: 2 / 3 / 5 articles for elevated / burst / strong).
+NEWS_TREND_LEVEL_CODE: dict[str, int] = {
+    "none": 0, "elevated": 1, "burst": 2, "strong": 3,
 }
 
 # static.keyword_maps (database/sql/static/keyword_maps/) — the seeded
@@ -1817,6 +2136,10 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "forecast_direction": FORECAST_DIRECTION_CODE,
     "portfolio_mode": PORTFOLIO_MODE_CODE,
     "portfolio_category": PORTFOLIO_CATEGORY_CODE,
+    "training_stage": TRAINING_STAGE_CODE,
+    "holiday_kind": HOLIDAY_KIND_CODE,
+    "holiday_name": HOLIDAY_NAME_CODE,
+    "code_scope": CODE_SCOPE_CODE,
     "ext_resource": EXT_RESOURCE_CODE,
     "ext_http_source": EXT_HTTP_SOURCE_CODE,
     "ext_llm_provider": EXT_LLM_PROVIDER_CODE,
@@ -1826,6 +2149,7 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "db_instance": DB_INSTANCE_CODE,
     "db_replication_state": DB_REPLICATION_STATE_CODE,
     "db_write_flag": DB_WRITE_FLAG_CODE,
+    "db_stmt_kind": DB_STMT_KIND_CODE,
     "backup_mode": BACKUP_MODE_CODE,
     "backup_status": BACKUP_STATUS_CODE,
     "non_daily_state": NON_DAILY_STATE_CODE,
@@ -1844,6 +2168,7 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "portfolio_type": PORTFOLIO_TYPE_CODE,
     "portfolio_sub_type": PORTFOLIO_SUB_TYPE_CODE,
     "roof_floor_method": ROOF_FLOOR_METHOD_CODE,
+    "extreme_leg": EXTREME_LEG_CODE,
     "rf_rebound_outcome": RF_REBOUND_OUTCOME_CODE,
     "valuation_type": VALUATION_TYPE_CODE,
     "valuation_sub_type": VALUATION_SUB_TYPE_CODE,
@@ -1867,7 +2192,10 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "provider_type": PROVIDER_TYPE_CODE,
     "fin_dict_polarity": FIN_DICT_POLARITY_CODE,
     "news_scope_kind": NEWS_SCOPE_KIND_CODE,
+    "news_source_class": NEWS_SOURCE_CLASS_CODE,
     "news_importance": NEWS_IMPORTANCE_CODE,
+    "news_topic_kind": NEWS_TOPIC_KIND_CODE,
+    "news_trend_level": NEWS_TREND_LEVEL_CODE,
     "kw_category_type": KW_CATEGORY_TYPE_CODE,
     "kw_market": KW_MARKET_CODE,
     "kw_pos": KW_POS_CODE,
@@ -1904,6 +2232,10 @@ SEC_TYPE_LABEL: dict[int, str] = CODE_MAPS["sec_type"]
 SRC_TYPE_LABEL: dict[int, str] = CODE_MAPS["src_type"]
 ATTRIBUTION_TYPE_LABEL: dict[int, str] = CODE_MAPS["attribution_type"]
 TRADE_SIDE_LABEL: dict[int, str] = CODE_MAPS["trade_side"]
+TRAINING_STAGE_LABEL: dict[int, str] = CODE_MAPS["training_stage"]
+HOLIDAY_KIND_LABEL: dict[int, str] = CODE_MAPS["holiday_kind"]
+HOLIDAY_NAME_LABEL: dict[int, str] = CODE_MAPS["holiday_name"]
+CODE_SCOPE_LABEL: dict[int, str] = CODE_MAPS["code_scope"]
 EXT_RESOURCE_LABEL: dict[int, str] = CODE_MAPS["ext_resource"]
 EXT_HTTP_SOURCE_LABEL: dict[int, str] = CODE_MAPS["ext_http_source"]
 EXT_LLM_PROVIDER_LABEL: dict[int, str] = CODE_MAPS["ext_llm_provider"]
@@ -1919,6 +2251,7 @@ ANALYSIS_CACHE_KIND_LABEL: dict[int, str] = CODE_MAPS["analysis_cache_kind"]
 PORTFOLIO_TYPE_LABEL: dict[int, str] = CODE_MAPS["portfolio_type"]
 PORTFOLIO_SUB_TYPE_LABEL: dict[int, str] = CODE_MAPS["portfolio_sub_type"]
 ROOF_FLOOR_METHOD_LABEL: dict[int, str] = CODE_MAPS["roof_floor_method"]
+EXTREME_LEG_LABEL: dict[int, str] = CODE_MAPS["extreme_leg"]
 RF_REBOUND_OUTCOME_LABEL: dict[int, str] = CODE_MAPS["rf_rebound_outcome"]
 RESEARCH_LOGIC_LABEL: dict[int, str] = CODE_MAPS["research_logic"]
 PROMPT_TYPE_LABEL: dict[int, str] = CODE_MAPS["prompt_type"]
@@ -1929,6 +2262,8 @@ NEWS_CATEGORY_LABEL: dict[int, str] = CODE_MAPS["news_category"]
 NEWS_TYPE_LABEL: dict[int, str] = CODE_MAPS["news_type"]
 PROVIDER_TYPE_LABEL: dict[int, str] = CODE_MAPS["provider_type"]
 NEWS_IMPORTANCE_LABEL: dict[int, str] = CODE_MAPS["news_importance"]
+NEWS_TOPIC_KIND_LABEL: dict[int, str] = CODE_MAPS["news_topic_kind"]
+NEWS_TREND_LEVEL_LABEL: dict[int, str] = CODE_MAPS["news_trend_level"]
 
 # Display order for responses that list a domain's vocabulary —
 # pool_size deliberately NOT in code order here: API/UI lists keep the
@@ -1950,6 +2285,10 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "portfolio_mode": ("singleton", "pairs", "multi"),
     "portfolio_category": ("debt_treasury", "debt_credit",
                            "equity_defensive", "equity_high_vol"),
+    "training_stage": tuple(TRAINING_STAGE_CODE),
+    "holiday_kind": tuple(HOLIDAY_KIND_CODE),
+    "holiday_name": tuple(HOLIDAY_NAME_CODE),
+    "code_scope": tuple(CODE_SCOPE_CODE),
     # code order is the semantic + presentation order (drop tail ->
     # rise tail), so the plain dict tuple IS the display order here
     "stock_change_bucket": tuple(STOCK_CHANGE_BUCKET_CODE),
@@ -1966,7 +2305,7 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "risk_type": ("margin",),
     "risk_sub_type": ("balance",),
     "risk_horizon": ("1y", "2y", "3y", "5y"),
-    "risk_side": ("leveraged", "deleveraged"),
+    "risk_side": ("high", "low"),
     "risk_target": ("curve", "underlying"),
     "board": ("MAIN", "STAR", "GEM", "BSE"),
     "sec_owner_type": tuple(SEC_OWNER_TYPE_CODE),
@@ -2001,6 +2340,7 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "db_instance": tuple(DB_INSTANCE_CODE),
     "db_replication_state": tuple(DB_REPLICATION_STATE_CODE),
     "db_write_flag": tuple(DB_WRITE_FLAG_CODE),
+    "db_stmt_kind": tuple(DB_STMT_KIND_CODE),
     "backup_mode": tuple(BACKUP_MODE_CODE),
     "backup_status": tuple(BACKUP_STATUS_CODE),
     "non_daily_state": tuple(NON_DAILY_STATE_CODE),
@@ -2019,6 +2359,7 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "portfolio_type": tuple(PORTFOLIO_TYPE_CODE),
     "portfolio_sub_type": tuple(PORTFOLIO_SUB_TYPE_CODE),
     "roof_floor_method": tuple(ROOF_FLOOR_METHOD_CODE),
+    "extreme_leg": tuple(EXTREME_LEG_CODE),
     "rf_rebound_outcome": tuple(RF_REBOUND_OUTCOME_CODE),
     "research_logic": tuple(RESEARCH_LOGIC_CODE),
     "prompt_type": tuple(PROMPT_TYPE_CODE),
@@ -2032,7 +2373,10 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "provider_type": tuple(PROVIDER_TYPE_CODE),
     "fin_dict_polarity": tuple(FIN_DICT_POLARITY_CODE),
     "news_scope_kind": tuple(NEWS_SCOPE_KIND_CODE),
+    "news_source_class": tuple(NEWS_SOURCE_CLASS_CODE),
     "news_importance": tuple(NEWS_IMPORTANCE_CODE),
+    "news_topic_kind": tuple(NEWS_TOPIC_KIND_CODE),
+    "news_trend_level": tuple(NEWS_TREND_LEVEL_CODE),
     "kw_category_type": tuple(KW_CATEGORY_TYPE_CODE),
     "kw_market": tuple(KW_MARKET_CODE),
     "kw_pos": tuple(KW_POS_CODE),

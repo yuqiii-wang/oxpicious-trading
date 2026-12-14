@@ -23,6 +23,7 @@ from downloads._common import (
     service_urls,
     sleep_sec_for,
 )
+from _common.service_heartbeat import eod_hour_for
 
 # Codes csindex.com.cn cannot serve (exclusion store: scope "csindex" or
 # "all") — the SZSE-published 399xxx family the SZSE downloader owns, the
@@ -90,15 +91,21 @@ REFETCH_MIN_INTERVAL_HOURS = 6.0
 # gate is content-based either way: a code missing the expected session
 # is simply re-fetched (2026-10-17 study: the 18:27-evening sweep gated
 # itself to the PREVIOUS session until midnight, so 186 CSI-sourced
-# codes' Friday rows only landed on the Monday run).
-EOD_EXPECT_HOUR = 17
+# codes' Friday rows only landed on the Monday run). The hour lives in
+# the service's service_config ``eod_hour`` (2026-12-08 migration of the
+# hardcoded 17) — the literal is the fail-soft fallback.
+EOD_EXPECT_HOUR = eod_hour_for(SERVICE, fallback=17)
 
 # Mop-up budget (minutes) for the end-of-sweep retry pass: codes still
 # missing the expected session after the single main pass get ONE extra
 # 1m fetch (freshness backoff bypassed — it guards cross-RUN retries,
-# not a second in-process attempt). Bounded so a total CSIndex outage
-# cannot extend the nightly chain unboundedly.
-MOPUP_BUDGET_MIN = 45.0
+# not a second in-process attempt). Raised from 45 → 120 min (2026-12-04):
+# when CSIndex publishes late (~18:30–18:55), 150–292 codes enter mop-up
+# and return >90% fresh data, so a 45-min cap cut off mid-harvest with
+# 160 codes untried (2026-12-02: 415/523 partial frontier). Genuine
+# CSIndex outages are bounded much faster by MOPUP_MAX_CONSECUTIVE_MISSES.
+MOPUP_BUDGET_MIN = 120.0
+MOPUP_MAX_CONSECUTIVE_MISSES = 25
 
 CSINDEX_HEADERS: Dict[str, str] = dict(COMMON_BASE_HEADERS)
 CSINDEX_HEADERS["Accept"] = "application/json, text/plain, */*"

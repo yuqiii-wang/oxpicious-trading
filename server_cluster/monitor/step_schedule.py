@@ -19,15 +19,16 @@ step may start (:meth:`StepSchedule.admissible`):
   exit code (a failed dependency never strands its dependents — the
   tier counts failures, it does not stop for them). A dependency the
   arrangement skipped (never spawned in this pass) counts as exited.
-- ``not_before`` — a publish gate, ``HH:MM`` Asia/Shanghai: the source
-  publishes after the 16:00 fire (the SSE options EOD snapshot ~16:29,
-  the CSIndex sweep's ``EOD_EXPECT_HOUR`` 17), so the step holds until
-  the clock passes. The gate is honored only while it is within
-  :data:`NOT_BEFORE_REACH_S` ahead of now: the nightly fire waits out a
-  gate 30-60 minutes ahead, but a run more than the reach from the gate
-  — the 07:15 back-fill, 9h+ away — is not the pass the gate was
-  written for and starts at once (a manual run inside the 3h before a
-  gate waits it out like the fire does).
+- ``not_before`` — a publish gate, ``HH:MM`` Asia/Shanghai: some
+  sources publish after the evening begins (the SSE options EOD
+  snapshot ~16:29, the CSIndex sweep's ``EOD_EXPECT_HOUR`` 17), so the
+  step holds until the clock passes. The gate is honored only while it
+  is within :data:`NOT_BEFORE_REACH_S` ahead of now: a fire before the
+  gate waits it out (the 16:00-era fire sat 30-60 minutes from the
+  gates; the 21:00 fire starts past them all), but a run more than the
+  reach from the gate — the 07:15 back-fill, 9h+ away — is not the pass
+  the gate was written for and starts at once (a manual run inside the
+  3h before a gate waits it out like a fire would).
 
 File position (the step number) delays nothing: it only breaks ties
 among the steps admissible at the same moment. The concurrent-children
@@ -50,9 +51,10 @@ logger = logging.getLogger(__name__)
 CHINA_TZ = ZoneInfo("Asia/Shanghai")
 
 # How far AHEAD of now a ``not_before`` gate is still honored (seconds).
-# The nightly chain fires at 16:00 and its gates sit 30-60 minutes out;
-# the 07:15 back-fill faces the same gates 9+ hours away and must not
-# park the whole morning pass on them. Env-overridable.
+# A nightly fire before its gates waits them out (the 16:00-era fire sat
+# 30-60 minutes from the gates; the 21:00 fire is past them all); the
+# 07:15 back-fill faces the same gates 9+ hours away and must not park
+# the whole morning pass on them. Env-overridable.
 NOT_BEFORE_REACH_ENV = "ORCHESTRATION_NOT_BEFORE_REACH_S"
 _DEFAULT_NOT_BEFORE_REACH_S = 3 * 3600.0
 

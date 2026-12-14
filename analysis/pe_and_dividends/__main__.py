@@ -2,17 +2,21 @@
 
 Run via ``python -m analysis.pe_and_dividends``.
 
-Pipeline (default: incremental — skip dates already in the DB;
-``--force``: truncate-then-recompute on every run).
+Pipeline (default: incremental — skip what the target tables already
+hold — the pe stage PER KEY (2026-12-07, caution 19708: a date written
+while its source was partial stays partial under date-grain detection),
+the dividends / tech stages by date; ``--force``:
+truncate-then-recompute on every run).
 
 Metric STAGES (2026-10-03 run split, mirroring the 2026-09 table
 split): ``--metrics pe`` / ``--metrics dividends`` / ``--metrics tech``
 / ``--metrics deliveries`` (comma-separated; default: all four in one
 process). The stages are independent end to end — 'pe' writes
-analysis.pe and runs the pe_pct bands + pe_pct_streaks internal steps
-WITHOUT any dividend-side fetch (sec_composition, stock_dividends,
-constituent closes); 'dividends' computes the yields WITHOUT the pe
-clean or the bands/streaks steps; 'tech' writes the dividend price
+analysis.pe and runs the pe_pct bands + pe_pct_streaks + pe_ratio
+internal steps WITHOUT any dividend-side fetch (sec_composition,
+stock_dividends, constituent closes); 'dividends' computes the yields
+WITHOUT the pe clean or the bands/streaks/ratio steps; 'tech' writes
+the dividend price
 estimation curve (analysis.dividend_est — ETF stage only for now;
 index/stock skip with a log line) from the ETF close +
 implied_dividend fetch alone; 'deliveries' writes the rolling 5y
@@ -63,10 +67,14 @@ Per sec_type (index / etf / stock / industry):
      (analysis.pe_pct_streaks — internal step pe/pct_streaks.py):
      episodes shift with new data, so the scope is rebuilt WHOLESALE per
      sec_type (per code in --code mode) on every run that processes it.
-  7. Refresh the per-code summary analysis.pe_codes (internal step
+  7. Compute the PE ratio vs the benchmark (analysis.pe_ratio — internal
+     step pe/ratio.py): pe(code) / pe(SSE Composite 000001) per date,
+     PK-incremental with its own benchmark-intersected date-grain
+     detection (only dates BOTH legs have pe rows can produce a row).
+  8. Refresh the per-code summary analysis.pe_codes (internal step
      _common/codes_summary.py — the /api/analysis/pe/codes endpoint's
      precomputed source) for every sec_type the run wrote.
-  8. Upsert analysis_identity.
+  9. Upsert analysis_identity.
 
 (The former annual 10y rolling stats stage — analysis.pe_stats /
 analysis.dividends_stats — was removed 2026-09-28 with its only
@@ -117,6 +125,7 @@ from analysis.pe_and_dividends._common.fetch import (
     fetch_stock_dividends,
     fetch_constituent_closes,
     fetch_etf_close_and_dividends,
+    fetch_pe_missing_dates,
     fetch_stock_close,
     fetch_trading_dates,
     fetch_industry_pe_and_close,
@@ -148,10 +157,15 @@ from analysis.pe_and_dividends.pe.compute import clean_pe
 from analysis.pe_and_dividends.pe.config import (
     ANALYSIS_NAME_PE,
     DESCRIPTION_PE,
+    PE_RATIO_TABLE,
     PE_TABLE,
 )
 from analysis.pe_and_dividends.pe.pct_bands import run_pe_pct_bands
 from analysis.pe_and_dividends.pe.pct_streaks import run_pe_pct_streaks
+from analysis.pe_and_dividends.pe.ratio import (
+    pe_ratio_pending,
+    run_pe_ratio,
+)
 
 from _common.log_setup import setup_logging
 from _common.data_analysis import DataAnalysis
@@ -177,13 +191,16 @@ def _normalize_stock_codes(df, col: str) -> None:
 
 
 async def _process_index(
-    conn, pool, *, force: bool, metrics: frozenset[str],
+    conn, read_conn, pool, *, force: bool, metrics: frozenset[str],
     target_dates_pe: set | None,
     target_dates_dy: set | None,
     target_dates_tech: set | None,
     code: str | None = None,
 ) -> int:
     """Process sec_type='index' for the --metrics-selected stages.
+
+    ``read_conn`` (the caller's lag-gated read route) carries the SRC
+    fetches; ``conn`` keeps the writes and the same-run RAW steps.
 
     ``code`` (single-code mode, --code): bypasses the active-universe
     pre-filter and recomputes ALL rows for that one code (upsert).
@@ -199,8 +216,9 @@ async def _process_index(
         logger.info(f"\n  [{st}] SINGLE-CODE mode: processing {code}")
     else:
         logger.info(f"\n  [{st}] Fetching active codes...")
-        codes = await fetch_active_codes(conn, st)
-        code_list = await order_codes_or_sorted_async(conn, codes)
+        # SRC reads (stats identity + importance ranks) — read conn
+        codes = await fetch_active_codes(read_conn, st)
+        code_list = await order_codes_or_sorted_async(read_conn, codes)
         logger.info(f"  [{st}]   {len(code_list):,} active codes")
         if not code_list:
             logger.info(f"  [{st}]   no active codes; skipping.")
@@ -208,7 +226,8 @@ async def _process_index(
 
     # ---- Fetch source data ----------------------------------------------
     logger.info(f"  [{st}] Fetching PE + close from index_valuation + index_basic_stats...")
-    close_df = await fetch_index_pe_and_close(conn, code_list)
+    # SRC read — rides the lag-gated read conn
+    close_df = await fetch_index_pe_and_close(read_conn, code_list)
     logger.info(f"  [{st}]   {len(close_df):,} (code, date) rows with close")
 
     if code is not None and close_df.empty:
@@ -221,7 +240,8 @@ async def _process_index(
     # this whole block.
     if "dividends" in metrics:
         logger.info(f"  [{st}] Fetching latest composition from sec_composition...")
-        comp_df = await fetch_latest_index_composition(conn, code_list)
+        # SRC read — rides the lag-gated read conn
+        comp_df = await fetch_latest_index_composition(read_conn, code_list)
         logger.info(f"  [{st}]   {len(comp_df):,} (index_code, stock_code) composition rows")
 
         # Get unique constituent stock codes (original format, before normalization)
@@ -235,7 +255,8 @@ async def _process_index(
         # mismatch issues between sec_composition.stock_code and
         # stock_dividends.code (mixed suffix conventions).
         logger.info(f"  [{st}] Fetching ALL stock dividends...")
-        div_df = await fetch_stock_dividends(conn, stock_codes=None)
+        # SRC read — rides the lag-gated read conn
+        div_df = await fetch_stock_dividends(read_conn, stock_codes=None)
         logger.info(f"  [{st}]   {len(div_df):,} dividend events total")
 
         # Normalize stock codes for cross-table join: strip exchange suffixes
@@ -245,13 +266,15 @@ async def _process_index(
         _normalize_stock_codes(div_df, "code")
 
         logger.info(f"  [{st}] Fetching trading dates...")
-        trading_dates = await fetch_trading_dates(conn, st)
+        # SRC read — rides the lag-gated read conn
+        trading_dates = await fetch_trading_dates(read_conn, st)
         logger.info(f"  [{st}]   {len(trading_dates):,} trading dates")
 
         # Constituent closes (per-share denominators for the cap-weighted
         # constituent-yield aggregation — see compute_index_dividend_yield).
         logger.info(f"  [{st}] Fetching constituent closes from stock_basic_stats...")
-        stock_close_df = await fetch_constituent_closes(conn, constituent_codes)
+        # SRC read — rides the lag-gated read conn
+        stock_close_df = await fetch_constituent_closes(read_conn, constituent_codes)
         logger.info(f"  [{st}]   {len(stock_close_df):,} (code, date) constituent close rows")
 
         logger.info(f"  [{st}] Computing trailing-12m DPS per constituent stock...")
@@ -286,27 +309,33 @@ async def _process_index(
         target_dates_dy=target_dates_dy,
     )
 
-    # ---- Percentile bands + band-break excursion streaks (internal
-    # PE-only steps). Bands are incremental (trailing windows are immutable per
-    # completed month); streaks shift with new data, so their scope is
-    # rebuilt wholesale on every run that processes the pe stage.
+    # ---- Percentile bands + band-break excursion streaks + PE ratio
+    # vs benchmark (internal PE-only steps). Bands are incremental
+    # (trailing windows are immutable per completed month); streaks shift
+    # with new data, so their scope is rebuilt wholesale on every run that
+    # processes the pe stage; the ratio is PK-incremental with its own
+    # date-grain detection (benchmark-intersected — pe/ratio.py).
     if "pe" in metrics:
         await run_pe_pct_bands(
             conn, detail_df, sec_type=st, force=force, code_filter=code,
         )
         await run_pe_pct_streaks(conn, detail_df, sec_type=st, code_filter=code)
+        await run_pe_ratio(conn, detail_df, sec_type=st, force=force, code_filter=code)
 
     return n_detail
 
 
 async def _process_etf(
-    conn, pool, *, force: bool, metrics: frozenset[str],
+    conn, read_conn, pool, *, force: bool, metrics: frozenset[str],
     target_dates_pe: set | None,
     target_dates_dy: set | None,
     target_dates_tech: set | None,
     code: str | None = None,
 ) -> int:
     """Process sec_type='etf' for the --metrics-selected stages.
+
+    ``read_conn`` (the caller's lag-gated read route) carries the SRC
+    fetches; ``conn`` keeps the writes and the same-run RAW steps.
 
     ``code`` (single-code mode, --code): bypasses the active-universe
     pre-filter and recomputes ALL rows for that one code (upsert).
@@ -317,15 +346,17 @@ async def _process_etf(
         logger.info(f"\n  [{st}] SINGLE-CODE mode: processing {code}")
     else:
         logger.info(f"\n  [{st}] Fetching active codes...")
-        codes = await fetch_active_codes(conn, st)
-        code_list = await order_codes_or_sorted_async(conn, codes)
+        # SRC reads (stats identity + importance ranks) — read conn
+        codes = await fetch_active_codes(read_conn, st)
+        code_list = await order_codes_or_sorted_async(read_conn, codes)
         logger.info(f"  [{st}]   {len(code_list):,} active codes")
         if not code_list:
             logger.info(f"  [{st}]   no active codes; skipping.")
             return 0
 
     logger.info(f"  [{st}] Fetching close + pe + implied_dividend_per_share...")
-    etf_df = await fetch_etf_close_and_dividends(conn, code_list)
+    # SRC read — rides the lag-gated read conn
+    etf_df = await fetch_etf_close_and_dividends(read_conn, code_list)
     logger.info(f"  [{st}]   {len(etf_df):,} (code, date) rows")
 
     if code is not None and etf_df.empty:
@@ -372,7 +403,8 @@ async def _process_etf(
     # ---- Dividend-side fetches + compute (dividends stage only) ----------
     if "dividends" in metrics:
         logger.info(f"  [{st}] Fetching trading dates...")
-        trading_dates = await fetch_trading_dates(conn, st)
+        # SRC read — rides the lag-gated read conn
+        trading_dates = await fetch_trading_dates(read_conn, st)
         logger.info(f"  [{st}]   {len(trading_dates):,} trading dates")
 
         # Convert ETF adjustment data to dividend events
@@ -409,25 +441,30 @@ async def _process_etf(
         target_dates_dy=target_dates_dy,
     )
 
-    # ---- Percentile bands + band-break excursion streaks (PE-only
-    # internal steps — see the index processor's comment).
+    # ---- Percentile bands + band-break excursion streaks + PE ratio
+    # vs benchmark (PE-only internal steps — see the index processor's
+    # comment).
     if "pe" in metrics:
         await run_pe_pct_bands(
             conn, detail_df, sec_type=st, force=force, code_filter=code,
         )
         await run_pe_pct_streaks(conn, detail_df, sec_type=st, code_filter=code)
+        await run_pe_ratio(conn, detail_df, sec_type=st, force=force, code_filter=code)
 
     return n_detail + n_tech + n_dl
 
 
 async def _process_stock(
-    conn, pool, *, force: bool, metrics: frozenset[str],
+    conn, read_conn, pool, *, force: bool, metrics: frozenset[str],
     target_dates_pe: set | None,
     target_dates_dy: set | None,
     target_dates_tech: set | None,
     code: str | None = None,
 ) -> int:
     """Process sec_type='stock' for the --metrics-selected stages.
+
+    ``read_conn`` (the caller's lag-gated read route) carries the SRC
+    fetches; ``conn`` keeps the writes and the same-run RAW steps.
 
     ``code`` (single-code mode, --code): bypasses the active-universe
     pre-filter and recomputes ALL rows for that one code (upsert).
@@ -443,15 +480,17 @@ async def _process_stock(
         logger.info(f"\n  [{st}] SINGLE-CODE mode: processing {code}")
     else:
         logger.info(f"\n  [{st}] Fetching active codes...")
-        codes = await fetch_active_codes(conn, st)
-        code_list = await order_codes_or_sorted_async(conn, codes)
+        # SRC reads (stats identity + importance ranks) — read conn
+        codes = await fetch_active_codes(read_conn, st)
+        code_list = await order_codes_or_sorted_async(read_conn, codes)
         logger.info(f"  [{st}]   {len(code_list):,} active codes")
         if not code_list:
             logger.info(f"  [{st}]   no active codes; skipping.")
             return 0
 
     logger.info(f"  [{st}] Fetching close + pe...")
-    close_df = await fetch_stock_close(conn, code_list)
+    # SRC read — rides the lag-gated read conn
+    close_df = await fetch_stock_close(read_conn, code_list)
     logger.info(f"  [{st}]   {len(close_df):,} (code, date) rows")
 
     if code is not None and close_df.empty:
@@ -462,7 +501,8 @@ async def _process_stock(
     div_df = None
     if "dividends" in metrics or "deliveries" in metrics:
         logger.info(f"  [{st}] Fetching dividends (all stock_dividends)...")
-        div_df = await fetch_stock_dividends(conn, stock_codes=None)
+        # SRC read — rides the lag-gated read conn
+        div_df = await fetch_stock_dividends(read_conn, stock_codes=None)
         logger.info(f"  [{st}]   {len(div_df):,} dividend events total")
         # NOTE: Do NOT strip exchange suffixes for stocks.
         # stats.stock_basic_stats.code and stats.stock_dividends.code are BOTH
@@ -485,7 +525,8 @@ async def _process_stock(
     # ---- Dividends stage: trailing-12m yield ------------------------------
     if "dividends" in metrics:
         logger.info(f"  [{st}] Fetching trading dates...")
-        trading_dates = await fetch_trading_dates(conn, st)
+        # SRC read — rides the lag-gated read conn
+        trading_dates = await fetch_trading_dates(read_conn, st)
         logger.info(f"  [{st}]   {len(trading_dates):,} trading dates")
 
         # Compute dividend_yield
@@ -518,25 +559,31 @@ async def _process_stock(
         target_dates_dy=target_dates_dy,
     )
 
-    # ---- Percentile bands + band-break excursion streaks (PE-only
-    # internal steps — see the index processor's comment).
+    # ---- Percentile bands + band-break excursion streaks + PE ratio
+    # vs benchmark (PE-only internal steps — see the index processor's
+    # comment).
     if "pe" in metrics:
         await run_pe_pct_bands(
             conn, detail_df, sec_type=st, force=force, code_filter=code,
         )
         await run_pe_pct_streaks(conn, detail_df, sec_type=st, code_filter=code)
+        await run_pe_ratio(conn, detail_df, sec_type=st, force=force, code_filter=code)
 
     return n_detail + n_dl
 
 
 async def _process_industry(
-    conn, pool, *, force: bool, metrics: frozenset[str],
+    conn, read_conn, pool, *, force: bool, metrics: frozenset[str],
     target_dates_pe: set | None,
     target_dates_dy: set | None,
     target_dates_tech: set | None,
     code: str | None = None,
 ) -> int:
     """Process sec_type='industry' for the --metrics-selected stages.
+
+    ``read_conn`` (the caller's lag-gated read route) carries the SRC
+    fetches; ``conn`` keeps the writes and the same-run RAW steps
+    (the member-yield read sees THIS run's analysis.dividends).
 
     Sources (all pre-computed or member-derived — nothing re-aggregated
     from constituents here):
@@ -565,8 +612,9 @@ async def _process_industry(
         logger.info(f"\n  [{st}] SINGLE-CODE mode: processing {code}")
     else:
         logger.info(f"\n  [{st}] Fetching active codes...")
-        codes = await fetch_active_codes(conn, st)
-        code_list = await order_codes_or_sorted_async(conn, codes)
+        # SRC reads (stats identity + importance ranks) — read conn
+        codes = await fetch_active_codes(read_conn, st)
+        code_list = await order_codes_or_sorted_async(read_conn, codes)
         logger.info(f"  [{st}]   {len(code_list):,} active codes")
         if not code_list:
             logger.info(f"  [{st}]   no active codes; skipping.")
@@ -574,7 +622,8 @@ async def _process_industry(
 
     logger.info(f"  [{st}] Fetching composite close + mean_pe from "
           f"industry_basic_stats (pool 'all')...")
-    close_df = await fetch_industry_pe_and_close(conn, code_list)
+    # SRC read — rides the lag-gated read conn
+    close_df = await fetch_industry_pe_and_close(read_conn, code_list)
     logger.info(f"  [{st}]   {len(close_df):,} (code, date) rows with close")
 
     if code is not None and close_df.empty:
@@ -585,6 +634,8 @@ async def _process_industry(
     if "dividends" in metrics:
         logger.info(f"  [{st}] Fetching member-index yields from "
               f"analysis.dividends (sec_type=index)...")
+        # RAW read — sees THIS run's analysis.dividends (index processor
+        # wrote them earlier): stays on the run conn
         member_yields = await fetch_industry_member_yields(conn)
         n_member_inds = (
             member_yields["code"].nunique()
@@ -624,13 +675,15 @@ async def _process_industry(
         target_dates_dy=target_dates_dy,
     )
 
-    # ---- Percentile bands + band-break excursion streaks (internal
-    # PE-only steps — see the index processor's comment).
+    # ---- Percentile bands + band-break excursion streaks + PE ratio
+    # vs benchmark (internal PE-only steps — see the index processor's
+    # comment).
     if "pe" in metrics:
         await run_pe_pct_bands(
             conn, detail_df, sec_type=st, force=force, code_filter=code,
         )
         await run_pe_pct_streaks(conn, detail_df, sec_type=st, code_filter=code)
+        await run_pe_ratio(conn, detail_df, sec_type=st, force=force, code_filter=code)
 
     return n_detail
 
@@ -763,48 +816,71 @@ async def _write_detail(
 
 async def _detect_missing_dates(
     conn, sec_types: list[str], force: bool,
-    metrics: frozenset[str],
-) -> tuple[dict[str, set], dict[str, set], dict[str, set]]:
+    metrics_by_sec_type: dict[str, frozenset[str]],
+) -> tuple[dict[str, set], dict[str, set], dict[str, set], dict[str, bool]]:
     """Detect missing dates per sec_type for the SELECTED metric tables
-    (--metrics; unselected stages resolve to EMPTY sets — their tables are
-    not this run's target and never block the up-to-date skips).
+    (the per-sec_type EFFECTIVE metric map — weekly-gated pe stages read
+    as unselected; --metrics-unselected stages likewise resolve to EMPTY
+    sets: their tables are not this run's target and never block the
+    up-to-date skips).
 
-    Returns (target_dates_pe, target_dates_dy, target_dates_tech):
-      - target_dates_pe[st]: dates present in the identity table but NOT
-        in analysis.pe for that sec_type.
+    Returns (target_dates_pe, target_dates_dy, target_dates_tech,
+    ratio_pending):
+      - target_dates_pe[st]: dates carrying (code, date) keys the pe
+        stage's fetch WOULD write (active code, close non-null, source
+        pe strictly positive) that analysis.pe does NOT hold — the
+        PER-KEY probe (fetch.fetch_pe_missing_dates), 2026-12-07 caution
+        19708: date-grain detection ("dates in the identity table but
+        not in analysis.pe") never revisits a date that already holds
+        SOME rows, so rows written while the source basic-stats date was
+        still partial stayed partial forever.
       - target_dates_dy[st]: dates present in the identity table but NOT
         in analysis.dividends for that sec_type.
       - target_dates_tech[st]: same vs analysis.dividend_est —
         ETF ONLY for now (the curve's only scope); other sec_types
         resolve to empty sets.
+      - ratio_pending[st]: whether analysis.pe_ratio (the pe stage's
+        ratio-vs-benchmark internal step) is missing keys inside the
+        recent trading window — the pe_ratio step's own pending probe
+        (pe/ratio.py pe_ratio_pending). Unlike the date dicts it is a
+        boolean: the ratio step does its own precise per-key detection
+        when it runs; the probe only decides whether the sec_type stays
+        processed when every other stage is up to date (the ratio
+        backfill / crash-recovery cases). Always False when the pe stage
+        is not selected.
 
     The 'deliveries' stage is NOT date-gated (its annual windows are a
     tiny wholesale rebuild — see run()); it participates in this
     function only through the doc note that unselected stages resolve to
     empty sets.
 
-    In force mode the dicts map to None (meaning "all dates").
+    In force mode the date dicts map to None (meaning "all dates") and
+    ratio_pending maps to False (the step recomputes everything anyway).
     """
     if force:
         return (
             {st: None for st in sec_types},
             {st: None for st in sec_types},
             {st: None for st in sec_types},
+            {st: False for st in sec_types},
         )
 
     target_dates_pe: dict[str, set] = {}
     target_dates_dy: dict[str, set] = {}
     target_dates_tech: dict[str, set] = {}
+    ratio_pending: dict[str, bool] = {}
     for st in sec_types:
         identity_table = SEC_TYPE_IDENTITY_TABLE[st]
+        metrics = metrics_by_sec_type[st]
 
-        # ---- PE table: missing dates ----
+        # ---- PE table: per-key missing dates ----
         if "pe" in metrics:
-            missing_pe = await find_missing_analysis_dates(
-                conn, PE_TABLE, [identity_table], sec_type=SEC_TYPE_CODE[st],
-            )
+            missing_pe = await fetch_pe_missing_dates(conn, st)
+            n_missing_keys = sum(missing_pe.values())
             target_dates_pe[st] = set(missing_pe)
-            logger.info(f"    -> pe[{st}]: {len(missing_pe)} missing dates")
+            logger.info(
+                f"    -> pe[{st}]: {len(missing_pe)} dates carry missing "
+                f"keys ({n_missing_keys:,} keys)")
         else:
             target_dates_pe[st] = set()
 
@@ -857,7 +933,15 @@ async def _detect_missing_dates(
         else:
             target_dates_tech[st] = set()
 
-    return target_dates_pe, target_dates_dy, target_dates_tech
+        # ---- PE ratio table: recent-window pending probe ----
+        if "pe" in metrics:
+            ratio_pending[st] = await pe_ratio_pending(conn, st)
+            logger.info(f"    -> pe_ratio[{st}]: "
+                  f"{'PENDING' if ratio_pending[st] else 'up to date'}")
+        else:
+            ratio_pending[st] = False
+
+    return target_dates_pe, target_dates_dy, target_dates_tech, ratio_pending
 
 
 class PeDividendsAnalysis(DataAnalysis):
@@ -919,6 +1003,7 @@ class PeDividendsAnalysis(DataAnalysis):
     def header_fields(self) -> dict:
         return {
             "pe_table": PE_TABLE,
+            "pe_ratio_table": PE_RATIO_TABLE,
             "div_table": DIVIDENDS_TABLE,
             "tech_table": TECH_TABLE,
             "deliveries_table": DELIVERIES_TABLE,
@@ -951,8 +1036,10 @@ class PeDividendsAnalysis(DataAnalysis):
             total = 0
             for st in sec_types:
                 processor = _PROCESSORS[st]
+                # read_conn rides ALONGSIDE conn for the processors' SRC
+                # fetches (conn keeps the writes + same-run RAW reads)
                 total += await processor(
-                    conn, pool,
+                    conn, self.read_conn, pool,
                     force=False,
                     metrics=metrics,
                     target_dates_pe=None,
@@ -999,12 +1086,23 @@ class PeDividendsAnalysis(DataAnalysis):
         # for the daily-sourced stages: etf/stock pe, all dividend
         # yields, tech, deliveries). The gate drops the stage per
         # sec_type until NEW source pe exists beyond analysis.pe's own
-        # frontier; --force / --code bypass (explicit runs).
+        # frontier; --force / --code bypass (explicit runs). EXCEPTION:
+        # the stage stays due when its pe_ratio step has missing keys to
+        # fill (the ratio rides the stage's detail frame, and its source
+        # — analysis.pe rows already written — needs no new source data),
+        # so a ratio backfill / crash-recovery never waits out the
+        # benchmark's weekly cadence.
         effective_metrics: dict[str, frozenset[str]] = {
             st: metrics for st in sec_types}
         if not force and "pe" in metrics:
             for st in sec_types:
                 if await pe_stage_due(conn, st):
+                    continue
+                if await pe_ratio_pending(conn, st):
+                    logger.info(
+                        f"\n  [{st}] pe stage gate closed (no new source pe) "
+                        f"but pe_ratio is pending — keeping the stage due "
+                        f"for the ratio backfill")
                     continue
                 logger.info(
                     f"\n  [{st}] pe stage: no source pe beyond analysis.pe's "
@@ -1015,15 +1113,15 @@ class PeDividendsAnalysis(DataAnalysis):
         # ---- Detect missing dates (incremental mode) --------------------
         if not force:
             logger.info("\n  Detecting missing dates per sec_type (incremental mode)...")
-        target_dates_pe, target_dates_dy, target_dates_tech = (
-            await _detect_missing_dates(conn, list(sec_types), force, metrics)
+        # The EFFECTIVE per-sec_type metric map drives the detection:
+        # weekly-gated pe stages read as unselected (their dates never
+        # block the up-to-date skips — the unselected-stage contract of
+        # _detect_missing_dates) and the heavy per-key pe probe is not
+        # paid for a stage this run would skip anyway.
+        target_dates_pe, target_dates_dy, target_dates_tech, ratio_pending = (
+            await _detect_missing_dates(
+                conn, list(sec_types), force, effective_metrics)
         )
-        # Gated sec_types lose their pe target dates: the stage is not
-        # this run's target, so its dates never block the up-to-date
-        # skips (the unselected-stage contract of _detect_missing_dates).
-        for st, m_st in effective_metrics.items():
-            if "pe" not in m_st:
-                target_dates_pe[st] = set()
 
         # Early exit if everything is up to date (incremental mode only).
         # The 'deliveries' stage is NOT date-gated (tiny wholesale
@@ -1033,6 +1131,7 @@ class PeDividendsAnalysis(DataAnalysis):
                 sum(len(s) for s in target_dates_pe.values())
                 + sum(len(s) for s in target_dates_dy.values())
                 + sum(len(s) for s in target_dates_tech.values())
+                + sum(1 for p in ratio_pending.values() if p)
             )
             if total_missing == 0 and "deliveries" not in metrics:
                 logger.info("    -> DB is up to date; nothing to do.")
@@ -1057,14 +1156,18 @@ class PeDividendsAnalysis(DataAnalysis):
                 pending += len(td_dy)
             if "tech" in m_st and td_tech is not None:
                 pending += len(td_tech)
+            if "pe" in m_st and ratio_pending.get(st):
+                pending += 1
             if "deliveries" in m_st:
                 pending += 1
             if not force and pending == 0:
                 logger.info(f"\n  [{st}] up to date; skipping.")
                 continue
             processor = _PROCESSORS[st]
+            # read_conn rides ALONGSIDE conn for the processors' SRC
+            # fetches (conn keeps the writes + same-run RAW reads)
             n = await processor(
-                conn, pool,
+                conn, self.read_conn, pool,
                 force=force,
                 metrics=m_st,
                 target_dates_pe=td_pe,

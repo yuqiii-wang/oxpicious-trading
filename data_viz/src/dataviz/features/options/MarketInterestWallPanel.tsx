@@ -51,6 +51,11 @@ interface Props {
   expiryMonths: string[];
   /** Underlying code for AI Ask (rows may be empty while loading). */
   underlyingCode?: string;
+  /** The session's stored net GEX per 1% spot move in 亿元
+   *  (analysis.options_wall_gex_stats — the venue's contract multiplier).
+   *  When provided the title reads it instead of the client-side estimate,
+   *  which assumes the 10,000-share ETF unit and mis-scales index chains. */
+  netGexOnePctYi?: number | null;
 }
 
 function expirySortKey(em: string): number {
@@ -74,6 +79,7 @@ function buildWallOption(
   label: string,
   dateStr: string,
   mode: ThemeMode,
+  netGexOnePctYi?: number | null,
 ): EChartsOption {
   const c = axisColors(mode);
   const textColor = c.textColor;
@@ -209,7 +215,12 @@ function buildWallOption(
     };
   }
 
-  const gexStr = (stats.netGex >= 0 ? "+" : "") + fmtMil(stats.netGex);
+  // The stored figure (venue multiplier, whole chain) when the page supplies
+  // it; else the client-side estimate (yuan per 1% at the 10,000-share unit).
+  const gexStr =
+    netGexOnePctYi != null
+      ? `${fmtNum(netGexOnePctYi, 2)}亿 (1% move)`
+      : (stats.netGex >= 0 ? "+" : "") + fmtMil(stats.netGex);
   const ivStr = stats.atmIv != null ? fmtPct(stats.atmIv * 100) : "—";
   const skStr =
     stats.ivSkew != null && Number.isFinite(stats.ivSkew)
@@ -268,6 +279,7 @@ export default function MarketInterestWallPanel({
   unifiedStrikes,
   expiryMonths,
   underlyingCode,
+  netGexOnePctYi,
 }: Props) {
   const themeMode = useChartThemeMode();
   // Unified strikes + expiry color map come from the history-wide meta the
@@ -290,6 +302,7 @@ export default function MarketInterestWallPanel({
     "Market Interest Wall",
     selectedDate,
     themeMode,
+    netGexOnePctYi,
   );
 
   const code = underlyingCode ?? rows[0]?.underlying_code ?? "";

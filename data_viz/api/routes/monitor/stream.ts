@@ -25,6 +25,7 @@ import {
   WATCHDOG_SERVICE,
   type HostResource,
   parseHostSample,
+  reapDeadLedgerRuns,
 } from "./_shared.js";
 
 const router = Router();
@@ -51,6 +52,29 @@ interface BeatRow {
   progress_age_s: number | null;
   progress_phase_label: string | null;
   progress_state_label: string | null;
+  /** The chunk-progress repair header (2026-12-05): the service's
+   *  chunked-run state from monitor.non_daily_task_state (decoded
+   *  through the non_daily_run_state label domain) + its
+   *  monitor.non_daily_progress ledger aggregate. null/0 = never ran
+   *  through the chunk engine. The aggregate's two levels (2026-12-06):
+   *  chunks_* the top-level chunks (parent_key IS NULL), units_* the
+   *  data units under them (one report period each for the report
+   *  crawls), ledger_finished "is it all finished?" (every row done;
+   *  null = never chunked), remaining_* the capped not-done samples. */
+  chunk_run_state: number | null;
+  chunk_run_state_label: string | null;
+  chunk_kind: string | null;
+  chunk_started_at: Date | null;
+  chunk_updated_at: Date | null;
+  chunks_total: number | null;
+  chunks_done: number | null;
+  chunks_failed: number | null;
+  units_total: number | null;
+  units_done: number | null;
+  units_failed: number | null;
+  ledger_finished: boolean | null;
+  remaining_chunks: string[] | null;
+  remaining_units: string[] | null;
   /** The resource footprint (2026-11-27 resource monitor): the row's
    *  LAST self-sample (written by the beat — _common/service_metrics.py)
    *  and the life's peaks (the view's LATERAL max() over
@@ -176,9 +200,20 @@ export interface ProcessStatus {
    *  once). The UI ambers a Last beat older than this against the
    *  supposed cadence. */
   freqPeriodMs: number | null;
+  /** The service_config's own daily start time "HH:MM" Asia/Shanghai —
+   *  what time of day a due run starts (null = the code fallback 15:30,
+   *  _common/service_heartbeat.py DEFAULT_START_TIME; only the daily
+   *  freq consumes it). */
+  startTime: string | null;
   schedule: string | null;
   notes: string | null;
   sourceRef: string;
+  /** The tasks whose data must be loaded before this one starts — the
+   *  service_config `dependent_prev_task` (the nightly task engine's
+   *  dependency graph, 2026-12-13): service names, rooted dotted
+   *  prefixes, or bare orchestration tier names. Empty = starts on its
+   *  own verdict. */
+  dependentPrevTask: string[];
   /** The child-REPORTED progress at its last safe checkpoint (Phase 4;
    *  index-decoded labels — null = never reported). A batch step wedged
    *  in one phase with no fresh report is the pre-hung-kill caution
@@ -187,6 +222,29 @@ export interface ProcessStatus {
   progressState: string | null;
   progressAt: string | null;
   progressAgeS: number | null;
+  /** The chunk-progress repair (2026-12-05): the service's chunked-run
+   *  state (idle | running | interrupted | done | failed — null = never
+   *  ran through the chunk engine), what a chunk key is, and the
+   *  ledger's counts — the progress bar's data. */
+  chunkRunState: string | null;
+  chunkKind: string | null;
+  chunkStartedAt: string | null;
+  chunkUpdatedAt: string | null;
+  chunksTotal: number;
+  chunksDone: number;
+  chunksFailed: number;
+  /** The ledger's data-unit level (2026-12-06): one report period per
+   *  code for the report crawls — the fine grain of "what is done, what
+   *  remains". `ledgerFinished` answers "is it all finished?" off the
+   *  whole ledger (every chunk and every unit done; null = never ran
+   *  through the chunk engine); remaining* are the capped not-done
+   *  samples, failed first. */
+  unitsTotal: number;
+  unitsDone: number;
+  unitsFailed: number;
+  ledgerFinished: boolean | null;
+  remainingChunks: string[];
+  remainingUnits: string[];
   /** The LAST run's resource footprint (2026-11-27): cpuPct / rssBytes /
    *  vramBytes are its last sample, peak* its peaks; null = never
    *  sampled. */
@@ -320,6 +378,10 @@ function freqPeriodMsFor(freq: string | null): number | null {
 
 /** GET /api/monitor/stream */
 router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
+  // The dead-run reap (2026-12-06) before the chunk-ledger columns are
+  // read: a killed child's run must not keep reading `running` on its
+  // (already stopped) row. Throttled + best effort (see _shared.ts).
+  await reapDeadLedgerRuns();
   const pool = getReadPool();
   const beatsView = renderSqlView("data_viz/api/routes/monitor/stream_heartbeats");
   const restartsView = renderSqlView(
@@ -398,13 +460,32 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
         maxParallel: cfg.max_parallel, // static JSON config
         freq: cfg.freq,
         freqPeriodMs: freqPeriodMsFor(cfg.freq),
+        startTime: cfg.start_time,
         schedule: cfg.schedule,
         notes: cfg.notes,
         sourceRef: cfg.source_ref,
+        dependentPrevTask: cfg.dependent_prev_task,
         progressPhase: r.progress_phase_label,
         progressState: r.progress_state_label,
         progressAt: r.progress_at ? r.progress_at.toISOString() : null,
         progressAgeS: r.progress_age_s,
+        chunkRunState: r.chunk_run_state_label,
+        chunkKind: r.chunk_kind,
+        chunkStartedAt: r.chunk_started_at
+          ? r.chunk_started_at.toISOString()
+          : null,
+        chunkUpdatedAt: r.chunk_updated_at
+          ? r.chunk_updated_at.toISOString()
+          : null,
+        chunksTotal: r.chunks_total ?? 0,
+        chunksDone: r.chunks_done ?? 0,
+        chunksFailed: r.chunks_failed ?? 0,
+        unitsTotal: r.units_total ?? 0,
+        unitsDone: r.units_done ?? 0,
+        unitsFailed: r.units_failed ?? 0,
+        ledgerFinished: r.ledger_finished ?? null,
+        remainingChunks: r.remaining_chunks ?? [],
+        remainingUnits: r.remaining_units ?? [],
         res: toResource(r, gpuPids),
       };
     });
@@ -435,13 +516,28 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
       maxParallel: c.max_parallel,
       freq: c.freq,
       freqPeriodMs: freqPeriodMsFor(c.freq),
+      startTime: c.start_time,
       schedule: c.schedule,
       notes: c.notes,
       sourceRef: c.source_ref,
+      dependentPrevTask: c.dependent_prev_task,
       progressPhase: null,
       progressState: null,
       progressAt: null,
       progressAgeS: null,
+      chunkRunState: null,
+      chunkKind: null,
+      chunkStartedAt: null,
+      chunkUpdatedAt: null,
+      chunksTotal: 0,
+      chunksDone: 0,
+      chunksFailed: 0,
+      unitsTotal: 0,
+      unitsDone: 0,
+      unitsFailed: 0,
+      ledgerFinished: null,
+      remainingChunks: [],
+      remainingUnits: [],
       res: null,
     });
   }

@@ -17,19 +17,22 @@
 --               the index bars frontier. The 4-calendar-day tolerance is
 --               the publish-lag slack; beyond it the builds/bond pipeline
 --               stopped (the original row, unchanged).
---   code <leaf> shibor | repo_fixing | treasury | credit_curve — the DAILY
---               leaves each compared against the family's own sessions of
---               the last 10 days. A leaf that lacks one has a hole the
---               build's per-table scope (builds/bond/incremental.py) or
---               its download failed to fill; latest_date is the leaf's
---               max(date), frontier_date the newest session it lacks,
---               missing_sessions / first_missing the shape of the gap.
+--   code <leaf> shibor | repo_fixing | treasury | credit_curve | cds — the
+--               DAILY leaves each compared against the family's own
+--               sessions of the last 10 days. A leaf that lacks one has a
+--               hole the build's per-table scope (builds/bond/incremental
+--               .py) or its download failed to fill; latest_date is the
+--               leaf's max(date), frontier_date the newest session it
+--               lacks, missing_sessions / first_missing the shape of the
+--               gap. (cds = the long-grain CFETS-SHCH CDS index family,
+--               2026-12-04 — a date it holds any (index, tenor) quote for
+--               counts as held.)
 --
 -- Two exclusions keep the per-leaf rows signal, not noise:
 --   * the family's NEWEST session is left out — a leaf that merely lacks
---     it is publish timing the next chain fills (ChinaBond's curves post
---     after the 16:00 chain; the SHIBOR / fixing downloaders' content gate
---     refetches at 16:00), and the arrangement pre-check already queues
+--     it is publish timing the next chain fills (ChinaBond's curves post in the
+--     evening around the chain fire; the SHIBOR / fixing downloaders'
+--     content gate refetches on the nightly pass), and the arrangement pre-check already queues
 --     that re-run. A session still missing once a newer one exists is a
 --     hole (the 2026-11-27 SHIBOR gap was exactly this: the frontier on
 --     Saturday, an older session by Monday);
@@ -93,6 +96,15 @@ leaf_gaps AS (
     FROM sessions s
     WHERE NOT EXISTS (
         SELECT 1 FROM stats.debt_credit_curve t WHERE t.date = s.date)
+    UNION ALL
+    SELECT 'cds',
+           (SELECT MAX(date) FROM stats.debt_cds),
+           COUNT(*)::int,
+           MIN(s.date),
+           MAX(s.date)
+    FROM sessions s
+    WHERE NOT EXISTS (
+        SELECT 1 FROM stats.debt_cds t WHERE t.date = s.date)
 )
 SELECT NULL::text AS code,
        (SELECT MAX(date) FROM stats.debt_calendar) AS latest_date,

@@ -1,0 +1,16 @@
+{
+  "service": "analysis.holiday_study",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "weekly",
+  "dependent_prev_task": [
+    "builds_daily"
+  ],
+  "priority": 60,
+  "schedule": "weekly — due 7 days after its last normal exit; runs in the nightly chain's NON-DAILY pass (the non_daily lane, trading nights, once the daily pass has ended) as the analysis_weekly tier, after analysis_daily's builds have landed",
+  "notes": "Holiday / weekend study (2026-12-13, user-directed): how the A-share market trades around its closures. Hypothesis: facing a coming weekend or holiday some investors sell to step away from the holiday risk and individuals cash out positions to spend, so the sessions before a closure are weak / thin and the sessions after it recover. Tables: analysis.holiday_events (every market closure categorized as WEEKEND / SHORT_HOLIDAY (1..4 closed sessions) / LONG_HOLIDAY — 5+ closed sessions (the 春节 / 国庆 golden weeks) OR two holiday closures bridged by FEWER THAN 5 SESSIONS, people taking leave to join them into one long break — with its festival and closed-session count); analysis.holiday_days (each session's position against the next / previous public-holiday event; the weekend rides the weekday); analysis.holiday_study_days (per sec_type, scope, session: the cross-section's median / mean / trimmed-mean return, share up / down, total turnover and its gap to the prior-20-session mean). The calendar is the project's published CN holiday table (_common._holidays_and_weekdays), audited at run time against the sessions the stock bars recorded — a closure the calendar lacks is a caution row. RUN SCOPE IS A PASSED ARGUMENT: the tier's two steps are index (no --codes = the full index universe) and stock (--codes important, the curated important stocks — the stock scope must be passed explicitly). Weekly cadence = the arrangement's calendar rule: due 7 days after the last normal exit, re-driven the next trading night while it stays due. Incremental by missing sessions per (sec_type, scope) plus a rewrite of the newest 10 sessions (staggered bar arrival); --force deletes the slice and regenerates; the two calendar tables are re-derived whole on every run. Reads stats.{index,stock}_basic_stats / *_liquidity_margin (built by builds_daily — non-daily tiers are outside the stage gates; the non-daily pass follows the daily one, so the bars are in). Serves the Commons Holiday page (GET /api/analysis/holiday/*).",
+  "source_ref": "scripts/orchestration/analysis_weekly.json",
+  "updated_at": "2026-12-13T06:30:00.000000+00:00"
+}

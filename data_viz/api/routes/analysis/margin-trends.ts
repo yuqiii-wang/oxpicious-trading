@@ -32,14 +32,19 @@ const router = Router();
 //     stats.etf_liquidity_margin for the industry's ETFs; 'industry'
 //     reads analysis.margin_industry_stats (the industry's OWN margin
 //     curve, ONE series with code = industry_id; ?normalize=true switches
-//     it to the SUM of the per-side member AVERAGES — the *_norm cols).
+//     it to the SUM of the per-side member AVERAGES — the *_norm cols;
+//     ?category= all|etf|stock (2026-12-12, default all) picks the
+//     substrate: 'all' = the combined SUM(stock+etf) curve, 'etf' = the
+//     ETF side alone, 'stock' = the composition-union stock side from
+//     analysis.margin_industry_stock_composition).
 router.get("/margin-trends/themes", wrapAsync(async (req: Request, res: Response) => {
   const attribution = (req.query.attribution as string | undefined) ?? "index";
   res.json(await listMarginTrendThemes(attribution));
 }));
 
 router.get("/margin-trends/strategy-themes", wrapAsync(async (req: Request, res: Response) => {
-  res.json(await listMarginTrendStrategyThemes());
+  const attribution = (req.query.attribution as string | undefined) ?? "index";
+  res.json(await listMarginTrendStrategyThemes(attribution));
 }));
 
 //   GET /api/analysis/margin-trends/underlyings
@@ -62,7 +67,11 @@ router.get("/margin-trends/industry-series", wrapAsync(async (req: Request, res:
   // AVERAGES (*_norm cols in margin_industry_stats) instead of the
   // raw SUM(stock+etf).
   const normalize = req.query.normalize as string | undefined;
-  res.json(await getMarginIndustrySeries(industryId, attribution, underlying, normalize));
+  // 'industry' only — the margin category (2026-12-12): all | etf |
+  // stock (default all). 'stock' reads the composition-union stock
+  // table analysis.margin_industry_stock_composition.
+  const category = req.query.category as string | undefined;
+  res.json(await getMarginIndustrySeries(industryId, attribution, underlying, normalize, category));
 }));
 
 //   GET /api/analysis/margin-trends/trends?industry_id=BANKS&attribution=index

@@ -99,7 +99,9 @@ class MarketCrowdednessAnalysis(DataAnalysis):
         lo = datetime.date(1990, 1, 1)
         hi = datetime.date.today()
         target_dates: set | None = None
-        amt_range = await self.conn.fetchrow(
+        # SOURCE read (stats.stock_liquidity_margin, built by builds.*) —
+        # rides the lag-gated read conn.
+        amt_range = await self.read_conn.fetchrow(
             "SELECT MIN(date) AS lo, MAX(date) AS hi "
             "FROM stats.stock_liquidity_margin WHERE trading_amount > 0"
         )
@@ -171,12 +173,14 @@ class MarketCrowdednessAnalysis(DataAnalysis):
             logger.info("[mc1/5] FORCE mode — full history recompute.")
 
         # ---- [mc2/5] membership + names ------------------------------
-        members = await _fetch_membership(self.conn, scoped)
+        # SOURCE reads (sec_composition / sec_classification /
+        # stock_identity) — lag-gated read conn.
+        members = await _fetch_membership(self.read_conn, scoped)
         if members.empty:
             logger.info("[mc2/5] no membership rows — nothing to compute.")
             return
         stock_codes = host_unique(members["stock_code"])
-        names = await _fetch_stock_names(self.conn, stock_codes)
+        names = await _fetch_stock_names(self.read_conn, stock_codes)
         n_pools = len(host_unique(members["pool_code"]))
         logger.info("[mc2/5] %d pool(s), %d member stock(s).",
                     n_pools, len(stock_codes))
@@ -208,9 +212,11 @@ class MarketCrowdednessAnalysis(DataAnalysis):
                             "(%s roster row(s)).", f"{len(frozen_sets):,}")
 
         # ---- [mc3/5] amounts + returns + tech + compute --------------
-        amt = await _fetch_amounts(self.conn, stock_codes, lo, hi)
-        ret = await _fetch_returns(self.conn, stock_codes, lo, hi)
-        tech = await _fetch_tech(self.conn, stock_codes, lo, hi)
+        # SOURCE reads (stock_liquidity_margin / stock_basic_stats /
+        # v_stock_daily) — lag-gated read conn.
+        amt = await _fetch_amounts(self.read_conn, stock_codes, lo, hi)
+        ret = await _fetch_returns(self.read_conn, stock_codes, lo, hi)
+        tech = await _fetch_tech(self.read_conn, stock_codes, lo, hi)
         logger.info("[mc3/5] %s amount row(s), %s return row(s), "
                     "%s tech row(s) in window — computing.",
                     f"{len(amt):,}", f"{len(ret):,}", f"{len(tech):,}")
@@ -378,51 +384,31 @@ class MarketCrowdednessAnalysis(DataAnalysis):
                         if r["top_stocks"] and len(r["top_stocks"]) > 50
                         else r["top_stocks"])
 
-        ysummary = await self.conn.fetch("""
-            SELECT sec_type, COUNT(*) AS n_rows,
-                   COUNT(DISTINCT code) AS n_codes,
-                   COUNT(DISTINCT hot_year) AS n_years,
-                   MIN(date) AS first_date, MAX(date) AS last_date,
-                   ROUND(AVG(crowdedness_score), 4) AS avg_score,
-                   ROUND(MAX(crowdedness_score), 4) AS max_score
-            FROM analysis.market_crowdedness_year
-            GROUP BY sec_type ORDER BY sec_type
-        """)
+        # Year-pinned + hot-tech store summary — the CHEAP read
+        # (analysis/market_crowdedness/pipeline/store_summary: COUNT(*)
+        # over the per-partition date indexes + the index-edge MAX(date)
+        # frontier). The former full-history GROUP BY censuses sorted the
+        # 5.4M-row year table (24.5s/run — monitor.sql_audit f069fe5f)
+        # and the hot-tech store (5.7s/run — d0a28d17) every run just to
+        # log counts; the audit trail's decision-bearing counts are the
+        # run's own [mc4/5] write lines above, and the coverage still
+        # shows here (row count + frontier date per store).
+        store_rows = await self.conn.fetch(render_sql_view(
+            "analysis/market_crowdedness/pipeline/store_summary",
+        ).sql)
+        stores = {r["store"]: r for r in store_rows}
+        year_s = stores.get("year")
+        tech_s = stores.get("hot_tech")
         n_rosters = await self.conn.fetchval(
             "SELECT COUNT(*) FROM analysis.market_crowdedness_hot_sets")
-        logger.info("\n      Year-pinned summary by sec_type "
-                    "(%s roster row(s)):", f"{n_rosters:,}")
-        for r in ysummary:
-            logger.info("        sec_type=%s: %s rows . %s codes . %s "
-                        "year(s) . %s -> %s . avg=%s max=%s",
-                        r["sec_type"], f"{r['n_rows']:,}", r["n_codes"],
-                        r["n_years"], r["first_date"], r["last_date"],
-                        r["avg_score"], r["max_score"])
-
-        tsummary = await self.conn.fetch("""
-            SELECT sec_type, COUNT(*) AS n_rows,
-                   COUNT(DISTINCT code) AS n_codes,
-                   MIN(date) AS first_date, MAX(date) AS last_date,
-                   ROUND(AVG(hot_n), 1) AS avg_hot_n,
-                   COUNT(mean_px_vs_ma20) AS n_px20,
-                   COUNT(mean_px_vs_ma20_pct) AS n_px20_pct,
-                   COUNT(mean_rsi14) AS n_rsi,
-                   COUNT(mean_amt_vs_ma20) AS n_amt20,
-                   ROUND(AVG(mean_ret) * 100, 3) AS avg_ret_pct
-            FROM analysis.market_crowdedness_hot_tech
-            GROUP BY sec_type ORDER BY sec_type
-        """)
-        logger.info("\n      Hot-tech summary by sec_type:")
-        for r in tsummary:
-            logger.info("        sec_type=%s: %s rows . %s codes . "
-                        "%s -> %s . avg hot_n=%s . px_vs_ma20 %s rows "
-                        "(%s with pct) . rsi14 %s rows . amt_vs_ma20 "
-                        "%s rows . avg ret=%s%%",
-                        r["sec_type"], f"{r['n_rows']:,}", r["n_codes"],
-                        r["first_date"], r["last_date"], r["avg_hot_n"],
-                        f"{r['n_px20']:,}", f"{r['n_px20_pct']:,}",
-                        f"{r['n_rsi']:,}", f"{r['n_amt20']:,}",
-                        r["avg_ret_pct"])
+        logger.info("\n      Year-pinned store (%s roster row(s)): "
+                    "~%s rows, through %s",
+                    f"{n_rosters:,}",
+                    f"{int(year_s['n_rows']):,}" if year_s else "0",
+                    year_s["last_date"] if year_s else None)
+        logger.info("      Hot-tech store: ~%s rows, through %s",
+                    f"{int(tech_s['n_rows']):,}" if tech_s else "0",
+                    tech_s["last_date"] if tech_s else None)
         tsample = await self.conn.fetch("""
             SELECT code, sec_type, date, hot_n,
                    mean_px_vs_ma20, mean_px_vs_ma20_pct,
@@ -576,7 +562,8 @@ class MarketCrowdednessAnalysis(DataAnalysis):
             stock_codes=stocks,
         )
         traded = {
-            r["stock_code"] for r in await self.conn.fetch(
+            # SOURCE probe (stats.stock_liquidity_margin) — read conn.
+            r["stock_code"] for r in await self.read_conn.fetch(
                 view.sql, *view.params)
         }
         real = {k for k, cs in gaps.items() if cs & traded}

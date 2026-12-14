@@ -16,6 +16,7 @@
  * ordinary etf / index items.
  */
 import type { SecNavThemesSource, SecNavSecType } from "@/shared/components/sec-nav";
+import type { PageSecType } from "@/analysis/pages/shared/SecCodesPageShell";
 import {
   fetchValuationCodes,
   fetchValuationThemes,
@@ -51,12 +52,28 @@ export const VALUATION_THEMES_SOURCES: Partial<
 };
 
 /** Codes fetcher for SecCodesPageShell — /api/analysis/valuation/codes.
- *  ("all", "debt" and "text" are excluded — the shell never passes any.) */
+ *  ("all", "debt", "text", "macro", "entity" and "exchange" never reach
+ *  here — the valuation pages' toggles don't offer them; macro is
+ *  type-legal on PageSecType since the MA-Spread page serves it.) */
 export function fetchValuationPageCodes(
-  secType: Exclude<SecNavSecType, "all" | "debt" | "text">,
+  secType: PageSecType,
   exchange: string | null,
 ) {
-  return fetchValuationCodes(secType, exchange);
+  return fetchValuationCodes(
+    secType as Exclude<
+      SecNavSecType,
+      | "all"
+      | "debt"
+      | "text"
+      | "macro"
+      | "entity"
+      | "options"
+      | "margin"
+      | "futures"
+      | "exchange"
+    >,
+    exchange,
+  );
 }
 
 /** Refresh invalidation — drop the cached valuation-universe responses. */

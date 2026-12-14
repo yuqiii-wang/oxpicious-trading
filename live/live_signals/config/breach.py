@@ -33,10 +33,14 @@ ABOVE_ACTION = ACTION_CODE["sell"]
 # the starvation haircut (<= 1). The depth
 # normalization unit rides the bar_def kind (the engines' own scales):
 #
-#     rolling_quantile  |excess| / 10  (RSI points — mov_rsi's
-#                          _DEPTH_SCALE 10.0; a 10-point pierce = 1.0)
+#     rolling_quantile  |excess| / 10  (indicator points — mov_rsi's
+#                          _DEPTH_SCALE 10.0 AND the mfi tail cells'
+#                          MFI_DEPTH_SCALE 10.0; a 10-point pierce = 1.0)
 #     fixed_sigma       |excess| / 1   (σ units — bollinger's depth is
 #                          the raw σ excess past ±k)
+#     vwap_stretch      |excess| / 1   (σ units — the stretch band's
+#                          depth is the raw band-σ excess, the same
+#                          convention; 2026-12-08)
 #
 # Negative amplification clamps to 0 — EXCEPT the REJECT tier
 # (2026-11-16, engines/reject.py): a reject cell's base_pct (its latest
@@ -48,6 +52,7 @@ ABOVE_ACTION = ACTION_CODE["sell"]
 DEPTH_NORM_UNITS: dict[str, float] = {
     "rolling_quantile": 10.0,
     "fixed_sigma": 1.0,
+    "vwap_stretch": 1.0,
 }
 
 

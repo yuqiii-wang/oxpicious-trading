@@ -3,10 +3,10 @@
     "service": "downloads.futures.sgx_a50.daily",
     "request_type": "default",
     "resource_type": 0,
-    "sleep_sec": 8,
-    "sleep_jitter": 0.35,
+    "sleep_sec": 15,
+    "sleep_jitter": 0.5,
     "poll_interval_sec": null,
-    "max_retries": 3,
+    "max_retries": 2,
     "retry_backoff_sec": 20,
     "timeout_connect_sec": 15,
     "timeout_read_sec": 60,
@@ -18,10 +18,13 @@
     "urls": {
       "kline_url": "https://push2his.eastmoney.com/api/qt/stock/kline/get",
       "clist_url": "https://push2.eastmoney.com/api/qt/clist/get",
-      "referer_url": "https://quote.eastmoney.com/"
+      "referer_url": "https://quote.eastmoney.com/",
+      "sina_futures_kline": "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20t=/GlobalFuturesService.getGlobalFuturesDailyKLine",
+      "sina_futures_page": "https://finance.sina.com.cn/money/future/hf.html",
+      "sina_hq_url": "https://hq.sinajs.cn/list={symbols}"
     },
-    "notes": "SGX FTSE China A50 futures daily klines (Eastmoney global futures, market 104, secid 104.CNxxxx). push2his requires curl_cffi TLS impersonation (see downloads/stream/szse/price/_em_source.py); the 2026-10-23 probes showed this host IP-blocks bursts with connection drops for 30+ minutes, hence the conservative sleep and the 1800s block cooldown.",
-    "source_ref": "downloads/futures/sgx_a50/__main__.py",
-    "updated_at": "2026-10-23T00:00:00.000000+00:00"
+    "notes": "SGX FTSE China A50 futures daily klines with automatic failover: (1) Eastmoney global futures (market 104, secid 104.CNxxxx, curl_cffi TLS impersonation; push2his frequently drops connections — 70.2% fail over 14d), (2) Sina GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=CHA50CFD fallback for continuous CN00Y (2,594 bars 2016–present in 1 GET). Base sleep 15 s, jitter 0.5, 1800s block cooldown (2026-12-03).",
+    "source_ref": "downloads/futures/sgx_a50/__main__.py; downloads/futures/sgx_a50/downloader.py",
+    "updated_at": "2026-12-03T00:00:00.000000+00:00"
   }
 ]

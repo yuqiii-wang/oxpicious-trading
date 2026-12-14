@@ -11,6 +11,8 @@
  *   extras.ts        getMovAveSpreadChartExtras dispatcher + simple groups
  *   ohlc-extras.ts   "ohlc" + "gaps" extras groups
  *   roof-floor.ts    "rfest" + "rfaudit" extras groups
+ *   money-flow.ts    the "money_flow" extras group (VWAP / MFI / CMF / A-D
+ *                    series + the per-family availability verdict)
  *   regimes.ts       getMarketRegimeSpans
  *   themes.ts        the two ThemeSelector trees
  */
@@ -21,7 +23,8 @@ export {
   getMovAveSpreadChartEma,
   getMovAveSpreadChartShared,
 } from "./chart.js";
-export { getMovAveSpreadChartExtras } from "./extras.js";
+export { getMovAveSpreadChartExtras, getMovAveSpreadRsiPeriods } from "./extras.js";
+export { getMovAveSpreadMoneyFlow } from "./money-flow.js";
 export { getMarketRegimeSpans } from "./regimes.js";
 export {
   listMovAveSpreadThemes,

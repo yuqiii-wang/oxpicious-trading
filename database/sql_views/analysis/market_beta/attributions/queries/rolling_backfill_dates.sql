@@ -20,10 +20,7 @@
           WHERE is_broad_market = TRUE
       )
       AND ia.benchmark_shared_weight > 0
-      AND (
-          ia.benchmark_non_this_industry_rolling_252days_price IS NULL
-          OR ia.benchmark_non_this_industry_rolling_120days_price IS NULL
-      )
+      AND ia.benchmark_non_this_industry_rolling_60days_price IS NULL
       AND EXISTS (
           SELECT 1
           FROM stats.index_basic_stats ibs

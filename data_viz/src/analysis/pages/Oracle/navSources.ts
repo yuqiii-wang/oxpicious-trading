@@ -9,7 +9,8 @@
  *     page already exposes (same FULL classification universe,
  *     stats.sec_classification type='index') — no duplicate endpoint.
  *   debt — DEBT_NAV_SOURCE (the ChinaBond yield-curve tree: the nav's
- *     pick is the curve; the tenor is the panel's chip row).
+ *     pick is the curve; the tenor rides the nav's Tenor row — the
+ *     shell-owned pick, 2026-12-01).
  * The CODES lists are data-scoped instead: the security fetcher serves
  * the codes that have decisions (every index code with an oracle
  * action — the pipeline's data-driven universe since the 2026-11-28
@@ -53,7 +54,7 @@ export function fetchOraclePageCodes(
 }
 
 /** The DEBT scope's codes fetcher — the curves that have decisions,
- *  each with its registered tenor tokens (the panel's chip row). */
+ *  each with its registered tenor tokens (the nav's Tenor row). */
 export async function fetchOracleDebtPageCodes(): Promise<{
   codes: SecDebtCodeEntry[];
 }> {

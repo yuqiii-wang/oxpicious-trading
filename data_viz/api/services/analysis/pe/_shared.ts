@@ -6,6 +6,7 @@
  * Split out of the former monolithic pe.ts.
  */
 import { querySqlView, sqlFrag } from "@api/lib/sql-views";
+import { HttpError } from "@api/lib/http";
 import type { QueryResultRow } from "pg";
 import { cachedRows } from "@api/services/infra/classification-cache";
 import { LABEL_CODE } from "@api/services/infra/label-codes";
@@ -67,7 +68,15 @@ const VALID_SEC_TYPES: ReadonlySet<PeSecType> = new Set(["etf", "index", "stock"
 export function normalizeSecType(raw: string | undefined | null): PeSecType {
   const v = (raw ?? "").trim().toLowerCase();
   if (!VALID_SEC_TYPES.has(v as PeSecType)) {
-    throw new Error(`Invalid sec_type: ${raw!}. Expected 'etf', 'index', 'stock', or 'industry'.`);
+    // A missing / malformed sec_type is a CLIENT error (400), never an
+    // unhandled 500 caution row — a page firing the codes fetch before
+    // its nav state settles sends no param at all (caution 22555).
+    throw HttpError.invalidParam(
+      "sec_type",
+      raw
+        ? `got '${raw}'. Expected 'etf', 'index', 'stock', or 'industry'.`
+        : "required — expected 'etf', 'index', 'stock', or 'industry'.",
+    );
   }
   return v as PeSecType;
 }

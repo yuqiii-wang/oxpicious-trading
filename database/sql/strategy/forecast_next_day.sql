@@ -106,7 +106,7 @@ COMMENT ON TABLE  strategy.forecast_next_day IS
 COMMENT ON COLUMN strategy.forecast_next_day.anchor_date IS
     'The REAL bar date the forecast is anchored on (the code''s latest OHLCV close).';
 COMMENT ON COLUMN strategy.forecast_next_day.sec_type IS
-    'static.label_dim domain sec_type (0 etf, 1 index, 2 stock, 3 industry).';
+    'static.label_dim domain sec_type (0 etf, 1 index, 2 stock, 3 industry, 4 debt).';
 COMMENT ON COLUMN strategy.forecast_next_day.code IS
     'Security code (e.g. index code 000001).';
 COMMENT ON COLUMN strategy.forecast_next_day.direction IS

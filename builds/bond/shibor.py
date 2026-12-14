@@ -34,10 +34,15 @@ SHIBOR_TENOR_MAP = [
 
 
 def assert_shibor_converted() -> None:
-    """Every shibor xlsx must have its canonical csv counterpart."""
+    """Every shibor xlsx must have its canonical csv counterpart.
+
+    A 0-byte xlsx is the downloads confirmed-empty MARKER (a window the
+    source answered with no data) — no rows to convert, no CSV owed.
+    """
     root = SHIBOR_DIR
     xl = {os.path.basename(p).replace(".xlsx", ".csv")
-          for p in glob.glob(os.path.join(root, "shibor_his_*.xlsx"))}
+          for p in glob.glob(os.path.join(root, "shibor_his_*.xlsx"))
+          if os.path.getsize(p) > 0}
     cs = set(os.path.basename(p)
              for p in glob.glob(os.path.join(root, "shibor_his_*.csv")))
     missing = sorted(xl - cs)

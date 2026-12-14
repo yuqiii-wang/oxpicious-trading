@@ -9,32 +9,50 @@ import { Router, type Request, type Response } from "express";
 import {
   getSignalAuditMeta,
   getSignalOverlap,
+  getSignalSideBalance,
+  getSignalSideSplits,
   getSignalTypeSummary,
 } from "../../services/analysis/index.js";
-import { runPythonModule } from "../../services/infra/py-runner.service.js";
+import {
+  runPythonModule,
+  submitPythonModule,
+} from "../../services/infra/py-runner.service.js";
 import { wrapAsync, strParam } from "../../lib/http.js";
 
 const router = Router();
 
-// ---- Signal Rules Audit (composite analysis — drives the Composites page).
+// ---- Signal Rules Audit (analysis signals — drives the Signals page).
 //   GET /api/analysis/signals-audit/meta?sec_type=index
 //     Returns SignalAuditMetaResponse: the YEAR periods present in the
 //     audit at the scope with bounds / signal universe / family + event
 //     totals — the page's period selector basis.
 //   GET /api/analysis/signals-audit/summary?sec_type=index&period=<year|all>
 //     Returns SignalTypeAuditResponse: one row per family — trigger-day
-//     counts, buy/sell split, code/day spread, universe share.
+//     counts, buy/sell split, each side's mean confidence, universe share.
 //   GET /api/analysis/signals-audit/overlap?sec_type=index&period=<year|all>
 //     Returns SignalOverlapAuditResponse: one row per ORDERED family pair
 //     (A = base row, B = other column) — overlap_pct / expected_pct /
 //     lift / jaccard / same-vs-opposite action splits. "all" sums the
 //     stored years (counts additive, ratios re-derived).
-//   POST /api/analysis/signals-audit/run
-//     Spawns `python -m analysis.signal_rules_audit` (incremental:
-//     missing + trailing + grace years) via the shared WSL py-runner and
-//     WAITS for it to exit. Deduped by a fixed process-id-tag; running
-//     state polled via GET /api/analysis/run-analysis/status with
-//     SIGNAL_RULES_AUDIT_RUN_TAG.
+//   GET /api/analysis/signals-audit/sides?sec_type=index&period=<year|all>
+//     Returns SignalSideSplitResponse: one row per standalone SUB TYPE —
+//     its buy / sell event rows in the period beside the current rule
+//     cells per side (trading + reject).
+//   GET /api/analysis/signals-audit/balance?sec_type=index
+//     Returns SignalSideBalanceResponse: the buy/sell side-balance
+//     LADDER (whole history, as of the last balance run) — one row per
+//     (series anchor, side, bar step) with the band + at-bar measures
+//     and the EVEN row.
+//   POST /api/analysis/signals-audit/run   body: { balance?: boolean }
+//     balance false / absent: spawns `python -m analysis.signal_rules_audit`
+//     (incremental: missing + trailing + grace years) via the shared WSL
+//     py-runner and WAITS for it to exit. Deduped by a fixed
+//     process-id-tag (SIGNAL_RULES_AUDIT_RUN_TAG).
+//     balance true: SUBMITS `python -m analysis.signal_rules_audit
+//     --balance` (the census pass + the side-balance sweep — minutes, so
+//     the request returns the receipt at the accept) under its own tag
+//     SIGNAL_SIDE_BALANCE_RUN_TAG; running state polled via
+//     GET /api/analysis/run-analysis/status.
 router.get("/signals-audit/meta", wrapAsync(async (req: Request, res: Response) => {
   res.json(await getSignalAuditMeta(strParam(req, "sec_type")));
 }));
@@ -47,11 +65,38 @@ router.get("/signals-audit/overlap", wrapAsync(async (req: Request, res: Respons
   res.json(await getSignalOverlap(strParam(req, "sec_type"), strParam(req, "period")));
 }));
 
+router.get("/signals-audit/sides", wrapAsync(async (req: Request, res: Response) => {
+  res.json(await getSignalSideSplits(strParam(req, "sec_type"), strParam(req, "period")));
+}));
+
+router.get("/signals-audit/balance", wrapAsync(async (req: Request, res: Response) => {
+  res.json(await getSignalSideBalance(strParam(req, "sec_type")));
+}));
+
 /** Fixed process-id-tag for UI-triggered signal-rules-audit runs — one
  *  refresh at a time globally (must match the tag built client-side). */
 export const SIGNAL_RULES_AUDIT_RUN_TAG = "analysis-run:signal_rules_audit";
 
-router.post("/signals-audit/run", wrapAsync(async (_req: Request, res: Response) => {
+/** The side-balance sweep's own tag (a separate, longer run — the
+ *  census refresh never dedupes against it and vice versa). */
+export const SIGNAL_SIDE_BALANCE_RUN_TAG = "analysis-run:signal_rules_audit:balance";
+
+router.post("/signals-audit/run", wrapAsync(async (req: Request, res: Response) => {
+  const wantBalance = (req.body as { balance?: unknown } | undefined)?.balance === true;
+  if (wantBalance) {
+    console.log("[analysis/signals-audit/run] python -m analysis.signal_rules_audit --balance");
+    const submit = await submitPythonModule(
+      "analysis.signal_rules_audit", ["--balance"],
+      { processIdTag: SIGNAL_SIDE_BALANCE_RUN_TAG },
+    );
+    res.json({
+      accepted: submit.accepted,
+      already_running: submit.already_running,
+      process_id_tag: SIGNAL_SIDE_BALANCE_RUN_TAG,
+      error: submit.error ?? null,
+    });
+    return;
+  }
   console.log("[analysis/signals-audit/run] python -m analysis.signal_rules_audit");
   const result = await runPythonModule("analysis.signal_rules_audit", [], {
     processIdTag: SIGNAL_RULES_AUDIT_RUN_TAG,

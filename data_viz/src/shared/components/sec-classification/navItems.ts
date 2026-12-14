@@ -17,9 +17,13 @@ export interface ActiveItemsArgs {
   mutuallyExclusive: boolean;
 }
 
-type NavItem = { code: string; name: string };
+export interface ActiveNavItem {
+  code: string;
+  name: string;
+  industryId: string;
+}
 
-export function collectActiveItems(args: ActiveItemsArgs): NavItem[] {
+export function collectActiveItems(args: ActiveItemsArgs): ActiveNavItem[] {
   const {
     activeColumn,
     activeSector,
@@ -32,46 +36,55 @@ export function collectActiveItems(args: ActiveItemsArgs): NavItem[] {
   } = args;
 
   // Helper: collect strategy-theme items (de-duplicated by code).
-  const collectStrategyItems = (): NavItem[] => {
+  const collectStrategyItems = (): ActiveNavItem[] => {
     if (!activeStrategy) return [];
     if (themeSlug) {
       const theme = activeStrategy.industries.find((t) => t.industry_slug === themeSlug);
-      return theme ? theme.items : [];
+      return theme ? theme.items.map((it) => ({ code: it.code, name: it.name, industryId: theme.industry_id })) : [];
     }
     const seen = new Set<string>();
-    const all: NavItem[] = [];
+    const all: ActiveNavItem[] = [];
     for (const th of activeStrategy.industries) {
       for (const it of th.items) {
-        if (!seen.has(it.code)) { seen.add(it.code); all.push(it); }
+        if (!seen.has(it.code)) {
+          seen.add(it.code);
+          all.push({ code: it.code, name: it.name, industryId: th.industry_id });
+        }
       }
     }
     return all;
   };
 
   // Helper: collect industry items from the active sector (de-duplicated).
-  const collectIndustryItems = (): NavItem[] => {
+  const collectIndustryItems = (): ActiveNavItem[] => {
     if (!activeSector) return [];
     if (multiSelect && selectedIndustrySlugs.length > 0) {
       const selectedSlugs = new Set(selectedIndustrySlugs);
       const seen = new Set<string>();
-      const all: NavItem[] = [];
+      const all: ActiveNavItem[] = [];
       for (const ind of activeSector.industries) {
         if (!selectedSlugs.has(ind.industry_slug)) continue;
         for (const it of ind.items) {
-          if (!seen.has(it.code)) { seen.add(it.code); all.push(it); }
+          if (!seen.has(it.code)) {
+            seen.add(it.code);
+            all.push({ code: it.code, name: it.name, industryId: ind.industry_id });
+          }
         }
       }
       return all;
     }
     if (industrySlug) {
       const ind = activeSector.industries.find((i) => i.industry_slug === industrySlug);
-      return ind ? ind.items : [];
+      return ind ? ind.items.map((it) => ({ code: it.code, name: it.name, industryId: ind.industry_id })) : [];
     }
     const seen = new Set<string>();
-    const all: NavItem[] = [];
+    const all: ActiveNavItem[] = [];
     for (const ind of activeSector.industries) {
       for (const it of ind.items) {
-        if (!seen.has(it.code)) { seen.add(it.code); all.push(it); }
+        if (!seen.has(it.code)) {
+          seen.add(it.code);
+          all.push({ code: it.code, name: it.name, industryId: ind.industry_id });
+        }
       }
     }
     return all;
@@ -85,7 +98,7 @@ export function collectActiveItems(args: ActiveItemsArgs): NavItem[] {
 
   // Non-exclusive selection: union of BOTH columns' items (de-duplicated).
   const seen = new Set<string>();
-  const all: NavItem[] = [];
+  const all: ActiveNavItem[] = [];
   for (const it of collectIndustryItems()) {
     if (!seen.has(it.code)) { seen.add(it.code); all.push(it); }
   }

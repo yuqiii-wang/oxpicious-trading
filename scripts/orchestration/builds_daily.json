@@ -51,11 +51,17 @@
  "12": {
   "script": "builds.macro",
   "can_be_parallel": false,
-  "note": "loads the temps/gold_silver/*.csv full-history files written by downloads.macro.gold_silver (downloads_daily step 31) into stats.macro_identity/basic_stats — SGE Au99.99/Ag99.99 spot + COMEX/NYMEX GC/SI/NG/CL main-continuous + Binance-mirror BTC/ETH daily bars (precious metals / energy / crypto), change/change_pct computed per code; serves the Macro tab via stats.v_macro_daily"
+  "note": "loads the temps/gold_silver/*.csv full-history files written by downloads.macro.gold_silver (downloads_daily step 31) into stats.macro_identity/basic_stats — SGE Au99.99/Ag99.99 spot + COMEX/NYMEX GC/SI/NG/CL main-continuous + Binance-mirror BTC/ETH daily bars (precious metals / energy / crypto), change/change_pct computed per code; incremental also re-upserts each code's newest existing row (newest-row refresh — the SGE/COMEX newest bar is an IN-TRADE snapshot at the 16:00 download, so its settled values land the next night); serves the Macro tab via stats.v_macro_daily"
  },
  "13": {
   "script": "builds.us_macro",
   "can_be_parallel": false,
-  "note": "loads the temps/us_treasury/yields_*.csv (downloads.macro.ustreasury, downloads_daily step 33) + temps/us_index/eastmoney_*.csv (downloads.macro.us_index, step 34) into stats.us_macro_identity/us_treasury/us_index — US Treasury par yield curve (2s10s/3m10s term spreads computed here) + US equity index bars (SPX/IXIC/DJI, change/change_pct computed per code); serves the US Macro tab via stats.v_us_treasury_daily + stats.us_index"
+  "note": "loads the temps/us_treasury/yields_*.csv (downloads.macro.ustreasury, downloads_daily step 33) + temps/us_index/sina_{spx,ixic,dji}.csv (downloads.macro.us_index, step 34) + temps/us_index/sina_dxy.csv (downloads.macro.usd_index, step 35) + temps/us_short_rate/*_{sofr,rates}_*.csv (downloads.macro.us_short_rate, step 37) into stats.us_macro_identity/us_treasury/us_index/us_short_rate — US Treasury par yield curve (2s10s/3m10s term spreads computed here) + US equity & dollar index bars (SPX/IXIC/DJI/DXY, change/change_pct computed per code) + US overnight rates (SOFR + percentiles + volume, IORB, SOFR−IORB spread computed here); incremental also re-upserts each index's newest existing row and the short-rate frontier date (newest-row refresh — DXY's sina forex quote is an IN-TRADE snapshot, and IORB publishes ahead while SOFR lands T+1, so their settled values land the next night; treasury rows arrive already settled); serves the US Macro tab via stats.v_us_treasury_daily + stats.us_index + stats.v_us_short_rate_daily"
+ },
+ "14": {
+  "script": "builds.financial_report",
+  "args": ["--no-llm"],
+  "can_be_parallel": false,
+  "note": "extracts holders (stats.sec_holders/sec_holder_positions) + the SZSE stock reports' dividend facts (stats.stock_report_dividends: plan/implementation/annual summary) from the report .md the downloads tier converted beside each PDF (temps/szse_stock_reports, temps/sse_stock_holders, temps/szse_etf_reports, temps/sse_fund_reports) — the build never converts, it only extracts from md; incremental (the corpus is the universe, per (code, report_date) skip), --no-llm keeps the nightly LLM-free (the LLM-locate fallback runs on manual invocations only)"
  }
 }

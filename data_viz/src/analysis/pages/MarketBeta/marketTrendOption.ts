@@ -10,7 +10,7 @@
  */
 import type { EChartsOption } from "echarts";
 import type { ThemeMode } from "@/store/filters";
-import type { IndexDailyRow } from "@shared/types";
+import type { MarketBetaIndexSeriesRow } from "@shared/types";
 import {
   axisColors,
   commonLegend,
@@ -29,7 +29,7 @@ interface IndexSeriesData {
   code: string;
   name: string;
   color: string;
-  rows: IndexDailyRow[];
+  rows: MarketBetaIndexSeriesRow[];
 }
 
 /**
@@ -299,7 +299,7 @@ export function buildMarketTrendOption(
 /** Build the IndexSeriesData view used by the option builder. */
 export function toIndexSeriesData(
   code: string,
-  rows: IndexDailyRow[],
+  rows: MarketBetaIndexSeriesRow[],
 ): IndexSeriesData {
   const meta = MARKET_TREND_INDICES.find((m) => m.code === code);
   return {

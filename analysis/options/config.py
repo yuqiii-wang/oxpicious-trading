@@ -383,12 +383,11 @@ BANDS_EM_SESSIONS = 5
 BANDS_EM_TRADING_DAYS = 252
 # Plausibility floor for the source chain ATM IV (fractional; 10 vol
 # points — A-share index ATM IV has never sustained below ~12 vol
-# points). ETF-code underlyings' stats.options_greeks implied_vol is
-# currently miscalibrated ~30x low (venue x1000 scaling — see
-# fetch_vol_index_rows docstring; their max chain IV ~7.5 vol points);
-# below this floor em5_pct/exhausted_5d are NULLed instead of emitting
-# garbage. Revisit when the greeks calibration for SZSE/SSE ETF chains
-# is fixed upstream.
+# points). Below this floor em5_pct/exhausted_5d are NULLed instead of
+# emitting garbage. History: until 2026-12-09 every ETF chain read
+# below it — builds.options divided the yuan-per-share premium by
+# 10,000 (DEFAULT_OPT_SCALE), so stats.options_greeks carried ~0 IVs;
+# the scale is fixed at the source and ETF chains price normally.
 BANDS_IV_MIN_FRACTION = 0.10
 
 # Fresh strike-grid expansion window (sessions) and the amplifier
@@ -566,6 +565,148 @@ SPOT_DESCRIPTION = (
     "of /oi-moneyness-series (dates with no valid moneyness group "
     "included). PK (underlying_code, date); no FK (date-granular)."
 )
+
+# ---- Options vol-index stats table (2026-12-09, the VIX guide) ------------
+# The NORMALIZED statistical layer of the 30-day model-free vol index: a raw
+# level (18 or 25) has no context because volatility regimes shift, so this
+# table places today's level — relative position (rolling z-score, trailing-
+# year percentile rank), term structure (a constant-90-day twin + the 30/90
+# ratio) and the volatility risk premium. One row per options_vol_index row;
+# date-granular, no FK.
+VOL_INDEX_STATS_TABLE_NAME = "analysis.options_vol_index_stats"
+VOL_INDEX_STATS_ANALYSIS_NAME = "options_vol_index_stats"
+
+VOL_INDEX_STATS_PK_COLUMNS = ["underlying_code", "date"]
+
+# Constant maturity (calendar days) of the 90-day index — the "VIX3M" twin.
+# ADAPTATION: the venues list monthlies to ~2-3 months and then quarterlies,
+# so the 90-day bracket can span up to a quarter (dte_near_90d/dte_far_90d
+# record its width) — unlike SPX's monthly ladder.
+VOL_INDEX_STATS_TARGET_DAYS_90 = 90
+# Rolling z-score windows (sessions, INCLUDING today): the guide's 20 / 60.
+VOL_INDEX_STATS_Z_WINDOWS = [20, 60]
+# Trailing-year percentile rank: share of the PRIOR 252 sessions strictly
+# below today's level (NULL until the full window exists).
+VOL_INDEX_STATS_PCT_WINDOW = 252
+# Realized-vol window (sessions) of the VRP — the guide's 20-day realized.
+VOL_INDEX_STATS_RV_WINDOW = 20
+VOL_INDEX_STATS_TRADING_DAYS = 252
+
+VOL_INDEX_STATS_RESULT_COLUMNS = [
+    "date", "underlying_code",
+    "vol_index_90d", "dte_near_90d", "dte_far_90d", "term_ratio_30_90",
+    "rv_20", "vrp_20",
+    "vol_z_20", "vol_z_60", "vol_pct_rank_252",
+]
+
+VOL_INDEX_STATS_NUMERIC_COLS = [
+    "vol_index_90d", "dte_near_90d", "dte_far_90d", "term_ratio_30_90",
+    "rv_20", "vrp_20",
+    "vol_z_20", "vol_z_60", "vol_pct_rank_252",
+]
+
+VOL_INDEX_STATS_DESCRIPTION = (
+    "Normalized statistics of the 30-day model-free vol index "
+    "(analysis.options_vol_index), one row per vol-index row: term "
+    "structure — vol_index_90d (the same model-free methodology "
+    "interpolated to a constant 90 days, the VIX3M twin; the bracket can "
+    "span a quarter on these venues) and term_ratio_30_90 = vol_index_30d "
+    "/ vol_index_90d (< 1 contango, > 1 backwardation); the volatility "
+    "risk premium — rv_20 (20-session close-to-close realized vol of "
+    "analysis.options_spot_daily, ddof=1, x sqrt(252) x 100) and vrp_20 = "
+    "vol_index_30d - rv_20 in vol points; the relative position of "
+    "today's level — vol_z_20 / vol_z_60 = (level - rolling mean) / "
+    "rolling std (ddof=1) over the trailing sessions INCLUDING today, and "
+    "vol_pct_rank_252 = share of the PRIOR 252 sessions strictly below "
+    "today (NULL until a full year of history). Windows count the "
+    "underlying's own vol-index sessions. PK (underlying_code, date); no "
+    "FK (date-granular). Built by analysis.options."
+)
+
+# ---- Options strike OI / GEX tables (2026-12-09, the options-walls guide)
+# Two grains of the same read: the per-strike profile
+# (options_strike_oi_gex) and its daily headline (options_wall_gex_stats).
+STRIKE_OI_GEX_TABLE_NAME = "analysis.options_strike_oi_gex"
+STRIKE_OI_GEX_ANALYSIS_NAME = "options_strike_oi_gex"
+
+STRIKE_OI_GEX_PK_COLUMNS = ["underlying_code", "date", "strike_price"]
+
+STRIKE_OI_GEX_RESULT_COLUMNS = [
+    "date", "underlying_code", "strike_price",
+    "call_oi_45d", "put_oi_45d", "net_oi_45d",
+    "call_oi_45d_delta_1d", "put_oi_45d_delta_1d", "net_oi_45d_delta_1d",
+    "call_gex", "put_gex", "net_gex",
+]
+
+STRIKE_OI_GEX_NUMERIC_COLS = STRIKE_OI_GEX_RESULT_COLUMNS[2:]
+
+STRIKE_OI_GEX_DESCRIPTION = (
+    "Per-strike option positioning profile: per (underlying_code, date, "
+    "strike_price) the near-term open-interest wall — call_oi_45d / "
+    "put_oi_45d / net_oi_45d = open interest summed over the expiries "
+    "with days_to_expiry <= 45, plus the day-over-day change at the SAME "
+    "strike — and the whole-chain gamma exposure — call_gex / put_gex / "
+    "net_gex = open_interest x gamma x contract multiplier x spot summed "
+    "over every expiry (CFFEX 100 yuan per index point, ETF options the "
+    "10,000-share unit; puts negative, the dealer sign convention). "
+    "strike_price in the RAW scale of stats.options_strike. SSE rows ride "
+    "the accumulated-volume OI estimator of stats.options_volume_oi (the "
+    "SSE publishes no per-contract open interest). Settled sessions only "
+    "(settle > 0) — a freshly listed session waits for its EOD file. PK "
+    "(underlying_code, date, strike_price); no FK. Built by "
+    "analysis.options."
+)
+
+WALL_GEX_STATS_TABLE_NAME = "analysis.options_wall_gex_stats"
+WALL_GEX_STATS_ANALYSIS_NAME = "options_wall_gex_stats"
+
+WALL_GEX_STATS_PK_COLUMNS = ["underlying_code", "date"]
+
+WALL_GEX_STATS_RESULT_COLUMNS = [
+    "date", "underlying_code", "spot",
+    "call_wall_strike", "call_wall_oi", "put_wall_strike", "put_wall_oi",
+    "call_wall_dist_pct", "put_wall_dist_pct",
+    "call_wall_oi_delta_1d", "call_wall_oi_chg_pct_1d",
+    "put_wall_oi_delta_1d", "put_wall_oi_chg_pct_1d",
+    "net_gex", "call_gex", "put_gex",
+    "gamma_wall_strike", "gamma_wall_gex", "gamma_wall_dist_pct",
+    "n_strikes_45d",
+]
+
+WALL_GEX_STATS_NUMERIC_COLS = WALL_GEX_STATS_RESULT_COLUMNS[2:]
+
+WALL_GEX_STATS_DESCRIPTION = (
+    "Daily option-wall and gamma-exposure reading per (underlying_code, "
+    "date), summarized from analysis.options_strike_oi_gex: call_wall_strike "
+    "/ put_wall_strike = the near-term (days_to_expiry <= 45) strikes "
+    "holding the largest call / put open interest with their OI; "
+    "call_wall_dist_pct = (call_wall_strike - spot) / spot x 100 and "
+    "put_wall_dist_pct = (spot - put_wall_strike) / spot x 100 (negative = "
+    "breached) — the normalized wall distance; the wall strikes' OI change "
+    "vs the SAME strike on the previous session (absolute and %); "
+    "call_gex / put_gex / net_gex over the whole chain (puts negative) — "
+    "a positive net suppresses volatility, a negative net amplifies moves; "
+    "gamma_wall_strike = the strike with the largest |net GEX| (the pin). "
+    "Literal argmax with no moneyness filter: a wall whose largest OI "
+    "sits far out of the money (common on the SZSE ETF chains) reads "
+    "tens of percent from spot — screen it by the distance columns; "
+    "analysis.options_strike_oi_gex holds the per-strike profile for a "
+    "moneyness-filtered reading. SSE rows ride the accumulated-volume OI "
+    "estimator. PK (underlying_code, date); no FK. Built by analysis.options."
+)
+
+# Near-term wall window: open interest of the contracts with
+# days_to_expiry <= this many CALENDAR days forms the OI wall (the guide's
+# "typically 0 to 45 DTE"). The column names carry the number (call_oi_45d).
+WALL_NEAR_DTE = 45
+
+# GEX = open_interest x gamma x CONTRACT MULTIPLIER x spot. CFFEX index
+# options: 100 yuan per index point; ETF options: the 10,000-share contract
+# unit (the guide's US-equity "x 100"). Keyed by underlying_target_type.
+GEX_CONTRACT_MULTIPLIER = {"INDEX": 100.0, "ETF": 10000.0}
+# ETF strikes and underlying closes live on the venues' x1000 (厘) naming
+# scale; gamma is per yuan — spot enters GEX in yuan.
+GEX_ETF_PRICE_SCALE = 1000.0
 
 # ---- Zone walls (wall_type='zone') ---------------------------------------
 # Empirically calibrated on 4,115 (date, nearest-expiry) observations

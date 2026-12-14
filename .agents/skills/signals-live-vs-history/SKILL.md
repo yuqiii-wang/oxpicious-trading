@@ -324,13 +324,15 @@ engines/). Family-agnostic:
 
 ## The families (engines/signal_families/, registry in order — nine standalone + the hedge_pairs portfolio family)
 
+**REMOVAL 2026-12-09 (user-directed): the options_wall / options_vix rows below are retired — the families, their engines, fetchers, static docs, label rows and UI page are gone; the derivative options data (`analysis.options_*`) stays.**
+
 | family | entries | sub types | cells | K | live |
 |---|---|---|---|---|---|
 | mov_rsi | RsiTailEntry | rsi{14,10,6}_{1,2,3}pct buy/sell | code×trend×regime, trend-aware absorb | 5 | rsi |
 | bollinger | BollBandEntry | boll20_{2,2.5,3}std buy/sell (window 20 ONLY) | code×trend×regime | 5 | boll |
 | ma_cross | MaCrossReclaimEntry (ma20/60_cross buy, cross-excess {1,2,3}%), MaRetestEntry (ma20_retest sell), MaGdepthEntry (ma120/255_gap buy ONLY, {3,5,8}%), MaBreadthEntry (ma_breadth_thrust buy, ma_9to1_up buy / ma_9to1_dn sell — the MARKET-LEVEL breadth rules over the sec_type's own universe, joined per date onto every code) | kind×window grids | code×trend (regime 4) | 5 | no |
-| options_wall | WallBreachEntry | ow_put_025pct (buy, VRP-gated), ow_put_025pct_rej (wait twin), ow_call_025pct (sell) — the breach WIDTH collapsed to the SINGLE 0.10% bar (2026-10-19 sparsity study: breach-day counts identical across widths; the sub_type NAME's 025 is historical label vocabulary only) | code (trend 4, regime 4) | 0 | no |
-| options_vix | OvixSpikeEntry (ovix_spike, ovix_spike_hivol), OvixPanicPeakEntry (ovix_panic_peak buy + ovix_euphoria_peak sell — the 2026-10-19 mirror: ONE shared vol-ATH escalation bar, the spot-vs-5d-ago leg picks the direction), OvixAtrBreakEntry (ovix_atr_break buy — the spot day-return in close-to-close ATR units past the self-adaptive {1.5,2,2.5,3} bar while slope5 fires; the 2026-10-15 low-base repricing class; k=1.5 added 2026-10-19), OvixFearUnwindEntry (ovix_fear_unwind sell) | multi-axis detects | code (trend 4, regime 4) | 8 | no |
+| options_wall (REMOVED 2026-12-09) | WallBreachEntry | ow_put_025pct (buy, VRP-gated), ow_put_025pct_rej (wait twin), ow_call_025pct (sell) — the breach WIDTH collapsed to the SINGLE 0.10% bar (2026-10-19 sparsity study: breach-day counts identical across widths; the sub_type NAME's 025 is historical label vocabulary only) | code (trend 4, regime 4) | 0 | no |
+| options_vix (REMOVED 2026-12-09) | OvixSpikeEntry (ovix_spike, ovix_spike_hivol), OvixPanicPeakEntry (ovix_panic_peak buy + ovix_euphoria_peak sell — the 2026-10-19 mirror: ONE shared vol-ATH escalation bar, the spot-vs-5d-ago leg picks the direction), OvixAtrBreakEntry (ovix_atr_break buy — the spot day-return in close-to-close ATR units past the self-adaptive {1.5,2,2.5,3} bar while slope5 fires; the 2026-10-15 low-base repricing class; k=1.5 added 2026-10-19), OvixFearUnwindEntry (ovix_fear_unwind sell) | multi-axis detects | code (trend 4, regime 4) | 8 | no |
 | momentum | MomentumTailEntry | mom{5,20,short,mid,long}_{1,2,3}pct buy/sell (log-return ln(1+momentum) of analysis.mov_ave_momentum; the vol-adaptive lookbacks + fixed 5/20d anchors) | code×trend×regime, plain absorb | 5 | no |
 | rebound | ReboundEntry | rebound_{capit,fail,reclaim}_{60,255} buy/sell — the drop→rebound→resolution family (2026-10-26, the ma-spread rebound study's graduates): a big drop (≥ the depth candidate {10%, 5%} below the trailing-Wd running max of close, SHIFTED 1) activates the episode; the resolutions are the sub types — capit BUY (the trough-break V-bottom), fail SELL (rollover with recovery ratio R in [0.90, 1.0) — the stall just below the last high, exit timing), reclaim BUY (close above the prior high — the strongest next-leg population); the causal episode machine + the PE trailing-percentile rank are the sanctioned host boundary (engine.py); EACH sub type emits a PLAIN and a PE-CONDITIONED cell set on the is_pe_boosted PK axis (separate run_cells calls — the pe call's masks are AND-gated: capit PE extremes ≤0.4|≥0.6, fail/reclaim not-cheap ≥0.2; bar_def.pe_gate records it; the machine events feed the K=5 detector like any mask) | code×trend (regime 4) × {plain, pe} | 5 | no |
 | macd | MacdCrossEntry | macd_cross_up buy / macd_cross_dn sell — the classic MACD signal-line crossover (2026-10-26, the typical-EMA study's product; the classic 12/26/9 spans, config MACD_EMA_*): the fetch READS the precomputed ema12/ema26 (stats.*_tech_stats, LEFT JOINed — rebased 2026-10-27 from the in-fetch compute_emas recompute, user-directed; the strategy algo's source verbatim) and assembles macd_line = ema12 − ema26 + the EMA9 signal line (the one inline EMA) + the histogram; the horizon branch reads the tech_stats max(date); the engine only shifts/compares — the strategy algo's cross detection, value = histogram pct-of-close vs reference 0.0, depth = |hist| in its own trailing-2550d sigma (shifted 1); one candidate per side; NOT live-wired | code×trend (regime 4) | 5 | no |
@@ -348,7 +350,8 @@ self-contained mini-run of the per-pair machinery (the ~5.5k-pair
 frame cannot materialize whole on the GPU); every step is per-pair,
 the one cross-pair coupling (the pooled tier) judges per chunk. Portfolio tier: the group IS its orchestrating rows (signal_rule_ids = the pair's own rows; pooled = their combined stats; rule_params.name "trio wash" since 2026-10-25), the benefit/gate/dd audit as before | pair (trend 4, regime 4 — both POOLED) | 5 | no |
 | rf_break | RoofFloorEntry | rf{60,120,255,500}{,_med}_{roof,floor}_deep BUY (the depth tiers) + rf{60,120,255,500}_floor_bounce BUY (the two-method gap study's cross-method leg) — ALL-BUY since the 2026-10-26 legacy cleanup RETIRED the catch-all roof-buy / floor-sell sub types (labels 5600-5633 decode-only; the close vs the PRIOR day's donchian/median level from analysis.mov_ave_spreads_roof_floor_estimates; floor_bounce = median floor broken while the donchian wick floor holds; donchian rf255_roof_deep pooled-rejected, emits nothing) | code×trend (regime 4) | 5 | no |
-| volatility | VolatilityTailEntry (2026-11-18) | hv20_{5,10,15,20}pct + ewma_{5,10,15,20}pct buy/sell (block 6210+; the realized-vol panel analysis.volatility as the value source — hv_20 the 20-row close-to-close vol, ewma_vol the RiskMetrics fast vol λ=0.94; bars per-code adaptive trailing-252d LOCAL quantiles min 60 SHIFTED 1 — the panel's own pct_rank_252 convention; the SAME-DAY first grid 6200-6205 all-history 2520d top-{1,2,3}% RETIRED degenerate — only the 2024-10 mega-cluster ever breached it, 000001 fired 4 events where ~2 dozen local spikes are visible, user-directed "too few signals" + study temp_scripts/vol_spike_count_study.py; BUY = the vol SPIKE above the top tail gated by the fear leg price < close 5 rows ago (the ovix panic/euphoria direction split), SELL = the vol CRUSH below the bottom tail gated by price ≥ 0.98× the prior 60-row high; depth in the axis's own trailing sigma; data-driven universe = the codes with volatility rows at the sec_type, index only while the vol panel runs the 10 study indices; the Short-Term Tech chart SWAPS to the vol plot (SignalVolatilityChart — the Commons Volatility top chart close + HV20 + EWMA, markers on the close curve) on the family's pick, the crowdedness precedent) | code×trend (regime 4) | 5 | no |
+| volatility | VolatilityTailEntry (2026-11-18) | hv20_{5,10,15,20}pct + ewma_{5,10,15,20}pct buy/sell (block 6210+; the realized-vol panel analysis.volatility as the value source — hv_20 the 20-row close-to-close vol, ewma_vol the RiskMetrics fast vol λ=0.94; bars per-code adaptive trailing-252d LOCAL quantiles min 60 SHIFTED 1 — the panel's own pct_rank_252 convention; the SAME-DAY first grid 6200-6205 all-history 2520d top-{1,2,3}% RETIRED degenerate — only the 2024-10 mega-cluster ever breached it, 000001 fired 4 events where ~2 dozen local spikes are visible, user-directed "too few signals" + study temp_scripts/vol_spike_count_study.py; BUY = the vol SPIKE above the top tail gated by the fear leg price < close 5 rows ago (the ovix panic/euphoria direction split), SELL = the vol CRUSH below the bottom tail gated by price ≥ 0.98× the prior 60-row high; depth in the axis's own trailing sigma; data-driven universe = the codes with volatility rows at the sec_type, index only while the vol panel runs the 10 study indices; the Short-Term Movs chart SWAPS to the vol plot (SignalVolatilityChart — the Commons Volatility top chart close + HV20 + EWMA, markers on the close curve) on the family's pick, the crowdedness precedent) | code×trend (regime 4) | 5 | no |
+| vwap / mfi / cmf / ad | VwapEntry, MfiEntry, CmfEntry, AdEntry (2026-12-07, `money_flow/`; semantics in `signals-biz-logic`) | vwap20_cross / vwapmo_cross / vwap20_stretch / vwap20_bounce / vwap20_reject (6400-6404) · mfi{14,10}_{1,2,3,5}pct + mfi{14,10}_fswing + mfi14_div (6410-6422) · cmf20_cross / cmf20_div (6430-6431) · ad_div / ad_osc_cross / ad_mismatch (6440-6442) — the VALUE SOURCE IS THE MA-SPREAD PIPELINE: analysis.mov_ave_money_flow (the mov_ave_spread pipeline's internal money_flow step; the engines read the table, they compute no indicator — user-directed "implement in ma-spread, analysis signals short term tech importing data from ma-spread"); fetch `fetch/inputs/_money_flow.py` (views `fetch/inputs/_money_flow/*`); horizon `run/money_flow_source_horizon` (max(date) of the table under the family's ready predicate); UNIVERSE per family = the requested codes whose money-flow rows carry the family's OHLCV inputs (MONEY_FLOW_READY_SQL — vwap/mfi need turnover, cmf/ad the published range too), so one run computes vwap on a close+volume index and skips cmf there; the step must run FIRST (analysis_daily step 2 — a missing / stale table reads as an empty universe) | code×trend (regime 4) | 5 | no |
 
 Nested widest-first carving everywhere: the deeper tail claims first,
 a deep breach counts once at its deepest claim (3σ ⊃ 2.5σ ⊃ 2σ;
@@ -368,7 +371,20 @@ never a detection, no per-family logic (the rules-era rewire of
 - The active set = the LIVE-WIRED families' cells
   (`SIGNAL_VALUE_SOURCE` in `analysis/fetch/_values.py`: mov_rsi →
   "rsi", bollinger → "boll" — the boll z computed on the fly from the
-  code's last closes, no source table). A family without an entry is
+  code's last closes, no source table; and since 2026-12-08 the
+  MONEY-FLOW pair → "mf": vwap's vwap20_stretch cells read the stored
+  vwap_20_dev σ-depth (the k rides rule_params TOP level, not the
+  bar_def) and mfi's mfi{W}_{P}pct tail cells read the stored mfi_{W}
+  with their own ADAPTIVE mf_bars — the same shifted trailing-quantile
+  construction over analysis.mov_ave_money_flow; resolve_threshold
+  picks the bar map BY FAMILY and resolve_value gates mfi on the
+  `_pct` sub-type shape because the fswing twins SHARE the
+  rolling_quantile bar_def kind. cmf / ad carry NO entry — their
+  crosses / divergences / slope structures have no level-breach
+  expression in the value×threshold space, and neither do vwap's
+  cross / bounce / reject cells: not comparable, never invented
+  (DEPTH_NORM_UNITS in config/breach.py grew vwap_stretch → 1.0, the
+  fixed_sigma band-σ convention). A family without an entry is
   not live. wait rows are EXCLUDED from the set (the ungated VRP twin
   only since 2026-10-19 — under-floor cells are trading rows now) —
   observational records are never a live bar; the is_in_portfolio
@@ -535,6 +551,27 @@ never a detection, no per-family logic (the rules-era rewire of
   resolution, first dates, the finalize step — epoch float8 →
   datetime64[us] + boost axes as int8 codes)
 - Pipeline: `run.py` + `__main__.py`; regimes: `fetch/regimes.py`
+- The MONTHLY rules review (2026-12-08, user-directed "set up a monthly
+  task ... check if rules hold or need to adjust, and if adjusted, need
+  to rerun history performance, otherwise ... unchanged not even for
+  params, then run performance history only incremental by month"):
+  `analysis/signals_monthly/` (the `analysis_monthly` tier's step 2,
+  after the valuation monthly review) — the gate fingerprints each
+  family's rule definition (config constants split family-attributed vs
+  shared by a documented name-prefix map in
+  `analysis/signals_monthly/state.py`; the engine + fetch code hashed
+  COMMENT- AND DOCSTRING-INSENSITIVELY via ast.unparse; the shared
+  measurement machinery + `analysis/trends` + `config.RULES_VERSION`)
+  and diffs `analysis.signal_rule_state` (written ONLY by the gate
+  after all children exit 0 — the nightly's horizon-based skip cannot
+  date a definition change, which is exactly why this gate exists):
+  adjusted or no baseline → that family's children run
+  `--families <forced> --force --analyze`; unchanged → plain
+  incremental. The child scopes are DERIVED from
+  `scripts/orchestration/analysis_daily.json` (never widen the nightly
+  scope) + a `--debt-only` child (the hedge_pairs debt mode's only
+  scheduled home). A computation change the tracked surface does not
+  carry must bump `config.RULES_VERSION`.
 - Tables: `database/sql/analysis/analysis_signals/` — 00_schema.sql,
   01_signal_rules.sql (is_in_portfolio a PK member since 2026-10-23 —
   the PORTFOLIO-tier axis),
@@ -1190,7 +1227,7 @@ never a detection, no per-family logic (the rules-era rewire of
   them; rebuilt). The LIVE active set excludes variant-axis cells
   (the breach check has no PE / turnover machinery — their events
   are history-only). UI: ruleBarLabel renders both gate words
-  generically on every family's bar word; the Short-Term Tech history
+  generically on every family's bar word; the Short-Term Movs history
   panel's PE boosted / OHLCV boosted columns (built the same day)
   tick where generation uses the variants. mov_rsi / momentum /
   ma_cross / macd stay plain for now (the shared module leaves them a
@@ -1391,7 +1428,7 @@ never a detection, no per-family logic (the rules-era rewire of
   — every run "[audit] all consistency checks passed", only the
   pre-existing Rolling.quantile fallback lines. API verified on all
   four trading-signals endpoints (rules / history / day view /
-  portfolio-history), the UI verified on the Short-Term Tech panel
+  portfolio-history), the UI verified on the Short-Term Movs panel
   (main + expansion tables without the variant columns).
 
 - 2026-11-07: the ALL-INDEXES + ALL-INDUSTRY-PAIRS UNIVERSE
@@ -1460,9 +1497,11 @@ never a detection, no per-family logic (the rules-era rewire of
   first live rejects: ten boll20_2std BUY rows, 931594 at -501bp);
   the strategy tier NEVER replays them (analysis_source.py +
   signal_families.sql filter confidence >= 0). UI: the CROSS-TRIANGLE
-  no-buy/no-sell markers (signalMarker.crossedMarkerSpecs — filled
-  action-color triangle + contrasting REJECT_CROSS_COLOR ✕ overlaid,
-  single-color composite legend icon) + NO BUY / NO SELL chips +
+  no-buy/no-sell markers (then signalMarker.crossedMarkerSpecs —
+  filled action-color triangle + contrasting white ✕ overlaid;
+  REPLACED 2026-12-13 by the veto cross — a smaller ✕ in the
+  action's own color, `crossedMarkerSpec`; see signals-no-action)
+  + NO BUY / NO SELL chips +
   ✕▲/✕▼ tooltip rows; SignalEventPoint carries confidence and
   signalEventClass classifies the five marker classes everywhere.
 - 2026-11-18: the SIGNAL-CLUSTER PROBATION on the reject tier (user-
@@ -1588,7 +1627,8 @@ never a detection, no per-family logic (the rules-era rewire of
   000688: 39 cells instead of 41), so the debt-only run fetches the
   SAME component frame (110 codes, every industry leg) and only EMITS
   the debt mode's component codes' cells (`_standalone_codes`);
-  (2) the signal-amplification tier does not run. Pre-flight
+  (2) the signal-amplification tier (removed 2026-12-09) did not run.
+  Pre-flight
   `temp_scripts/hp_debt_only_preflight_2026-11-30.py` (the real entry
   path in-memory + the run's audit functions + a field-by-field
   equality against the full run's stored rows): 0 violations, 0

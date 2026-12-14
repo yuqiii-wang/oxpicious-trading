@@ -7,7 +7,7 @@
  * own first close — the composites' base semantics — so it rides the
  * LEFT axis as a dashed reference curve), and the portfolio's
  * signal-history events as buy ▲ / sell ▼ / wait ◆ markers on BOTH
- * legs at the event date (the vol-index in-signal precedent).
+ * legs at the event date.
  *
  * Fetches each side's aggregation through the shared
  * /api/analysis/market-beta/chart endpoint (parallel multi-fetch,

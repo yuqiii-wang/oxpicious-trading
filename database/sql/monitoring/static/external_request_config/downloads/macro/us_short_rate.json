@@ -1,0 +1,29 @@
+[
+  {
+    "service": "downloads.macro.us_short_rate",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 5,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 120,
+    "rotate_browser_profile": false,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": 600,
+    "settle_sleep_sec": null,
+    "urls": {
+      "nyfed_sofr_search": "https://markets.newyorkfed.org/api/rates/secured/sofr/search.json",
+      "nyfed_sofr_last": "https://markets.newyorkfed.org/api/rates/secured/sofr/last/30.json",
+      "nyfed_rates_page": "https://markets.newyorkfed.org/rates#/sofr",
+      "fred_csv": "https://fred.stlouisfed.org/graph/fredgraph.csv",
+      "fred_page": "https://fred.stlouisfed.org/"
+    },
+    "notes": "US overnight rates SOFR + IORB (stats.us_short_rate). Split into one-time archive (downloads.macro.us_short_rate.archive: NY Fed per-year search.json 2018+ -> FRED SOFR/IORB per-year CSVs) and daily incremental (downloads.macro.us_short_rate: NY Fed last/30.json ~10KB -> FRED SOFR+IORB 20d tails; complementary sources, both fetched nightly — fred carries the only keyless IORB and the SOFR failover). Base sleep 5 s. rotate_browser_profile FALSE + an honest tool UA on the fred legs: fred.stlouisfed.org TARPITS browser-UA requests from this network (120s read timeouts, 2026-12-04 probes) while a tool UA returns 200 <1s — same latent failure as the ustreasury fred fallback legs (2026-12-04).",
+    "source_ref": "downloads/macro/us_short_rate/__main__.py; downloads/macro/us_short_rate/archive.py; downloads/macro/us_short_rate/_endpoints.py",
+    "updated_at": "2026-12-04T00:00:00.000000+00:00"
+  }
+]

@@ -80,9 +80,9 @@ CREATE TABLE analysis.mov_ave_spreads_roof_floor_estimates (
     period            INTEGER      NOT NULL,  -- window size in trading days: {60, 120, 252, 504, 756, 1260}
     method            SMALLINT     NOT NULL,  -- label code (static.label_dim 'roof_floor_method')
 
-    today_close       NUMERIC(18,6) NOT NULL,
-    roof_estimate     NUMERIC(18,6),
-    floor_estimate    NUMERIC(18,6),
+    today_close       NUMERIC(30,6) NOT NULL,
+    roof_estimate     NUMERIC(30,6),
+    floor_estimate    NUMERIC(30,6),
     is_recently_breached BOOLEAN NOT NULL DEFAULT FALSE,
 
     CONSTRAINT pk_mov_ave_spreads_roof_floor_estimates
@@ -92,6 +92,35 @@ CREATE TABLE analysis.mov_ave_spreads_roof_floor_estimates (
 -- Native hash partitions (32) keyed on code — created via the shared util
 -- (database/sql/00_partition_utils.sql); children are named _p00.._p31
 SELECT public.create_hash_partitions('analysis', 'mov_ave_spreads_roof_floor_estimates', 32);
+
+-- sec_type/date access path (2026-12-08, monitor.sql_audit): the
+-- date-axis probes (DISTINCT date / MAX(date) / per-date counts —
+-- _common/pre_check_and_load/missing_dates.py, the step target
+-- resolvers, the freshness checks) filter sec_type (+ date), which
+-- neither the code-led PK nor hash-of-code partitioning serves — every
+-- probe was a parallel seq scan of the 61 GB heap (164s avg per
+-- DISTINCT-date call). PG17 has no index skip scan, so the DISTINCT-date
+-- helpers additionally run as recursive-CTE loose index scans.
+CREATE INDEX IF NOT EXISTS idx_mov_ave_spreads_roof_floor_estimates_sec_type_date
+    ON analysis.mov_ave_spreads_roof_floor_estimates (sec_type, date);
+
+-- The rf_break family's nightly input fetch (sec_type + code list +
+-- methods 1 donchian / 5 median, levels pivoted per (period, method)):
+-- the PK serves no leg of that predicate and the planner seq-scanned the
+-- whole table per run (433s avg). Partial on the fetch's exact method
+-- set — the other methods' rows never maintain it; the INCLUDEd level
+-- columns make the fetch index-only. period + method JOIN THE KEY
+-- (2026-12-09): the fetch's FILTER aggregation discriminates on both, so
+-- without them in the index the scan cannot be index-only and pays a
+-- heap visit per row — the per-code lateral rewrite of the fetch
+-- (rf_inputs.sql) measured 120s for the 523-index universe on the
+-- (sec_type, code, date)-key shape; with the full key the ordered
+-- 12-row (period, method) groups per (code, date) read straight off the
+-- index (visibility map 90-96% set — true index-only scans).
+CREATE INDEX IF NOT EXISTS idx_mov_ave_spreads_roof_floor_estimates_rf_inputs
+    ON analysis.mov_ave_spreads_roof_floor_estimates (sec_type, code, date, period, method)
+    INCLUDE (today_close, roof_estimate, floor_estimate)
+    WHERE method IN (1, 5);
 
 COMMENT ON TABLE  analysis.mov_ave_spreads_roof_floor_estimates IS 'Quantitative roof/floor level estimates (LONG format): one row per (sec_type, code, date, period, method) with the estimated resistance (roof_estimate) / support (floor_estimate) price level AT `date` under one quantitative method, computed from the strictly-causal rolling window of `period` ∈ {60, 120, 252, 504, 756, 1260} trading days ending at `date`. method is its static.label_dim (''roof_floor_method'') SMALLINT code: 0 trendline (the roof/floor anchor LINE of mov_ave_spreads_roof_and_floor_lines extrapolated to `date`: high_2nd + high_line_slope × days_since_last_high on each side), 1 donchian (window max intraday high / min intraday low), 2 quantile (rolling 90th/10th percentile of valid closes), 3 channel (OLS close-on-position regression fit at `date` ± 2 residual σ, ≥3 valid closes), 4 boll (SMA(period) ± 2 population σ), 5 median (the NaN-skipping median of methods 0-4 per (date, period) — the cross-method consensus). Same window region rule as the anchors: [max(0, i-period+1), i] in trading-day positions; partial windows at history start; NaN closes skipped. Source: same DataFrame as the mov_ave_spread parent pipeline (no second DB round-trip). sec_type ∈ {etf, index, stock}.';
 COMMENT ON COLUMN analysis.mov_ave_spreads_roof_floor_estimates.sec_type IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry).';

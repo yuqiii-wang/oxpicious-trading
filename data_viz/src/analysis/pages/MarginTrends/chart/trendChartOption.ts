@@ -24,6 +24,7 @@ import type { ThemeMode } from "@/store/filters";
 import { baseChartOption } from "@/shared/charts/base-chart";
 import {
   GROUP_MAJOR_COLORS,
+  MA20_COLOR,
   MARKER_EDGE_GRAY,
   MUTED_PALETTE,
   TRIGGER_DATE_COLOR,
@@ -35,9 +36,18 @@ import {
 import { fmtNum } from "@/lib/series";
 import { fmtMonth } from "@/shared/datetime";
 import type { MarginAnalytics, PivotResult } from "./types";
-import { MEMBERS_SUFFIX, RET_SUFFIX, VOL_SUFFIX } from "./types";
-import type { MarginAttribution, MarginSeries } from "../constants";
+import { EMA6_NAME, MEMBERS_SUFFIX, RET_SUFFIX, VOL_SUFFIX } from "./types";
+import type { MarginAttribution, MarginSeries, RfMode } from "../constants";
 import { buildTrendTooltip } from "./trendTooltip";
+import {
+  buildMarginGapAxis,
+  buildMarginGapSeries,
+  buildRoofFloorSeries,
+  gapMaxAbsOf,
+  gapSeriesNames,
+  rfSeriesNames,
+} from "./gapLines";
+import type { MarginGapPair } from "@shared/types";
 
 const MUTED_GRAY = MUTED_PALETTE[7] ?? "#999999";
 
@@ -56,35 +66,45 @@ export interface TrendChartArgs {
   attribution: MarginAttribution;
   series: MarginSeries;
   themeMode: ThemeMode;
-  isSingleItemMode: boolean;
-  selectedItemCode: string | null | undefined;
   /** Industry attribution: the pivot carries the NORMALIZED curve (SUM of
    *  the per-side member averages) — switches the y-axis unit label. The
    *  analytics are raw-based regardless. */
   normalized?: boolean;
+  /** The Roof/Floor + EMA6 overlay group is available: industry with the
+   *  Normalized toggle on (the member-average curve) OR the exchange
+   *  scope directly (the official totals curve — no normalized mode).
+   *  Gates the rows' gaps + ema6 consumption. */
+  overlaysOn?: boolean;
+  /** The Roof/Floor overlay's window (trading rows) — null/undefined when
+   *  the Roof/Floor overlay is off. Meaningful only with normalized (the
+   *  gaps payload rides the member-average curve's response). */
+  rfWindow?: number | null;
+  /** Which Roof/Floor rendering owns the window — the trendlines (the
+   *  rolling max/min lines on the curve's axis) or the gaps band plot. */
+  rfMode?: RfMode;
+  /** The EMA6 overlay on (normalized only) — the displayed curve's 6-day
+   *  EMA line, member-change dates skipped. */
+  ema6On?: boolean;
 }
 
 export function buildTrendChartOption(args: TrendChartArgs): EChartsOption | null {
   const {
     seriesData, pivot, analytics, displaySecurities, selectedCodes,
-    attribution, series, themeMode, isSingleItemMode, selectedItemCode,
-    normalized,
+    attribution, series, themeMode, normalized, overlaysOn,
+    rfWindow, rfMode, ema6On,
   } = args;
   if (!seriesData || seriesData.rows.length === 0 || displaySecurities.length === 0) {
     return null;
   }
 
   const { dates, codeMargin } = pivot;
-  const effectiveSelectedSet = isSingleItemMode && selectedItemCode
-    ? new Set([selectedItemCode])
-    : new Set(selectedCodes);
+  const effectiveSelectedSet = new Set(selectedCodes);
   const selectedList = displaySecurities.filter((s) => effectiveSelectedSet.has(s.code));
 
   const c = axisColors(themeMode);
   const seriesLabel = series === "balance" ? "RZ Balance" : "RZ Buy";
   const unit =
-    attribution === "index" ? "100M yuan (w-avg)"
-    : attribution === "industry"
+    attribution === "industry"
       ? (normalized ? "100M yuan (member-avg stock+ETF)" : "100M yuan (SUM stock+ETF)")
       : "100M yuan";
 
@@ -176,6 +196,113 @@ export function buildTrendChartOption(args: TrendChartArgs): EChartsOption | nul
       emphasis: { focus: "series" as const },
     }));
 
+  // ---- TOP grid: Roof/Floor-Gaps overlay (overlaysOn + gaps mode) ---------
+  // The displayed curve's gap from its trailing window's rolling MIN/MAX
+  // (the ma-spread Roof/Floor Gaps logic, served by the
+  // industry_series_gaps / exchange_series_gaps sql view — the industry
+  // one with member-delta change dates excluded, the lines break there
+  // where the member-change dots mark the jump). Drawn as two band-offset
+  // lines on a fixed right axis (gapLines.ts), following the ACTIVE
+  // series toggle (balance | buy).
+  const gapPairsByDate = new Map<string, MarginGapPair>();
+  if (overlaysOn && rfMode === "gaps" && rfWindow != null) {
+    for (const r of seriesData.rows) {
+      const pair = r.gaps?.[series]?.[rfWindow];
+      if (pair) gapPairsByDate.set(r.date, pair);
+    }
+  }
+  const gapLow = dates.map((d) => {
+    const v = gapPairsByDate.get(d)?.low;
+    return v != null && Number.isFinite(v) ? v / 1e8 : null;
+  });
+  const gapHigh = dates.map((d) => {
+    const v = gapPairsByDate.get(d)?.high;
+    return v != null && Number.isFinite(v) ? v / 1e8 : null;
+  });
+  const hasGap =
+    overlaysOn && rfMode === "gaps" && rfWindow != null
+    && (gapLow.some((v) => v != null) || gapHigh.some((v) => v != null));
+  const gapMaxAbs = gapMaxAbsOf([gapLow, gapHigh]);
+  const gapNames = rfWindow != null ? gapSeriesNames(rfWindow) : [];
+
+  // ---- TOP grid: Roof/Floor-Trendlines overlay (overlaysOn + trend mode) --
+  // The window's rolling extreme LINES themselves on the curve's own axis:
+  // derived client-side from the same gaps payload (roof = curve − gap
+  // high, floor = curve − gap low — the DB serves the signed distances),
+  // so the member-change exclusion rides along on industry (the lines
+  // break at the dots). Roof in the roof orange, floor in the floor blue,
+  // dashed.
+  const rfByDate = new Map<string, { roof: number | null; floor: number | null }>();
+  if (overlaysOn && rfMode === "trend" && rfWindow != null) {
+    for (const r of seriesData.rows) {
+      const pair = r.gaps?.[series]?.[rfWindow];
+      const curve = series === "balance" ? r.balance : r.buy;
+      if (!pair || curve == null) continue;
+      rfByDate.set(r.date, {
+        roof: pair.high != null ? curve - pair.high : null,
+        floor: pair.low != null ? curve - pair.low : null,
+      });
+    }
+  }
+  const rfRoof = dates.map((d) => {
+    const v = rfByDate.get(d)?.roof;
+    return v != null && Number.isFinite(v) ? v / 1e8 : null;
+  });
+  const rfFloor = dates.map((d) => {
+    const v = rfByDate.get(d)?.floor;
+    return v != null && Number.isFinite(v) ? v / 1e8 : null;
+  });
+  const hasRfLines =
+    overlaysOn && rfMode === "trend" && rfWindow != null
+    && (rfRoof.some((v) => v != null) || rfFloor.some((v) => v != null));
+  const rfNames = rfWindow != null ? rfSeriesNames(rfWindow) : [];
+
+  // ---- TOP grid: EMA6 overlay (overlaysOn + button on + BALANCE only) ------
+  // The DISPLAYED curve's 6-day EMA (the adjust=False recursion, alpha =
+  // 2/7), served by the industry_series_ema / exchange_series_ema sql view;
+  // it rides the MAIN CURVE'S OWN y-axis and renders TOGETHER WITH the main
+  // curve (an overlay, never a replacement). BALANCE ONLY (user-directed
+  // 2026-12-12 "only work on balance"): the Buy flow's EMA6 is noise, so
+  // the button disables on the Buy view and the line only draws for the
+  // balance series. Industry member-delta change dates are EXCLUDED from
+  // the walk (no input, NULL value on the day — the line breaks at the
+  // member-change dots; "skip member change date", user-directed
+  // 2026-12-12); exchange has no members, only null-curve days break.
+  // Toggled by the group's EMA6 button (exclusive with the Roof/Floor
+  // overlays).
+  const ema6ByDate = new Map<string, number | null>();
+  if (overlaysOn && ema6On && series === "balance") {
+    for (const r of seriesData.rows) {
+      if (r.ema6) ema6ByDate.set(r.date, r.ema6[series] ?? null);
+    }
+  }
+  const ema6Data = dates.map((d) => {
+    const v = ema6ByDate.get(d);
+    return v != null && Number.isFinite(v) ? v / 1e8 : null;
+  });
+  const hasEma6 =
+    overlaysOn && ema6On && series === "balance"
+    && ema6Data.some((v) => v != null);
+  const ema6Series = hasEma6
+    ? [{
+        name: EMA6_NAME,
+        type: "line" as const,
+        xAxisIndex: 0,
+        yAxisIndex: 0,
+        data: ema6Data,
+        showSymbol: false,
+        connectNulls: false,
+        // Dashed ORANGE + drawn ABOVE the selected main line (z 6 > the
+        // main curve's 5): a span-6 EMA of the slow balance curve nearly
+        // coincides with it, and magenta-on-red was invisible — the dash
+        // texture in the distinct MA orange keeps the two curves visibly
+        // distinct (user-directed 2026-12-12 "should show two curves").
+        lineStyle: { color: MA20_COLOR, width: 2, type: "dashed" as const, opacity: 1.0 },
+        z: 6,
+        emphasis: { focus: "series" as const },
+      }]
+    : [];
+
   // ---- BOTTOM grid: daily return bars, saturation = margin intensity ----
   // Bar color: sign → global CSS red/green (UP_COLOR/DOWN_COLOR); opacity:
   // buyShare rank tercile of the code (drained → hyped). The visual claim
@@ -231,6 +358,26 @@ export function buildTrendChartOption(args: TrendChartArgs): EChartsOption | nul
   }).filter((s) => s.data.some((v) => v != null));
   const hasVol = volSeries.length > 0;
 
+  // ---- TOP grid Roof/Floor series (axis indices bound here — the
+  // gaps band-offset right axis sits AFTER the vol axis when that one
+  // exists; the trendlines ride the curve's own left axis) -----------------
+  const gapAxisIndex = hasVol ? 3 : 2;
+  const gapSeriesList = hasGap && rfWindow != null
+    ? buildMarginGapSeries(
+        {
+          gapLow, gapHigh, window: rfWindow, maxAbs: gapMaxAbs,
+          xAxisIndex: 0, yAxisIndex: gapAxisIndex,
+        },
+        c.axisLineColor,
+      )
+    : [];
+  const rfSeriesList = hasRfLines && rfWindow != null
+    ? buildRoofFloorSeries({
+        roof: rfRoof, floor: rfFloor, window: rfWindow,
+        xAxisIndex: 0, yAxisIndex: 0,
+      })
+    : [];
+
   // date×code member count behind the averages (rows carry n_members) —
   // the tooltip appends "· N members (Δ ±k)" to margin rows.
   const membersByCodeDate = hasMemberData
@@ -247,11 +394,21 @@ export function buildTrendChartOption(args: TrendChartArgs): EChartsOption | nul
     unit,
     themeMode,
     membersByCodeDate,
+    gapSeriesNames: hasGap ? gapNames : undefined,
+    gapByDate: hasGap ? gapPairsByDate : undefined,
+    gapWindow: hasGap && rfWindow != null ? rfWindow : null,
+    roofFloorNames: hasRfLines ? rfNames : undefined,
+    roofFloorByDate: hasRfLines ? rfByDate : undefined,
+    roofFloorWindow: hasRfLines && rfWindow != null ? rfWindow : null,
+    ema6On: hasEma6,
+    ema6ByDate: hasEma6 ? ema6ByDate : undefined,
   });
 
   return baseChartOption(themeMode, {
     grid: [
-      { left: 64, right: 24, top: 32, height: "38%" },
+      // The gap overlay's band-offset right axis widens the top grid's
+      // right inset (same convention as the bottom grid's vol axis).
+      { left: 64, right: hasGap ? 56 : 24, top: 32, height: "38%" },
       // bottom leaves room for the x-labels AND the dataZoom slider below
       { left: 64, right: hasVol ? 56 : 24, top: "54%", bottom: 44 },
     ],
@@ -265,6 +422,9 @@ export function buildTrendChartOption(args: TrendChartArgs): EChartsOption | nul
         ...selectedList.map((s) => s.label || s.code),
         ...retBarSeries.map((s) => s.name),
         ...volSeries.map((s) => s.name),
+        ...(hasGap ? gapNames : []),
+        ...(hasRfLines ? rfNames : []),
+        ...(hasEma6 ? [EMA6_NAME] : []),
       ],
       textStyle: { fontSize: 10 }, // colors inherit from commonLegend
       top: 0,
@@ -324,7 +484,20 @@ export function buildTrendChartOption(args: TrendChartArgs): EChartsOption | nul
             splitLine: { show: false },
           }]
         : []),
+      // The Roof/Floor-Gaps band-offset right axis (top grid) — appended
+      // LAST so the gap series' computed yAxisIndex stays in sync.
+      ...(hasGap
+        ? [buildMarginGapAxis(c, gapMaxAbs)]
+        : []),
     ],
-    series: [...marginSeries, ...memberChangeSeries, ...retBarSeries, ...volSeries],
+    series: [
+      ...marginSeries,
+      ...memberChangeSeries,
+      ...ema6Series,
+      ...rfSeriesList,
+      ...gapSeriesList,
+      ...retBarSeries,
+      ...volSeries,
+    ],
   });
 }

@@ -18,6 +18,8 @@
 \ir docs/static/10_ui_ma_spread.sql
 \ir docs/static/20_ui_analysis_pages.sql
 \ir docs/static/30_ui_derivatives_market.sql
+\ir docs/static/31_ui_us_macro.sql
+\ir docs/static/32_ui_pboc_monthly.sql
 \ir docs/static/40_ui_baselines_live_strategy.sql
 \ir docs/static/50_ui_column_docs.sql
 \ir debt_classification/10_chinabond_curves.sql
@@ -48,11 +50,15 @@
 \ir signal_rules/01_mov_rsi.sql
 \ir signal_rules/02_bollinger.sql
 \ir signal_rules/03_ma_cross.sql
-\ir signal_rules/04_options_wall.sql
-\ir signal_rules/05_options_vix.sql
 \ir signal_rules/06_momentum.sql
 \ir signal_rules/07_rf_break.sql
 \ir signal_rules/08_hedge_pairs.sql
 \ir signal_rules/09_rebound.sql
 \ir signal_rules/10_macd.sql
+\ir signal_rules/11_crowdedness.sql
+\ir signal_rules/12_volatility.sql
+\ir signal_rules/13_vwap.sql
+\ir signal_rules/14_mfi.sql
+\ir signal_rules/15_cmf.sql
+\ir signal_rules/16_ad.sql
 

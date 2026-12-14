@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 #
 #  find_rolling_backfill_dates() returns the dates whose stored rows
 #  SHOULD have rolling price data (broad-market benchmark,
-#  benchmark_shared_weight > 0) but have a NULL rolling_252d/120d column
+#  benchmark_shared_weight > 0) but have a NULL rolling_60d column
 #  that a recompute can actually FIX — e.g. after an ALTER TABLE ADD
 #  COLUMN or an interrupted run. The caller re-derives exactly these
 #  dates in place (run_attributions repair mode: per date batch, ONE

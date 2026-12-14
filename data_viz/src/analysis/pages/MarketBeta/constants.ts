@@ -59,15 +59,19 @@ export const ROLLING_DAYS: RollingDays[] = [5, 20, 60, 120, 252, 504];
  *  mode) shade overlay — ONLY 60d; the other windows were removed from the
  *  dropdown (2026-11-21). The DB columns stay materialized (the hypes &
  *  drains build and the rolling-backfill detector still key on them). */
-export const ATTRIBUTION_ROLLING_DAYS: RollingDays[] = [60];
-
 /** Default rolling-days window for the HypesAndDrainsChart window selector.
  *  120 trading days ≈ 6 months — the default for analysis.industry_hypes_and_drains. */
 export const DEFAULT_ROLLING_DAYS: RollingDays = 120;
 
-/** Default rolling-days window for the BenchmarkPriceChart shade overlay —
- *  the only option left in its dropdown (see ATTRIBUTION_ROLLING_DAYS). */
+/** The BenchmarkPriceChart shade overlay's FIXED window — 60 trading days.
+ *  The DB materializes only this window (2026-12-12 consolidation: the
+ *  5/20/120/252/504-day columns had no reader) and the former dropdown had
+ *  been down to this single option since 2026-11-21. */
 export const DEFAULT_ATTRIBUTION_ROLLING_DAYS: RollingDays = 60;
+
+/** The IndustryAttributionPriceSeriesRow field driving the BenchmarkPriceChart
+ *  shade overlay — the (only) materialized 60d rolling window. */
+export const ATTRIBUTION_ROLLING_FIELD = "non_this_industry_rolling_60days_price";
 
 /** Human-readable label for each rolling-days option (shown in the dropdown). */
 export const ROLLING_DAYS_LABELS: Record<RollingDays, string> = {
@@ -77,18 +81,6 @@ export const ROLLING_DAYS_LABELS: Record<RollingDays, string> = {
   120: "120 days (~6m)",
   252: "252 days (~1y)",
   504: "504 days (~2y)",
-};
-
-/** Map a RollingDays value to the corresponding row field name on
- *  IndustryAttributionPriceSeriesRow. Used to look up the selected
- *  column's values without a switch statement. */
-export const ROLLING_DAYS_FIELD: Record<RollingDays, string> = {
-  5: "non_this_industry_rolling_5days_price",
-  20: "non_this_industry_rolling_20days_price",
-  60: "non_this_industry_rolling_60days_price",
-  120: "non_this_industry_rolling_120days_price",
-  252: "non_this_industry_rolling_252days_price",
-  504: "non_this_industry_rolling_504days_price",
 };
 
 /**

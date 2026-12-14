@@ -16,9 +16,12 @@ export {
   listMarketBetaStrategyThemes,
 } from "./themes.js";
 export {
-  getMarketBetaChart,
+  getMarketBetaBenchmarks,
+  getMarketBetaCharts,
   getMarketBetaChartByCode,
 } from "./chart.js";
+export { getMarketBetaIndexSeries } from "./index-series.js";
+export { getMarketBetaBeta } from "./beta.js";
 export { getIndustryCurve } from "./curve.js";
 export {
   getMarketParticipation,

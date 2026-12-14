@@ -120,6 +120,7 @@ from analysis.mov_ave_spread.config import (
     HIGH_LOW_PCT_ROWS_PER_PAIR,
     HIGH_LOW_PCT_TABLE,
     HIGH_LOW_PCT_TYPES,
+    RECENT_TRADING_DAYS_BY_SEC_TYPE,
     SEC_TYPE_IDENTITY_TABLE,
 )
 from _common.df_utils import grouped_rolling_quantile
@@ -149,7 +150,8 @@ async def find_missing_high_low_pct_pairs(
 
       - the code is in the given ``codes`` universe (when None, the
         ACTIVE universe is fetched: codes with identity data in the
-        last RECENT_TRADING_DAYS trading days — delisted codes are
+        scope's recent trading window — the fetch pre-filter's, so the
+        family means the same thing by active; delisted codes are
         outside the pipeline's universe and would never converge),
       - the code has >= HIGH_LOW_PCT_MIN_PERIODS (252) cumulative
         identity rows through the month's end (fewer rows yield no
@@ -171,8 +173,10 @@ async def find_missing_high_low_pct_pairs(
     pairs — no per-pair round-trips.
     """
     if codes is None:
+        # the fetch pre-filter's own scope window (fetch/source.py)
+        window = RECENT_TRADING_DAYS_BY_SEC_TYPE.get(sec_type, RECENT_TRADING_DAYS)
         codes_set = await fetch_codes_with_recent_data_async(
-            conn, identity_table, n_trading_days=RECENT_TRADING_DAYS,
+            conn, identity_table, n_trading_days=window,
         )
     else:
         codes_set = set(codes)

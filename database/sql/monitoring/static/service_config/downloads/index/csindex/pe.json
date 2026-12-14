@@ -5,9 +5,10 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "weekly",
+  "dependent_prev_task": [],
   "priority": 160,
-  "schedule": "weekly tier in the 16:00 nightly chain (downloads_weekly, right after downloads_daily) — the task's own weekly gate (>= 6 calendar days since its last normal exit in monitor.service_audit) makes the nightly fires no-ops; --force bypass. Service split 2026-11-23 out of downloads.index.csindex.quote --pe-only (the nightly PE step, 2026-11-20..22)",
+  "schedule": "weekly tier in the 21:00 nightly chain (downloads_weekly, right after the DAILY builds — builds_daily — since 2026-12-04: only the daily downloads gate the builds, so this hours-long sweep no longer holds them) — the task's own weekly gate (>= 6 calendar days since its last normal exit in monitor.service_audit) makes the nightly fires no-ops; --force bypass. Service split 2026-11-23 out of downloads.index.csindex.quote --pe-only (the nightly PE step, 2026-11-20..22). The PE lands in the per-code history CSVs builds.index reads, so on the weekly night that build picks it up the next night. Throttle backoff (2026-12-05, user-directed 'wait t+1 day to start again'): a sweep whose requests repeatedly failed the over-requesting way (429/400/403, or failures without end) stops at the verdict and exits NON-normal ('source throttled') — the weekly gate and the arrangement keep the step outstanding, its next start is held until T+1 (the chain re-spawns it the next trading night), and --force bypasses (_common/throttle_backoff.py, downloads/_common/gating.py).",
   "notes": "Weekly CSIndex index-PE fetch for the full csindex-served index universe (exclusion-store scoped): per index ONLY the incremental PE (peg) series fetch (indexCsiDsPe endpoint) + the {code}_history.csv merge folding it in — the PE series has no other source (stats.index_valuation.pe via builds CSINDEX DAILY; it went NULL from 2026-10-27 under the old skip-by-default gate, hence the dedicated step). Drives the price package's shared CsindexQuoteRunner with pe_only=True under THIS service's pacing/audit identity. First run after the split self-baselines (no audit history proceeds by design).",
   "source_ref": "scripts/orchestration/downloads_weekly.json",
-  "updated_at": "2026-11-23T00:00:00.000000+00:00"
+  "updated_at": "2026-12-13T03:29:19.028522+00:00"
 }

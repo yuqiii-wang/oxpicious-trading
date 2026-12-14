@@ -64,3 +64,25 @@ def model_load_failed(model: str, exc: Any) -> JSONResponse:
         503, f"model `{model}` failed to serve: {exc!r} (the weights may "
         f"have failed to load — POST /v1/models/{model}/load to retry)",
         etype="service_unavailable", code="model_load_failed")
+
+
+def host_busy(message: str) -> JSONResponse:
+    """The 429 for a lane at its queue cap: the request was NOT
+    accepted — retry after a short back-off (the scheduler never holds
+    an unbounded backlog)."""
+    return JSONResponse(
+        status_code=429,
+        content=error_body(message, etype="rate_limit_error",
+                           code="host_busy"),
+        headers={"Retry-After": "2"})
+
+
+def out_of_memory(model: str, exc: Any) -> JSONResponse:
+    """The 503 for a single request that did not fit in device memory
+    (the lane's batch cap was lowered first — a smaller batch did not
+    help, one request alone is too much for what is free)."""
+    return openai_error(
+        503, f"model `{model}` ran out of device memory on a single "
+        f"request: {exc} (retry once the GPU's other tenants free "
+        f"memory — POST /v1/models/{model}/load reloads if needed)",
+        etype="service_unavailable", code="out_of_memory")

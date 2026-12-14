@@ -1,0 +1,8 @@
+{
+  "view": "server_cluster/maintainer/stage_completeness/strategy/forecast_next_day",
+  "params": {
+    "min_closes": 21
+  },
+  "tier": "strategy_daily",
+  "notes": "strategy.forecast_next_day per-code anchor lag vs the code's close frontier (1-day stagger slack, min_closes sigma-ladder floor 21 = RETURNS_WINDOW + 1): a lagging anchor means the nightly forecast pass stopped for the code. The stage tree's last link — surfacing + the daily check read it; the strategy stage is the chain's tail (no downstream gate consumes it)."
+}

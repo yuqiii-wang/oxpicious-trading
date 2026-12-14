@@ -27,6 +27,9 @@ from _common.sql_views import frag, render_sql_view
 from _common.sql_writes import render_sql_write
 
 from analysis.analysis_signals.config import (
+    MFI_BAR_MIN_PERIODS,
+    MFI_BAR_WINDOW_DAYS,
+    MFI_ENTRY_WINDOWS,
     MOMENTUM_BAR_MIN_PERIODS,
     MOMENTUM_BAR_WINDOW_DAYS,
     RSI_BAR_MIN_PERIODS,
@@ -36,6 +39,7 @@ from analysis.analysis_signals.config import (
     VOL_BAR_WINDOW_DAYS,
 )
 from analysis.mov_ave_spread.config.price_sources import (
+    AMT_SOURCE,
     OHL_EST_FILTER,
     PRICE_SOURCE,
 )
@@ -47,6 +51,7 @@ from strategy.forecast_next_day.evaluation import (
     ScenarioBars,
     _tail_bars,
     _trailing_sigma,
+    mfi_tail_window,
 )
 
 # the analysis tier's value-source tables (the fetch vocabulary
@@ -58,6 +63,7 @@ TREND_DAYS_TABLE = "analysis.trend_days"
 RSI_TABLE = "analysis.mov_ave_rsi"
 MOMENTUM_TABLE = "analysis.mov_ave_momentum"
 VOL_TABLE = "analysis.volatility"
+MF_TABLE = "analysis.mov_ave_money_flow"
 
 # the momentum FIXED anchors the scenario space evaluates (rows keyed
 # by the axis label; the vol-adaptive axes are not close-derivable)
@@ -73,6 +79,13 @@ _EMA_ROW_LIMIT = 500
 _RSI_ROW_LIMIT = RSI_BAR_WINDOW_DAYS + 1
 _MOMENTUM_ROW_LIMIT = MOMENTUM_BAR_WINDOW_DAYS + 1
 _VOL_ROW_LIMIT = VOL_BAR_WINDOW_DAYS + 1
+_MFI_ROW_LIMIT = MFI_BAR_WINDOW_DAYS + 1
+
+# the money-flow INPUT ladder's calendar-row cap — the synthetic-day
+# recompute needs the trailing 19 (vwap W=20) / 14 (mfi) VALID rows
+# (turnover > 0), and valid rows are sparse on no-turnover stretches
+# (~10% of ETF rows); 120 calendar rows yield ≥ 20 valid with margin
+_MF_INPUT_ROW_LIMIT = 120
 
 
 def _tech_stats_table(sec_type: str) -> str:
@@ -143,6 +156,69 @@ class ForecastFetch:
             )
             for w in RSI_WINDOWS:
                 per[w].append(r[f"rsi_{w}days"])
+        return out
+
+    async def fetch_money_flow_inputs(
+        self, sec_type: str, codes: list[str],
+    ) -> dict[str, list[tuple[float, float, float, float, bool]]]:
+        """The run's codes' trailing source rows (oldest-first) for the
+        money-flow families' SYNTHETIC-DAY value recompute: (close,
+        high, low, trading_amount, is_ohl_estimated) raw — the TP /
+        validity conventions (published range vs close, turnover > 0)
+        live in values.py. UNLIKE the closes ladder the OHLC-estimated
+        rows STAY (they are valid close_volume money-flow rows). The
+        amount rides the shared AMT_SOURCE: index/industry on the base
+        table, ETF/stock on their *_liquidity_margin LEFT JOIN (the
+        2026-12-13 stock-forecast UndefinedColumnError fix)."""
+        base, _ = PRICE_SOURCE[sec_type]
+        amt_join, amt_expr = AMT_SOURCE[sec_type][0], AMT_SOURCE[sec_type][1]
+        # strategy/forecast_next_day/money_flow_inputs
+        view = render_sql_view(
+            "strategy/forecast_next_day/money_flow_inputs",
+            price_base=frag(base),
+            amt_join=frag(amt_join),
+            amt_expr=frag(amt_expr),
+            codes=codes,
+            row_limit=_MF_INPUT_ROW_LIMIT,
+        )
+        rows = await self._conn.fetch(view.sql, *view.params)
+        out: dict[str, list[tuple[float, float, float, float, bool]]] = {}
+        for r in rows:
+            per = out.setdefault(r["code"], [])
+            per.append((r["close"], r["high"], r["low"],
+                        r["trading_amount"], bool(r["is_ohl_estimated"])))
+        return out
+
+    async def fetch_mfi_history(
+        self, sec_type: str, codes: list[str],
+    ) -> dict[str, dict[int, list[float | None]]]:
+        """The trailing analysis.mov_ave_money_flow mfi columns per
+        window (oldest-first, None-free not guaranteed — thin warmup
+        rows carry NULL mfi) — the mfi tail cells' ADAPTIVE bars'
+        input (the rsi bars' construction over the stored MFI
+        series)."""
+        mfi_raw = ",\n               ".join(
+            f"m.mfi_{w}::float8 AS mfi_{w}" for w in MFI_ENTRY_WINDOWS
+        )
+        mfi_names = ", ".join(f"mfi_{w}" for w in MFI_ENTRY_WINDOWS)
+        # strategy/forecast_next_day/mfi_history
+        view = render_sql_view(
+            "strategy/forecast_next_day/mfi_history",
+            mfi_table=frag(MF_TABLE),
+            sec_type=SEC_TYPE_CODE[sec_type],
+            codes=codes,
+            row_limit=_MFI_ROW_LIMIT,
+            mfi_raw_cols=frag(mfi_raw),
+            mfi_cols=frag(mfi_names),
+        )
+        rows = await self._conn.fetch(view.sql, *view.params)
+        out: dict[str, dict[int, list[float | None]]] = {}
+        for r in rows:
+            per = out.setdefault(
+                r["code"], {w: [] for w in MFI_ENTRY_WINDOWS},
+            )
+            for w in MFI_ENTRY_WINDOWS:
+                per[w].append(r[f"mfi_{w}"])
         return out
 
     async def fetch_momentum_history(
@@ -276,6 +352,8 @@ class ForecastFetch:
             rec["confidence"] = conf
             if rec["window"] is not None:
                 rec["window"] = int(rec["window"])
+            if rec.get("k") is not None:
+                rec["k"] = float(rec["k"])
             out.setdefault(rec["code"], []).append(rec)
         return out
 
@@ -362,9 +440,13 @@ class ForecastFetch:
 
     async def fetch_analysis_horizon(self, sec_type: str) -> date | None:
         """The sec_type's ANALYSIS HORIZON (max date on the
-        mov_ave_spreads_detail build) — the strategy runner's own cap:
-        a strategy run can never end past it, so the freshness check
-        targets min(bar anchor, this horizon)."""
+        mov_ave_spreads_detail build, or debt_roof_floor_lines for debt) —
+        the strategy runner's own cap: a strategy run can never end past it,
+        so the freshness check targets min(bar anchor, this horizon)."""
+        if sec_type == "debt":
+            from strategy._common.debt_series import DebtSeriesLoader
+
+            return await DebtSeriesLoader(self._conn).fetch_horizon()
         # strategy/forecast_next_day/analysis_horizon
         view = render_sql_view(
             "strategy/forecast_next_day/analysis_horizon",
@@ -402,12 +484,34 @@ class ForecastFetch:
         )
         await self._conn.execute(write.sql, *write.params)
 
+    async def purge_anchors(
+        self, sec_type: str, codes: list[str], anchors: list[date],
+    ) -> None:
+        """The singleton run hook's narrow purge: drop exactly each code's
+        given anchor row set before regenerating it (a fired row a
+        previous pass registered beyond today's count must not linger),
+        leaving the codes' earlier anchors — the forecast history — in
+        place. ``codes`` and ``anchors`` pair positionally."""
+        if not codes:
+            return
+        if len(codes) != len(anchors):
+            raise ValueError(
+                f"purge_anchors: {len(codes)} code(s) vs {len(anchors)} "
+                f"anchor(s) — the lists pair positionally")
+        write = render_sql_write(
+            "strategy/forecast_next_day/writer/forecast_next_day/"
+            "purge_anchors",
+            SEC_TYPE_CODE[sec_type], list(codes), list(anchors),
+        )
+        await self._conn.execute(write.sql, *write.params)
+
 
 def build_scenario_bars(
     cells_by_code: dict[str, list[dict]],
     rsi_hist: dict[str, dict[int, list[float | None]]],
     momentum_hist: dict[str, dict[str, list[float | None]]],
     vol_hist: dict[str, dict[str, list[float | None]]],
+    mf_hist: dict[str, dict[int, list[float | None]]] | None = None,
 ) -> dict[str, ScenarioBars]:
     """Assemble each code's ScenarioBars from the REAL histories — the
     bar sets are demand-driven (each family's tail-pct grid read off
@@ -419,6 +523,8 @@ def build_scenario_bars(
         rsi_windows: set[int] = set()
         mom_pcts: set[int] = set()
         vol_pcts: set[int] = set()
+        mfi_pcts: set[int] = set()
+        mfi_windows: set[int] = set()
         for cell in cells:
             bar_def = cell.get("bar_def") or {}
             pct = bar_def.get("tail_pct")
@@ -436,6 +542,16 @@ def build_scenario_bars(
                 mom_pcts.add(int(pct))
             elif cell["signal_type"] == "volatility":
                 vol_pcts.add(int(pct))
+            elif cell["signal_type"] == "mfi" \
+                    and mfi_tail_window(cell["signal_sub_type"]) is not None:
+                # the TAIL grid only — the fswing twins share the
+                # rolling_quantile bar_def kind but trigger on swing
+                # patterns (their window never collects a bar)
+                window = cell.get("window")
+                if window is None:
+                    continue
+                mfi_pcts.add(int(pct))
+                mfi_windows.add(int(window))
         rsi_series = rsi_hist.get(code, {})
         mom_series = momentum_hist.get(code, {})
         vol_series = vol_hist.get(code, {})
@@ -479,11 +595,21 @@ def build_scenario_bars(
             )
             if sigma is not None:
                 vol_sigma[prefix] = sigma
+        mfi_bars: dict[tuple[int, int, str], float] = {}
+        mfi_series = (mf_hist or {}).get(code, {})
+        for w in mfi_windows:
+            hist = mfi_series.get(w) or []
+            for pct, bar in _tail_bars(
+                hist, tuple(sorted(mfi_pcts)), MFI_BAR_WINDOW_DAYS,
+                MFI_BAR_MIN_PERIODS, buy_is_bottom=True,
+            ).items():
+                mfi_bars[(w, *pct)] = bar
         out[code] = ScenarioBars(
             rsi=rsi_bars,
             momentum=mom_bars,
             momentum_sigma=mom_sigma,
             volatility=vol_bars,
             volatility_sigma=vol_sigma,
+            mfi=mfi_bars,
         )
     return out

@@ -13,9 +13,10 @@ import type {
 } from "@shared/types";
 
 /** One row of the "ohlc" extras group: the full 7-window rolling extrema
- *  (anchors + dates + line slopes + change/days since the last extreme)
- *  from analysis.mov_ave_spreads_roof_and_floor_lines, pivoted back to the
- *  per-window names MovAveSpreadOhlcRow carries. */
+ *  (anchors + dates + line slopes + change/days since the last extreme
+ *  + the read-time gap_low/gap_high columns the Gaps row's bottom plot
+ *  reads) from analysis.mov_ave_spreads_roof_and_floor_lines, pivoted
+ *  back to the per-window names MovAveSpreadOhlcRow carries. */
 export interface DbExtremaRow extends QueryResultRow {
   date: Date | string;
   [column: string]: unknown;
@@ -127,6 +128,42 @@ export function toOhlcExtremaRow(r: DbExtremaRow): MovAveSpreadOhlcRow {
     days_since_last_high_1260d: toNum(r.days_since_last_high_1260d),
     change_since_last_low_1260d: toNum(r.change_since_last_low_1260d),
     days_since_last_low_1260d: toNum(r.days_since_last_low_1260d),
+    rise_60d: toNum(r.rise_60d),
+    rise_slope_60d: toNum(r.rise_slope_60d),
+    fall_60d: toNum(r.fall_60d),
+    fall_slope_60d: toNum(r.fall_slope_60d),
+    rise_120d: toNum(r.rise_120d),
+    rise_slope_120d: toNum(r.rise_slope_120d),
+    fall_120d: toNum(r.fall_120d),
+    fall_slope_120d: toNum(r.fall_slope_120d),
+    rise_252d: toNum(r.rise_252d),
+    rise_slope_252d: toNum(r.rise_slope_252d),
+    fall_252d: toNum(r.fall_252d),
+    fall_slope_252d: toNum(r.fall_slope_252d),
+    rise_504d: toNum(r.rise_504d),
+    rise_slope_504d: toNum(r.rise_slope_504d),
+    fall_504d: toNum(r.fall_504d),
+    fall_slope_504d: toNum(r.fall_slope_504d),
+    rise_756d: toNum(r.rise_756d),
+    rise_slope_756d: toNum(r.rise_slope_756d),
+    fall_756d: toNum(r.fall_756d),
+    fall_slope_756d: toNum(r.fall_slope_756d),
+    rise_1260d: toNum(r.rise_1260d),
+    rise_slope_1260d: toNum(r.rise_slope_1260d),
+    fall_1260d: toNum(r.fall_1260d),
+    fall_slope_1260d: toNum(r.fall_slope_1260d),
+    gap_low_60d: toNum(r.gap_low_60d),
+    gap_high_60d: toNum(r.gap_high_60d),
+    gap_low_120d: toNum(r.gap_low_120d),
+    gap_high_120d: toNum(r.gap_high_120d),
+    gap_low_252d: toNum(r.gap_low_252d),
+    gap_high_252d: toNum(r.gap_high_252d),
+    gap_low_504d: toNum(r.gap_low_504d),
+    gap_high_504d: toNum(r.gap_high_504d),
+    gap_low_756d: toNum(r.gap_low_756d),
+    gap_high_756d: toNum(r.gap_high_756d),
+    gap_low_1260d: toNum(r.gap_low_1260d),
+    gap_high_1260d: toNum(r.gap_high_1260d),
   };
 }
 

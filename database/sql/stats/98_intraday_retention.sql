@@ -45,4 +45,14 @@ BEGIN
         RAISE NOTICE '%: purged % rows older than %',
             r.table_name, deleted, cutoff;
     END LOOP;
+
+    -- Keep the completeness ledger aligned with the pruned dates: a
+    -- ledger row surviving its pruned date would claim completeness for
+    -- data that no longer exists (stats.intraday_bar_progress DDL
+    -- banner). Pruned dates' source CSVs are gone too, so no re-parse
+    -- follows — the ledger rows just must not lie.
+    DELETE FROM stats.intraday_bar_progress WHERE date < cutoff;
+    GET DIAGNOSTICS deleted = ROW_COUNT;
+    RAISE NOTICE 'intraday_bar_progress: purged % ledger rows older than %',
+        deleted, cutoff;
 END $$;

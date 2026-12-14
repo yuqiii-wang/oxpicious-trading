@@ -22,10 +22,10 @@ it.  All loaders tolerate a missing/partial tree (empty dict), matching the
 old readers' behaviour when the file was absent; :func:`load_state` returns
 None when the whole directory is absent (old load_json semantics).
 
-Writes are whole-tree: build a temp sibling dir, then swap it in — a crash
-mid-write can only lose the whole cache (rebuilt on the next build), never
-leave a half-updated mix, which is strictly safer than the old in-place
-single-file write.
+Writes are whole-tree: build a temp sibling dir, then swap it in. The swap
+never leaves the live tree absent — it is renamed aside while the new tree
+is installed and put back if the install is refused — so a crash mid-write
+can neither leave a half-updated mix nor lose the hand-edited tree.
 """
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ import json
 import logging
 import re
 import shutil
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -44,6 +45,13 @@ CATALOG_DIRNAME = "catalog"
 INDICES_DIRNAME = "indices"
 
 _TMP_SUFFIX = ".tmp"
+# the live tree while the new one is installed
+_OLD_SUFFIX = ".old"
+# os.replace of a directory is refused (EACCES) on the /mnt/e drive while a
+# Windows process holds a handle inside it — an antivirus / search indexer
+# scanning the just-written files does so for a moment.
+_REPLACE_ATTEMPTS = 10
+_REPLACE_WAIT_S = 0.5
 # catalog shard filename: "NN_<sector_id>.json" — NN preserves catalog order
 _SHARD_PREFIX_RE = re.compile(r"^\d{2}_")
 
@@ -164,9 +172,49 @@ def write_state(state: Dict[str, Any]) -> None:
             json.dump({code: entries[code] for code in sorted(entries)},
                       f, ensure_ascii=False, indent=2)
 
-    if DATA_DIR.exists():
-        shutil.rmtree(DATA_DIR)
-    tmp_dir.replace(DATA_DIR)
+    # Swap the new tree in WITHOUT ever removing the live tree first: the
+    # live tree is renamed aside, the new tree is installed in its place, a
+    # refused install puts the live tree back, and only then is the aside
+    # copy removed. (The former rmtree-then-rename lost the whole hand-edited
+    # cache on 2026-12-05: the rename was refused and the live tree was
+    # already gone.)
+    old_dir = DATA_DIR.with_name(DATA_DIR.name + _OLD_SUFFIX)
+    if old_dir.exists():
+        shutil.rmtree(old_dir)
+    had_live = DATA_DIR.exists()
+    if had_live:
+        _replace_dir(DATA_DIR, old_dir)
+    try:
+        _replace_dir(tmp_dir, DATA_DIR)
+    except OSError:
+        if had_live:
+            try:
+                _replace_dir(old_dir, DATA_DIR)
+            except OSError:
+                logger.error(
+                    f"    [JSON] could not restore {DATA_DIR} — "
+                    f"the live tree is at {old_dir}")
+        raise
+    if had_live:
+        try:
+            shutil.rmtree(old_dir)
+        except OSError as exc:
+            # harmless — the next write clears it
+            logger.warning(
+                f"    [JSON] cannot remove the superseded {old_dir}: {exc}")
     logger.info(f"    [JSON] Saved {DATA_DIR} "
                 f"({persisted} indices in {len(shards)} shards, "
                 f"{len(catalog)} catalog sectors)")
+
+
+def _replace_dir(src: Path, dst: Path) -> None:
+    """Rename directory ``src`` onto the absent ``dst``, riding out the
+    /mnt/e drive's momentary refusal (see _REPLACE_ATTEMPTS)."""
+    for attempt in range(1, _REPLACE_ATTEMPTS + 1):
+        try:
+            src.replace(dst)
+            return
+        except OSError:
+            if attempt == _REPLACE_ATTEMPTS:
+                raise
+            time.sleep(_REPLACE_WAIT_S)

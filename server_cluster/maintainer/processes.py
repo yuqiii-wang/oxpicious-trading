@@ -67,27 +67,24 @@ class ProcessControlResponse(BaseModel):
 
 
 def owning_area(service: str) -> tuple[str, str, str]:
-    """(area, service_name, base_url) of the area whose
-    ``module_prefixes`` own ``service`` — the ONE ownership source
-    (``ClusterConfig.areas``). ValueError when no area owns it."""
+    """(area, service_name, base_url) of the area that owns ``service`` —
+    the ONE ownership source. Resident exact-match first, then the
+    longest ``module_prefixes`` match (``catalog.resolve_area`` — the
+    2026-12-08 fix: the seven cluster servers, the infra daemons, the
+    watchdog and the pollers are RESIDENTS owning no module prefix, and
+    an emergency request for one was refused as unowned).
+    ValueError when no area owns it."""
+    from .._common.catalog import resolve_area
     from server_cluster._common.config import ClusterConfig
 
-    cluster = ClusterConfig.load()
-    best: tuple[int, str, str, str] | None = None
-    for area, cfg in cluster.areas.items():
-        for prefix in cfg.module_prefixes:
-            if not service.startswith(prefix):
-                continue
-            score = len(prefix)
-            if best is None or score > best[0]:
-                best = (score, area, cfg.service,
-                        f"http://{cfg.host}:{cfg.port}")
-    if best is None:
+    found = resolve_area(service)
+    if found is None:
         raise ValueError(
-            f"{service!r} matches no area's module_prefixes in the "
-            "cluster config — nothing owns it, so the maintainer will "
-            "not touch it")
-    return best[1], best[2], best[3]
+            f"{service!r} matches no area's residents or module_prefixes "
+            "in the cluster config — nothing owns it, so the maintainer "
+            "will not touch it")
+    area_key, base_url, _is_resident = found
+    return area_key, ClusterConfig.load().areas[area_key].service, base_url
 
 
 def _validate_emergency(service: str) -> tuple[str, str]:

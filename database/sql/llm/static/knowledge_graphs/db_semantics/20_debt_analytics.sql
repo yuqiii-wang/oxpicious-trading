@@ -28,10 +28,9 @@ FROM (VALUES
     -- the CGB yield change (analysis.debt_analytics).
     ('analysis.debt_stock_bond_seesaw', 'stats.index_basic_stats',  'computed_from', 'for_close'),
     ('analysis.debt_stock_bond_seesaw', 'stats.debt_treasury',      'computed_from', 'for_cgb_yield'),
-    -- analysis.debt_curve_pca (+ its loadings): the three principal
-    -- components of the treasury curve's daily changes.
+    -- analysis.debt_curve_pca: the three principal components of the
+    -- treasury curve's daily changes.
     ('analysis.debt_curve_pca',         'stats.debt_treasury',      'computed_from', 'for_yield_curve'),
-    ('analysis.debt_curve_pca_loadings','analysis.debt_curve_pca',  'computed_from', 'for_loadings'),
     -- analysis.debt_carry: tenor yield over the DR007 fixing, plus the
     -- curve's one-year roll-down.
     ('analysis.debt_carry',             'stats.debt_treasury',      'computed_from', 'for_yield_curve'),
@@ -41,6 +40,22 @@ FROM (VALUES
     ('analysis.debt_ncd_policy_spread', 'stats.debt_credit_curve',  'computed_from', 'for_ncd_1y'),
     ('analysis.debt_ncd_policy_spread', 'stats.debt_mlf',           'computed_from', 'for_mlf_rate'),
     ('analysis.debt_ncd_policy_spread', 'stats.debt_omo',           'computed_from', 'for_omo_7d_rate'),
+    -- analysis.debt_policy_bound: every series' spread to the policy
+    -- LABEL rate (the 7D OMO step, then the overnight 1.25% from
+    -- 2026-11-02) with its trailing band + rank and the episode-first
+    -- hysteresis machine (credit / NCD / money-market legs only; the
+    -- treasury legs carry the context) — the Short-Term Movs panel's
+    -- Policy Bound type (2026-12-06; the machine refactored 2026-12-13).
+    ('analysis.debt_policy_bound',      'stats.debt_credit_curve',  'computed_from', 'for_yield'),
+    ('analysis.debt_policy_bound',      'stats.debt_treasury',      'computed_from', 'for_yield'),
+    ('analysis.debt_policy_bound',      'stats.debt_omo',           'computed_from', 'for_policy_rate_step'),
+    -- analysis.debt_seesaw_signal: the DEBT side of the stock-bond
+    -- see-saw (the yield-high turn ladder + the equity driver's gated
+    -- blow-off rotation) — the Short-Term Movs panel's See-Saw type
+    -- (2026-12-07; the rule classes refactored 2026-12-13).
+    ('analysis.debt_seesaw_signal',     'stats.debt_credit_curve',  'computed_from', 'for_yield'),
+    ('analysis.debt_seesaw_signal',     'stats.debt_treasury',      'computed_from', 'for_yield'),
+    ('analysis.debt_seesaw_signal',     'stats.index_basic_stats',  'computed_from', 'for_driver_close'),
     -- analysis.debt_cn_us_spread: the matched CGB / UST yields (中美利差)
     ('analysis.debt_cn_us_spread',      'stats.debt_treasury',      'computed_from', 'for_cgb_yield'),
     ('analysis.debt_cn_us_spread',      'stats.us_treasury',        'computed_from', 'for_ust_yield'),

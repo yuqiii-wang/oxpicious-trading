@@ -25,7 +25,7 @@
            l.index_code,
            l.index_name,
            l.manager,
-           l.aum_yi,
+           l.aum,
            l.inception_date::text AS inception_date,
            COALESCE(n.latest_date::text, '') AS latest_date,
            n.latest_nav,

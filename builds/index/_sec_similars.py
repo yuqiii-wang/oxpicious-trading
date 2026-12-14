@@ -68,10 +68,10 @@ import pandas as pd
 from _common.build_commons import (
     copy_or_upsert_split_async,
     forced_date_scope,
-    get_db_pool_async,
     rec_col,
     rec_cols,
 )
+from _common.db_commons import read_pool_async, read_target_async
 from builds._commons.row_emission import records_from_frame
 
 import logging
@@ -466,21 +466,32 @@ class SecSimilarsBuilder:
         """Fetch the combined sec_similars SQL for the target snapshot dates.
 
         Single query (with a best-effort work_mem bump) for small date sets;
-        date-chunked parallel fetch over a short-lived pool once the set is
-        wide enough to amortize the extra backend connections.
+        date-chunked parallel fetch over the routed READ pool once the set is
+        wide enough to amortize the extra backend connections. The fetch is
+        a SOURCE composition read, so the pool is the lag-gated routed read
+        pool (replica while its WAL backlog is small, else primary) — the
+        router's shared singleton, borrowed per chunk, never closed here.
         """
+        route = await read_target_async()
+        if route.backlog_bytes is None:
+            detail = "probe failed"
+        else:
+            detail = f"backlog {route.backlog_bytes / 1048576:.1f}MB"
+        logger.info(f"{tag} read pool -> {route.target} ({detail})")
+        pool = await read_pool_async()
         if len(dates_param) < _PARALLEL_MIN_DATES:
-            try:
-                await self.conn.execute(f"SET work_mem = '{_WORK_MEM}'")
-            except Exception:
-                pass
-            try:
-                return await self.conn.fetch(sql, dates_param)
-            finally:
+            async with pool.acquire() as c:
                 try:
-                    await self.conn.execute("RESET work_mem")
+                    await c.execute(f"SET work_mem = '{_WORK_MEM}'")
                 except Exception:
                     pass
+                try:
+                    return await c.fetch(sql, dates_param)
+                finally:
+                    try:
+                        await c.execute("RESET work_mem")
+                    except Exception:
+                        pass
 
         n_chunks = min(_POOL_MAX, -(-len(dates_param) // _CHUNK_DATES))
         size = -(-len(dates_param) // n_chunks)
@@ -488,19 +499,15 @@ class SecSimilarsBuilder:
         logger.info(f"{tag} -> {len(chunks)} parallel date-chunks "
               f"(<= {size} dates each, pool max {_POOL_MAX}, "
               f"work_mem {_WORK_MEM})")
-        pool = await get_db_pool_async(min_size=1, max_size=_POOL_MAX)
-        try:
-            async def _chunk(ch):
-                async with pool.acquire() as c:
-                    try:
-                        await c.execute(f"SET work_mem = '{_WORK_MEM}'")
-                    except Exception:
-                        pass
-                    return await c.fetch(sql, ch)
+        async def _chunk(ch):
+            async with pool.acquire() as c:
+                try:
+                    await c.execute(f"SET work_mem = '{_WORK_MEM}'")
+                except Exception:
+                    pass
+                return await c.fetch(sql, ch)
 
-            results = await asyncio.gather(*[_chunk(ch) for ch in chunks])
-        finally:
-            await pool.close()
+        results = await asyncio.gather(*[_chunk(ch) for ch in chunks])
         return [r for rs in results for r in rs]
 
     async def _build_for_sec_type(self, sec_type: str, force: bool,
@@ -517,7 +524,10 @@ class SecSimilarsBuilder:
         source_type = sec_type  # sec_composition.source_type == sec_similars.sec_type
 
         # ---- Step 1: detect missing composition snapshot dates ----------
-        source_rows = await self.conn.fetch(
+        # SOURCE read — rides the lag-gated routed read pool (replica
+        # while its WAL backlog is small, else primary).
+        read_pool = await read_pool_async()
+        source_rows = await read_pool.fetch(
             f"SELECT DISTINCT snapshot_date FROM {SOURCE_TABLE} "
             f"WHERE source_type = $1 AND stock_code IS NOT NULL",
             source_type,
@@ -622,8 +632,11 @@ class SecSimilarsBuilder:
         """
         if forced_date is not None:
             union_dates: Set[datetime.date] = set()
+            # SOURCE read — rides the lag-gated routed read pool (same
+            # as the per-sec_type snapshot scan in _build_for_sec_type).
+            gate_pool = await read_pool_async()
             for st in SEC_TYPES:
-                rows = await self.conn.fetch(
+                rows = await gate_pool.fetch(
                     f"SELECT DISTINCT snapshot_date FROM {SOURCE_TABLE} "
                     f"WHERE source_type = $1 AND stock_code IS NOT NULL",
                     st,

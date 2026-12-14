@@ -12,10 +12,13 @@
 import { query, queryRows, toDateParam, formatDate, toNum } from "../../lib/db.js";
 import { renderSqlView, sqlFrag } from "../../lib/sql-views.js";
 import { labelDecodeSql } from "../infra/label-codes.js";
+import { buildSectorThemesFromRows, type StrategyThemeInputRow } from "../_shared.js";
+import { listMacroClassificationMetaRows } from "../infra/classification-cache.js";
 import type { QueryResultRow } from "pg";
 import type {
   MacroDailyRow,
   MacroDailyResponse,
+  SectorNode,
 } from "../../../shared/types.js";
 
 export interface MacroDailyQuery {
@@ -128,4 +131,30 @@ export async function getMacroDaily(
   const dates = [...new Set(transformed.map((r) => r.date))].sort();
 
   return { dates, rows: transformed, minDate, maxDate };
+}
+
+// ----------------------------------------------------------------------------
+//  Macro themes — the classification nav's macro-mode tree off
+//  stats.macro_classification (L1 macro scope US 美国宏观 / GLOBAL 全球宏观
+//  / CN 中国宏观 → L2 asset class → the series as the L3 item). The build
+//  denormalizes the labels and the display order (sort_order = the static
+//  JSON's declaration order), so the tree is a straight
+//  buildSectorThemesFromRows with preserveOrder. Macro has no strategy
+//  column — the nav hides its right column (strategyThemes: async () => []
+//  on the UI side). Inactive series (no observation in the trailing year)
+//  never reach the tree.
+// ----------------------------------------------------------------------------
+export async function listMacroThemes(): Promise<SectorNode[]> {
+  const rows = await listMacroClassificationMetaRows();
+  const treeRows: StrategyThemeInputRow[] = rows.map((r) => ({
+    code: r.code,
+    name: r.name ?? "",
+    sector_id: r.sector_id,
+    sector_label: r.sector_label,
+    industry_id: r.industry_id,
+    industry_label: r.industry_label,
+    industry_slug: r.industry_slug,
+    is_industry_not_strategy: r.is_industry_not_strategy === true,
+  }));
+  return buildSectorThemesFromRows(treeRows, { preserveOrder: true });
 }

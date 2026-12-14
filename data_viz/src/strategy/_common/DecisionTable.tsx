@@ -76,7 +76,7 @@ import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import type { StrategyDecision } from "@shared/types";
 import { SignalActionChip } from "@/shared/components/signal-action";
 import { fmtDate } from "@/shared/datetime";
-import { parseMixReason, type MixData } from "./mixReason";
+import { fmtTodayEvidence, parseMixReason, type MixData } from "./mixReason";
 
 /** Build a structured tooltip ReactNode for a mixed-mode decision. Shows
  *  each algo's weight, raw signal_confidence, and net contribution as
@@ -139,8 +139,32 @@ function renderMixTooltip(mix: MixData, theme: Theme): ReactNode {
           {mix.blended >= 0 ? "+" : ""}{mix.blended.toFixed(1)}
         </span>
       </Box>
+      {mix.kernel && (
+        <Box sx={{ mt: 0.5, pt: 0.5, borderTop: 1, borderColor: "divider", display: "flex", justifyContent: "space-between", fontSize: "0.7rem" }}>
+          <span style={{ fontWeight: 700 }}>
+            kernel {mix.kernel.state}
+          </span>
+          <span style={{ fontFamily: "monospace", color: "text.secondary" }}>
+            gate {mix.kernel.gate >= 0 ? "+" : ""}{mix.kernel.gate.toFixed(1)}
+            {" · hist "}{mix.kernel.hist >= 0 ? "+" : ""}{mix.kernel.hist.toFixed(1)}
+            {" · amp "}{mix.kernel.amplify.toFixed(1)}
+          </span>
+        </Box>
+      )}
+      {mix.kernel?.today && (
+        <Box sx={{ mt: 0.5, display: "flex", justifyContent: "space-between", gap: 1.5, fontSize: "0.7rem" }}>
+          <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>today kernels</span>
+          <span style={{ fontFamily: "monospace", color: "text.secondary", textAlign: "right" }}>
+            {fmtTodayEvidence(mix.kernel.today)}
+          </span>
+        </Box>
+      )}
       <Typography variant="caption" sx={{ display: "block", mt: 0.5, color: "text.secondary", fontSize: "0.62rem" }}>
-        c = raw signal_confidence (−100..+100); n = weight × c (net contribution)
+        c = raw signal_confidence (−100..+100); n = gate share × c (net contribution)
+        {mix.kernel ? "; the gate alone fires the action (a gate under the dust threshold fires nothing) — an agreeing history amplifies it, a disagreeing gate nullifies it" : ""}
+        {mix.kernel?.today
+          ? "; the today kernels scale a fired decision (× the applied scale, kept within [threshold, 100] on its side) — valuation, risk, position; they never fire a trade and never cancel one"
+          : ""}
       </Typography>
     </Box>
   );

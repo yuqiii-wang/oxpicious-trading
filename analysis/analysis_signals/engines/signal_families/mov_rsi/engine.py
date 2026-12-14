@@ -82,7 +82,8 @@ class RsiTailEntry(RuleEntry):
 
     async def fetch_frame(self) -> pd.DataFrame:
         return await fetch_rsi_inputs(
-            self.conn, self.sec_type, self.codes, since=date(1990, 1, 1),
+            self.read_conn, self.sec_type, self.codes,
+            since=date(1990, 1, 1),
         )
 
     def run(self, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:
@@ -281,7 +282,8 @@ class RsiFailureSwing(RuleEntry):
 
     async def fetch_frame(self) -> pd.DataFrame:
         return await fetch_rsi_inputs(
-            self.conn, self.sec_type, self.codes, since=date(1990, 1, 1),
+            self.read_conn, self.sec_type, self.codes,
+            since=date(1990, 1, 1),
         )
 
     def run(self, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:

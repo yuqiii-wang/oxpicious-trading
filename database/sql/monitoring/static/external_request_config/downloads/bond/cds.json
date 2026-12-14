@@ -1,0 +1,28 @@
+[
+  {
+    "service": "downloads.bond.cds",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 8,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 120,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "site": "https://www.chinamoney.com.cn",
+      "cds_snapshot": "https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/bond/CDSIndex.json",
+      "cds_his": "https://www.chinamoney.com.cn/ags/ms/cm-u-bk-bond/CDSIndexHis",
+      "referer_cdsindx": "https://www.chinamoney.com.cn/chinese/cdsindx/"
+    },
+    "notes": "ChinaMoney CDS index family (CFETS-SHCH CDS指数) — cds_snapshot is the static day-quote JSON (one request, all five indexes); cds_his is the paged history POST (one index per request, ONE calendar month max per window — 只提供一个月历史数据查询及下载 past the span — and ~50 rows max per page, pageSize 100 403s), history starts at the 2025-12-03 family launch. Slow 8s base sleep: the same CFETS portal the frr fixings ride (downloads.bond.chinamoney).",
+    "source_ref": "downloads/bond/cds/__main__.py",
+    "updated_at": "2026-12-03T00:00:00.000000+00:00"
+  }
+]

@@ -1,0 +1,28 @@
+[
+  {
+    "service": "downloads.stock.szse.reports",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 180,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 30,
+    "timeout_read_sec": 120,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "anl_list": "https://www.szse.cn/api/disc/announcement/annList",
+      "pdf_base": "https://disc.szse.cn/download",
+      "referer_page": "https://www.szse.cn/disclosure/listed/fixed/index.html",
+      "referer_pdf": "https://www.szse.cn/disclosure/listed/bulletinDetail/index.html"
+    },
+    "notes": "SZSE listed-company periodic reports (固定 channel fixed_disc; 2026-12-02 probes: POST body {seDate:[start,end], searchKey:[], stock:[code], channelCode:['fixed_disc'], pageSize, pageNum} — the STOCK channel body differs from the fund one (seDate/searchKey are ARRAYS); PDFs at disc.szse.cn/download + attachPath, verified 200 application/pdf). sleep 180s = 3 minutes per one PDF task (user-directed 2026-12-02; the PDF downloads also pass PDF_SLEEP_SEC per-call) — SZSE blocks on request volume.",
+    "source_ref": "downloads/stock/szse/reports/runner.py",
+    "updated_at": "2026-12-02T00:00:00.000000+00:00"
+  }
+]

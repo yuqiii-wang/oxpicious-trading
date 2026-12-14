@@ -1,0 +1,14 @@
+{
+  "service": "analysis.analysis_signals.valuation_monthly",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "monthly",
+  "dependent_prev_task": [],
+  "priority": 50,
+  "schedule": "monthly pass on the 1st in the nightly chain (analysis_monthly step 1, after analysis_daily — its sources analysis.pe + builds.bond are done by then; the arrangement's calendar-monthly boundary runs it on the first trading night at/after and keeps it due nightly until it succeeds)",
+  "notes": "The monthly RULES REVIEW + HISTORY PERFORMANCE pass for the premium valuation curves (2026-12-08, user-directed 'two tasks, nightly is for new one daily value incremental by constant static rules, while monthly is for review rules and history performance'): the Equity-Bond Premium (valuation type 4, the equity scopes) and Bond-Equity Premium (type 5, debt). The nightly analysis.analysis_signals.valuation (analysis_daily step 22, --codes important) is UNTOUCHED — it keeps adding the new day's values for every type under the rules as they stand; THIS gate step asks whether those rules still are what the history performance on record was built under. THE CHECK is a fingerprint diff (the weekend Train gate's pattern, 2026-12-01): each tracked type's rule document + substrate constants (the premium benchmark legs, the trailing-rank windows, config.RULES_VERSION) hashed and diffed against the baseline the LAST successful monthly pass stored in analysis_signals.valuation_rule_state (written only by this gate — the nightly rewrites every mirror of the definition, so no mirror can date a change; a formula edit the documents do not carry must bump RULES_VERSION). Adjusted or no baseline -> the child analysis.analysis_signals.valuation runs --types equity_bond_premium,bond_equity_premium --codes important --force (that type's valuation scope purged + rebuilt: the curve values AND the dated forecast runs re-measured from them); unchanged -> the plain incremental run (the new month's missing keys; the evaluation stage re-measures the month ends either way). The child is spawned like the trainer's post-training run (strategy.weekend_run's pattern): stdio inherited into the same job log, exit propagated, caution on failure. UNLIKE the weekend gate, this wrapper SELF-REGISTERS (autoregister after argparse) — the arrangement's monthly calendar verdict reads this service's monitor.service_audit row, and a chain-ridden step without one would read as due every night; the weekend gate skips registration only because its Saturday job IS the cadence. --force on this step bypasses the gate. A failed run leaves the previous fingerprints standing — the next nightly pass re-decides (the step stays due until it succeeds).",
+  "source_ref": "scripts/orchestration/analysis_monthly.json",
+  "updated_at": "2026-12-13T03:29:17.992612+00:00"
+}

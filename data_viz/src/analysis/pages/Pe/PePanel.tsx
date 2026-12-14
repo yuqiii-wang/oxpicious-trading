@@ -57,6 +57,7 @@ import type {
   PeChartResponse,
 } from "@shared/types";
 import { buildStreakChartOption, type MetricObsRow } from "./chartOption/streakChartOption";
+import { PeRatioCard } from "./PeRatioCard";
 import { useAiAskAddon, INSIGHT_PAGES } from "@/shared/ai-ask";
 import type { AiAskSpec } from "@/shared/ai-ask";
 import { useDocs } from "@/shared/docs";
@@ -324,10 +325,13 @@ export function PePanel({
   const hasAnalysisData = streaksLoading || allStreaks.length > 0;
 
   // Refetch after a per-security analysis rebuild (AnalysisRunButton):
-  // drop the cached streaks response, then bump the refresh key.
+  // drop the cached streaks + ratio responses, then bump the refresh key.
   const handleAnalysisRunCompleted = useCallback(() => {
     invalidateCacheForUrl(
       `/api/analysis/pe/streaks?code=${code}&sec_type=${secType}`,
+    );
+    invalidateCacheForUrl(
+      `/api/analysis/pe/ratio?code=${code}&sec_type=${secType}`,
     );
     setRefreshKey((k) => k + 1);
   }, [code, secType]);
@@ -622,6 +626,13 @@ export function PePanel({
           </>
         )}
       </ChartCard>
+
+      {/* ---- PE Ratio vs SSE Composite ----
+          The code's daily pe / benchmark-pe ratio (analysis.pe_ratio, the
+          pe stage's ratio-vs-benchmark step) over the benchmark's own
+          daily PE level — one card, two plots, one shared zoom window.
+          A per-security rebuild run refreshes it like the streaks card. */}
+      <PeRatioCard code={code} secType={secType} refreshKey={refreshKey} />
     </Stack>
   );
 }

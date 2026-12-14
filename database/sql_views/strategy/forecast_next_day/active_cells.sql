@@ -1,9 +1,11 @@
 -- The forecast module's ACTIVE RULE CELLS: every analysis_signals.
--- signal_rules row of the SCENARIO-EVALUABLE families (the close-
--- derivivable set — mov_rsi / bollinger / momentum / volatility /
--- ma_cross gaps / macd) for the run's codes, with each cell's own
--- action, (trend, regime) cell key, bar definition (rule_params.
--- bar_def) and confidence scale (rule_params.confidence), plus the
+-- signal_rules row of the SCENARIO-EVALUABLE families (the synthetic-
+-- day-derivable set — mov_rsi / bollinger / momentum / volatility /
+-- ma_cross gaps / macd / vwap stretch / mfi tails) for the run's codes,
+-- with each cell's own action, (trend, regime) cell key, bar definition
+-- (rule_params.bar_def), the stretch band's k (rule_params.k —
+-- vwap_stretch's constant rides rule_params top level) and confidence
+-- scale (rule_params.confidence), plus the
 -- confidence BASE + starvation scale from the LATEST performance
 -- snapshot at-or-before the anchor date (the live tier's
 -- ActiveSignalStore.fetch_active_signals contract, widened to the
@@ -24,6 +26,7 @@ SELECT s.code, s.sec_type, s.signal_type, s.signal_sub_type, s.action,
        s.rule_params->'bar_def'    AS bar_def,
        s.rule_params->'confidence' AS confidence,
        s.rule_params->>'window'    AS window,
+       s.rule_params->>'k'         AS k,
        perf.base_pct, perf.sample_scale
 FROM {{signals_table}} s
 LEFT JOIN LATERAL (

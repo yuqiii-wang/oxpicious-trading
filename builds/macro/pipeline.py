@@ -19,9 +19,16 @@ Missing-data detection flow (DB-first, per (code, date) pair):
   2. Compute change / change_pct per code over the full history
   3. Query stats.macro_identity for existing (code, date) pairs
   4. missing_pairs = available_pairs - existing_pairs
-  5. If none: exit early (DB is up to date)
-  6. Emit rows (ONE host unwrap at the boundary) filtered to the missing
-     pairs; identity first, then basic_stats
+  5. refresh_pairs = each code's newest existing date still present in
+     the fresh CSV — re-upserted every run, because the newest bar of
+     the SGE spot / sina COMEX-NYMEX sources is an IN-TRADE intraday
+     snapshot at download time (16:00 CST): the values a build inserts
+     are a mid-session freeze that the missing-pairs skip would never
+     revisit, and the next night's CSV carries that date's settled
+     values (crypto re-writes an identical settled row — idempotent)
+  6. If neither: exit early (DB is up to date)
+  7. Emit rows (ONE host unwrap at the boundary) filtered to the
+     missing + refresh pairs; identity first, then basic_stats
 
 With --force: truncate both tables first (basic_stats before identity —
 FK), so all source rows are treated as missing.
@@ -43,6 +50,7 @@ Prerequisite:
 from __future__ import annotations
 
 import argparse
+import datetime
 import logging
 import os
 import time
@@ -158,7 +166,7 @@ class MacroPipeline:
 
         t0 = time.time()
         print_build_header(
-            "BUILD MACRO DAILY (METALS/ENERGY/CRYPTO)  ·  missing-pairs-only → DATABASE",
+            "BUILD MACRO DAILY (METALS/ENERGY/CRYPTO)  ·  missing-pairs + newest-row-refresh → DATABASE",
             **{
                 "Source dir": GOLD_SILVER_DIR,
                 "Instruments": ", ".join(inst.code for inst in INSTRUMENTS),
@@ -187,6 +195,7 @@ class MacroPipeline:
         available_dates = set(dates_as_date_list(host_df["date"]))
 
         conn = await get_db_or_exit()
+        refresh_pairs: set = set()
         if forced is not None:
             # --date mode: bypass the DB missing-pair skip — the forced date
             # is ALWAYS processed (existing rows refresh via the upsert path).
@@ -206,10 +215,28 @@ class MacroPipeline:
                 "SELECT code, date FROM stats.macro_identity")
             existing_pairs = {(r["code"], r["date"]) for r in existing_rows}
             missing_pairs = available_pairs - existing_pairs
+            # Newest-row refresh: the SGE spot / sina COMEX-NYMEX bars are
+            # published as IN-TRADE intraday snapshots (16:00 CST download
+            # vs session ends 02:30/06:00 CST next day), so the newest row
+            # a build inserts is a mid-session freeze that the
+            # missing-pairs skip would otherwise never revisit. Re-upsert
+            # each code's newest date still present in BOTH the DB and the
+            # fresh CSV — the next night's CSV carries that date's settled
+            # values (crypto re-writes an identical settled row).
+            max_existing_date: dict[str, datetime.date] = {}
+            for code, d in existing_pairs:
+                if code not in max_existing_date or d > max_existing_date[code]:
+                    max_existing_date[code] = d
+            refresh_pairs = {p for p in available_pairs
+                             if p[1] == max_existing_date.get(p[0])}
         logger.info(f"    [DB] {len(missing_pairs):,} pairs missing from "
                     f"stats.macro_identity ({len(existing_pairs):,} present)")
+        if refresh_pairs:
+            logger.info(f"    [DB] +{len(refresh_pairs)} newest-row refresh(es) "
+                        "(last row per code re-upserted from the fresh CSV)")
 
-        if not missing_pairs:
+        insert_pairs = missing_pairs | refresh_pairs
+        if not insert_pairs:
             logger.info("    [INFO] Database is up to date — no new macro rows to insert")
             print_wall_time(t0)
             return
@@ -217,9 +244,9 @@ class MacroPipeline:
         # ------------------------------------------------------------------
         # (3) Emit rows filtered to the missing pairs
         # ------------------------------------------------------------------
-        logger.info("\n[3/4] Emitting rows (missing pairs only) …")
+        logger.info("\n[3/4] Emitting rows (missing pairs + newest-row refreshes) …")
         missing_basic_rows = [r for r in basic_rows_all
-                              if (r["code"], r["date"]) in missing_pairs]
+                              if (r["code"], r["date"]) in insert_pairs]
         identity_rows = []
         for r in missing_basic_rows:
             inst = INSTRUMENT_BY_CODE[r["code"]]

@@ -21,6 +21,7 @@
 import { useEffect, useState } from "react";
 import { Chip, Tooltip } from "@mui/material";
 import { MonitorHeart } from "@mui/icons-material";
+import { fmtTime } from "@/shared/datetime";
 import {
   probeAiEvents,
   AI_EVENTS_CHANNEL_DISABLED,
@@ -70,10 +71,10 @@ export default function RunHeartbeat({ active }: { active: boolean }) {
       title={
         probe.ok
           ? `Heartbeat ok — browser → bridge → deep-agents daemon ponged in ` +
-            `${probe.latencyMs}ms (at ${probe.at.toLocaleTimeString()}); ` +
+            `${probe.latencyMs}ms (at ${fmtTime(probe.at.getTime())}); ` +
             `re-probes every 30s while the run is live`
           : `The daemon did not answer the heartbeat probe ` +
-            `(at ${probe.at.toLocaleTimeString()}) — the channel is down; ` +
+            `(at ${fmtTime(probe.at.getTime())}) — the channel is down; ` +
             `the graph still updates through the 60s poll fallback`
       }
     >

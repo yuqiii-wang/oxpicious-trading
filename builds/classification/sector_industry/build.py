@@ -3,7 +3,7 @@
 Assembles the full classification state by composing the three leaves in
 hierarchy order:
 
-    sector_industry  (catalog + owner matchers)
+    sector_industry  (catalog + issuer matchers)
           ↑
         index        ← classify_indices
           ↑
@@ -13,7 +13,7 @@ Index classifications are loaded from the JSON cache; any new indices are
 classified by keyword rules.  ETF and stock mappings are always recomputed
 each run (ETFs from CSV + index inheritance; stocks from DB sec_composition).
 
-Returns a dict with keys: catalog, indices, etfs, stocks, owners, built_at,
+Returns a dict with keys: catalog, indices, etfs, stocks, issuers, built_at,
 csv_source.  The JSON persistence (indices + catalog only) and DB upsert are
 handled by ``json_io.save_json`` and ``upsert.upsert_to_db`` respectively.
 """
@@ -30,7 +30,7 @@ from database.sec_statics.classification import DEFAULT_SECTOR_ID
 
 from builds.classification.sector_industry.catalog import build_catalog
 from builds.classification.sector_industry.csv_loader import find_latest_csv
-from builds.classification.sector_industry.owners import build_owner_matchers
+from builds.classification.sector_industry.issuers import build_issuer_matchers
 from builds.classification.sector_industry.index.classify import classify_indices
 from builds.classification.sector_industry.index.etf.classify import classify_etfs
 from builds.classification.sector_industry.index.etf.unmatched import (
@@ -60,7 +60,7 @@ class SectorIndustryBuilder:
         self,
         etf_rows: List[Dict[str, Any]],
         prev_state: Optional[Dict[str, Any]] = None,
-        owners: Optional[List[Dict[str, Any]]] = None,
+        issuers: Optional[List[Dict[str, Any]]] = None,
         verbose: bool = True,
         reclassify_indices: bool = False,
     ) -> Dict[str, Any]:
@@ -77,17 +77,17 @@ class SectorIndustryBuilder:
         (database/sec_statics/classification_rules/*.json) to propagate the new
         rules to existing indices.
 
-        ``owners`` is the list from sec_owners.json; when provided, each ETF is
-        matched to an owner_id (via CSV `管理人` full-name or ETF-name alias match)
+        ``issuers`` is the list from sec_issuers.json; when provided, each ETF is
+        matched to an issuer_id (via CSV `管理人` full-name or ETF-name alias match)
         and parent_index_is_primary is computed for ETFs and stocks.
 
-        Returns a dict with keys: catalog, indices, etfs, stocks, owners, built_at, csv_source.
+        Returns a dict with keys: catalog, indices, etfs, stocks, issuers, built_at, csv_source.
         """
         catalog = build_catalog()
         prev_indices: Dict[str, Any] = (prev_state or {}).get("indices", {})
 
-        # Owner matchers (empty if sec_owners.json missing — owner_id stays NULL).
-        full_name_to_id, alias_pairs = build_owner_matchers(owners or [])
+        # Issuer matchers (empty if sec_issuers.json missing — issuer_id stays NULL).
+        full_name_to_id, alias_pairs = build_issuer_matchers(issuers or [])
 
         # --- 1. Classify indices (root of the hierarchy under sector_industry) ---
         indices = await classify_indices(
@@ -149,5 +149,5 @@ class SectorIndustryBuilder:
             "indices": indices,
             "etfs": etfs,
             "stocks": stocks,
-            "owners": owners or [],
+            "issuers": issuers or [],
         }

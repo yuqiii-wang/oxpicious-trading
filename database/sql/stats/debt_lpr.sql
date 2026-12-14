@@ -8,7 +8,7 @@
 -- ----------------------------------------------------------------------------
 -- kg entity (ns0 db_semantics_tables reads the payload below):
 -- description: The monthly loan prime rate announcement — the 1Y and 5Y+ lending benchmarks.
--- tags: debt, 债券, lpr, 贷款市场报价利率, rates, 利率, central bank, 央行
+-- tags: cn macro, 中国宏观, lpr, 贷款市场报价利率, rates, 利率, central bank, 央行
 
 CREATE TABLE IF NOT EXISTS stats.debt_lpr (
     date                      DATE          NOT NULL,

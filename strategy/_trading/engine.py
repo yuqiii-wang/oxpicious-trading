@@ -213,7 +213,7 @@ def backtest_single_code(
     min_hp = params["min_holding_period"]
 
     # Static execution costs — overridable via params (the optimization
-    # engine _optm_engine threads its --statics-json fee_rate /
+    # engine _kernel.train threads its --statics-json fee_rate /
     # slippage_band here); defaults keep the constants module behavior.
     band = float(params.get("slippage_band", SLIPPAGE_BAND) or SLIPPAGE_BAND)
     fee_rate = float(params.get("fee_rate", FEE_RATE) or FEE_RATE)
@@ -570,10 +570,32 @@ def _compute_sharpe_ratios(daily_rows: List[Dict[str, Any]]) -> None:
         ratio = ratio.mask(~np.isfinite(ratio), 0.0).fillna(0.0)
         return ratio.clip(-SHARPE_CAP, SHARPE_CAP)
 
-    sharpe_full = _sharpe(
-        deltas.expanding(min_periods=2).mean(),
-        deltas.expanding(min_periods=2).std(ddof=1),
+    # Expanding mean/std via the disk-cached njit kernel
+    # (_common.df_utils.kernels.numba_expanding — bit-identical to the
+    # pandas expanding slow path that cudf.pandas paid per call, ~4,040
+    # [cudf fallback] lines/run). CPU-only by design: NVVM's fmad
+    # contraction would break bit-parity on the recursive float chains
+    # (module docstring). The rolling 252/504 tiers below stay
+    # cudf-native.
+    from _common.df_utils.kernels.numba_expanding import (
+        expanding_stats_kernel,
     )
+    from _common.df_utils.sanitize import host_array
+
+    deltas_host = host_array(
+        deltas.to_numpy(dtype=np.float64, na_value=np.nan)
+    ).astype(np.float64, copy=False)
+    exp_mean, exp_std = expanding_stats_kernel(
+        deltas_host, None, min_periods=2, ddof=1)
+    # The expanding tier assembles entirely HOST-side: same op order as
+    # _sharpe ((mean/std) × √255 → non-finite → 0.0 → clip), numpy
+    # semantics == the pandas slow path it replaced, and no proxy
+    # dispatch (cudf 26.08's proxy Series has no _fsproxy_slow — the
+    # plain proxied ctor would log a fallback per call).
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sharpe_full = exp_mean / exp_std * sqrt_255
+    sharpe_full = np.where(np.isfinite(sharpe_full), sharpe_full, 0.0)
+    sharpe_full = np.clip(sharpe_full, -SHARPE_CAP, SHARPE_CAP)
     sharpe_255 = _sharpe(
         deltas.rolling(window=252, min_periods=2).mean(),
         deltas.rolling(window=252, min_periods=2).std(ddof=1),
@@ -584,8 +606,9 @@ def _compute_sharpe_ratios(daily_rows: List[Dict[str, Any]]) -> None:
     )
 
     # One host-array unwrap per window — the former three ``.iloc[i]``
-    # reads per row each paid a cudf.pandas dispatch.
-    full_a = host_array(sharpe_full.to_numpy(dtype=np.float64, na_value=np.nan))
+    # reads per row each paid a cudf.pandas dispatch. (sharpe_full is
+    # already a host ndarray — the expanding tier assembles host-side.)
+    full_a = sharpe_full
     arr255 = host_array(sharpe_255.to_numpy(dtype=np.float64, na_value=np.nan))
     arr500 = host_array(sharpe_500.to_numpy(dtype=np.float64, na_value=np.nan))
 

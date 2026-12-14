@@ -69,18 +69,39 @@
 --      suppress a positive row; the seams reading history_signals
 --      never see this table. Same lifecycle as history_signals
 --      minus the portfolio tier axis.
---    - signal_amplification_rules + signal_amplification_history
---      (2026-11-18): the SIGNAL AMPLIFICATION pair — the close-only
---      families' OHLCV-anatomy strengthener. rules: one row per
---      (code, sec_type, signal_type) whose rule_params JSONB binds
---      the amplifiers (which amplifier types, action side, base_bp,
---      depth scale, bars) + the measured per-amplifier evidence;
---      history: the ORIGINAL RECORD KEEPER — one row per amplifier
---      day with the day's anatomy facts + the per-binding
---      amplification applied. Sourced from analysis.ohlcv_ext +
---      stats basic bars by python -m
---      analysis.analysis_signals.signal_amplification (runs inside
---      the analysis_signals daily pipeline after the families).
+--    - valuation + valuation_rules + valuation_performance +
+--      valuation_rule_state (migrated from analysis schema 2026-12-08):
+--      the Signals Valuation tier — daily valuation levels & own-history
+--      trailing percentile ranks (valuation, hash-partitioned by code),
+--      per-(valuation_type, valuation_sub_type) rule documents
+--      (valuation_rules), month-end forward-extreme forecast history
+--      (valuation_performance), and monthly rules-review fingerprints
+--      (valuation_rule_state). Populated by
+--      python -m analysis.analysis_signals.valuation and
+--      python -m analysis.analysis_signals.valuation_monthly.
+--    - risk + risk_rules + risk_performance (2026-12-08): the Signals
+--      Risks tier — the Valuation tier's structural twin over the risk
+--      families: daily risk levels & own-history trailing percentile
+--      ranks (risk, hash-partitioned by code; v1 type 0 margin = the
+--      margin financing balance 融资余额 imported verbatim from the
+--      margins analytics — and since 2026-12-09 the EXCHANGE scope
+--      (sec_type 6): analysis.exchange_margin_summary's official
+--      market-wide venue totals, codes 'SS' / 'SZ'), per-(risk_type,
+--      risk_sub_type) rule documents (risk_rules), and month-end
+--      forward-extreme forecast history (risk_performance). Populated by
+--      python -m analysis.analysis_signals.risks.
+--    - custom_rules + custom_signals (2026-12-10): the Signals Custom
+--      tier — a lightweight signal family with its OWN table pair
+--      (modelled on signal_rules + history_signals), FIRED AS DEFINED:
+--      no trend/regime cell split, no measured gate or pooled verdict —
+--      the measured evidence rides custom_rules.rule_params.performance
+--      and is informational. One rule per (code, sec_type, signal_type,
+--      signal_sub_type, action) in custom_rules; one row per fired
+--      trigger (the small-gap day closing a qualifying down/up-semantics
+--      stretch, with the stretch's cutoff_date) in custom_signals.
+--      Populated by python -m analysis.analysis_signals.custom (the
+--      valuation/risks tier shape — NOT a SIGNAL_FAMILY_ENTRIES entry;
+--      the shared signal_rules / history_signals write path untouched).
 --
 --  Population convention:
 --    - `python -m analysis.analysis_signals` runs incrementally at

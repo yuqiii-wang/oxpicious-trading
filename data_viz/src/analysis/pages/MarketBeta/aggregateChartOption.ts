@@ -14,7 +14,7 @@
 import React from "react";
 import type { EChartsOption } from "echarts";
 import type { ThemeMode } from "@/store/filters";
-import type { MarketBetaChartResponse } from "@shared/types";
+import type { MarketBetaIndustryChart } from "@shared/types";
 import { axisColors, commonLegend, commonGrid } from "@/theme/chart-palette";
 import { baseChartOption, commonTooltip } from "@/shared/charts/base-chart";
 import { fmtNum } from "@/lib/series";
@@ -24,7 +24,7 @@ import { MEAN_PALETTE, POOL_COLORS } from "./constants";
 import { renderReactElement } from "@/lib/react-tooltip-renderer";
 
 export function buildAggregateChartOption(
-  data: MarketBetaChartResponse,
+  data: MarketBetaIndustryChart,
   perIndustryAggregations: PerIndustryAggregation[],
   allDates: string[],
   visibleLo: number,

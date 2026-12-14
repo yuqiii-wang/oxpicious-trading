@@ -11,8 +11,16 @@
 -- px-vs-MA20/MA60 percentiles + the amount-vs-MA20 percentile: the
 -- tech_washout / tech_euphoria triggers) + the day-0 ohlcv-boost axis
 -- columns + the turnover-climax amt ratio.
+--
+-- PER-CODE LATERAL shape (2026-12-09, the rf_break precedent): the old
+-- flat `b.code = ANY($1)` shape hash-joined the whole market_
+-- crowdedness partition set + the 5.4M-row _year table per call (plan
+-- cost 3.26M — monitor.sql_audit 975546a2, 52.2s avg, max 264.8s); per
+-- requested code every scan is one runtime-pruned index range on one
+-- hash partition (row-identical md5 A/B, 2026-12-09; chunks ride
+-- _shared.fetch_lateral_input_rows).
 -- args:
---   codes: value text[] — the sorted requested codes
+--   codes: value text[] — the sorted requested codes ($1)
 --   price_expr: fragment — the mov_ave_spread price expression
 --   base_table: fragment — the sec_type's base OHLCV source (aliased b)
 --   crowd_table: fragment — analysis.market_crowdedness
@@ -24,40 +32,48 @@
 --   amt_select: fragment — the amt_ratio select expression
 --   amt_joins: fragment — the amt_ratio join clauses
 --   ohl_est_filter: fragment — the OHLC-estimated exclusion predicate
-        SELECT b.code,
-               extract(epoch from b.date)::float8 AS date,
-               {{price_expr}}::float8 AS price,
-               c.crowdedness_score::float8,
-               c.crowdedness_score_ma5::float8,
-               y.crowdedness_score::float8 AS crowdedness_score_year,
-               y.crowdedness_score_ma5::float8
-                   AS crowdedness_score_ma5_year,
-               h.median_px_vs_ma20_pct::float8,
-               h.median_px_vs_ma60_pct::float8,
-               h.median_amt_vs_ma20_pct::float8,
-               g.pattern,
-               p.vol_state::float8 AS vol_state,
-               p.px_speed::float8 AS px_speed,
-               {{amt_select}}
-        FROM {{base_table}}
-        LEFT JOIN {{crowd_table}} c
-               ON c.sec_type = {{sec_type_code}}
-              AND c.code = b.code AND c.date = b.date
-        LEFT JOIN {{crowd_year_table}} y
-               ON y.sec_type = {{sec_type_code}}
-              AND y.code = b.code AND y.date = b.date
-              AND y.hot_year = extract(year from b.date)
-        LEFT JOIN {{hot_tech_table}} h
-               ON h.sec_type = {{sec_type_code}}
-              AND h.code = b.code AND h.date = b.date
-        LEFT JOIN {{pattern_table}} g
-               ON g.sec_type = {{sec_type_code}}
-              AND g.code = b.code AND g.date = b.date
-        LEFT JOIN {{px_vol_table}} p
-               ON p.sec_type = {{sec_type_code}}
-              AND p.code = b.code AND p.date = b.date
-        {{amt_joins}}
-        WHERE b.code = ANY({{codes}}::text[])
-          AND b.close IS NOT NULL
-          {{ohl_est_filter}}
-        ORDER BY b.code, b.date ASC
+        WITH req(code) AS (
+            SELECT unnest({{codes}}::text[])
+        )
+        SELECT sub.*
+        FROM req
+        CROSS JOIN LATERAL (
+            SELECT b.code,
+                   extract(epoch from b.date)::float8 AS date,
+                   {{price_expr}}::float8 AS price,
+                   c.crowdedness_score::float8,
+                   c.crowdedness_score_ma5::float8,
+                   y.crowdedness_score::float8 AS crowdedness_score_year,
+                   y.crowdedness_score_ma5::float8
+                       AS crowdedness_score_ma5_year,
+                   h.median_px_vs_ma20_pct::float8,
+                   h.median_px_vs_ma60_pct::float8,
+                   h.median_amt_vs_ma20_pct::float8,
+                   g.pattern,
+                   p.vol_state::float8 AS vol_state,
+                   p.px_speed::float8 AS px_speed,
+                   {{amt_select}}
+            FROM {{base_table}}
+            LEFT JOIN {{crowd_table}} c
+                   ON c.sec_type = {{sec_type_code}}
+                  AND c.code = req.code AND c.date = b.date
+            LEFT JOIN {{crowd_year_table}} y
+                   ON y.sec_type = {{sec_type_code}}
+                  AND y.code = req.code AND y.date = b.date
+                  AND y.hot_year = extract(year from b.date)
+            LEFT JOIN {{hot_tech_table}} h
+                   ON h.sec_type = {{sec_type_code}}
+                  AND h.code = req.code AND h.date = b.date
+            LEFT JOIN {{pattern_table}} g
+                   ON g.sec_type = {{sec_type_code}}
+                  AND g.code = req.code AND g.date = b.date
+            LEFT JOIN {{px_vol_table}} p
+                   ON p.sec_type = {{sec_type_code}}
+                  AND p.code = req.code AND p.date = b.date
+            {{amt_joins}}
+            WHERE b.code = req.code
+              AND b.close IS NOT NULL
+              {{ohl_est_filter}}
+            ORDER BY b.date ASC
+        ) sub
+        ORDER BY sub.code, sub.date ASC

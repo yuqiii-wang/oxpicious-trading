@@ -55,8 +55,9 @@ export function changeSinceMaxAbsOf(
   return maxAbs;
 }
 
-/** Raw change value → its band position on the 0-400 axis. */
-const toChangeSinceBand = (v: number, maxAbs: number): number =>
+/** Raw change value → its band position on the 0-400 axis. Exported for
+ *  the Gaps row's sibling plot (gapLines.ts reuses the same band scale). */
+export const toChangeSinceBand = (v: number, maxAbs: number): number =>
   BAND_ZERO_POS + v * (BAND_ZERO_POS / maxAbs);
 
 /** Axis tick position inside the band → back in original units. */

@@ -22,37 +22,35 @@ import {
   Alert,
   Box,
   CircularProgress,
-  FormControl,
-  IconButton,
-  InputLabel,
-  MenuItem,
-  Select,
   Stack,
   ToggleButton,
   ToggleButtonGroup,
-  type SelectChangeEvent,
   Typography,
 } from "@mui/material";
-import { ArrowBack } from "@mui/icons-material";
-import { useNavigate } from "react-router-dom";
-import RefreshButton from "@/components/RefreshButton";
 import StatTable from "@/components/StatTable";
 import { autoDeriveSnapshots } from "@/components/SnapshotControls";
 import { DateSelector } from "@/shared/components/date-selector";
+import {
+  SecNavShell,
+  useSecNav,
+  createOptionsThemesSource,
+  type SecNavThemesSource,
+} from "@/shared/components/sec-nav";
 import { computeSnapshotStats } from "@/lib/options-stats";
 import {
-  fetchUnderlyings,
   fetchOptionsSnapshotRows,
   invalidateCacheForPrefix,
   venueToTargetType,
+  type OptionsVenue,
 } from "@/lib/api-client";
+import { fetchOptionsWallGexStats } from "@/lib/api-client/analysis-options";
 import { fmtDate } from "@/shared/datetime";
-import type { OptionsUnderlying } from "@shared/types";
 import { useStore } from "@/store/filters";
-import { UNDERLYING_LABELS } from "@/theme/chart-palette";
+import { PRICE_SCALE, UNDERLYING_LABELS } from "@/theme/chart-palette";
 import MarketInterestWallPanel from "@/dataviz/features/options/MarketInterestWallPanel";
 import SharedSkewPanel from "@/dataviz/features/options/skew-shared/SharedSkewPanel";
 import AnalysisVolSmilePanel from "./VolSmilePanel";
+import { gexPerOnePctYi, StrikeProfilePanel, WallGexPanel } from "./wall-gex";
 import { OptionsTrendPanel } from "@/dataviz/features/options/options-trend";
 import GreeksPanel from "./GreeksPanel";
 import {
@@ -60,6 +58,10 @@ import {
   useOptionsSnapshotAxes,
   useOptionsSnapshotRows,
 } from "@/dataviz/features/options/data-hooks";
+
+const OPTIONS_THEMES_SOURCES: { options: SecNavThemesSource } = {
+  options: createOptionsThemesSource(),
+};
 
 type TabKey = "oi" | "smile" | "greeks";
 type GreekKey = "delta" | "theta" | "gamma" | "vega" | "rho";
@@ -73,32 +75,33 @@ const GREEK_TABS: { key: GreekKey; label: string }[] = [
 ];
 
 export default function OptionsAnalysisPage() {
-  const navigate = useNavigate();
-
-  const underlyingCode = useStore((s) => s.underlyingCode);
-  const setUnderlyingCode = useStore((s) => s.setUnderlyingCode);
-  const optionsVenue = useStore((s) => s.optionsVenue);
+  const storeVenue = useStore((s) => s.optionsVenue);
   const setOptionsVenue = useStore((s) => s.setOptionsVenue);
-  const optionsTargetType = venueToTargetType(optionsVenue);
+  const setUnderlyingCode = useStore((s) => s.setUnderlyingCode);
 
-  const [underlyings, setUnderlyings] = useState<OptionsUnderlying[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const nav = useSecNav({
+    themesSources: OPTIONS_THEMES_SOURCES,
+    defaultSecType: "options",
+    defaultExchange: storeVenue,
+    dataLabel: "options",
+    onInvalidateCache: () => invalidateCacheForPrefix("/api/szse-options/"),
+  });
+
+  const optionsVenue = (nav.exchange ?? storeVenue) as OptionsVenue;
+  const underlyingCode = nav.searchCode ?? "";
+  const optionsTargetType = venueToTargetType(optionsVenue);
+  const refreshKey = nav.refreshKey;
+
+  useEffect(() => {
+    setOptionsVenue(optionsVenue);
+  }, [optionsVenue, setOptionsVenue]);
+  useEffect(() => {
+    if (underlyingCode) setUnderlyingCode(underlyingCode);
+  }, [underlyingCode, setUnderlyingCode]);
+
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [activeTab, setActiveTab] = useState<TabKey>("oi");
   const [activeGreek, setActiveGreek] = useState<GreekKey>("delta");
-  const [refreshKey, setRefreshKey] = useState(0);
-
-  // Load underlyings list
-  useEffect(() => {
-    fetchUnderlyings(optionsTargetType, optionsVenue)
-      .then((list) => {
-        setUnderlyings(list);
-        if (list.length > 0 && !list.some((u) => u.code === underlyingCode)) {
-          setUnderlyingCode(list[0].code);
-        }
-      })
-      .catch((e: Error) => setError(e.message));
-  }, [optionsVenue, optionsTargetType, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Per-plot #1: the trading-date index (date picker + caption). Default
   // the selected date to the latest session once it arrives.
@@ -125,7 +128,37 @@ export default function OptionsAnalysisPage() {
 
   // Per-plot #3: history-wide wall-panel axes — fetched once per
   // underlying/venue (it never varies with the selected date).
-  const { axes } = useOptionsSnapshotAxes(underlyingCode, optionsTargetType, optionsVenue, refreshKey);
+  const { axes, loading: axesLoading } = useOptionsSnapshotAxes(underlyingCode, optionsTargetType, optionsVenue, refreshKey);
+
+  // The selected date's stored net GEX (the venue's contract multiplier,
+  // analysis.options_wall_gex_stats) for the Market Interest Wall title —
+  // optional context (a miss just leaves the panel's client-side estimate).
+  const [netGexOnePctYi, setNetGexOnePctYi] = useState<number | null>(null);
+  useEffect(() => {
+    if (!underlyingCode || !selectedDate) {
+      setNetGexOnePctYi(null);
+      return;
+    }
+    let cancelled = false;
+    fetchOptionsWallGexStats(underlyingCode, selectedDate, selectedDate)
+      .then((resp) => {
+        if (cancelled) return;
+        const head = resp.rows[0];
+        setNetGexOnePctYi(
+          gexPerOnePctYi(
+            head?.net_gex ?? null,
+            head?.spot ?? null,
+            optionsTargetType === "ETF" ? PRICE_SCALE : 1,
+          ),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setNetGexOnePctYi(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [underlyingCode, selectedDate, optionsTargetType]);
 
   // Per-plot #4: StatTable's auto-derived snapshot columns — ONE batched
   // snapshot-rows fetch (all 4 dates in a single index-narrow query),
@@ -165,245 +198,170 @@ export default function OptionsAnalysisPage() {
     };
   }, [underlyingCode, datesInfo.dates, optionsTargetType, optionsVenue, refreshKey]);
 
-  const handleRefresh = () => {
-    invalidateCacheForPrefix("/api/szse-options/");
-    setRefreshKey((k) => k + 1);
-  };
-
   const underlyingName =
     UNDERLYING_LABELS[underlyingCode] ??
-    underlyings.find((u) => u.code === underlyingCode)?.name ??
+    nav.findItemName(underlyingCode) ??
     underlyingCode;
 
   const loading = datesInfo.loading;
 
+  const subtitle = (
+    <>
+      {underlyingName} ({underlyingCode || "—"}) —{" "}
+      {optionsVenue === "CFFEX"
+        ? "CFFEX index options"
+        : optionsVenue === "SSE"
+          ? "SSE ETF options"
+          : "SZSE ETF options"}{" "}
+      analytics
+    </>
+  );
+
+  const snapshotDateBar = (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
+      <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+        Snapshot Date
+      </Typography>
+      <DateSelector
+        dates={datesInfo.dates}
+        value={selectedDate || null}
+        label="Select date"
+        minWidth={180}
+        onChange={(v) => setSelectedDate(v ?? "")}
+      />
+    </Box>
+  );
+
   return (
-    <Stack spacing={2}>
-      {/* Header */}
-      <Box
-        sx={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          gap: 2,
-          flexWrap: "wrap",
-        }}
-      >
-        <Box>
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-            <IconButton
-              onClick={() => navigate("/analysis/derivatives")}
+    <SecNavShell
+      nav={nav}
+      title="Options Analysis"
+      subtitle={subtitle}
+      backPath="/analysis/derivatives"
+      backLabel="back to derivatives"
+      secTypes={["options"]}
+      refreshTooltip="Refresh options data (bypass cache)"
+      hideContentWhileLoading={false}
+    >
+      <Stack spacing={2}>
+        {/* Tab buttons + Snapshot Date */}
+        <Box
+          sx={{
+            display: "flex",
+            gap: 2,
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" }}>
+            <ToggleButtonGroup
               size="small"
-              aria-label="back to derivatives"
+              exclusive
+              value={activeTab}
+              onChange={(_, v) => {
+                if (v) setActiveTab(v as TabKey);
+              }}
             >
-              <ArrowBack />
-            </IconButton>
-            <Typography variant="h5" sx={{ fontWeight: 700 }}>
-              Options Analysis
-            </Typography>
-          </Box>
-          <Typography variant="body2" color="text.secondary">
-            {underlyingName} ({underlyingCode}) —{" "}
-            {optionsVenue === "CFFEX"
-              ? "CFFEX index options"
-              : optionsVenue === "SSE"
-                ? "SSE ETF options"
-                : "SZSE ETF options"}{" "}
-            analytics
-          </Typography>
-        </Box>
-        <RefreshButton
-          onClick={handleRefresh}
-          loading={loading}
-          label="Refresh"
-          tooltip="Refresh options data (bypass cache)"
-        />
-      </Box>
-
-      {/* Controls */}
-      <Box
-        sx={{
-          display: "flex",
-          gap: 2,
-          flexWrap: "wrap",
-          alignItems: "center",
-          p: 1.5,
-          bgcolor: "background.paper",
-          border: "1px solid",
-          borderColor: "divider",
-          borderRadius: 1.5,
-        }}
-      >
-        <ToggleButtonGroup
-          size="small"
-          exclusive
-          value={optionsVenue}
-          onChange={(_, v) => {
-            if (v) setOptionsVenue(v as "SZSE" | "SSE" | "CFFEX");
-          }}
-        >
-          <ToggleButton value="SZSE" sx={{ px: 1.5, py: 0.25, fontSize: "0.7rem" }}>
-            ETF · SZSE
-          </ToggleButton>
-          <ToggleButton value="SSE" sx={{ px: 1.5, py: 0.25, fontSize: "0.7rem" }}>
-            ETF · SSE
-          </ToggleButton>
-          <ToggleButton value="CFFEX" sx={{ px: 1.5, py: 0.25, fontSize: "0.7rem" }}>
-            Index · CFFEX
-          </ToggleButton>
-        </ToggleButtonGroup>
-
-        <FormControl size="small" sx={{ minWidth: 220 }}>
-          <InputLabel>Underlying</InputLabel>
-          <Select
-            value={underlyingCode}
-            label="Underlying"
-            onChange={(e: SelectChangeEvent<string>) => setUnderlyingCode(e.target.value)}
-          >
-            {underlyings.map((u) => (
-              <MenuItem key={u.code} value={u.code}>
-                {UNDERLYING_LABELS[u.code] ?? u.name} ({u.code})
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 110 }}>
-          Snapshot Date
-        </Typography>
-
-        <DateSelector
-          dates={datesInfo.dates}
-          value={selectedDate || null}
-          label="Select date"
-          minWidth={180}
-          onChange={(v) => setSelectedDate(v ?? "")}
-        />
-      </Box>
-
-      {/* Tab buttons */}
-      <Box
-        sx={{
-          display: "flex",
-          gap: 1,
-          flexWrap: "wrap",
-          alignItems: "center",
-        }}
-      >
-        <ToggleButtonGroup
-          size="small"
-          exclusive
-          value={activeTab}
-          onChange={(_, v) => {
-            if (v) setActiveTab(v as TabKey);
-          }}
-        >
-          <ToggleButton value="oi" sx={{ px: 2, py: 0.5 }}>
-            Open Interests
-          </ToggleButton>
-          <ToggleButton value="smile" sx={{ px: 2, py: 0.5 }}>
-            Volatility Smile
-          </ToggleButton>
-          <ToggleButton value="greeks" sx={{ px: 2, py: 0.5 }}>
-            The Greeks
-          </ToggleButton>
-        </ToggleButtonGroup>
-
-        {activeTab === "greeks" && (
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            value={activeGreek}
-            onChange={(_, v) => {
-              if (v) setActiveGreek(v as GreekKey);
-            }}
-            sx={{ ml: 1 }}
-          >
-            {GREEK_TABS.map((g) => (
-              <ToggleButton key={g.key} value={g.key} sx={{ px: 1.5, py: 0.25 }}>
-                {g.label}
+              <ToggleButton value="oi" sx={{ px: 2, py: 0.5 }}>
+                Open Interests
               </ToggleButton>
-            ))}
-          </ToggleButtonGroup>
-        )}
-      </Box>
+              <ToggleButton value="smile" sx={{ px: 2, py: 0.5 }}>
+                Volatility Smile
+              </ToggleButton>
+              <ToggleButton value="greeks" sx={{ px: 2, py: 0.5 }}>
+                The Greeks
+              </ToggleButton>
+            </ToggleButtonGroup>
 
-      {/* Loading / Error states */}
-      {loading && (
-        <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
-          <CircularProgress size={32} />
+            {activeTab === "greeks" && (
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={activeGreek}
+                onChange={(_, v) => {
+                  if (v) setActiveGreek(v as GreekKey);
+                }}
+                sx={{ ml: 1 }}
+              >
+                {GREEK_TABS.map((g) => (
+                  <ToggleButton key={g.key} value={g.key} sx={{ px: 1.5, py: 0.25 }}>
+                    {g.label}
+                  </ToggleButton>
+                ))}
+              </ToggleButtonGroup>
+            )}
+          </Box>
+          {snapshotDateBar}
         </Box>
-      )}
-      {error && (
-        <Alert severity="error" variant="filled">
-          Failed to load options data: {error}
-        </Alert>
-      )}
-      {datesInfo.error && (
-        <Alert severity="error" variant="filled">
-          Failed to load options dates: {datesInfo.error}
-        </Alert>
-      )}
 
-      {/* Panels */}
-      {!loading && !error && (
-        <>
-          {datesInfo.dates.length === 0 ? (
-            <Alert severity="warning">No options data available.</Alert>
-          ) : (
-            <>
-              <Typography variant="caption" color="text.secondary">
-                {datesInfo.rowCount} option contracts · {datesInfo.dates.length} trading days ·{" "}
-                {fmtDate(datesInfo.dates[0])} → {fmtDate(datesInfo.dates[datesInfo.dates.length - 1])}
-              </Typography>
+        {/* Loading / Error states */}
+        {loading && (
+          <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
+            <CircularProgress size={32} />
+          </Box>
+        )}
+        {datesInfo.error && (
+          <Alert severity="error" variant="filled">
+            Failed to load options dates: {datesInfo.error}
+          </Alert>
+        )}
 
-              {snapshotLoading && (
-                <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
-                  <CircularProgress size={24} />
-                </Box>
-              )}
+        {/* Panels */}
+        {!loading && underlyingCode && (
+          <>
+            {datesInfo.dates.length === 0 ? (
+              <Alert severity="warning">No options data available.</Alert>
+            ) : (
+              <>
+                <Typography variant="caption" color="text.secondary">
+                  {datesInfo.rowCount} option contracts · {datesInfo.dates.length} trading days ·{" "}
+                  {fmtDate(datesInfo.dates[0])} → {fmtDate(datesInfo.dates[datesInfo.dates.length - 1])}
+                </Typography>
 
-              {activeTab === "oi" && selectedDate && (
-                <>
-                  <MarketInterestWallPanel
-                    rows={snapshotRows}
-                    selectedDate={selectedDate}
-                    unifiedStrikes={axes?.strikes ?? []}
-                    expiryMonths={axes?.expiry_months ?? []}
-                    underlyingCode={underlyingCode}
-                  />
-                  <OptionsTrendPanel
-                    underlying={underlyingCode}
-                    targetType={optionsTargetType}
-                    exchange={optionsVenue}
-                    reloadKey={refreshKey}
-                  />
-                  <SharedSkewPanel
-                    mode="oi_moneyness"
-                    underlying={underlyingCode}
-                    targetType={optionsTargetType}
-                    exchange={optionsVenue}
-                    selectedDate={selectedDate}
-                    onDateChange={setSelectedDate}
-                    reloadKey={refreshKey}
-                  />
-                </>
-              )}
-              {activeTab === "smile" && selectedDate && (
-                <AnalysisVolSmilePanel
-                  rows={snapshotRows}
-                  underlyingCode={underlyingCode}
-                  selectedDate={selectedDate}
-                />
-              )}
-              {activeTab === "greeks" && selectedDate && (
-                <>
-                  <StatTable statsList={snapshotStats} />
-                  <GreeksPanel rows={snapshotRows} selectedDate={selectedDate} greekKey={activeGreek} />
-                  {activeGreek !== "theta" && activeGreek !== "rho" && (
+                {snapshotLoading && (
+                  <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
+                    <CircularProgress size={24} />
+                  </Box>
+                )}
+                {axesLoading && (
+                  <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
+                    <CircularProgress size={24} />
+                  </Box>
+                )}
+
+                {activeTab === "oi" && selectedDate && (
+                  <>
+                    <MarketInterestWallPanel
+                      rows={snapshotRows}
+                      selectedDate={selectedDate}
+                      unifiedStrikes={axes?.strikes ?? []}
+                      expiryMonths={axes?.expiry_months ?? []}
+                      underlyingCode={underlyingCode}
+                      netGexOnePctYi={netGexOnePctYi}
+                    />
+                    {/* The 2026-12-09 options statistical guide — the
+                        walls / GEX over time and the selected date's
+                        per-strike profile (analysis-built tables). */}
+                    <WallGexPanel
+                      targetType={optionsTargetType}
+                      venue={optionsVenue}
+                      reloadKey={refreshKey}
+                    />
+                    <StrikeProfilePanel
+                      date={selectedDate}
+                      targetType={optionsTargetType}
+                      venue={optionsVenue}
+                      reloadKey={refreshKey}
+                    />
+                    <OptionsTrendPanel
+                      underlying={underlyingCode}
+                      targetType={optionsTargetType}
+                      exchange={optionsVenue}
+                      reloadKey={refreshKey}
+                    />
                     <SharedSkewPanel
-                      key={`greek_${activeGreek}`}
-                      mode={`greek_${activeGreek}`}
+                      mode="oi_moneyness"
                       underlying={underlyingCode}
                       targetType={optionsTargetType}
                       exchange={optionsVenue}
@@ -411,13 +369,38 @@ export default function OptionsAnalysisPage() {
                       onDateChange={setSelectedDate}
                       reloadKey={refreshKey}
                     />
-                  )}
-                </>
-              )}
-            </>
-          )}
-        </>
-      )}
-    </Stack>
+                  </>
+                )}
+                {activeTab === "smile" && selectedDate && (
+                  <AnalysisVolSmilePanel
+                    rows={snapshotRows}
+                    underlyingCode={underlyingCode}
+                    selectedDate={selectedDate}
+                  />
+                )}
+                {activeTab === "greeks" && selectedDate && (
+                  <>
+                    <StatTable statsList={snapshotStats} />
+                    <GreeksPanel rows={snapshotRows} selectedDate={selectedDate} greekKey={activeGreek} />
+                    {activeGreek !== "theta" && activeGreek !== "rho" && (
+                      <SharedSkewPanel
+                        key={`greek_${activeGreek}`}
+                        mode={`greek_${activeGreek}`}
+                        underlying={underlyingCode}
+                        targetType={optionsTargetType}
+                        exchange={optionsVenue}
+                        selectedDate={selectedDate}
+                        onDateChange={setSelectedDate}
+                        reloadKey={refreshKey}
+                      />
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </Stack>
+    </SecNavShell>
   );
 }

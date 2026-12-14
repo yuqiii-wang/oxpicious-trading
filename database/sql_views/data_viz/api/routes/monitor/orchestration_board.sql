@@ -6,6 +6,14 @@
 -- and a success-since-arranged flag (a due service that already exited
 -- normally after the arrangement demotes to the no-need section). The
 -- route classifies the three sections host-side.
+-- The row's LAST SUCCESS and NEXT DUE are served LIVE (2026-12-09): the
+-- arrangement row's last_success_at / due_at are the ARRANGE-TIME
+-- snapshots (they only refresh at the next arrange pass), so a run that
+-- landed after the last arrangement left the board showing a stale
+-- "last run" and a stale "next due" against what the run trend (the
+-- audit trail) shows. audit_last_success_at is the audit trail's newest
+-- normal-exit ended_at; the route recomputes the calendar boundary after
+-- it (the arranger's rule, TS mirror) into the wire's dueAt.
 -- Each row also carries the service's p95 run duration (the duration 95%
 -- of its last 20 completed normal-exit runs finished within — the run
 -- history's outlier-robust "how long does it take" stat, NULL when the
@@ -29,12 +37,35 @@ SELECT s.service, s.tier, s.step, s.freq, s.priority, s.state,
        nd.state AS nd_state_code,
        ndl.label AS nd_state_label,
        nd.missing_count, nd.attempts, nd.next_check_at,
-       dur.p95_run_s, dur.last_run_s,
+       nd.run_state AS nd_run_state_code,
+       ndrl.label AS nd_run_state_label,
+       nd.chunk_kind AS nd_chunk_kind,
+       cp.chunks_total AS nd_chunks_total,
+       cp.chunks_done AS nd_chunks_done,
+       cp.chunks_failed AS nd_chunks_failed,
+       cu.units_total AS nd_units_total,
+       cu.units_done AS nd_units_done,
+       cu.units_failed AS nd_units_failed,
+       cf.ledger_finished AS nd_ledger_finished,
+       rc.remaining AS nd_remaining_chunks,
+       ru.remaining AS nd_remaining_units,
+       dur.p95_run_s, dur.last_run_s, dur.audit_last_success_at,
+       lf.last_failure_at,
        EXISTS (SELECT 1 FROM monitor.service_audit a
                 WHERE a.service = s.service AND a.is_normal_exit
                   AND a.ended_at IS NOT NULL
                   AND a.ended_at > s.arranged_at) AS success_since_arranged
   FROM monitor.orchestration_task_state s
+  LEFT JOIN LATERAL (
+         -- the audit trail's newest NON-normal exit (the board's
+         -- failed status: a task whose newest outcome is a failure
+         -- stays in the to-run queue — the route classifies host-side)
+         SELECT a.ended_at AS last_failure_at
+           FROM monitor.service_audit a
+          WHERE a.service = s.service AND a.is_normal_exit IS FALSE
+            AND a.ended_at IS NOT NULL
+          ORDER BY a.ended_at DESC
+          LIMIT 1) lf ON TRUE
   LEFT JOIN LATERAL (
          SELECT percentile_cont(0.95) WITHIN GROUP (
                   ORDER BY extract(epoch FROM (r.ended_at - r.started_at)))
@@ -43,7 +74,13 @@ SELECT s.service, s.tier, s.step, s.freq, s.priority, s.state,
                     FROM monitor.service_audit r3
                    WHERE r3.service = s.service AND r3.ended_at IS NOT NULL
                    ORDER BY r3.started_at DESC
-                   LIMIT 1) AS last_run_s
+                   LIMIT 1) AS last_run_s,
+                 (SELECT r4.ended_at
+                    FROM monitor.service_audit r4
+                   WHERE r4.service = s.service AND r4.is_normal_exit
+                     AND r4.ended_at IS NOT NULL
+                   ORDER BY r4.started_at DESC
+                   LIMIT 1) AS audit_last_success_at
            FROM (SELECT r2.started_at, r2.ended_at
                    FROM monitor.service_audit r2
                   WHERE r2.service = s.service AND r2.is_normal_exit
@@ -62,4 +99,57 @@ SELECT s.service, s.tier, s.step, s.freq, s.priority, s.state,
          ON nd.service = s.service
   LEFT JOIN static.label_dim ndl
          ON ndl.domain = 'non_daily_state' AND ndl.code = nd.state
+  LEFT JOIN static.label_dim ndrl
+         ON ndrl.domain = 'non_daily_run_state' AND ndrl.code = nd.run_state
+  -- The chunk ledger (2026-12-05) in its two levels (2026-12-06): the
+  -- top-level chunks (parent_key IS NULL — the loop's resume units) and
+  -- the data units under them (parent_key set — one report period each
+  -- for the report crawls). State codes throughout are static.label_dim
+  -- 'non_daily_chunk_state' (0 pending | 1 running | 2 done | 3 failed).
+  LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int                            AS chunks_total,
+                COUNT(*) FILTER (WHERE c.state = 2)::int AS chunks_done,
+                COUNT(*) FILTER (WHERE c.state = 3)::int AS chunks_failed
+           FROM monitor.non_daily_progress c
+          WHERE c.service = s.service AND c.parent_key IS NULL
+       ) cp ON TRUE
+  LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int                            AS units_total,
+                COUNT(*) FILTER (WHERE c.state = 2)::int AS units_done,
+                COUNT(*) FILTER (WHERE c.state = 3)::int AS units_failed
+           FROM monitor.non_daily_progress c
+          WHERE c.service = s.service AND c.parent_key IS NOT NULL
+       ) cu ON TRUE
+  LEFT JOIN LATERAL (
+         -- "is it all finished?": every ledger row (chunks and units)
+         -- done. bool_and over no rows is NULL — the service never ran
+         -- through the chunk engine.
+         SELECT bool_and(c.state = 2) AS ledger_finished
+           FROM monitor.non_daily_progress c
+          WHERE c.service = s.service
+       ) cf ON TRUE
+  LEFT JOIN LATERAL (
+         -- what remains, at the resume grain: the not-done chunks,
+         -- failed first (then the running one, then pending), capped
+         SELECT array_agg(k.chunk_key ORDER BY k.state DESC, k.chunk_key)
+                    AS remaining
+           FROM (SELECT c.chunk_key, c.state
+                   FROM monitor.non_daily_progress c
+                  WHERE c.service = s.service
+                    AND c.parent_key IS NULL AND c.state <> 2
+                  ORDER BY c.state DESC, c.chunk_key
+                  LIMIT 25) k
+       ) rc ON TRUE
+  LEFT JOIN LATERAL (
+         -- what remains at the data grain: the not-done units
+         -- ('<parent>/<unit>'), failed first, capped
+         SELECT array_agg(k.chunk_key ORDER BY k.state DESC, k.chunk_key)
+                    AS remaining
+           FROM (SELECT c.chunk_key, c.state
+                   FROM monitor.non_daily_progress c
+                  WHERE c.service = s.service
+                    AND c.parent_key IS NOT NULL AND c.state <> 2
+                  ORDER BY c.state DESC, c.chunk_key
+                  LIMIT 25) k
+       ) ru ON TRUE
  ORDER BY s.priority DESC, s.service

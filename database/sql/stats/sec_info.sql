@@ -1,6 +1,6 @@
 -- ============================================================================
---  Sec Info + Sec Reports + Sec Owners — SZSE ETF quarterly report registry
---  and the curated security-owner registry.
+--  Sec Info + Sec Reports + Sec Issuers — SZSE ETF quarterly report registry
+--  and the curated security-issuer registry.
 --
 --  Three tables:
 --    sec_info    — one row per fund code, static (time-invariant) attributes
@@ -11,7 +11,7 @@
 --                  report header (period, total shares), the asset-allocation
 --                  MIX (direct columns), and content flags + row counts that
 --                  point to the detail tables below.
---    sec_owners  — registry of security owners (ETF fund managers / issuers,
+--    sec_issuers  — registry of security issuers (ETF fund managers / issuers,
 --                  stock companies). Migrated here from 07_sec_classification.sql;
 --                  now populated by builds.sec_info (not build_classification).
 --
@@ -36,10 +36,10 @@
 --    · remaining_maturity.csv  → detail table (loaded elsewhere); referenced
 --                                via has_remaining_maturity flag.
 --
---  sec_owners source: database/sec_statics/sec_owners.json (curated, hand-editable
---  cache).  stats.sec_classification.owner_id is a LOGICAL (non-FK) reference to
---  sec_owners.owner_id — matched in-memory by builds.classification (load_owners
---  + build_owner_matchers + match_etf_owner) so no DB join is required at
+--  sec_issuers source: database/sec_statics/sec_issuers.json (curated, hand-editable
+--  cache).  stats.sec_classification.issuer_id is a LOGICAL (non-FK) reference to
+--  sec_issuers.issuer_id — matched in-memory by builds.classification (load_issuers
+--  + build_issuer_matchers + match_etf_issuer) so no DB join is required at
 --  classification time.  The table is populated here (truncate + rebuild each run).
 --
 --  Code convention:

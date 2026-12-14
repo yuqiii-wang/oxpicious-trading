@@ -1,5 +1,19 @@
 """downloads.macro.ai_daily.movers — daily industry movers (plan + asks).
 
+RETIRED from the nightly run 2026-12-03 (user-directed "remove the
+mover, should be today for ai daily"): the phase planned off the latest
+``stats.cross_stats`` date, and the nightly chain ran
+``downloads.macro.ai_daily`` BEFORE ``builds.cross_stats`` loaded the
+day's grain — every movers ask was structurally dated the PREVIOUS
+trading day no matter when it ran, and the user wants today-dated AI
+daily asks. The module stays: ``builds.text.ai_daily_qa`` imports the
+``broad_industry_id`` shim, the historical ``*_movers.json`` artifacts
+under ``temps/ai_daily/`` keep loading (the loader treats a standalone
+movers envelope by its plan date), and the embedded-movers envelope of
+old general artifacts still parses. The AI Research auto-run the phase
+used to embed (``research_autorun.py``) is not driven from here anymore
+either.
+
 The companion of the broad-market general summary: after it, check WHICH
 industries saw significant rises and drops and ask the online-search
 summarize agent about each survivor.

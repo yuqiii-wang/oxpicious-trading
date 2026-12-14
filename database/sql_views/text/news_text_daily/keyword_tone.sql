@@ -1,6 +1,7 @@
 -- Daily market keyword tone from the audit matview: up-family minus
--- down-family kw_market mentions per day (the lexicon-tone cross-check on
--- the LLM sentiment curves). Code lists are the kw_market labels (0 px_up,
+-- down-family kw_market mentions per day (the of-the-words cross-check on
+-- the LLM sentiment — rolled forward to trading days and z-scored
+-- downstream). Code lists are the kw_market labels (0 px_up,
 -- 2 sharp_up, 8 rebound / 1 px_dn, 3 sharp_dn, 9 pullback, 19 break_dn),
 -- passed as args from the pipeline's KW_MARKET_CODE mirror so the SQL
 -- carries no inline code map.

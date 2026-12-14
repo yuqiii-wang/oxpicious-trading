@@ -79,6 +79,18 @@ duplicate:
 
 ## Rules
 
+### Imports
+
+Alias-absolute or same-directory relative only — never recede `../`
+chains (`../../`, `../../../`). Same dir → `./myTrendOption`; anything
+else → the tsconfig alias: `@/` (`src/`), `@shared/` (`shared/`),
+`@api/` (`api/`), extension-less. Both runtimes resolve the aliases
+already (Vite via `vite-tsconfig-paths`, the Express API via tsx), so
+cross-tree imports never need to climb — a chain breaks on the first
+file move and hides where the code lives. New/edited import lines follow
+the rule; don't sweep-migrate old files (authoritative: the imports
+bullet in `oxpicious-dev-conventions` "React UI (`data_viz/`)").
+
 ### Theme — single source of truth
 
 - Never accept a `themeMode` prop, never pass one at call sites, and never
@@ -151,6 +163,15 @@ rule as the Python pipelines (`oxpicious-dev-conventions`).
   `const NO_EPISODES: X[] = []` defaults for optional array props. A fresh
   `[]` per render dirties the memo and forces a full notMerge rebuild —
   measured ~1 s on the 1700-candle OHLC chart.
+- A segment that must FLOAT between two non-zero levels (a waterfall step
+  from the open gap to the day) is not a stacked bar: ECharts stacks
+  positive and negative values from zero separately, so a
+  `[transparent below | value | transparent above]` stack lands the
+  visible part on the wrong side of zero (2026-12-06, the Macro size-band
+  chart). Draw it as a `type: "custom"` rect between the `api.coord` of
+  its two levels — the options-trend bands' idiom
+  (`dataviz/features/options/options-trend/bandsOption.ts`,
+  `analysis/pages/Macro/chartOption/bandsOption.ts`).
 - Colors come from `@/theme/chart-palette` (CSS-var tokens,
   `axisColors`/`legendColors`, MUTED_PALETTE, GROUP_MAJOR_COLORS, expiry
   gradients) — never hard-code hex.

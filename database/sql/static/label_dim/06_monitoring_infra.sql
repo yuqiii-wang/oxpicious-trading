@@ -19,7 +19,13 @@
 --  shared domain across both columns), maintenance.src_data_backup (backup_mode /
 --  backup_status), monitor.db_table_audit.write_flag +
 --  monitor.db_table_alert.severity (db_write_flag),
---  monitor.non_daily_task_state.state (non_daily_state),
+--  monitor.sql_audit.stmt_kind (db_stmt_kind — the statement's
+--  write-vs-read kind),
+--  monitor.non_daily_task_state.state (non_daily_state) + .run_state
+--  (non_daily_run_state — the chunked-run header the chunk-progress
+--  engine and the NonDailyOps reaper drive),
+--  monitor.non_daily_progress.state (non_daily_chunk_state — the
+--  per-work-item resume ledger),
 --  monitor.caution_log (caution_source / caution_severity),
 --  monitor.orchestration_task_state.state (orchestration_plan_state —
 --  the arrangement verdict due / not_due of ONE orchestration-tier
@@ -141,6 +147,12 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- like jev/tokenization, not a chat-LLM one (2026-11-22; the
     -- news image lane's Pseudo Imagea records it in the registry)
     ('secret_type', 4, 'ocr', 4),
+    -- 5 pdf_parse = the resident host's PDF-parsing credential
+    -- (pdf-extract-kit-1.0, POST /v1/pdf/parse: page images in, the
+    -- PP-DocLayoutV2 layout blocks / the StructEqTable table text out)
+    -- — the PDF→Markdown pipeline's layout + table lane
+    -- (_common/pdf_to_md); a model-serving credential like ocr
+    ('secret_type', 5, 'pdf_parse', 5),
     -- secret_sub_type: static.secret_config.sub_type — the credential
     -- SERVICE TIER, one shared domain across both secret_types (0
     -- general = the standard tier — glm flash chat models, the
@@ -190,6 +202,18 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('db_write_flag', 2, 'red',   2);
 
 INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- db_stmt_kind: monitor.sql_audit.stmt_kind — the SQL statement
+    -- audit's write-vs-read kind, classified by the database/sql_audit.py
+    -- sampler at write time from the normalized text's leading keyword
+    -- (SELECT/TABLE/VALUES/SHOW/EXPLAIN read; INSERT/UPDATE/DELETE/MERGE/
+    -- COPY/DDL + the maintenance verbs write; utility statements
+    -- SET/BEGIN/COMMIT/... other). 99 = other is the fallback sentinel —
+    -- only utility / unrecognized statements land there.
+    ('db_stmt_kind', 0,  'read',  0),
+    ('db_stmt_kind', 1,  'write', 1),
+    ('db_stmt_kind', 99, 'other', 2);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- non_daily_state: monitor.non_daily_task_state.state — the
     -- identity-grounded completeness verdict of ONE non-daily task
     -- (monthly/quarterly/semiannual tiers) checked by the monitor
@@ -200,6 +224,30 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('non_daily_state', 1, 'complete',      1),
     ('non_daily_state', 2, 'missing',       2),
     ('non_daily_state', 3, 'check_failed',  3);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- non_daily_run_state: monitor.non_daily_task_state.run_state — the
+    -- chunked-run header of ONE non-daily task, written by the shared
+    -- chunk-progress engine (_common/non_daily_progress.py) and reaped
+    -- by NonDailyOps when the run's heartbeat dies. Code order is
+    -- semantic: idle -> running -> interrupted (dead child, ledger
+    -- kept) -> done / failed
+    ('non_daily_run_state', 0, 'idle',        0),
+    ('non_daily_run_state', 1, 'running',     1),
+    ('non_daily_run_state', 2, 'interrupted', 2),
+    ('non_daily_run_state', 3, 'done',        3),
+    ('non_daily_run_state', 4, 'failed',      4);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- non_daily_chunk_state: monitor.non_daily_progress.state — the
+    -- per-work-item ledger of the same chunked runs: the engine skips
+    -- code 2 rows on resume, retries code 3 rows, and re-opens code 1
+    -- rows whose run was reaped. Code order is semantic: pending ->
+    -- running -> done -> failed
+    ('non_daily_chunk_state', 0, 'pending', 0),
+    ('non_daily_chunk_state', 1, 'running', 1),
+    ('non_daily_chunk_state', 2, 'done',    2),
+    ('non_daily_chunk_state', 3, 'failed',  3);
 
 INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- caution_source: monitor.caution_log.source — where a caution row

@@ -3,7 +3,8 @@
 ``NewsLexiconAnalysis`` (a :class:`DataAnalysis` subclass): incremental
 by the missing-article anti-join, --force truncates + re-scores the
 whole corpus. Runs AFTER builds.text has digested the day's articles
-and BEFORE text.news_text_daily reads the scores.
+(text.news_text_daily no longer reads the scores — the 2026-12-12
+reshape dropped the lexicon blend).
 """
 from __future__ import annotations
 

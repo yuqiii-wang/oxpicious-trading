@@ -17,6 +17,14 @@ value-source table is gone; the family's signal values are in-engine
 everywhere now). The daily z of the latest close per window is the
 classic trailing construction the analysis_signals engine writes —
 population σ, min_periods=W, degenerate σ skipped (never invented).
+
+The money-flow families (vwap / mfi, 2026-12-08) read the STORED
+day-close columns of analysis.mov_ave_money_flow (the rsi pattern —
+the latest built row is the live value; it lands with the ma-spread
+build, so the check evaluates the last built day) and the mfi ADAPTIVE
+tail bars ride the same trailing-quantile construction over the stored
+mfi series (the fetch_rsi_tail_bars view is generic over table +
+columns — one render per family).
 """
 from __future__ import annotations
 
@@ -31,13 +39,17 @@ from analysis.mov_ave_spread.config.price_sources import PRICE_SOURCE
 from analysis.mov_ave_spread.steps.rsi import RSI_WINDOWS
 from analysis.analysis_signals.config import (
     BOLL_WINDOWS,
+    MFI_BAR_MIN_PERIODS,
+    MFI_BAR_WINDOW_DAYS,
+    MFI_ENTRY_WINDOWS,
     RSI_BAR_MIN_PERIODS,
     RSI_BAR_WINDOW_DAYS,
 )
 
-from live.live_signals.config import RSI_TABLE
+from live.live_signals.config import MF_TABLE, RSI_TABLE
 from live.live_signals.analysis.fetch._values import (
     _BOLL_ROW_KINDS,
+    _MF_ROW_KINDS,
     _RSI_ROW_KINDS,
     SIGNAL_VALUE_SOURCE,
     LiveValues,
@@ -175,6 +187,80 @@ class ValueSources:
                 out[(w, pct, "sell")] = _linear_quantile(vals, 1.0 - q)
         return out
 
+    async def _fetch_latest_money_flow(
+        self, sec_type: str, code: str,
+        as_of: datetime.date | None = None,
+    ) -> dict[str, float]:
+        """The latest money-flow row's day-close columns the mf cells
+        read (analysis.mov_ave_money_flow — the vwap stretch's σ-depth
+        z and the mfi tail windows' MFI), keyed by column name.
+        ``as_of`` bounds to the latest row at-or-before D. The rsi
+        fetch view is generic over table + aliased columns — one
+        render here."""
+        cols = ", ".join(
+            ["vwap_20_dev::float8 AS vwap_20_dev"]
+            + [f"mfi_{w}::float8 AS mfi_{w}" for w in MFI_ENTRY_WINDOWS]
+        )
+        # live/live_signals/analysis/fetch/_sources/fetch_latest_indicators
+        view = render_sql_view(
+            "live/live_signals/analysis/fetch/_sources/"
+            "fetch_latest_indicators",
+            rsi_columns=frag(cols),
+            rsi_table=frag(MF_TABLE),
+            sec_type=SEC_TYPE_CODE[sec_type], code=code, as_of=as_of,
+        )
+        row = await self._conn.fetchrow(view.sql, *view.params)
+        if row is None:
+            return {}
+        keys = ["vwap_20_dev"] + [f"mfi_{w}" for w in MFI_ENTRY_WINDOWS]
+        return {k: row[k] for k in keys if row[k] is not None}
+
+    async def fetch_mfi_tail_bars(
+        self, sec_type: str, code: str,
+        windows: set[int], pcts: set[int],
+        as_of: datetime.date | None = None,
+    ) -> dict[tuple[int, int, str], float]:
+        """The mfi tail cells' per-code ADAPTIVE bars, keyed
+        (window, tail_pct, 'buy' | 'sell') — the fetch_rsi_tail_bars
+        construction verbatim over the STORED mfi series
+        (analysis.mov_ave_money_flow): the newest
+        MFI_BAR_WINDOW_DAYS + 1 daily rows at-or-before ``as_of``, the
+        newest dropped (the engine's shift so the bar never includes
+        the day it gates), the linear-interpolated quantile over the
+        rest (min_periods=MFI_BAR_MIN_PERIODS; thinner windows carry
+        no bar — never invented)."""
+        if not windows or not pcts:
+            return {}
+        cols = ", ".join(f"mfi_{w}::float8" for w in sorted(windows))
+        # live/live_signals/analysis/fetch/_sources/fetch_rsi_tail_bars
+        view = render_sql_view(
+            "live/live_signals/analysis/fetch/_sources/"
+            "fetch_rsi_tail_bars",
+            rsi_columns=frag(cols),
+            rsi_table=frag(MF_TABLE),
+            sec_type=SEC_TYPE_CODE[sec_type], code=code, as_of=as_of,
+            rsi_bar_window_limit=frag(str(MFI_BAR_WINDOW_DAYS + 1)),
+        )
+        rows = await self._conn.fetch(view.sql, *view.params)
+        if len(rows) < MFI_BAR_MIN_PERIODS + 1:
+            return {}
+        # rows are DESC (newest first): drop the NEWEST (the current
+        # value's anchor row), then ascending oldest .. newest
+        bar_rows = list(reversed(rows[1:]))
+        out: dict[tuple[int, int, str], float] = {}
+        for w in sorted(windows):
+            vals = sorted(
+                r[f"mfi_{w}"] for r in bar_rows
+                if r[f"mfi_{w}"] is not None
+            )
+            if len(vals) < MFI_BAR_MIN_PERIODS:
+                continue
+            for pct in sorted(pcts):
+                q = pct / 100.0
+                out[(w, pct, "buy")] = _linear_quantile(vals, q)
+                out[(w, pct, "sell")] = _linear_quantile(vals, 1.0 - q)
+        return out
+
     async def fetch_current_values(
         self,
         sec_type: str,
@@ -183,15 +269,17 @@ class ValueSources:
         as_of: datetime.date | None = None,
         rsi_bar_windows: set[int] | None = None,
         rsi_bar_pcts: set[int] | None = None,
+        mf_bar_windows: set[int] | None = None,
+        mf_bar_pcts: set[int] | None = None,
     ) -> LiveValues:
         """The code's current values for the given active signal types —
         each source queried at most once (the source kinds derived from
         THE value-source map; only what the active types consume is
         queried). ``as_of`` bounds every source to its latest row at-or-
-        before D (the on-demand replay basis). When the active mov_rsi
-        cells need their ADAPTIVE bars, pass the (window, pct) sets — the
-        trailing-quantile bars ride the same LiveValues (fetch once,
-        shared by every cell)."""
+        before D (the on-demand replay basis). When the active mov_rsi /
+        mfi tail cells need their ADAPTIVE bars, pass the (window, pct)
+        sets — the trailing-quantile bars ride the same LiveValues
+        (fetch once, shared by every cell)."""
         kinds = {SIGNAL_VALUE_SOURCE[t] for t in signal_types
                  if t in SIGNAL_VALUE_SOURCE}
         values = LiveValues()
@@ -208,4 +296,13 @@ class ValueSources:
             values.boll = await self._fetch_latest_boll(
                 sec_type, code, as_of,
             )
+        if kinds & _MF_ROW_KINDS:
+            values.mf = await self._fetch_latest_money_flow(
+                sec_type, code, as_of,
+            )
+            if mf_bar_windows and mf_bar_pcts:
+                values.mf_bars = await self.fetch_mfi_tail_bars(
+                    sec_type, code, mf_bar_windows, mf_bar_pcts,
+                    as_of,
+                )
         return values

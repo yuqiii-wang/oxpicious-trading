@@ -2,7 +2,10 @@ import { fetchJson } from "./_cache";
 import type {
   SectorNode,
   StrategyNode,
-  MarketBetaChartResponse,
+  MarketBetaIndustryChart,
+  MarketBetaIndex,
+  MarketBetaIndexSeriesResponse,
+  MarketBetaBetaResponse,
   IndustryCorrelationsResponse,
   IndustryCurveResponse,
 } from "@shared/types";
@@ -45,19 +48,82 @@ export function fetchMarketBetaStrategyThemes(
 }
 
 /**
- * Fetch per-index close time series for ONE industry. Returns one entry per
- * member index in the industry, each with its raw daily close series from
- * stats.index_basic_stats. The frontend rebases each to 100 at the start of
- * the visible (zoom) window.
+ * Fetch the broad-market benchmark close series ONCE per page
+ * (沪深300 / 上证50 / 中证1000 / 中证2000 / 科创50). The multi-select
+ * benchmark dropdown overlay's data — each series rebased to 100 at the
+ * visible (zoom) window start client-side, same as member indices.
+ */
+export function fetchMarketBetaBenchmarks(): Promise<MarketBetaIndex[]> {
+  return fetchJson<{ benchmarks: MarketBetaIndex[] }>(
+    `/api/analysis/market-beta/benchmarks`,
+  ).then((r) => r.benchmarks);
+}
+
+/**
+ * BATCHED chart fetch: one slice per requested industry in ONE request —
+ * per-index close time series (each with its raw daily close series from
+ * stats.index_basic_stats; the frontend rebases each to 100 at the start of
+ * the visible (zoom) window) + the precomputed mean/var aggregation rows
+ * per pool_size slice. Benchmark overlay series come from
+ * fetchMarketBetaBenchmarks (fetched once per page — they used to ride
+ * inside every per-industry response).
+ */
+export function fetchMarketBetaCharts(
+  industryIds: string[],
+): Promise<MarketBetaIndustryChart[]> {
+  const params = new URLSearchParams();
+  params.set("industry_ids", industryIds.join(","));
+  return fetchJson<MarketBetaIndustryChart[]>(
+    `/api/analysis/market-beta/chart?${params.toString()}`,
+  );
+}
+
+/**
+ * Fetch per-index close time series for ONE industry (the single-industry
+ * form of fetchMarketBetaCharts — kept for the cross-page consumers: the
+ * ETF holdings drilldown, the hedge-pairs pair curves and the code-trend
+ * chart's industry mode).
  */
 export function fetchMarketBetaChart(
   industryId: string,
-): Promise<MarketBetaChartResponse> {
+): Promise<MarketBetaIndustryChart> {
+  return fetchMarketBetaCharts([industryId]).then(
+    (r) => r[0] ?? { industry_id: industryId, industry_label: "", indices: [], aggregation: [] },
+  );
+}
+
+/**
+ * Fetch the light close + trading_amount series for the given index codes —
+ * the shared read for panels that plot only close / turnover (market-trend
+ * overview, benchmark overlays).
+ */
+export function fetchMarketBetaIndexSeries(
+  codes: string[],
+): Promise<MarketBetaIndexSeriesResponse> {
   const params = new URLSearchParams();
-  if (industryId) params.set("industry_id", industryId);
-  const qs = params.toString();
-  return fetchJson<MarketBetaChartResponse>(
-    `/api/analysis/market-beta/chart?${qs}`,
+  params.set("codes", codes.join(","));
+  return fetchJson<MarketBetaIndexSeriesResponse>(
+    `/api/analysis/market-beta/index-series?${params.toString()}`,
+  );
+}
+
+/**
+ * Fetch the rolling-beta series for the selected industries vs ONE
+ * benchmark: aligned daily closes (industry composite 'all' pool slice vs
+ * benchmark close) + the windowed OLS market beta + rolling correlation per
+ * 60/120/252-trading-day window. Drives the Beta & Excess view.
+ */
+export function fetchMarketBetaBeta(
+  benchmarkCode: string,
+  industryIds: string[],
+  poolSize: string = "all",
+): Promise<MarketBetaBetaResponse> {
+  const params = new URLSearchParams();
+  params.set("benchmark_code", benchmarkCode);
+  params.set("industry_ids", industryIds.join(","));
+  params.set("pool_size", poolSize);
+  return fetchJson<MarketBetaBetaResponse>(
+    `/api/analysis/market-beta/beta?${params.toString()}`,
   );
 }
 
@@ -79,15 +145,16 @@ export function fetchIndustryCurve(
   );
 }
 
-/** Fetch chart data (close series) for a single index code. Used when an
- *  L3 index chip is clicked under a strategy/theme — strategy-primary
- *  indices may not have an industry_id classification. */
+/** Fetch the chart slice (close series) for a single index code. Used when
+ *  an L3 index chip is clicked under a strategy/theme — strategy-primary
+ *  indices may not have an industry_id classification. Benchmark overlay
+ *  series come from fetchMarketBetaBenchmarks. */
 export function fetchMarketBetaChartByCode(
   code: string,
-): Promise<MarketBetaChartResponse> {
+): Promise<MarketBetaIndustryChart> {
   const params = new URLSearchParams();
   params.set("code", code);
-  return fetchJson<MarketBetaChartResponse>(
+  return fetchJson<MarketBetaIndustryChart>(
     `/api/analysis/market-beta/chart-by-code?${params.toString()}`,
   );
 }

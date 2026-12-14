@@ -5,9 +5,11 @@
   "excluded_parallel_services": [],
   "is_resident": false,
   "freq": "daily",
+  "start_time": "17:00",
+  "dependent_prev_task": [],
   "priority": 170,
-  "schedule": "every A-share trading date, in the 16:00 nightly chain — the news_daily tier (after the builds tiers, before analysis_daily); step 1, src_host zhihu",
-  "notes": "Left downloads_daily (step 19) 2026-11-28: a slow crawl must not hold the builds tier — nothing in builds_daily reads it; chain order keeps downloads.macro.ai_daily (downloads_daily step 12, whose topic-search phase shares the zhihu host) ahead of this tier.",
+  "schedule": "every A-share trading date, in the 21:00 nightly chain — the news_daily tier (after the builds tiers, before analysis_daily); step 1, src_host zhihu (www.zhihu.com crawl surface — ai_daily held its own zhipu slot beside it since 2026-12-11, user-directed 'fix it to run in parallel'; the crawl's developer.zhihu.com search API carries the `search` row's rate-limit backoff, so the ai_daily topic searches overlapping it are absorbed)",
+  "notes": "Left downloads_daily (step 19) 2026-11-28: a slow crawl must not hold the builds tier — nothing in builds_daily reads it. Its big-move observation reads stats.v_index_daily; in-tier it runs AFTER builds_daily's index build, so a same-day big move is observable the same night (the pre-11-28 downloads_daily slot always observed a day late via the force-refresh lookback).",
   "source_ref": "scripts/orchestration/news_daily.json",
-  "updated_at": "2026-11-28T03:20:00.000000+00:00"
+  "updated_at": "2026-12-13T03:30:08.130032+00:00"
 }

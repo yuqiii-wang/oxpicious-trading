@@ -82,6 +82,10 @@ interface Props {
    *  so every event dot stays visible while the band shows which slice
    *  the sibling is on. Null/omitted = no band. */
   highlightRange?: { start: string; end: string } | null;
+  /** What the legend's counter counts: the caption reads "{n} {countNoun}
+   *  · {first} → {last}" (default "events"; a strip of day markers — one
+   *  dot per trading day — reads "days"). */
+  countNoun?: string;
 }
 
 const BASE_SIZE = 10;
@@ -101,6 +105,7 @@ export default function DateEventStrip({
   enableZoom = false,
   defaultWindowDays = DEFAULT_WINDOW_DAYS,
   highlightRange = null,
+  countNoun = "events",
 }: Props) {
   const themeMode = useChartThemeMode();
 
@@ -354,7 +359,7 @@ export default function DateEventStrip({
             />
           ))}
           <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.65rem", alignSelf: "center" }}>
-            {events.length} events · {fmtDate(events[0].date)} → {fmtDate(events[events.length - 1].date)}
+            {events.length} {countNoun} · {fmtDate(events[0].date)} → {fmtDate(events[events.length - 1].date)}
           </Typography>
         </Stack>
       )}

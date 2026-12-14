@@ -9,7 +9,7 @@ dates"), the module spawns ``python -m strategy.singleton_trading``
 with the NIGHTLY TIER's own step-1 arguments verbatim (read from
 scripts/orchestration/strategy_daily.json — the single source of the
 family list; no duplicated config), the ``_run_trained_strategy``
-precedent (strategy/factors_and_algos/_optm_engine/__main__.py): a
+precedent (strategy/factors_and_algos/_kernel/train/__main__.py): a
 blocking subprocess in a thread whose exit code fails the forecast
 honestly. In the nightly chain the tier ordering already ran the
 strategy (step 1 before step 2) — the check then passes without
@@ -42,28 +42,39 @@ class StrategyFreshness:
     def __init__(self, repo_root: Path) -> None:
         self._tier_path = repo_root / NIGHTLY_TIER_JSON
 
-    # -- the nightly tier's step 1 (the single source) -------------------
+    # -- the nightly tier's strategy.singleton_trading step per sec_type --
 
-    def nightly_args(self) -> list[str]:
-        """The strategy_daily tier's step-1 CLI args verbatim — the
-        spawn reuses the canonical family list / sec_type; a malformed
-        or missing tier file raises (the auto-link is a hard contract,
-        not a best effort)."""
+    def nightly_args(self, sec_type: str = "index") -> list[str]:
+        """The strategy_daily tier's non-oracle ``strategy.singleton_trading``
+        CLI args for ``sec_type`` verbatim — the spawn reuses the canonical
+        family list / scope; a malformed or missing tier file raises (the
+        auto-link is a hard contract, not a best effort)."""
         raw = json.loads(self._tier_path.read_text(encoding="utf-8"))
-        step = raw["1"]
-        module = step["script"]
-        if module != "strategy.singleton_trading":
-            raise ValueError(
-                f"{NIGHTLY_TIER_JSON} step 1 is no longer the strategy "
-                f"run (found {module!r}) — update the forecast link",
+        for key in sorted(raw, key=lambda k: int(k) if k.isdigit() else 9999):
+            step = raw[key]
+            if step.get("script") != "strategy.singleton_trading":
+                continue
+            args = list(step.get("args", []))
+            st = (
+                args[args.index("--sec-type") + 1]
+                if "--sec-type" in args else "index"
             )
-        return list(step.get("args", []))
+            algo = (
+                args[args.index("--algo") + 1]
+                if "--algo" in args else ""
+            )
+            if st == sec_type and algo.strip() != "oracle":
+                return args
+        raise ValueError(
+            f"{NIGHTLY_TIER_JSON} has no non-oracle strategy.singleton_trading "
+            f"step for sec_type={sec_type!r} — update the forecast link",
+        )
 
-    def strategy_name(self) -> str:
-        """The nightly mixed portfolio's strategy_name (portfolio_name
-        over the tier's --algo list at the pinned default fault
-        tolerance — the same construction the nightly run writes)."""
-        args = self.nightly_args()
+    def strategy_name(self, sec_type: str = "index") -> str:
+        """The nightly mixed portfolio's strategy_name for ``sec_type``
+        (portfolio_name over the tier's --algo list at the pinned default
+        fault tolerance — the same construction the nightly run writes)."""
+        args = self.nightly_args(sec_type)
         algo = args[args.index("--algo") + 1]
         selection = {
             name.strip(): 1.0
@@ -91,7 +102,7 @@ class StrategyFreshness:
             sec_type_label,
         )
         horizon = await fetch.fetch_strategy_horizon(
-            self.strategy_name(), sec_type_label, sorted(anchors),
+            self.strategy_name(sec_type_label), sec_type_label, sorted(anchors),
         )
         stale: list[str] = []
         for code, anchor in anchors.items():
@@ -117,7 +128,7 @@ class StrategyFreshness:
         )
         if not stale:
             return False
-        args = self.nightly_args()
+        args = self.nightly_args(sec_type_label)
         cmd = [
             sys.executable, "-m", "strategy.singleton_trading", *args,
         ]

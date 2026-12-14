@@ -63,7 +63,7 @@ import type { OhlcMode } from "@/lib/ohlc";
 import type { ThemeMode } from "@/store/filters";
 import type { MarketRegimeSpans } from "@shared/types";
 import {
-  crossedMarkerSpecs,
+  crossedMarkerSpec,
   NO_BUY_MARK_NAME,
   NO_SELL_MARK_NAME,
   REJECTION_MARK_NAME,
@@ -270,9 +270,10 @@ export function buildOhlcOption({
   // (signalMarker.ts); a REJECTED signal (is_rejection — the gate's
   // explicit no-action record) draws the grey diamond ON the close
   // instead of any triangle; a NEGATIVE-confidence signal (the REJECT
-  // tier, 2026-11-16) draws the CROSS-TRIANGLE of its own action at
-  // the action's usual anchor — do NOT buy/sell at this price, never
-  // the inverse action.
+  // tier, 2026-11-16) draws the VETO CROSS of its own action at the
+  // action's usual anchor — a small ✕ in the action's color (green
+  // no-buy / red no-sell, user-directed 2026-12-13): do NOT buy/sell
+  // at this price, never the inverse action.
   const signalsByDate = new Map<string, OhlcTradeSignal[]>();
   if (tradeSignals.length > 0) {
     const byDateAction = new Map<string, OhlcTradeSignal>();
@@ -298,21 +299,13 @@ export function buildOhlcOption({
       if (!byDateAction.has(key)) {
         byDateAction.set(key, s);
         if (negative) {
-          // the two-glyph overlay: the action's filled triangle + the
-          // contrasting ✕ on top (same anchor — cross-triangle)
-          const glyphs = crossedMarkerSpecs(s.action);
-          markPointData.push(
-            {
-              name: s.action === "buy" ? NO_BUY_MARK_NAME : NO_SELL_MARK_NAME,
-              coord: [s.date, anchor],
-              ...glyphs.triangle,
-            },
-            {
-              name: s.action === "buy" ? NO_BUY_MARK_NAME : NO_SELL_MARK_NAME,
-              coord: [s.date, anchor],
-              ...glyphs.cross,
-            },
-          );
+          // the veto cross: one glyph — a small ✕ in the action's own
+          // color at the action's usual anchor
+          markPointData.push({
+            name: s.action === "buy" ? NO_BUY_MARK_NAME : NO_SELL_MARK_NAME,
+            coord: [s.date, anchor],
+            ...crossedMarkerSpec(s.action),
+          });
         } else if (rejected) {
           markPointData.push({
             name: REJECTION_MARK_NAME,

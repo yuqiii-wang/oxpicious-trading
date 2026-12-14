@@ -34,9 +34,67 @@ import type { SecNavSecType } from "@/shared/components/sec-nav/types";
  *                      scope)
  *  - `exchange-only` — ONE Exchange row, no tree (the Margin Trends
  *                      exchange attribution)
+ *  - `options`       — flat venue row (SZSE / SSE / CFFEX) → L3 underlying
+ *                      chips, no Sector/Strategy columns
+ *  - `futures`       — venue row (All / CFFEX / HKEX / SGX) + single-column
+ *                      L1 contract-type row (All / 股指期货 / 国债期货) → L3
+ *                      futures product chips (no Strategy column, no L2 row)
  *  - `none`          — tree-less: only the toggle rows (+ locked Exchange
  *                      row when applicable; ex the `all` sec_type) */
-export type NavTree = "full" | "l1" | "text" | "exchange-only" | "none";
+export type NavTree =
+  | "full"
+  | "l1"
+  | "text"
+  | "exchange-only"
+  | "options"
+  | "futures"
+  | "none";
+
+/** L3 item row label / kind across all scopes that expose L3 items. */
+export type NavItemKind =
+  | "Index"
+  | "ETF"
+  | "Stock"
+  | "Industry"
+  | "Debt"
+  | "Macro"
+  | "Entity"
+  | "Options"
+  | "Margin"
+  | "Futures";
+
+/** Options venue options for the `options` tree shape's Exchange row. */
+export const OPTIONS_EXCHANGE_OPTIONS: ReadonlyArray<{
+  value: "SZSE" | "SSE" | "CFFEX";
+  label: string;
+}> = [
+  { value: "SZSE", label: "ETF · SZSE" },
+  { value: "SSE", label: "ETF · SSE" },
+  { value: "CFFEX", label: "Index · CFFEX" },
+];
+
+/** Futures venue options for the `futures` tree shape's Exchange row. */
+export type FuturesVenue = "ALL" | "CFFEX" | "HKEX" | "SGX";
+
+export const FUTURES_EXCHANGE_OPTIONS: ReadonlyArray<{
+  value: FuturesVenue;
+  label: string;
+}> = [
+  { value: "ALL", label: "All" },
+  { value: "CFFEX", label: "CFFEX" },
+  { value: "HKEX", label: "HKEX" },
+  { value: "SGX", label: "SGX" },
+];
+
+/** Margin exchange options for Margin's exchange-only attribution
+ *  (analysis.exchange_margin_summary carries official SSE / SZSE totals). */
+export const MARGIN_EXCHANGE_OPTIONS: ReadonlyArray<{
+  value: "SS" | "SZ";
+  label: string;
+}> = [
+  { value: "SS", label: "SSE 上交所" },
+  { value: "SZ", label: "SZSE 深交所" },
+];
 
 /** Selection grain (the Selection row). */
 export type NavSelection = "single" | "pair" | "multi";
@@ -91,6 +149,27 @@ export const SEC_TYPE_SHAPE: Record<
   // text — the text-corpus scope (news / AI QA): chips count corpus rows,
   // no exchange row (ex the news scope).
   text: { tree: "text", hideExchange: true },
+  // macro — the US + Global + CN Macro series scope: the full
+  // classification tree, but a macro series has no listing venue on this
+  // repo's exchange axis (ex the macro sec_type scope).
+  macro: { tree: "full", hideExchange: true },
+  // entity — the holder-registry scope: the entities classified by their
+  // own type / sub type; an entity holds on every venue (no exchange row).
+  entity: { tree: "full", hideExchange: true },
+  // options — the options-underlying scope: flat venue (SZSE/SSE/CFFEX) →
+  // underlying chips with no sector/strategy columns.
+  options: { tree: "options", hideExchange: false },
+  // margin — RONGZI margin-flow scope: industry/index/etf attributions ride
+  // the full Sector/Strategy trees with no equity exchange row; the exchange
+  // attribution overrides to `exchange-only` with SSE/SZSE.
+  margin: { tree: "full", hideExchange: true },
+  // futures — futures-product scope: venue (All/CFFEX/HKEX/SGX) × contract
+  // type (股指期货/国债期货) → product chips, no Strategy column or L2 row.
+  futures: { tree: "futures", hideExchange: false },
+  // exchange — the margin-exchange scope (the Signals Risks page): the
+  // exchange-only tree (ONE Exchange row, SSE/SZSE — the picked venue IS
+  // the entity, so its Exchange row stays).
+  exchange: { tree: "exchange-only", hideExchange: false },
 };
 
 /** The sec_type button labels (the Scope row's first group). */
@@ -102,6 +181,12 @@ export const SEC_TYPE_LABELS: Record<SecNavSecType, string> = {
   industry: "Industry",
   debt: "Debt",
   text: "Text",
+  macro: "Macro",
+  entity: "Entity",
+  options: "Options",
+  margin: "Margin",
+  futures: "Futures",
+  exchange: "Exchange",
 };
 
 /** The L3 security-level row kind for a sec_type (undefined = no L3 row;
@@ -109,13 +194,18 @@ export const SEC_TYPE_LABELS: Record<SecNavSecType, string> = {
  *  and the AI Summary page (ex `itemKindFor` in its helpers). */
 export function itemKindFor(
   secType: SecNavSecType,
-): "ETF" | "Index" | "Stock" | "Industry" | "Debt" | undefined {
+): NavItemKind | undefined {
   switch (secType) {
     case "etf": return "ETF";
     case "index": return "Index";
     case "stock": return "Stock";
     case "industry": return "Industry";
     case "debt": return "Debt";
+    case "macro": return "Macro";
+    case "entity": return "Entity";
+    case "options": return "Options";
+    case "margin": return "Margin";
+    case "futures": return "Futures";
     default: return undefined; // "all" | "text"
   }
 }

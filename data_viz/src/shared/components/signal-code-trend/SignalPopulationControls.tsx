@@ -12,29 +12,58 @@
  * Applied to the HISTORY population (chart markers + history table
  * together); both history surfaces (the live expansion + the analysis
  * Recent Movements panel) render this one strip so they cannot drift.
+ * The debt branch's curve-rule type pick rides the SAME strip
+ * (2026-12-02 — signal-type style parity with the equity panel) through
+ * `signalTypeLabels`, so every signal pick on the signals pages reads
+ * and behaves identically.
+ *
+ * `signalTypeDisabled` (2026-12-07 — the Short-Term Movs money-flow
+ * picks) renders an option DISABLED with its reason as the hover
+ * tooltip: a family the picked security's OHLCV inputs cannot compute
+ * (no turnover, no published high/low) stays listed so the reader sees
+ * it exists and learns why it is off, instead of silently vanishing.
  */
-import { Stack, ToggleButton, ToggleButtonGroup } from "@mui/material";
+import { Box, Stack, ToggleButton, ToggleButtonGroup, Tooltip } from "@mui/material";
 import { SIGNAL_TYPE_LABELS } from "./families";
 
-export interface SignalPopulationTogglesProps {
+export interface SignalPopulationTogglesProps<T extends string = string> {
   /** The filtered event count (the strip's live counter). */
   count: number;
+  /** The counter's noun — "event" (the signal pages' default); a page
+   *  without events names what it counts ("rule" on the Valuation page,
+   *  which reads no trigger). */
+  countNoun?: string;
   /** The panel-level SIGNAL pick (the indicator family — mov_rsi /
    *  bollinger) with its available options: when the hosting panel
    *  manages one, the strip leads with its picker and the same pick
    *  drives the RULES panel above the history. Optional — the live
    *  surfaces render the full record and pass nothing (no picker). */
-  signalType?: string | null;
-  signalTypeOptions?: string[];
-  onSignalTypeChange?: (signalType: string) => void;
+  signalType?: T | null;
+  signalTypeOptions?: T[];
+  onSignalTypeChange?: (signalType: T) => void;
+  /** Per-option display labels overriding the equity families'
+   *  SIGNAL_TYPE_LABELS (the debt curve-rule types ride the same strip
+   *  with their own labels). Missing keys fall back to the equity
+   *  labels, then the raw id. */
+  signalTypeLabels?: Record<string, string>;
+  /** Per-option DISABLE reason — an option keyed here renders disabled
+   *  with the reason as its tooltip; options absent from the map stay
+   *  enabled. The host picks a disabled option never (land on the first
+   *  enabled one — `firstEnabledSignalType`, ./moneyFlow). Default:
+   *  nothing disabled. */
+  signalTypeDisabled?: Partial<Record<T, string>>;
 }
 
-export function SignalPopulationToggles({
+export function SignalPopulationToggles<T extends string = string>({
   count,
+  countNoun,
   signalType,
   signalTypeOptions,
   onSignalTypeChange,
-}: SignalPopulationTogglesProps) {
+  signalTypeLabels,
+  signalTypeDisabled,
+}: SignalPopulationTogglesProps<T>) {
+  const noun = countNoun ?? "event";
   const showSignalPick = Boolean(
     signalTypeOptions && signalTypeOptions.length > 0 && onSignalTypeChange,
   );
@@ -51,18 +80,39 @@ export function SignalPopulationToggles({
           exclusive
           value={signalType ?? ""}
           onChange={(_, v) => {
-            if (v !== null) onSignalTypeChange!(v);
+            // "" is the group's no-selection sentinel (never a real pick)
+            if (v !== null && v !== "") onSignalTypeChange!(v);
           }}
         >
-          {signalTypeOptions!.map((t) => (
-            <ToggleButton key={t} value={t}>
-              {SIGNAL_TYPE_LABELS[t] ?? t}
-            </ToggleButton>
-          ))}
+          {signalTypeOptions!.map((t) => {
+            const label = signalTypeLabels?.[t] ?? SIGNAL_TYPE_LABELS[t] ?? t;
+            const reason = signalTypeDisabled?.[t];
+            if (!reason) {
+              return (
+                <ToggleButton key={t} value={t}>
+                  {label}
+                </ToggleButton>
+              );
+            }
+            // a disabled ToggleButton swallows pointer events — the
+            // Tooltip anchors on a FLEX wrapper (the button's own box:
+            // the group's −1px seam and the position classes are
+            // unchanged, where a bare inline span would leave a
+            // line-box gap under the button)
+            return (
+              <Tooltip key={t} title={reason} enterDelay={300}>
+                <Box component="span" sx={{ display: "flex" }}>
+                  <ToggleButton value={t} disabled>
+                    {label}
+                  </ToggleButton>
+                </Box>
+              </Tooltip>
+            );
+          })}
         </ToggleButtonGroup>
       )}
       <span style={{ fontSize: 11, opacity: 0.7 }}>
-        {count} event{count === 1 ? "" : "s"}
+        {count} {noun}{count === 1 ? "" : "s"}
       </span>
     </Stack>
   );

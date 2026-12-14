@@ -6,7 +6,7 @@ ALWAYS-ON: registered in ``_common/service_heartbeat.py``
 MONITORED_SERVICES (the service name IS this module path — the stream
 watchdog's spawn contract); RAM-only pre_check (the strategist API
 never touches frames — its cmd children do their own cudf bootstrap /
-GPU handling, e.g. _optm_engine's ``--gpu`` pre-scan). No residents
+GPU handling, e.g. the kernel trainer's ``--gpu`` pre-scan). No residents
 today: strategy.*/live.* are one-shot pipelines.
 """
 from __future__ import annotations

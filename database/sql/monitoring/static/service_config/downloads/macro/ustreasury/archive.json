@@ -1,0 +1,14 @@
+{
+  "service": "downloads.macro.ustreasury.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-time setup/backfill; no recurring schedule (re-run on demand)",
+  "notes": "One-time full-history (2020+) US Treasury yield curve archive (home.treasury.gov 2020-2023 + per-year 2024+ -> eastmoney_datacenter -> fred); daily updates run via downloads.macro.ustreasury.",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-13T03:29:19.325727+00:00"
+}

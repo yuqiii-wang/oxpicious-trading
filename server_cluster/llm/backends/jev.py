@@ -57,6 +57,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ..config import ModelBackendSpec
+from ..data_definitions.batching_api import (SystemOneQuestionJob,
+                                             SystemOneRead)
 from .base import DTYPE_MAP, ModelBackend
 from .direct_loader import DirectWeightLoader
 
@@ -324,10 +326,37 @@ class JevBackend(ModelBackend):
                   default=-1)
         return text[:cut] if cut >= 0 else text
 
+    def _fill_images(self, messages, images: List[Any]
+                     ) -> List[Dict[str, Any]]:
+        """The decision prompt's ``{"type": "image"}`` parts filled with
+        the PIL images in part order (the order ``_decision_prompt``
+        returned). Lock not needed — pure."""
+        pending = list(images)
+        filled: List[Dict[str, Any]] = []
+        for message in self._messages_dicts(messages):
+            content = message.get("content")
+            if not isinstance(content, list):
+                filled.append(message)
+                continue
+            parts: List[Dict[str, Any]] = []
+            for part in content:
+                if isinstance(part, dict) and \
+                        part.get("type") == "image" and pending:
+                    parts.append({"type": "image",
+                                  "image": pending.pop(0)})
+                else:
+                    parts.append(part)
+            filled.append({**message, "content": parts})
+        if pending:
+            raise ValueError(
+                f"{len(pending)} image(s) without an ``<image:N>`` "
+                "slot in the decision prompt")
+        return filled
+
     def _prepare_inputs(self, messages, images: Optional[List[Any]] = None):
         """The templated prompt → the device-resident input dict. Text
-        reads template via the tokenizer as before; image reads fill
-        the ``{"type": "image"}`` content parts with the PIL images (in
+        reads template via the tokenizer as before; image reads fill the
+        ``{"type": "image"}`` content parts with the PIL images (in
         the part order the decision prompt returned) and template
         through the processor — the same call shape the OCR backend
         proves out (the processor expands the parts into the model's
@@ -336,26 +365,7 @@ class JevBackend(ModelBackend):
 
         assert self._tokenizer is not None and self._model is not None
         if images and self._processor is not None:
-            pending = list(images)
-            filled: List[Dict[str, Any]] = []
-            for message in self._messages_dicts(messages):
-                content = message.get("content")
-                if not isinstance(content, list):
-                    filled.append(message)
-                    continue
-                parts: List[Dict[str, Any]] = []
-                for part in content:
-                    if isinstance(part, dict) and \
-                            part.get("type") == "image" and pending:
-                        parts.append({"type": "image",
-                                      "image": pending.pop(0)})
-                    else:
-                        parts.append(part)
-                filled.append({**message, "content": parts})
-            if pending:
-                raise ValueError(
-                    f"{len(pending)} image(s) without an ``<image:N>`` "
-                    "slot in the decision prompt")
+            filled = self._fill_images(messages, images)
             prompt = self._processor.apply_chat_template(
                 filled, tokenize=True, add_generation_prompt=True,
                 return_dict=True, return_tensors="pt")
@@ -631,33 +641,7 @@ class JevBackend(ModelBackend):
             logits, input_len = self._logits_after_prompt(
                 prompt_messages, question_images or None)
             prompt_tokens += input_len
-            if q.type == "noul":
-                labels: List[str] = list(_NOUL_LABELS)
-                candidates = [_label_token_candidates(self._tokenizer,
-                                                      label)
-                              for label in labels]
-            else:
-                labels = (list((q.criteria or {}).keys())
-                          if q.type == "choice"
-                          else [str(c) for c in (q.criteria or [])])
-                if not labels:
-                    raise ValueError(
-                        f"question `{key}` ({q.type}) carries no "
-                        "criteria")
-                candidates = [_label_token_candidates(self._tokenizer,
-                                                      _CHOICE_LETTERS[i])
-                              for i in range(len(labels))]
-            probs = _softmax(_label_scores(logits, candidates))
-            if q.type == "noul":
-                answers[key] = {"noul": probs[0]}  # labels are (yes, no)
-            elif q.type == "choice":
-                answers[key] = {"probabilities": dict(zip(labels, probs))}
-            else:  # score — the expected level over the ordered criteria
-                expected = sum(i * p for i, p in enumerate(probs))
-                answers[key] = {
-                    "score": expected,
-                    "level_probabilities": dict(zip(labels, probs)),
-                }
+            answers[key] = self._read_answer(key, q, logits)
         self.touch()
         completion_tokens = len(questions)
         usage = {
@@ -666,6 +650,150 @@ class JevBackend(ModelBackend):
             "total_tokens": prompt_tokens + completion_tokens,
         }
         return answers, usage
+
+    def _read_answer(self, key: str, q: Any,
+                     logits: Sequence[float]) -> Dict[str, Any]:
+        """One question's answer from the last-position logits of ITS
+        OWN forward: the label token sets (yes/no for noul, the option
+        LETTERS for choice/score — see ``_systemone_locked``), the max
+        logit per label, the softmax. THE one home of the probability
+        read — the single-item path, the pre-scheduler
+        ``_systemone_locked`` and the batched path all read through it.
+        Lock not needed — pure."""
+        if q.type == "noul":
+            labels: List[str] = list(_NOUL_LABELS)
+            candidates = [_label_token_candidates(self._tokenizer, label)
+                          for label in labels]
+        else:
+            labels = (list((q.criteria or {}).keys())
+                      if q.type == "choice"
+                      else [str(c) for c in (q.criteria or [])])
+            if not labels:
+                raise ValueError(
+                    f"question `{key}` ({q.type}) carries no "
+                    "criteria")
+            candidates = [_label_token_candidates(self._tokenizer,
+                                                  _CHOICE_LETTERS[i])
+                          for i in range(len(labels))]
+        probs = _softmax(_label_scores(logits, candidates))
+        if q.type == "noul":
+            return {"noul": probs[0]}  # labels are (yes, no)
+        if q.type == "choice":
+            return {"probabilities": dict(zip(labels, probs))}
+        # score — the expected level over the ordered criteria
+        expected = sum(i * p for i, p in enumerate(probs))
+        return {
+            "score": expected,
+            "level_probabilities": dict(zip(labels, probs)),
+        }
+
+    # --------------------------------------------- scheduler entry points
+    def answer_locked(self, job: SystemOneQuestionJob) -> SystemOneRead:
+        """ONE question's read — the request scheduler's single-item
+        path: exactly the per-question forward of
+        ``_systemone_locked`` (the question's own prompt; the answer
+        read from that forward's last-position logits). Lock held by
+        caller."""
+        images = self._decode_media(job.media)
+        prompt_messages, image_order = self._decision_prompt(
+            job.state, {job.key: job.question}, media_count=len(images))
+        question_images = (
+            [images[i] for i in image_order] if images else None)
+        logits, input_len = self._logits_after_prompt(
+            prompt_messages, question_images or None)
+        return SystemOneRead(
+            answer=self._read_answer(job.key, job.question, logits),
+            prompt_tokens=input_len)
+
+    def answer_many_locked(self, jobs: Sequence[SystemOneQuestionJob]
+                           ) -> List[SystemOneRead]:
+        """SEVERAL questions in ONE left-padded forward — the lane's
+        OPT-IN batched path (``batching.lanes.systemone.max_batch`` >
+        1; every job of a batch carries the same image count — the
+        lane's batch key). Each question stays its own prompt ROW with
+        its own conditioning, and its answer is read from that row's
+        last-position logits, exactly as a single read is.
+
+        The numerics differ from single-row forwards with the batch
+        composition (bf16 GEMM tiling): probabilities move by up to
+        ~0.011 (2026-11-30 probe) — a lane whose reads gate thresholds
+        stays single-item until they are re-validated batched.
+        ``logits_to_keep=1`` keeps the logits tensor at one position per
+        row: a 16-row batch's full-sequence logits are 4.8 GiB against
+        0.01 GiB. Lock held by caller."""
+        import torch
+
+        rows: List[Tuple[SystemOneQuestionJob, List[Dict[str, Any]],
+                         List[Any]]] = []
+        for job in jobs:
+            images = self._decode_media(job.media)
+            prompt_messages, image_order = self._decision_prompt(
+                job.state, {job.key: job.question}, media_count=len(images))
+            rows.append((job, prompt_messages,
+                         [images[i] for i in image_order]))
+        if rows[0][2]:
+            inputs = self._batched_media_inputs(rows)
+        else:
+            inputs = self._batched_text_inputs(
+                [messages for _job, messages, _images in rows])
+        with torch.inference_mode():
+            out = self._model(**inputs, logits_to_keep=1)
+        logits = out.logits[:, -1, :].float().cpu().tolist()
+        lengths = inputs["attention_mask"].sum(-1).tolist()
+        return [
+            SystemOneRead(
+                answer=self._read_answer(job.key, job.question, row_logits),
+                prompt_tokens=int(length))
+            for (job, _messages, _images), row_logits, length
+            in zip(rows, logits, lengths)]
+
+    def _batched_text_inputs(self, prompts: Sequence[List[Dict[str, Any]]]
+                             ) -> Dict[str, Any]:
+        """Text-only prompt rows → one LEFT-padded device batch (the
+        last position is every row's answer position; each row's real
+        tokens keep their relative offsets — RoPE is relative — so the
+        pads, masked out, change nothing a row attends to)."""
+        import torch
+
+        encoded = [
+            self._tokenizer.apply_chat_template(
+                self._messages_dicts(messages), tokenize=True,
+                add_generation_prompt=True, return_dict=True,
+                return_tensors="pt")
+            for messages in prompts]
+        lengths = [int(prompt["input_ids"].shape[-1]) for prompt in encoded]
+        width = max(lengths)
+        pad_id = int(self._tokenizer.pad_token_id
+                     or self._tokenizer.eos_token_id)
+        ids = torch.full((len(encoded), width), pad_id, dtype=torch.long)
+        mask = torch.zeros((len(encoded), width), dtype=torch.long)
+        for index, prompt in enumerate(encoded):
+            start = width - lengths[index]
+            ids[index, start:] = prompt["input_ids"][0]
+            mask[index, start:] = 1
+        return {"input_ids": ids.to(self._resolved_device),
+                "attention_mask": mask.to(self._resolved_device)}
+
+    def _batched_media_inputs(
+            self, rows: Sequence[Tuple[SystemOneQuestionJob,
+                                       List[Dict[str, Any]], List[Any]]]
+            ) -> Dict[str, Any]:
+        """Media prompt rows → one LEFT-padded device batch through the
+        processor's batched template call (the processor expands each
+        row's image parts into its image-token slots)."""
+        conversations = [self._fill_images(messages, images)
+                         for _job, messages, images in rows]
+        tokenizer = self._processor.tokenizer
+        side = tokenizer.padding_side
+        tokenizer.padding_side = "left"
+        try:
+            inputs = self._processor.apply_chat_template(
+                conversations, tokenize=True, add_generation_prompt=True,
+                return_dict=True, return_tensors="pt",
+                processor_kwargs={"padding": True})
+        finally:
+            tokenizer.padding_side = side
+        return {k: v.to(self._resolved_device) for k, v in inputs.items()}
 
     # --------------------------------------------------------------- status
     def _status_detail(self) -> dict:

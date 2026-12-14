@@ -47,7 +47,8 @@ class _MaCrossBase(RuleEntry):
     USES_TREND_SPLIT = True
 
     async def fetch_frame(self) -> pd.DataFrame:
-        return await fetch_ma_inputs(self.conn, self.sec_type, self.codes)
+        return await fetch_ma_inputs(self.read_conn, self.sec_type,
+                                     self.codes)
 
 
 class MaCrossReclaimEntry(_MaCrossBase):

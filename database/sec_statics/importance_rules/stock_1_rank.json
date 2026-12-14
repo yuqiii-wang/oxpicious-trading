@@ -1,5 +1,9 @@
 {
-  "comment": "Rank 1 stocks — heavyweights (max index weight 10-15% at seeding). Hand-curated.",
+  "comment": "Rank 1 stocks — heavyweights (max index weight 10-15% at seeding) plus all constituents of 000300 (沪深300) and 000688 (科创50), resolved dynamically from stats.sec_composition latest snapshots on every builds.classification.importance run (stocks in stock_0_rank.json keep rank 0). Hand-curated.",
+  "include_index_constituents": [
+    "000300",
+    "000688"
+  ],
   "codes": {
     "000100.SZ": "SZ",
     "000166.SZ": "SZ",

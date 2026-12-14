@@ -111,7 +111,8 @@ class CorrAnalysis(MarketBetaAnalysis):
                 unmapped = sorted(
                     set(self.code_args)
                     - {
-                        r["code"] for r in await conn.fetch(
+                        # SOURCE read (stats.sec_classification) — read conn.
+                        r["code"] for r in await self.read_conn.fetch(
                             "SELECT code FROM stats.sec_classification "
                             "WHERE type = 'index' AND code = ANY($1)",
                             self.code_args,

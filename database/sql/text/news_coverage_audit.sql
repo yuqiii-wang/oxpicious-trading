@@ -10,20 +10,21 @@
 --  bucket; every other value is the stats.sec_classification
 --  industry's own counts. Weekend/holiday articles roll FORWARD to the
 --  next trading day (the analysis._common.calendar_roll convention —
---  the same alignment text.news_text_daily reads, T+1-compatible).
+--  the same alignment text.news_text_daily uses, T+1-compatible).
 --
 --  Columns: n_articles counts EVERY text.news row (digested or not,
---  fake-verdict or not — the raw coverage basis the daily panel's
---  abnormal-flow flag reads); n_digested counts rows with a digestion
+--  fake-verdict or not — the raw coverage basis); n_digested counts
+--  rows with a digestion
 --  (sentiment present or NULL verdict included); n_fake counts rows
 --  whose digestion flagged is_fake_news.
 --
 --  Writer: text.news_audit's CoverageAuditStep (the --coverage
 --  toggle; incremental by missing article-bearing trading day with the
 --  audit's grace tail; --force truncates + full rebuild). The daily
---  panel (text.news_text_daily) READS this table for its
---  n_articles/flow basis — the 2026-11-22 coverage migration moved the
---  corpus scan out of the panel into the audit.
+--  panel's incremental run (text.news_text_daily) takes its article-day
+--  target set from the '000001' rollup row — its mood metrics read the
+--  digestions directly (the 2026-11-22 coverage migration moved the
+--  corpus scan out of the panel into the audit).
 -- ============================================================================
 -- kg entity (ns0 db_semantics_tables reads the payload below):
 -- description: Each trading day's news coverage audit per industry — article, digested and fake counts at the daily grain, with a whole-market rollup row.
@@ -51,9 +52,10 @@ COMMENT ON TABLE text.news_coverage_audit IS
   'Composite code, matching text.news_text_daily''s market '
   'scope_code); '''' is the untagged bucket. Weekend articles roll '
   'forward to the next trading day (the shared calendar-roll '
-  'convention). The daily panel (text.news_text_daily) reads this '
-  'table as its coverage/flow basis — the corpus scan lives HERE, not '
-  'in the panel (the 2026-11-22 coverage migration).';
+  'convention). The daily panel''s incremental run (text.news_text_daily) '
+  'reads the whole-market rollup row as its article-day probe — the '
+  'corpus scan lives HERE, not in the panel (the 2026-11-22 coverage '
+  'migration).';
 
 COMMENT ON COLUMN text.news_coverage_audit.date IS
   'The trading day the counts speak for. Articles publish on calendar '
@@ -67,8 +69,7 @@ COMMENT ON COLUMN text.news_coverage_audit.industry_id IS
 
 COMMENT ON COLUMN text.news_coverage_audit.n_articles IS
   'Every text.news row in scope for that (day, industry) — digested or '
-  'not, fake or not. The daily panel''s abnormal-flow flag '
-  '(text.news_text_daily.flow_af) reads exactly this column.';
+  'not, fake or not — the raw coverage basis.';
 
 COMMENT ON COLUMN text.news_coverage_audit.n_industries IS
   '''000001'' rollup rows only: the number of DISTINCT industry_id '

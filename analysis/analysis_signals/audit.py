@@ -125,8 +125,10 @@ def audit_family_rows(label: str, rules_rows: list[dict],
                         r.get("is_in_portfolio"), r.get("is_valid")))
     for h in history_rows:
         # the history row carries no validity flag — negative confidence
-        # IS the reject tier (rule_base emits negative bp only from
-        # reject_eval, whose cells are exactly the is_valid FALSE ones),
+        # IS the negative tier (rule_base emits negative bp from
+        # reject_eval, whose cells are exactly the is_valid FALSE ones;
+        # the no-action marks under their OWN 7000+ sub types ride the
+        # same sign convention — both register is_valid FALSE cells),
         # so the sign reconstructs the rule row's is_valid for the match
         is_valid = not (h.get("confidence") is not None
                         and h["confidence"] < 0)
@@ -303,35 +305,37 @@ async def audit_orphan_rows(conn, sec_type: str, label: str,
 # ------------------------------------------------------------- no-action
 def audit_no_action_rows(label: str, no_action_rows: list[dict],
                          history_rows: list[dict]) -> int:
-    """The NO-ACTION overlay tier's checks (11): every emitted row's
-    reason code decodes, its action is a real buy/sell (never wait —
-    the mark declines an action), its confidence is NEGATIVE, and —
-    the OVERLAY contract — its (code, sub type, date, action)
-    matches a POSITIVE fired row of the same run (a no-action row
-    without its positive twin is a standalone claim this tier must
-    never make)."""
-    from _common.labels import NO_ACTION_REASON_LABEL
+    """The NO-ACTION tier's checks (2026-12-13 migration): every
+    emitted mark — a history_signals row under its rule's OWN
+    signal_sub_type (the 7000+ block) — carries a REGISTERED
+    no-action sub code, a real buy/sell action (never wait — the mark
+    declines an action), a NEGATIVE confidence, and — the OVERLAY
+    contract — its (code, signal_type, date, action) matches a
+    POSITIVE fired row of the same run (a mark without its positive
+    twin is a standalone claim this tier must never make)."""
+    from _common.labels import NO_ACTION_SUB_TYPE_CODE
 
     from analysis.analysis_signals.engines.no_action import (
         positive_fired_rows,
     )
 
     bad: list[str] = []
-    fired_keys = {(r["code"], r["signal_sub_type"], r["date"],
+    sub_codes = set(NO_ACTION_SUB_TYPE_CODE.values())
+    fired_keys = {(r["code"], r["signal_type"], r["date"],
                    r["action"]) for r in positive_fired_rows(history_rows)}
     for i, r in enumerate(no_action_rows):
         where = f"row {i} ({r.get('code')}@{r.get('date')})"
-        if r.get("reason_code") not in NO_ACTION_REASON_LABEL:
-            bad.append(f"{where}: undecodable reason code "
-                       f"{r.get('reason_code')}")
+        if r.get("signal_sub_type") not in sub_codes:
+            bad.append(f"{where}: sub type {r.get('signal_sub_type')} "
+                       f"is not a registered no-action sub")
         if r.get("action") not in (0, 1):
             bad.append(f"{where}: action {r.get('action')} — the mark "
                        f"declines a real action, never wait")
         conf = r.get("confidence")
         if not isinstance(conf, int) or conf >= 0:
-            bad.append(f"{where}: confidence {conf} — the overlay tier "
+            bad.append(f"{where}: confidence {conf} — the tier "
                        f"carries negative bp only")
-        if (r.get("code"), r.get("signal_sub_type"), r.get("date"),
+        if (r.get("code"), r.get("signal_type"), r.get("date"),
                 r.get("action")) not in fired_keys:
             bad.append(f"{where}: no positive fired twin — the overlay "
                        f"contract broken (standalone claim)")

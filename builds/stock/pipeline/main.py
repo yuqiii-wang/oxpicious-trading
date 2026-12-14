@@ -44,6 +44,7 @@ from builds.stock._helpers import (
     _safe_columns,
     _safe_to_datetime,
     build_missing_rows,
+    collect_pe_loss_marks,
     estimate_missing_pe_async,
     fetch_pe_estimate_candidates,
     PE_ESTIMATE_MAX_MONTHS,
@@ -532,11 +533,31 @@ class StockPipeline:
             if combined_db is not None and len(combined_db) > 0:
                 batch_dates = sorted(set(combined_db["date"].tolist()))
             missing_rows = await fetch_pe_estimate_candidates(conn, batch_dates)
+            if code_filter:
+                # A single-stock build estimates only that stock. The
+                # candidate read is DATE-scoped while the loss marks come
+                # from this run's own source rows — the one code's — so
+                # another code's row on the date would be re-estimated
+                # blind (2026-12-05: a --date --code run re-estimated 32
+                # loss-maker rows the history repair had just nulled).
+                missing_rows = [row for row in missing_rows
+                                if row[1] == code_filter]
             if missing_rows:
+                # Loss-maker marks of this batch's source rows (the source
+                # published no usable PE: 市盈率 = 0 in the daily snapshot,
+                # a non-positive / blank 静态市盈率 on an SSE anchor row):
+                # those rows, and rows past such a mark, get no
+                # constant-EPS estimate (the estimator's rule).
+                loss_marks = collect_pe_loss_marks(combined_db, sse_pe_df)
+                n_loss_marked = sum(len(ds) for ds in loss_marks.values())
                 logger.info(f"    [ESTIMATE] Looking up last actual PE for {len(missing_rows):,} "
                       f"DB rows lacking pe (history range: {history_start} → {history_end}) …")
+                if n_loss_marked:
+                    logger.info(f"    [ESTIMATE] Loss-maker marks in this batch: "
+                          f"{n_loss_marked:,} row(s) across {len(loss_marks):,} code(s) "
+                          f"(source published no usable PE — never estimated)")
                 estimated_pe_map = await estimate_missing_pe_async(
-                    conn, missing_rows, history_start, history_end
+                    conn, missing_rows, history_start, history_end, loss_marks
                 )
                 n_estimated = len(estimated_pe_map)
                 n_no_baseline = len(missing_rows) - n_estimated

@@ -121,10 +121,13 @@ export function computeGexProfile(snap: OptionsRow[]): Record<number, number> {
   for (const row of snap) {
     let sigma = row.implied_vol;
     if (sigma == null || sigma <= 0) {
-      // Recompute IV if missing
+      // Recompute IV if missing. settle is yuan per share on the ETF
+      // venues — the same per-unit basis as S / K in yuan (the x10000
+      // "元/张" divisor this inherited shrank every ETF premium to ~0
+      // and was the greeks miscalibration fixed at the source 2026-12-09).
       const S = row.underlying_close / PRICE_SCALE;
       const K = row.strike_price / PRICE_SCALE;
-      const price = row.settle / CONTRACT_SIZE;
+      const price = row.settle;
       const T = row.days_to_expiry / 365;
       sigma = impliedVolDefault(price, S, K, T, row.option_type);
       if (sigma == null || !Number.isFinite(sigma) || sigma <= 0) continue;

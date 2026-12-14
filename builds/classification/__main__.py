@@ -46,6 +46,7 @@ import sys
 
 from _common.data_build import DataBuild
 from _common.log_setup import setup_logging
+from _common.non_daily_progress import ChunkPlan, ChunkProgress
 
 logger = setup_logging("classification")
 
@@ -53,9 +54,10 @@ from builds.classification.sector_industry.paths import CSV_DIR, JSON_DIR  # noq
 from builds.classification.sector_industry.csv_loader import (  # noqa: E402
     find_latest_csv, load_etf_index_csv)
 from builds.classification.sector_industry.json_io import load_json, save_json  # noqa: E402
-from builds.classification.sector_industry.owners import load_owners  # noqa: E402
+from builds.classification.sector_industry.issuers import load_issuers  # noqa: E402
 from builds.classification.sector_industry.build import SectorIndustryBuilder  # noqa: E402
 from builds.classification.sector_industry.upsert import SectorIndustryUpsert  # noqa: E402
+from builds.classification.sector_industry.macro import MacroClassificationBuilder  # noqa: E402
 from builds.classification.sector_industry.feeder_links import rebuild_etf_links  # noqa: E402
 
 
@@ -100,8 +102,8 @@ class ClassificationBuild(DataBuild):
         else:
             logger.info(f"    [JSON] No existing JSON — all indices will be classified by keyword rules")
 
-        # --- Load owners (sec_owners.json — curated ETF manager / company registry) ---
-        owners = load_owners()
+        # --- Load issuers (sec_issuers.json — curated ETF manager / company registry) ---
+        issuers = load_issuers()
 
         # --- Load CSV (ETF → index mapping) ---
         csv_path = find_latest_csv()
@@ -118,10 +120,22 @@ class ClassificationBuild(DataBuild):
             logger.info("\n[1/2] Connecting to database …")
             conn = await self.connect_db()
 
+        # --- Chunk ledger (monitor.non_daily_progress) — the run is one
+        #     bulk op, so the whole build is the single "run" chunk: a
+        #     killed / preempted repair shows interrupted in the monitor
+        #     and the next attempt re-runs it from its header (the
+        #     upserts are idempotent). --no-db has no ledger (nothing
+        #     to write it to). ---
+        progress: ChunkProgress | None = None
+        if conn is not None:
+            progress = ChunkProgress(conn, "builds.classification", "run")
+            await progress.begin(ChunkPlan(chunk_kind="run", chunks=["run"]))
+        success = False
+
         try:
             logger.info("\n[2/2] Building classification …")
             state = await SectorIndustryBuilder(conn).run(
-                etf_rows, prev_state=prev_state, owners=owners, verbose=True,
+                etf_rows, prev_state=prev_state, issuers=issuers, verbose=True,
                 reclassify_indices=self.args.reclassify)
 
             # --- Save JSON (indices only) ---
@@ -135,7 +149,7 @@ class ClassificationBuild(DataBuild):
             logger.info(f"      ETFs              : {len(state.get('etfs', {}))}")
             logger.info(f"      Stocks            : {len(state.get('stocks', []))} rows "
                   f"({len(set(s['code'] for s in state.get('stocks', [])))} codes)")
-            logger.info(f"      Owners            : {len(state.get('owners', []))}")
+            logger.info(f"      Issuers            : {len(state.get('issuers', []))}")
 
             # --- Upsert to DB ---
             if conn is not None:
@@ -144,7 +158,23 @@ class ClassificationBuild(DataBuild):
 
                 # --- ETF feeder links (联接基金 → target ETF, snapshot rebuild) ---
                 await rebuild_etf_links(conn, verbose=True)
+
+                # --- Macro classification (US + Global + CN macro series —
+                #     static JSON + live coverage, independent of the
+                #     equity state above) ---
+                await MacroClassificationBuilder(conn).run(verbose=True, force=self.args.force)
+
+            if progress is not None:
+                await progress.chunk_done("run")
+            success = True
+        except Exception as exc:
+            if progress is not None:
+                await progress.chunk_failed(
+                    "run", f"{type(exc).__name__}: {exc}")
+            raise
         finally:
+            if progress is not None:
+                await progress.finish(success=success)
             if conn is not None:
                 await conn.close()
 

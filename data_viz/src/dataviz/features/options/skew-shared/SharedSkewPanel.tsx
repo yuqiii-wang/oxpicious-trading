@@ -34,14 +34,11 @@
  * Options-implied BANDS layer (analysis.options_bands v2 — OI-MASS
  * CORRIDOR), shown behind the top-right "Bands On/Off" toggle: the gray
  * shaded corridor = strikes enclosing the central 80% of pooled chain OI
- * (OI-CDF P10..P90), with corridor-cross markers on the spot curve
- * (EXIT_LOW green below the line — snap-back-up side; EXIT_HIGH red
- * above; REENTER gray diamond). Validated: close <= P10 = 90% up over
- * the next 5 sessions (mean +4.5%); close >= P90 = 89% down; the legend
- * toggles the corridor and each marker class individually. AMPLIFIED
- * exits render bigger with a glow when the exchange had just extended
- * the strike grid the same way (>= 2 new strikes in the trailing 40
- * sessions, edge_sig) — a breach into freshly-listed price territory.
+ * (OI-CDF P10..P90), plus the chain-dominant wall-zone light shades
+ * (analysis.options_walls). SHADES ONLY since 2026-12-09 (user-directed
+ * "still see buy/sell markers, remove them"): the former corridor-cross
+ * marker classes (EXIT_LOW green ▲ / EXIT_HIGH red ▼ / REENTER gray ◆)
+ * are gone — the layer draws no markers.
  *
  * (The IV-smile pricing skew — 25Δ/10Δ risk reversal vs spot over
  * time — lives in spot-skew/SpotSkewTrendPanel; see
@@ -93,12 +90,10 @@ import type {
 } from "@shared/types";
 import type {
   GreekSkewMode,
-  SharedBandEvent,
   SharedCorridorPoint,
   SharedSkewHighlights,
   SharedSkewMode,
-  SharedWallZones,  SharedSkewSignalEvent,
-
+  SharedWallZones,
 } from "./types";
 import type { ECharts } from "echarts";
 import {
@@ -144,23 +139,6 @@ interface Props {
   /** Optional header action node (rendered in the ChartCard header's
    *  action slot — e.g. the trigger-days chip of the forecast overlay). */
   headerAction?: ReactNode;
-  /** SIGNAL-HISTORY MARKERS (the Options Signals page's marker layer —
-   *  the options_wall family's events from
-   *  analysis_signals.history_signals): when provided, the marker layer
-   *  IS in signal mode (these events on the spot curve: buy ▲ below /
-   *  sell ▼ above, the grey ◆ diamond for the gate-rejected no-action
-   *  records — the retired in-analysis/in-signal toggle's derived rule:
-   *  signal page = signal markers, everyone else = the corridor EXIT
-   *  markers). Keep the array identity STABLE across renders — the
-   *  option memo keys on it. Undefined = the plain panel (other
-   *  consumers unchanged). */
-  signalEvents?: readonly SharedSkewSignalEvent[];
-  /** WALL-SIDE EMPHASIS (the Options Signals panel's config-row
-   *  clicks): "call"/"put" draws that side's dominant wall zone BOLD
-   *  (and dims the other side) — and renders the wall layer even while
-   *  the Bands toggle is Off, so the interaction is self-sufficient.
-   *  Null = no emphasis. */
-  emphasizedWallSide?: "call" | "put" | null;
 }
 
 const GREEK_MODES: GreekSkewMode[] = [
@@ -171,7 +149,6 @@ const GREEK_MODES: GreekSkewMode[] = [
 
 /** Identity-stable empty defaults — keep the skewOption memo inputs
  * reference-clean when no band rows are loaded (ui-charts rule). */
-const NO_BAND_EVENTS: SharedBandEvent[] = [];
 const NO_CORRIDOR: SharedCorridorPoint[] = [];
 const NO_HL_DATES: readonly string[] = [];
 const NO_HL_SPANS: ReadonlyArray<{
@@ -230,8 +207,6 @@ export default function SharedSkewPanel({
   highlightHorizonDays = 1,
   onHighlightSettled,
   headerAction,
-  signalEvents,
-  emphasizedWallSide = null,
 }: Props) {
   const themeMode = useChartThemeMode();
   const underlyingCode = underlying;
@@ -425,39 +400,14 @@ export default function SharedSkewPanel({
     });
   }, [moneynessResp, spec, selectedDate, setDataZoom]);
 
-  // Corridor events: fresh crosses of the OI-mass corridor vs the prior
-  // session's corridor (EXIT_LOW / EXIT_HIGH / REENTER); markers need no
-  // price scaling — the builder joins them to the spec's spot values by
-  // date. sig = the edge-significance amplifier: this side's cross
-  // coincides with fresh same-side strike-grid expansion (>= 2 new
-  // strikes in the trailing 40 sessions, analysis.options_bands.edge_sig).
-  const bandEvents = useMemo<SharedBandEvent[]>(() => {
-    const out: SharedBandEvent[] = [];
-    for (const r of bandsRows) {
-      if (r.event === "EXIT_LOW" || r.event === "EXIT_HIGH"
-          || r.event === "REENTER") {
-        const amplified = r.edge_sig === "BOTH"
-          || (r.event === "EXIT_HIGH" && r.edge_sig === "UP")
-          || (r.event === "EXIT_LOW" && r.edge_sig === "DOWN");
-        out.push({
-          date: r.date,
-          side: r.event === "EXIT_LOW" ? "lower"
-            : r.event === "EXIT_HIGH" ? "upper" : "none",
-          kind: r.event,
-          spotPct: r.spot_pct,
-          lean: r.lean,
-          sig: amplified,
-          sigNewStrikes: r.event === "EXIT_HIGH" ? r.new_hi_40d
-            : r.event === "EXIT_LOW" ? r.new_lo_40d : null,
-        });
-      }
-    }
-    return out.length > 0 ? out : NO_BAND_EVENTS;
-  }, [bandsRows]);
-
   // OI-mass corridor bounds (OI-CDF P10/P90 strikes), price-scaled to
   // the chart unit (ETF venues store raw levels in 厘 — divide by
-  // PRICE_SCALE exactly like the spot series).
+  // PRICE_SCALE exactly like the spot series). The bands layer is
+  // shades-only since 2026-12-09 (user-directed "still see buy/sell
+  // markers, remove them"): the corridor-cross marker classes
+  // (EXIT_LOW / EXIT_HIGH / REENTER — the shared buy/sell triangles +
+  // the diamond) no longer draw, and options_bands' event columns are
+  // simply not read here any more.
   const corridor = useMemo<SharedCorridorPoint[]>(() => {
     const scale = (v: number | null): number | null =>
       v == null ? null : v / priceScale;
@@ -507,15 +457,11 @@ export default function SharedSkewPanel({
         selectedDate,
         zoom.start,
         zoom.end,
-        signalEvents !== undefined ? undefined
-          : showBandEvents ? bandEvents : undefined,
         showBandEvents ? corridor : undefined,
-        showBandEvents || emphasizedWallSide != null ? wallZones : undefined,
+        showBandEvents ? wallZones : undefined,
         highlights,
-        signalEvents,
-        emphasizedWallSide,
       ),
-    [spec, selectedDate, themeMode, zoom.start, zoom.end, showBandEvents, emphasizedWallSide, bandEvents, corridor, wallZones, highlights, signalEvents],
+    [spec, selectedDate, themeMode, zoom.start, zoom.end, showBandEvents, corridor, wallZones, highlights],
   );
 
   // "Overlay rendered" gate — the option rebuild CARRIES the highlight
@@ -636,14 +582,9 @@ export default function SharedSkewPanel({
   const docs = useDocs();
   const aiAskSpec = useMemo<AiAskSpec>(
     () => ({
-      // The signals page's in-signal instance (marker layer attached) maps
-      // to the options-signals item; the plain panel maps per mode.
-      insight:
-        signalEvents !== undefined
-          ? INSIGHT_PAGES.optionsSignals
-          : mode.startsWith("greek_")
-            ? INSIGHT_PAGES.greeks
-            : INSIGHT_PAGES.oiMoneynessSkew,
+      insight: mode.startsWith("greek_")
+        ? INSIGHT_PAGES.greeks
+        : INSIGHT_PAGES.oiMoneynessSkew,
       intro:
         mode === "oi_moneyness"
           ? docs.text("ui.options.skew.intro.oi-moneyness")
@@ -659,16 +600,13 @@ export default function SharedSkewPanel({
       state: {
         mode,
         convergence: showConvergence ? "shown" : "hidden",
-        bandEvents: showBandEvents ? "shown" : "hidden",
-        markers: signalEvents !== undefined
-          ? "signal-history (options_wall)"
-          : "corridor-events",
-        emphasizedWallSide,
+        bandsLayer: showBandEvents ? "shown" : "hidden",
+        markers: "none",
         selectedDate,
       },
       notes: docs.notes("ui.options.skew"),
     }),
-    [docs, underlyingCode, spec.meanSeriesName, mode, showConvergence, showBandEvents, emphasizedWallSide, signalEvents, selectedDate, priceUnit],
+    [docs, underlyingCode, spec.meanSeriesName, mode, showConvergence, showBandEvents, selectedDate, priceUnit],
   );
   const extraOptions = useMemo(() => [convOption] as const, [convOption]);
   const aiAskAddon = useAiAskAddon({
@@ -721,11 +659,10 @@ export default function SharedSkewPanel({
         />
         {/* Bands Show/Hide — absolute top-right (the corner the centered
             legend keeps free). Layer = the OI-mass corridor shade (central
-            80% of chain OI, gray) + corridor-cross markers on the spot
-            curve (EXIT_LOW green below / EXIT_HIGH red above / REENTER
-            gray diamond) + the chain-dominant wall-zone light shades
-            (CALL green / PUT red low→high bands with OI-weighted center
-            lines, analysis.options_walls). */}
+            80% of chain OI, gray) + the chain-dominant wall-zone light
+            shades (CALL green / PUT red low→high bands with OI-weighted
+            center lines, analysis.options_walls) — shades only, no
+            markers (the former corridor-cross triangles went 2026-12-09). */}
         <ToggleButtonGroup
           value={showBandEvents}
           exclusive

@@ -64,6 +64,7 @@ from downloads._common.data_definitions import (
     HostStatus,
     DEFAULT_SLEEP_SEC,
     DEFAULT_TIMEOUT,
+    RequestTally,
 )
 
 
@@ -463,6 +464,11 @@ class AntiBotProxy:
             config = antibot_config_for(service, request_type)
         self.config = config or AntiBotConfig()
         self._host_tracker = None
+        # One run's request-outcome counters — every request taken through
+        # this proxy lands here by its outcome (RequestTally). Nothing in
+        # the proxy reads it: the owning run judges it when it ends (the
+        # throttle verdict, downloads._common.gating.ThrottleVerdict).
+        self.tally = RequestTally()
         # Wait gate: requests taken through this proxy that no
         # caller-issued sleep() / sleep_range() has paced yet. A wait is
         # spent against one of these, so nothing waits before the first
@@ -572,6 +578,7 @@ class AntiBotProxy:
 
         # Check host blocking
         if self._host_tracker and self._host_tracker.is_blocked(url):
+            self.tally.record_blocked()
             if logger:
                 logger.warning("%sskipping request to blocked host: %s", log_tag, url)
             return None
@@ -617,6 +624,7 @@ class AntiBotProxy:
 
             # Handle 4xx errors (potential blocking)
             if 400 <= resp.status_code < 500:
+                self.tally.record(resp.status_code, failed=True)
                 if self._host_tracker:
                     self._host_tracker.record_error(url, resp.status_code, f"HTTP {resp.status_code}")
                 if logger:
@@ -629,6 +637,7 @@ class AntiBotProxy:
 
             resp.raise_for_status()
 
+            self.tally.record(resp.status_code, failed=False)
             record_http(url, resp.status_code, is_failed=False,
                         duration_ms=duration_ms,
                         service=self.audit_service)
@@ -645,6 +654,7 @@ class AntiBotProxy:
 
         except requests.RequestException as e:
             status_code = getattr(e.response, "status_code", None)
+            self.tally.record(status_code, failed=True)
             if status_code is not None and 400 <= status_code < 500 and self._host_tracker:
                 self._host_tracker.record_error(url, status_code, str(e))
             if logger:
@@ -658,6 +668,7 @@ class AntiBotProxy:
             # curl_cffi and other requests-like sessions raise their own
             # exception types; audit and suppress exactly like above so a
             # foreign session's failure mode can never differ.
+            self.tally.record(None, failed=True)
             if logger:
                 logger.warning("%sRequest failed: %s: %s", log_tag, type(e).__name__, e)
             record_http(url, None, is_failed=True,
@@ -721,10 +732,14 @@ class AntiBotProxy:
         time.sleep(max(0, sleep_time))
 
     def is_blocked(self, url: str) -> bool:
-        """Check if the host for the given URL is blocked."""
+        """Check if the host for the given URL is blocked. A True answer
+        is one request about to be withheld — counted in the tally."""
         if self._host_tracker is None:
             return False
-        return self._host_tracker.is_blocked(url)
+        blocked = self._host_tracker.is_blocked(url)
+        if blocked:
+            self.tally.record_blocked()
+        return blocked
 
     def unblock(self, url: str) -> None:
         """Unblock the host for the given URL."""
@@ -732,7 +747,11 @@ class AntiBotProxy:
             self._host_tracker.unblock(url)
 
     def record_error(self, url: str, status_code: int, reason: str = "") -> None:
-        """Record an error for the host of the given URL."""
+        """Record an error for the host of the given URL — a response the
+        proxy just RETURNED turned out unusable (an error HTML page served
+        as a success): it blocks the host like a wire failure would, and
+        the tally reclassifies that response as failed."""
+        self.tally.reclassify_failed(status_code)
         if self._host_tracker is not None:
             self._host_tracker.record_error(url, status_code, reason)
 

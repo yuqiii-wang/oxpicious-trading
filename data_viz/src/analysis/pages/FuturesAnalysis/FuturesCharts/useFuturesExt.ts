@@ -17,7 +17,7 @@ function toNestedMap(
   return map;
 }
 
-export function useFuturesExt(product: string) {
+export function useFuturesExt(product: string, refreshKey = 0) {
   const [extData, setExtData] = useState<FuturesExtResponse | null>(null);
   const [loadingExt, setLoadingExt] = useState(false);
   const [errorExt, setErrorExt] = useState<string | null>(null);
@@ -39,7 +39,7 @@ export function useFuturesExt(product: string) {
         setLoadingExt(false);
       });
     return () => { cancelled = true; };
-  }, [product]);
+  }, [product, refreshKey]);
 
   // Gap + correlation maps for chartOption (code -> date -> value)
   const gapMap = useMemo(

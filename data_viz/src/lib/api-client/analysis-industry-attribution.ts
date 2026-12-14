@@ -4,8 +4,6 @@ import type {
   IndustryAttributionBenchmarksResponse,
   BenchmarkPriceChartResponse,
   IndustryAttributionPriceSeriesResponse,
-  AllIndustriesAttributionResponse,
-  MemberIndexAttributionResponse,
   IndustryHypesAndDrainsResponse,
   IndustryStockAttributionResponse,
 } from "@shared/types";
@@ -64,11 +62,13 @@ export function fetchBenchmarkPriceChart(
 }
 
 /**
- * Fetch the non-this-industry price series for ONE (industry, benchmark) pair.
- * Returns benchmark close + benchmark_rolling + non_this_industry_price +
- * 5 rolling_Xdays_price columns (5/20/60/252/504) per date. Drives the
- * green/red shade overlay on the BenchmarkPriceChart — the frontend dropdown
- * picks which rolling window drives the shade.
+ * Fetch the non-this-industry price series for ONE (industry, benchmark)
+ * pair. Returns non_this_industry_rolling_60days_price +
+ * benchmark_shared_weight per date. Drives the green/red shade overlay +
+ * the trading-amount bar highlight on the BenchmarkPriceChart. (The
+ * benchmark close / rolling columns beyond the fixed 60d window were
+ * trimmed 2026-12-12 — the benchmark line comes from
+ * fetchBenchmarkPriceChart.)
  */
 export function fetchIndustryAttributionPriceSeries(
   industryId: string,
@@ -79,20 +79,6 @@ export function fetchIndustryAttributionPriceSeries(
   params.set("benchmark_code", benchmarkCode);
   return fetchJson<IndustryAttributionPriceSeriesResponse>(
     `/api/analysis/industry-attribution/non-this-industry-price?${params.toString()}`,
-  );
-}
-
-/** Fetch all industries' benchmark_shared_weight for a given benchmark+date.
- *  Drives the industry-level bar chart in "Benchmark Attribution" mode. */
-export function fetchAllIndustriesAttribution(
-  benchmarkCode: string,
-  date?: string | null,
-): Promise<AllIndustriesAttributionResponse> {
-  const params = new URLSearchParams();
-  params.set("benchmark_code", benchmarkCode);
-  if (date) params.set("date", date);
-  return fetchJson<AllIndustriesAttributionResponse>(
-    `/api/analysis/industry-attribution/all-industries?${params.toString()}`,
   );
 }
 
@@ -114,22 +100,6 @@ export function fetchIndustryHypesAndDrains(
   params.set("weighting", weighting);
   return fetchJson<IndustryHypesAndDrainsResponse>(
     `/api/analysis/industry-hypes-and-drains?${params.toString()}`,
-  );
-}
-
-/** Fetch all member indices' code_sec_shared_weight for a given
- *  industry+benchmark+date. Drives the per-industry bar charts. */
-export function fetchMemberIndexAttribution(
-  industryId: string,
-  benchmarkCode: string,
-  date?: string | null,
-): Promise<MemberIndexAttributionResponse> {
-  const params = new URLSearchParams();
-  params.set("industry_id", industryId);
-  params.set("benchmark_code", benchmarkCode);
-  if (date) params.set("date", date);
-  return fetchJson<MemberIndexAttributionResponse>(
-    `/api/analysis/industry-attribution/member-indices?${params.toString()}`,
   );
 }
 

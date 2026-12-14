@@ -28,6 +28,7 @@ import {
   fetchMovAveSpreadChartEma,
   fetchMovAveSpreadChartShared,
   fetchMovAveSpreadExtras,
+  fetchMovAveSpreadRsiPeriods,
   invalidateCacheForPrefix,
 } from "@/lib/api-client";
 import type {
@@ -39,6 +40,7 @@ import type {
 } from "@shared/types";
 import type { MaSpreadSecType } from "@shared/types";
 import type { ExtrasState } from "../types";
+import { rsiPeriodsKey } from "../constants";
 
 /**
  * The on-demand metric groups (MovAveSpreadMetric) → the ExtrasState key
@@ -48,9 +50,10 @@ import type { ExtrasState } from "../types";
  *   Trendlines row (extrema + the rebound audit) · rfest → the row's
  *   Est-levels toggle · streaks → the High/Low
  *   Streaks row · pxvol → the Px-Vol States row ·
- *   rsiranks → the RSI Trends section's pct row.
+ *   rsiranks → the RSI Trends section's pct row · money_flow → the
+ *   VWAP / MFI / CMF / A-D series (plumbed; no section picks it yet).
  */
-const METRIC_STATE_KEY: Record<MovAveSpreadMetric, "amtPairs" | "ohlc" | "rfEstimates" | "rfRebounds" | "highLowStreaks" | "priceVsAmt" | "ohlcGaps" | "rsiRanks" | "momentum" | "alignment"> = {
+const METRIC_STATE_KEY: Record<MovAveSpreadMetric, "amtPairs" | "ohlc" | "rfEstimates" | "rfRebounds" | "highLowStreaks" | "priceVsAmt" | "ohlcGaps" | "rsiRanks" | "momentum" | "alignment" | "moneyFlow"> = {
   amt: "amtPairs",
   ohlc: "ohlc",
   rfest: "rfEstimates",
@@ -61,6 +64,7 @@ const METRIC_STATE_KEY: Record<MovAveSpreadMetric, "amtPairs" | "ohlc" | "rfEsti
   rsiranks: "rsiRanks",
   momentum: "momentum",
   alignment: "alignment",
+  money_flow: "moneyFlow",
 };
 
 /** Called the moment the REQUIRED pairs block lands (loading flips off) —
@@ -118,6 +122,7 @@ export function useMaSpreadData(
   const handleAnalysisRunCompleted = useCallback(() => {
     invalidateCacheForPrefix("/api/analysis/mov-ave-spread/chart");
     invalidateCacheForPrefix("/api/analysis/mov-ave-spread/extras");
+    invalidateCacheForPrefix("/api/analysis/mov-ave-spread/rsi-periods");
     setRefreshKey((k) => k + 1);
   }, []);
 
@@ -158,6 +163,35 @@ export function useMaSpreadData(
   const ensureMetric = useCallback(
     (metric: MovAveSpreadMetric): Promise<void> => ensureMetrics([metric]),
     [ensureMetrics],
+  );
+
+  // The RSI "periods" unit mode's fetch-through: the incremental
+  // period count depends on the pct AND the windows' fill order, so a
+  // payload settled for another key refetches. Errors surface through
+  // metricError like the metric groups; the in-flight flag freezes the
+  // chart and rides the units row's spinner.
+  const [rsiPeriodsLoading, setRsiPeriodsLoading] = useState(false);
+  const ensureRsiPeriods = useCallback(
+    (pct: number, windows: readonly number[]): Promise<void> => {
+      const key = rsiPeriodsKey(pct, windows);
+      if (extras.rsiPeriods?.key === key) return Promise.resolve();
+      setRsiPeriodsLoading(true);
+      setMetricError(null);
+      return fetchMovAveSpreadRsiPeriods(code, secType, pct, windows)
+        .then((d) => {
+          setExtras((prev) => ({
+            ...prev,
+            rsiPeriods: { key, pct: d.meta?.pct ?? pct, windows: [...windows], periods: d.periods, meta: d.meta },
+          }));
+        })
+        .catch((e: Error) => {
+          setMetricError(e.message);
+        })
+        .finally(() => {
+          setRsiPeriodsLoading(false);
+        });
+    },
+    [extras.rsiPeriods, code, secType],
   );
 
   // Fetch the chart blocks on mount and whenever the code/sec_type changes.
@@ -249,6 +283,8 @@ export function useMaSpreadData(
     metricError,
     ensureMetric,
     ensureMetrics,
+    ensureRsiPeriods,
+    rsiPeriodsLoading,
     handleAnalysisRunCompleted,
   };
 }

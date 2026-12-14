@@ -24,6 +24,11 @@ class StepRun:
     conn: asyncpg.Connection
     # mov_ave_spread always opens the pool (pool_size = --max-concurrent).
     pool: asyncpg.Pool
+    # The parent's lag-gated routed read connection (DataAnalysis.read_conn
+    # — replica while its WAL backlog is small, else the primary): the
+    # steps' SOURCE-table fetches ride it; every own-target planner /
+    # read-after-write read keeps ``conn`` (database/REPLICA_SYNC.md).
+    read_conn: Optional[asyncpg.Connection]
     force: bool
     max_concurrent: int
     # Single-code (--code) mode: recompute ALL dates for this code only.

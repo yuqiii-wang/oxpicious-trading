@@ -34,6 +34,7 @@ from _common.db_commons import (
     get_db_connection,
 )
 
+from ._ledger import IntradayBarProgress
 from ._model import AssetStream, CSV_COLUMNS, CLOSE_TIME
 
 logger = setup_logger("stream_sse")
@@ -132,6 +133,16 @@ class StreamIo:
             bulk_upsert(conn, asset.identity_table, uniq, ["date", "code"])
         if bar_rows:
             bulk_upsert(conn, asset.intraday_table, bar_rows, ["date", "code", "time"])
+            # advance the completeness ledger per date written — the
+            # CSV-backfill guard reads it instead of re-aggregating the
+            # intraday table (see _ledger.py); a failed advance only
+            # costs one re-verified cycle, so it never breaks the load.
+            by_date: dict = {}
+            for r in bar_rows:
+                by_date.setdefault(r["date"], []).append(r)
+            ledger = IntradayBarProgress()
+            for d, rows in by_date.items():
+                ledger.note_loaded(conn, asset, d, rows)
 
     @staticmethod
     async def _fetch_progress_row_async(asset, trade_date) -> dict:

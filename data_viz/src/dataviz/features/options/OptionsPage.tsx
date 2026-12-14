@@ -30,9 +30,15 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import SnapshotControls, { autoDeriveSnapshots } from "@/components/SnapshotControls";
+import { autoDeriveSnapshots } from "@/components/SnapshotControls";
 import StatTable from "@/components/StatTable";
-import RefreshButton from "@/components/RefreshButton";
+import { DateSelector } from "@/shared/components/date-selector";
+import {
+  SecNavShell,
+  useSecNav,
+  createOptionsThemesSource,
+  type SecNavThemesSource,
+} from "@/shared/components/sec-nav";
 import { BaseChart, useChartThemeMode } from "@/shared/charts/base-chart";
 import VolSmilePanel from "@/dataviz/features/options/VolSmilePanel";
 import SpotSkewTrendPanel from "@/dataviz/features/options/spot-skew/SpotSkewTrendPanel";
@@ -46,14 +52,13 @@ import {
   fetchEtfOhlcv,
   fetchOptionsSnapshotRows,
   fetchOptionsWalls,
-  fetchUnderlyings,
   invalidateCacheForPrefix,
   venueToTargetType,
+  type OptionsVenue,
 } from "@/lib/api-client";
 import { useStore } from "@/store/filters";
 import type {
   EtfOhlcvResponse,
-  OptionsUnderlying,
   OptionsWallsResponse,
 } from "@shared/types";
 import { UNDERLYING_LABELS } from "@/theme/chart-palette";
@@ -65,34 +70,44 @@ import {
   useOptionsSnapshotRows,
 } from "@/dataviz/features/options/data-hooks";
 
+const OPTIONS_THEMES_SOURCES: { options: SecNavThemesSource } = {
+  options: createOptionsThemesSource(),
+};
+
 export default function OptionsPage() {
-  const underlyingCode = useStore((s) => s.underlyingCode);
+  const storeVenue = useStore((s) => s.optionsVenue);
+  const setOptionsVenue = useStore((s) => s.setOptionsVenue);
   const setUnderlyingCode = useStore((s) => s.setUnderlyingCode);
-  const optionsVenue = useStore((s) => s.optionsVenue);
   const themeMode = useChartThemeMode();
   const snapshotDates = useStore((s) => s.snapshotDates);
   const setSnapshotDates = useStore((s) => s.setSnapshotDates);
-  const optionsTargetType = venueToTargetType(optionsVenue);
 
-  const [underlyings, setUnderlyings] = useState<OptionsUnderlying[]>([]);
+  const nav = useSecNav({
+    themesSources: OPTIONS_THEMES_SOURCES,
+    defaultSecType: "options",
+    defaultExchange: storeVenue,
+    dataLabel: "options",
+    onInvalidateCache: () => invalidateCacheForPrefix("/api/szse-options/"),
+  });
+
+  const optionsVenue = (nav.exchange ?? storeVenue) as OptionsVenue;
+  const underlyingCode = nav.searchCode ?? "";
+  const optionsTargetType = venueToTargetType(optionsVenue);
+  const refreshKey = nav.refreshKey;
+
+  // Keep shared store in sync for child panels (VolIndexPanel / SpotSkewTrendPanel)
+  // and cross-page navigation.
+  useEffect(() => {
+    setOptionsVenue(optionsVenue);
+  }, [optionsVenue, setOptionsVenue]);
+  useEffect(() => {
+    if (underlyingCode) setUnderlyingCode(underlyingCode);
+  }, [underlyingCode, setUnderlyingCode]);
+
   const [wallsData, setWallsData] = useState<OptionsWallsResponse | null>(null);
   const [ohlcv, setOhlcv] = useState<EtfOhlcvResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [ohlcMode, setOhlcMode] = useState<OhlcMode>("percentage");
-  const [refreshKey, setRefreshKey] = useState(0);
-
-  // Load underlyings list once (and on refresh / venue change).
-  useEffect(() => {
-    fetchUnderlyings(optionsTargetType, optionsVenue)
-      .then((list) => {
-        setUnderlyings(list);
-        if (list.length > 0 && !list.some((u) => u.code === underlyingCode)) {
-          setUnderlyingCode(list[0].code);
-        }
-      })
-      .catch((e: Error) => setError(e.message));
-  }, [optionsVenue, optionsTargetType, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Per-plot #1: the trading-date index (date picker + caption). Default
   // the selected date to the latest session once it arrives.
@@ -118,20 +133,31 @@ export default function OptionsPage() {
 
   // Per-plot #3: history-wide wall-panel axes — fetched once per
   // underlying/venue (it never varies with the selected date).
-  const { axes } = useOptionsSnapshotAxes(underlyingCode, optionsTargetType, optionsVenue, refreshKey);
+  const { axes, loading: axesLoading } = useOptionsSnapshotAxes(underlyingCode, optionsTargetType, optionsVenue, refreshKey);
 
   // Underlying OHLCV + zone walls — light fetches, optional context for
   // their panels (walls missing ≠ page failure).
+  const [ohlcvLoading, setOhlcvLoading] = useState(false);
   useEffect(() => {
+    if (!underlyingCode) {
+      setOhlcv(null);
+      setWallsData(null);
+      setOhlcvLoading(false);
+      return;
+    }
     let cancelled = false;
     setOhlcv(null);
     setWallsData(null);
+    setOhlcvLoading(true);
     fetchEtfOhlcv(underlyingCode, null, null, optionsTargetType)
       .then((ohlc) => {
         if (!cancelled) setOhlcv(ohlc);
       })
       .catch(() => {
         if (!cancelled) setOhlcv(null);
+      })
+      .finally(() => {
+        if (!cancelled) setOhlcvLoading(false);
       });
     fetchOptionsWalls(underlyingCode)
       .then((walls) => {
@@ -144,11 +170,6 @@ export default function OptionsPage() {
       cancelled = true;
     };
   }, [underlyingCode, optionsTargetType, refreshKey]);
-
-  const handleRefresh = () => {
-    invalidateCacheForPrefix("/api/szse-options/");
-    setRefreshKey((k) => k + 1);
-  };
 
   // Auto-derive snapshot dates once the date index arrives (only if all 4 are blank)
   useEffect(() => {
@@ -197,129 +218,151 @@ export default function OptionsPage() {
 
   const underlyingName =
     UNDERLYING_LABELS[underlyingCode] ??
-    underlyings.find((u) => u.code === underlyingCode)?.name ??
+    nav.findItemName(underlyingCode) ??
     underlyingCode;
 
   const loading = datesInfo.loading;
 
-  return (
-    <Stack spacing={2}>
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 2, flexWrap: "wrap" }}>
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 700 }}>
-            Options
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {underlyingName} ({underlyingCode}) —{" "}
-            {optionsVenue === "CFFEX"
-              ? "CFFEX index options"
-              : optionsVenue === "SSE"
-                ? "SSE ETF options"
-                : "SZSE ETF options"}{" "}
-            analytics
-            dashboard
-          </Typography>
-        </Box>
-        <RefreshButton
-          onClick={handleRefresh}
-          loading={loading}
-          label="Refresh"
-          tooltip="Refresh options + OHLCV + underlyings (bypass cache)"
-        />
-      </Box>
+  const subtitle = (
+    <>
+      {underlyingName} ({underlyingCode || "—"}) —{" "}
+      {optionsVenue === "CFFEX"
+        ? "CFFEX index options"
+        : optionsVenue === "SSE"
+          ? "SSE ETF options"
+          : "SZSE ETF options"}{" "}
+      analytics dashboard
+    </>
+  );
 
-      <SnapshotControls
-        underlyings={underlyings}
+  const snapshotDateBar = (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 1.5,
+        flexWrap: "wrap",
+        p: 1.5,
+        bgcolor: "background.paper",
+        border: "1px solid",
+        borderColor: "divider",
+        borderRadius: 1.5,
+      }}
+    >
+      <Typography variant="subtitle2" sx={{ fontWeight: 600, minWidth: 110 }}>
+        Snapshot Date
+      </Typography>
+      <DateSelector
         dates={datesInfo.dates}
-        selectedDate={selectedDate}
-        onSelectedDateChange={setSelectedDate}
+        value={selectedDate || null}
+        label="Select date"
+        minWidth={180}
+        onChange={(v) => setSelectedDate(v ?? "")}
       />
+      <Typography variant="caption" color="text.secondary">
+        Controls Volatility Smile + Market Interest Wall only — trend plots use full history
+      </Typography>
+    </Box>
+  );
 
-      {loading && (
-        <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
-          <CircularProgress size={32} />
-        </Box>
-      )}
-      {error && (
-        <Alert severity="error" variant="filled">
-          Failed to load options data: {error}
-        </Alert>
-      )}
-      {datesInfo.error && (
-        <Alert severity="error" variant="filled">
-          Failed to load options dates: {datesInfo.error}
-        </Alert>
-      )}
-      {!loading && !error && (
-        <>
-          {datesInfo.dates.length === 0 ? (
-            <Alert severity="warning">No options data available.</Alert>
-          ) : (
-            <>
-              <Typography variant="caption" color="text.secondary">
-                {datesInfo.rowCount} option contracts · {datesInfo.dates.length} trading days ·{" "}
-                {snapshotDates.filter((sd) => sd.date).length}/{snapshotDates.length} snapshots in table ·{" "}
-                {datesInfo.dates[0] ?? "—"} → {datesInfo.dates[datesInfo.dates.length - 1] ?? "—"}
-              </Typography>
+  return (
+    <SecNavShell
+      nav={nav}
+      title="Options"
+      subtitle={subtitle}
+      secTypes={["options"]}
+      refreshTooltip="Refresh options + OHLCV + underlyings (bypass cache)"
+      hideContentWhileLoading={false}
+    >
+      <Stack spacing={2}>
+        {snapshotDateBar}
+        {loading && (
+          <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
+            <CircularProgress size={32} />
+          </Box>
+        )}
+        {datesInfo.error && (
+          <Alert severity="error" variant="filled">
+            Failed to load options dates: {datesInfo.error}
+          </Alert>
+        )}
+        {!loading && underlyingCode && (
+          <>
+            {datesInfo.dates.length === 0 ? (
+              <Alert severity="warning">No options data available.</Alert>
+            ) : (
+              <>
+                <Typography variant="caption" color="text.secondary">
+                  {datesInfo.rowCount} option contracts · {datesInfo.dates.length} trading days ·{" "}
+                  {snapshotDates.filter((sd) => sd.date).length}/{snapshotDates.length} snapshots in table ·{" "}
+                  {datesInfo.dates[0] ?? "—"} → {datesInfo.dates[datesInfo.dates.length - 1] ?? "—"}
+                </Typography>
 
-              <StatTable statsList={snapshotStats} />
+                <StatTable statsList={snapshotStats} />
 
-              {snapshotLoading && (
-                <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
-                  <CircularProgress size={24} />
-                </Box>
-              )}
+                {snapshotLoading && (
+                  <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
+                    <CircularProgress size={24} />
+                  </Box>
+                )}
+                {axesLoading && (
+                  <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
+                    <CircularProgress size={24} />
+                  </Box>
+                )}
 
-              <VolSmilePanel
-                rows={snapshotRows}
-                selectedDate={selectedDate}
-              />
-              <SpotSkewTrendPanel
-                selectedDate={selectedDate}
-                onDateChange={setSelectedDate}
-                underlyingCode={underlyingCode}
-              />
-              <VolIndexPanel />
-              <SharedSkewPanel
-                mode="oi_moneyness"
-                underlying={underlyingCode}
-                targetType={optionsTargetType}
-                exchange={optionsVenue}
-                selectedDate={selectedDate}
-                onDateChange={setSelectedDate}
-                reloadKey={refreshKey}
-              />
-              <MarketInterestWallPanel
-                rows={snapshotRows}
-                selectedDate={selectedDate}
-                unifiedStrikes={axes?.strikes ?? []}
-                expiryMonths={axes?.expiry_months ?? []}
-                underlyingCode={underlyingCode}
-              />
-              <OptionsTrendPanel
-                underlying={underlyingCode}
-                targetType={optionsTargetType}
-                exchange={optionsVenue}
-                walls={wallsData?.rows ?? []}
-                reloadKey={refreshKey}
-              />
+                <VolSmilePanel
+                  rows={snapshotRows}
+                  selectedDate={selectedDate}
+                />
+                <SpotSkewTrendPanel
+                  selectedDate={selectedDate}
+                  onDateChange={setSelectedDate}
+                  underlyingCode={underlyingCode}
+                />
+                <VolIndexPanel />
+                <SharedSkewPanel
+                  mode="oi_moneyness"
+                  underlying={underlyingCode}
+                  targetType={optionsTargetType}
+                  exchange={optionsVenue}
+                  selectedDate={selectedDate}
+                  onDateChange={setSelectedDate}
+                  reloadKey={refreshKey}
+                />
+                <MarketInterestWallPanel
+                  rows={snapshotRows}
+                  selectedDate={selectedDate}
+                  unifiedStrikes={axes?.strikes ?? []}
+                  expiryMonths={axes?.expiry_months ?? []}
+                  underlyingCode={underlyingCode}
+                />
+                <OptionsTrendPanel
+                  underlying={underlyingCode}
+                  targetType={optionsTargetType}
+                  exchange={optionsVenue}
+                  walls={wallsData?.rows ?? []}
+                  reloadKey={refreshKey}
+                />
 
-              <BaseChart
-                title="ETF Price & Volume"
-                subtitle="OHLC + volume (price-up green / price-down red)"
-                height={340}
-                headerAction={<OhlcModeToggle value={ohlcMode} onChange={setOhlcMode} />}
-                option={
-                  ohlcv && ohlcv.rows.length > 0
-                    ? buildOhlcOption(ohlcv, themeMode, ohlcMode)
-                    : null
-                }
-                emptyText="No ETF OHLCV data available for this underlying."
-              />
-            </>
-          )}
-        </>
-      )}
-    </Stack>
+                <BaseChart
+                  title="ETF Price & Volume"
+                  subtitle="OHLC + volume (price-up green / price-down red)"
+                  height={340}
+                  headerAction={<OhlcModeToggle value={ohlcMode} onChange={setOhlcMode} />}
+                  loading={ohlcvLoading}
+                  option={
+                    ohlcv && ohlcv.rows.length > 0
+                      ? buildOhlcOption(ohlcv, themeMode, ohlcMode)
+                      : null
+                  }
+                  emptyText="No ETF OHLCV data available for this underlying."
+                />
+              </>
+            )}
+          </>
+        )}
+      </Stack>
+    </SecNavShell>
   );
 }

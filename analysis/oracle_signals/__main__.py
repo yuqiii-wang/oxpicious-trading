@@ -111,7 +111,8 @@ Modes:
     WEEKLY_GATE_DAYS gate + the analysis_weekly tier are retired;
     with hindsight the local max/min are known once a bar has its 2
     right-side confirmation bars, so there is nothing to wait for).
-  --force: purge the sec_type's rows + full recompute.
+  --force: purge the sec_type's rows + full recompute (a narrowed
+    --code / --codes scope purges ONLY the scoped codes' rows).
   --code CODE: recompute ALL rows for one security (the UI
     per-security rebuild path).
 """
@@ -125,6 +126,7 @@ import time
 from _common.code_scope import CodeScope, TEST_INDEX_CODES
 from _common.labels import SEC_TYPE_CODE
 from _common.log_setup import setup_logging
+from _common.non_daily_progress import ChunkPlan, ChunkProgress
 
 from _common.data_analysis import DataAnalysis
 from _common.db_commons import (
@@ -147,6 +149,7 @@ logger = setup_logging("oracle_signals")
 
 
 TABLE = "analysis.oracle_signals"
+SERVICE = "analysis.oracle_signals"
 ANALYSIS_NAME = "oracle_signals"
 ANALYSIS_DESCRIPTION = (
     "Hindsight oracle actions at the local extremes for every index "
@@ -222,7 +225,9 @@ class OracleAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
-        self.add_sec_type_arg(parser)
+        self.add_sec_type_arg(
+            parser, choices=(*config.SEC_TYPE_SOURCES, "debt"),
+        )
         self.add_code_arg(parser)
         CodeScope.add_arg(parser)
 
@@ -258,13 +263,31 @@ class OracleAnalysis(DataAnalysis):
         logger.info("=" * 78)
 
         n_total = 0
-        for sec_type in sec_types:
-            n_total += await self._run_sec_type(sec_type, t0)
-        await self.upsert_identity(
-            ANALYSIS_NAME, ANALYSIS_NAME, ANALYSIS_DESCRIPTION)
-        logger.info("[done] %s row(s) written across %d sec_type(s) "
-                    "(%.1fs).", f"{n_total:,}", len(sec_types),
-                    time.time() - t0)
+        # The chunk ledger (monitor.non_daily_progress): one chunk per
+        # sec_type slice (each slice reads its own source, re-decides and
+        # writes its own idempotent diff) — a killed / preempted run
+        # resumes past its done sec_types
+        progress = ChunkProgress(self.conn, SERVICE, "source")
+        resume = await progress.begin(ChunkPlan(
+            chunk_kind="source", chunks=list(sec_types)))
+        success = False
+        try:
+            for sec_type in resume.todo:
+                try:
+                    n_total += await self._run_sec_type(sec_type, t0)
+                except Exception as exc:
+                    await progress.chunk_failed(
+                        sec_type, f"{type(exc).__name__}: {exc}")
+                    raise
+                await progress.chunk_done(sec_type)
+            await self.upsert_identity(
+                ANALYSIS_NAME, ANALYSIS_NAME, ANALYSIS_DESCRIPTION)
+            logger.info("[done] %s row(s) written across %d sec_type(s) "
+                        "(%.1fs).", f"{n_total:,}", len(sec_types),
+                        time.time() - t0)
+            success = True
+        finally:
+            await progress.finish(success=success)
 
     async def _resolve_codes(self, sources: OracleSources,
                              sec_type: str) -> list[str]:
@@ -278,7 +301,8 @@ class OracleAnalysis(DataAnalysis):
             # 'test' never reaches a non-index sec_type (the guard in
             # _run_sec_type skips it first — the test scope is the 10
             # named indices, index only); explicit codes pass.
-            return sorted(await self.scope.resolve(self.conn, sec_type))
+            # SOURCE resolution (stats base table) — read conn.
+            return sorted(await self.scope.resolve(self.read_conn, sec_type))
         if sec_type == "debt":
             return await sources.resolve_debt_universe()
         return await sources.resolve_universe()
@@ -296,7 +320,10 @@ class OracleAnalysis(DataAnalysis):
                         sec_type, len(TEST_INDEX_CODES))
             return 0
         sec_code = SEC_TYPE_CODE[sec_type]
-        sources = OracleSources(self.conn, sec_type, codes=[])
+        # SOURCE reads (closes / universes — all stats.*) ride the
+        # lag-gated read conn; the diff's existing_decisions read (own
+        # table) and the writes stay on self.conn.
+        sources = OracleSources(self.read_conn, sec_type, codes=[])
         codes = await self._resolve_codes(sources, sec_type)
         sources.codes = codes
         if not codes:
@@ -349,8 +376,24 @@ class OracleAnalysis(DataAnalysis):
         if self.args.force:
             # Scoped force clear: DELETE only this sec_type's rows (a
             # TRUNCATE would wipe sec_types this run does not rebuild
-            # — the multi-sec_type contract).
-            await self.delete_sec_type_rows(TABLE, [sec_code])
+            # — the multi-sec_type contract). A NARROWED scope
+            # (--code / --codes) purges only the codes it recomputes —
+            # the sec_type-wide DELETE would wipe every other code's
+            # rows and write back just the scoped slice (2026-12-14:
+            # --codes 000867 000869 --force deleted all 133,997 index
+            # rows and rewrote 2 codes).
+            if self.args.code or not self.scope.is_all:
+                from _common.db_commons import chunked_purge_async
+
+                n_purged = await chunked_purge_async(
+                    self.conn, TABLE,
+                    where_sql="sec_type = $1 AND code = ANY($2::text[])",
+                    params=(sec_code, list(codes)),
+                )
+                logger.info("[%s] narrowed force: purged %s row(s) for "
+                            "%d code(s).", tag, f"{n_purged:,}", len(codes))
+            else:
+                await self.delete_sec_type_rows(TABLE, [sec_code])
             n = await copy_frame_chunked_async(
                 self.conn, TABLE, frame,
                 columns=OUT_COLUMNS,

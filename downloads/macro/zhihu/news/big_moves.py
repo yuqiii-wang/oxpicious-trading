@@ -14,10 +14,14 @@ days and widens them:
             question is about) through the sql view
             ``downloads/macro/zhihu/news/big_moves/big_move_days`` and
             keeps the dates whose |change| reaches the floor
-            (``BIG_MV_CHANGE_PCT``, 2%). The current day's bar is stored
-            by the index build, which runs AFTER this crawl's nightly
-            tier, so a big move is observed from the NEXT run on — the
-            date is still inside the force-refresh lookback then.
+            (``BIG_MV_CHANGE_PCT``, 2%). The crawl moved into the
+            news_daily tier 2026-11-28 — AFTER builds_daily's index
+            build in the chain — so a same-day big move is observable
+            the SAME night now (this doc long claimed the index build
+            ran after this crawl — true only in the downloads_daily
+            days, when the observation always lagged a day; the
+            force-refresh lookback then carried each date to the next
+            run).
   ladder  — the bigger the move, the more extra queries
             (:data:`BIG_MV_LADDER`): >= 2% the first 3 asks, >= 3% the
             first 4, >= 4% all 5 — each direction-worded (大涨 / 大跌,
