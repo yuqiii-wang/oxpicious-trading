@@ -61,6 +61,14 @@ Pipeline
       analysis.mov_ave_spreads_roof_floor_rebounds. WHOLESALE rebuild
       per sec_type (outcomes depend on post-event data). Reuses the
       same DB connection + source DataFrame.
+  8e. INTERNAL STEP: compute the rolling N-day HIGH / LOW (one WIDE row
+      per (code, date): for W ∈ {20, 60, 120, 252} trading days the
+      window's max intraday high / min intraday low, the close's
+      position inside the range and the trading days back to the latest
+      bar that set each extreme — FULL windows only, NULL before a code
+      has W bars) from the SAME source data ->
+      analysis.mov_ave_high_low (see steps/high_low.py). Reuses the
+      same DB connection + source DataFrame.
   9. INTERNAL STEP: compute trading-amount liquidity-impact ratios
      (6 slope ratios + range ratio + overnight-gap ratio + MA5 versions)
      from the SAME source data -> analysis.mov_ave_trading_amt_ratios
@@ -153,6 +161,32 @@ Default (incremental) mode:
   --backfill targets EVERY missing date — the one-time convergence for
   a table newer than the history it covers (slow by design).
 
+--archive mode (user-directed 2026-12-16, _common.archive_compare):
+  The FULL-history per-code key compare — the sec_type's identity table
+  (the source-of-record the fetch pre-filter reads) vs the CORE detail
+  table, key (date, code), key-grain only (the targets are derived
+  metrics). Every missing (code, date) pair ANYWHERE in history —
+  interior holes the default bounded gap scan never sees included —
+  becomes the compute plan, driven through the SAME per-sec_type pass
+  the incremental / --backfill path uses, restricted to the plan's
+  codes (loaded past the recency pre-filter — the window is a
+  freshness gate, archive repairs history) and to the plan's dates.
+  Because every derived column of this family is recomputed from the
+  FULL per-code source history inside the same pass (slopes / σ /
+  trailing stats are functions of the source series, never of prior
+  target rows), filling exactly the plan's keys is complete — no
+  restatement from each code's earliest affected date is needed (the
+  task's own incremental per-code semantics). Db-only rows are
+  reported by the plan, never deleted. Mutually exclusive with
+  --force / --date (central validation) and --code (--code already
+  rebuilds the security's whole history, the plan would decide
+  nothing). --backfill composes: the plan is already the full-history
+  target set for the core tables, so the flag changes nothing there
+  (the plan's codes are the run's compute set either way); it only
+  ever lifted the INTERNAL steps' own increment bound — which --archive
+  lifts too (StepRun.backfill), so the steps' own backlog converges
+  under either flag.
+
 --steps mode:
   Run only the named internal steps (comma-separated ``detail_name`s,
   e.g. ``--steps mov_ave_money_flow``; default: all of them) — the
@@ -224,6 +258,7 @@ from analysis.mov_ave_spread.steps import (
     EmaStep,
     HighLowPctStep,
     HighLowPctStreaksStep,
+    HighLowStep,
     HolidayStep,
     MomentumStep,
     MoneyFlowStep,
@@ -258,6 +293,7 @@ class MovAveSpreadAnalysis(DataAnalysis):
         OhlcGapsStep(),
         RoofFloorEstimateStep(),
         RoofFloorReboundStep(),
+        HighLowStep(),
         TradingAmtStep(),
         TradingAmtRatiosStep(),
         MomentumStep(),
@@ -271,6 +307,7 @@ class MovAveSpreadAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         self.add_sec_type_arg(parser)
         self.add_max_concurrent_arg(parser)
         self.add_code_arg(parser)
@@ -294,6 +331,15 @@ class MovAveSpreadAnalysis(DataAnalysis):
     def apply_args(self) -> None:
         if self.args.code and self.args.force:
             logger.error("ERROR: --code and --force are mutually exclusive.")
+            sys.exit(2)
+        if self.args.code and self.args.archive:
+            # --archive vs --code is not centrally validated (only
+            # --force / --date are): --code mode already deletes +
+            # recomputes the security's WHOLE history, so the archive
+            # plan would decide nothing extra.
+            logger.error("ERROR: --code and --archive are mutually "
+                         "exclusive (--code already rebuilds the "
+                         "security's whole history).")
             sys.exit(2)
         self._apply_steps_arg()
         self.pool_size = max(1, self.args.max_concurrent)
@@ -334,6 +380,8 @@ class MovAveSpreadAnalysis(DataAnalysis):
                 f"SINGLE-CODE {self.args.code} (full recompute for this security)"
                 if self.args.code else
                 "FORCE (full recompute)" if self.args.force
+                else "ARCHIVE (full-history source-vs-DB key compare)"
+                if self.args.archive
                 else "incremental (missing dates only)"
             ),
         }
@@ -355,7 +403,11 @@ class MovAveSpreadAnalysis(DataAnalysis):
             force=force,
             max_concurrent=self.pool_size,
             code_filter=code_filter,
-            backfill=bool(self.args.backfill),
+            # --archive lifts the internal steps' default increment bound
+            # too: the plan's dates span the FULL history and would be
+            # dropped below the recent-window floor otherwise. (--backfill
+            # is the pre-existing way to lift the same bound.)
+            backfill=bool(self.args.backfill) or bool(self.args.archive),
             core_target_dates=core_target_dates,
         )
 
@@ -451,6 +503,7 @@ class MovAveSpreadAnalysis(DataAnalysis):
         self, st: str, target_dates_st, force: bool, *,
         code_gaps: dict | None = None, steps_pending: bool = False,
         core_missing: tuple | None = None,
+        codes: set | None = None,
     ) -> int:
         """Process a single sec_type end-to-end.
 
@@ -470,6 +523,10 @@ class MovAveSpreadAnalysis(DataAnalysis):
         ``core_missing`` — phase 0's (detail missing, trailing missing)
         date sets — tells which target dates each core table already
         holds: those are refreshed by upsert rather than COPY'd.
+        ``codes`` (--archive mode) restricts the fetch to the archive
+        plan's code set, past the recency pre-filter — the write paths
+        then see only the plan's codes' rows, so the plan's dates are
+        computed for exactly the plan's codes.
 
         Splitting per-sec_type is essential for the stock universe: 11K+
         codes × 1.6K dates = ~17M rows (~6 GB in pandas). Loading all 3
@@ -480,8 +537,10 @@ class MovAveSpreadAnalysis(DataAnalysis):
         # ---- Fetch FULL source data for this sec_type ----------------------
         logger.info(f"\n  [{st}] Fetching FULL per-(code, date) price + MAs "
               f"from stats schema...")
-        # SRC read (stats views only) — rides the lag-gated read conn
-        df = await fetch_source_data(self.read_conn, st, target_dates=None)
+        # SRC read (stats views only) — rides the lag-gated read conn;
+        # --archive passes the plan's code set (pre-filter bypassed).
+        df = await fetch_source_data(self.read_conn, st, target_dates=None,
+                                     codes=codes)
         logger.info(f"  [{st}]   {len(df):,} (code, date) source rows")
         if df.empty:
             logger.info(f"  [{st}]   no source data; skipping.")
@@ -713,6 +772,92 @@ class MovAveSpreadAnalysis(DataAnalysis):
             }
             code_gaps_per_st: dict = {st: {} for st in sec_types}
             core_missing_per_st: dict = {st: None for st in sec_types}
+        elif args.archive:
+            # --archive (user-directed 2026-12-16): the FULL-history
+            # per-code key compare per sec_type — the sec_type's identity
+            # table (the source-of-record the fetch pre-filter reads) vs
+            # the CORE detail table, key (date, code), key-grain only (the
+            # targets are derived metrics; no value compare). Every
+            # missing (code, date) pair ANYWHERE in history — interior
+            # holes the default bounded gap scan never sees — becomes the
+            # compute plan, driven through the SAME per-sec_type pass
+            # below (--backfill's path), restricted to the plan's codes
+            # and dates. Db-only rows are reported by the plan, never
+            # deleted. --backfill composes unchanged: the plan IS the
+            # full-history target set for the core tables (the plan's
+            # codes are the run's compute set either way); the flag only
+            # ever lifted the internal steps' own increment bound, which
+            # _make_step_run lifts for archive runs too.
+            from _common.archive_compare import (
+                ArchiveComparison,
+                DbSourceAdapter,
+            )
+
+            logger.info("\n[0/4] ARCHIVE mode: FULL-history per-code key "
+                        "compare (identity vs detail) per sec_type...")
+            gate_steps = tuple(s for s in self.steps if s.in_skip_gate)
+            target_dates_per_st: dict = {}
+            pending_per_st: dict = {}
+            code_gaps_per_st: dict = {}
+            core_missing_per_st: dict = {}
+            archive_codes_per_st: dict = {}
+            for st in sec_types:
+                src_tbl = SEC_TYPE_IDENTITY_TABLE[st]
+                comparison = ArchiveComparison(
+                    source=DbSourceAdapter(
+                        src_tbl, ("date", "code"), read_conn=self.read_conn,
+                    ),
+                    # The detail table's PK is (sec_type, code, date) and
+                    # codes collide across sec_types (000001 is both an
+                    # index and a stock) — the comparison's target views
+                    # have no extra-predicate slot, so the sec_type scope
+                    # rides as an aliased subquery FROM fragment. Plan
+                    # correctness, not just noise: an unscoped target
+                    # would mask this sec_type's holes behind another
+                    # sec_type's rows for the shared codes. The identity
+                    # source needs no scope — each identity table IS one
+                    # sec_type (the per-sec_type loop is the run scope).
+                    target_table=(
+                        f"(SELECT code, date FROM {DETAIL_TABLE} "
+                        f"WHERE sec_type = {SEC_TYPE_CODE[st]}) tgt"),
+                    conn=conn, logger=logger,
+                )
+                plan = await comparison.run()
+                by_code = comparison.missing_dates_by_scope()
+                if plan.is_noop or not by_code:
+                    logger.info(f"    -> {st}: archive plan is a no-op; "
+                                f"nothing to do.")
+                    continue
+                plan_dates: set = set()
+                for dates in by_code.values():
+                    plan_dates.update(dates)
+                archive_codes_per_st[st] = set(by_code)
+                target_dates_per_st[st] = plan_dates
+                code_gaps_per_st[st] = {}
+                # The bounded recent-window gap scan is superseded by the
+                # plan (interior holes included); the steps' gate verdict
+                # is not consulted — a non-noop plan already means work.
+                pending_per_st[st] = {step: False for step in gate_steps}
+                # Each core table's own full-history missing dates — the
+                # per-sec_type pass derives from them which plan dates
+                # each table already holds (those take the refresh-upsert
+                # path; a wholly-missing date takes the COPY path).
+                td_detail = await find_missing_analysis_dates(
+                    conn, DETAIL_TABLE, [src_tbl],
+                    sec_type=SEC_TYPE_CODE[st],
+                )
+                td_trailing = await find_missing_analysis_dates(
+                    conn, TRAILING_TABLE, [src_tbl],
+                    sec_type=SEC_TYPE_CODE[st],
+                )
+                core_missing_per_st[st] = (td_detail, td_trailing)
+                logger.info(
+                    f"    -> {st}: plan {len(by_code):,} code(s) / "
+                    f"{len(plan_dates):,} date(s) to recompute")
+            if not archive_codes_per_st:
+                logger.info("    -> archive plans are all no-ops; nothing "
+                            "to do.")
+                return
         else:
             logger.info("\n[0/4] Detecting missing dates PER-sec_type "
                         "(etf_identity vs detail[etf], index_identity vs "
@@ -726,6 +871,13 @@ class MovAveSpreadAnalysis(DataAnalysis):
             code_gaps_per_st: dict = {}
             # (detail missing, trailing missing) per sec_type.
             core_missing_per_st: dict = {}
+            # The archive mode's per-sec_type code scope — EMPTY on the
+            # incremental path (no archive plan → no scoping). The shared
+            # per-sec_type loop below reads it unconditionally
+            # (archive_codes_per_st.get(st)); leaving it unbound here made
+            # every plain incremental run die on an UnboundLocalError
+            # (2026-12-17 caution 23722).
+            archive_codes_per_st: dict = {}
             for st in sec_types:
                 src_tbl = SEC_TYPE_IDENTITY_TABLE[st]
                 td_st = await find_missing_analysis_dates(
@@ -798,6 +950,9 @@ class MovAveSpreadAnalysis(DataAnalysis):
         # Loading all 3 sec_types at once (18.5M rows) OOMs the host.
         total_detail = 0
         for st in sec_types:
+            if args.archive and st not in archive_codes_per_st:
+                logger.info(f"\n  [{st}] archive plan is a no-op; skipping.")
+                continue
             td_st = target_dates_per_st.get(st)
             gaps_st = code_gaps_per_st.get(st) or {}
             steps_pending = any(pending_per_st[st].values())
@@ -808,7 +963,8 @@ class MovAveSpreadAnalysis(DataAnalysis):
             n_detail = await self._process_one_sec_type(
                 st, td_st, force, code_gaps=gaps_st,
                 steps_pending=steps_pending,
-                core_missing=core_missing_per_st.get(st))
+                core_missing=core_missing_per_st.get(st),
+                codes=archive_codes_per_st.get(st))
             # Refresh this sec_type's per-code summary (DELETE + INSERT —
             # vanished codes never linger as stale rows).
             await refresh_codes_summary(conn, [st])

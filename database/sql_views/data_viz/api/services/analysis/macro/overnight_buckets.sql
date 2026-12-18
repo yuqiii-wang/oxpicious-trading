@@ -20,6 +20,11 @@
                lead(p.ret_pct) OVER (PARTITION BY p.code ORDER BY p.date) AS next_ret_pct
         FROM analysis.macro_overnight_passthrough p
         WHERE p.code = {{code}}::text
+          -- the 5y lookback cap (2026-12-15): the pooled corr / band
+          -- counts read the trailing 5y of the table's latest row
+          AND p.date >= (SELECT max(p2.date) - interval '5 years'
+                         FROM analysis.macro_overnight_passthrough p2
+                         WHERE p2.code = p.code)
     )
     SELECT r.code,
            b.bucket_no,

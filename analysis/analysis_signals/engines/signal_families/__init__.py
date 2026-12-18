@@ -11,6 +11,21 @@ subclasses (engines/rule_base.py).
                 failed-rally retest, the raw-gap breach (buy-only) +
                 the market-level breadth rules (Zweig thrust / 9:1
                 days, 2026-10-16)
+  options_wall  the strike-wall breach FLAGS (2026-12-15, the
+                options -> underlying study): the close crossing the
+                largest near-term open-interest strike (put / call
+                wall) as OBSERVATIONAL wait rows — no wall event clears
+                the bar, the family records context flags and never
+                trades; data-driven universe (the option underlyings
+                on the measured venues)
+  options_vix   the vol-index panic family (2026-12-15, the same
+                study): the derivative chain's implied-vol EVENTS as
+                rule cells on the UNDERLYING — the ATR break WITH a
+                vol response BUY, the vol spike gated by realized vol
+                elevated BUY, the vol-collapse SELL (exit timing), the
+                panic peak BUY; trigger features on the options-valid
+                subsequence, response on the base close grid; regime-
+                free with the trend split; same data-driven universe
   momentum      log-return tail breaches over the vol-adaptive
                 momentum lookbacks (per-code adaptive quantile bars)
   rf_break      the roof/floor Donchian breakout (the prior day's
@@ -130,6 +145,13 @@ from analysis.analysis_signals.engines.signal_families.money_flow import (
 from analysis.analysis_signals.engines.signal_families.momentum import (
     MomentumTailEntry,
 )
+from analysis.analysis_signals.engines.signal_families.options_vix import (
+    OvixPanicEntry,
+)
+from analysis.analysis_signals.engines.signal_families.options_wall import (
+    WallBreachFlagEntry,
+    WallCorridorEntry,
+)
 from analysis.analysis_signals.engines.signal_families.mov_rsi import (
     RsiFailureSwing,
     RsiTailEntry,
@@ -158,6 +180,8 @@ SIGNAL_FAMILY_ENTRIES: dict[str, list[type[RuleEntry]]] = {
     "bollinger": [BollBandEntry],
     "ma_cross": [MaCrossReclaimEntry, MaRetestEntry, MaGdepthEntry,
                  MaBreadthEntry],
+    "options_wall": [WallBreachFlagEntry, WallCorridorEntry],
+    "options_vix": [OvixPanicEntry],
     "momentum": [MomentumTailEntry],
     "rf_break": [RoofFloorEntry],
     "rebound": [ReboundEntry],

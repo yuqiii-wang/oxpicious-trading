@@ -7,11 +7,14 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "downloads_daily"
+    "downloads.macro.us_index",
+    "downloads.macro.us_short_rate",
+    "downloads.macro.usd_index",
+    "downloads.macro.ustreasury"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 21:00 nightly chain (builds_daily step 13)",
+  "schedule": "every A-share trading date, after its own daily downloads (ustreasury, us_short_rate, us_index, usd_index) in the 21:00 nightly chain (builds_daily step 13)",
   "notes": "Loads temps/us_treasury, temps/us_index, and temps/us_short_rate into stats.us_treasury, stats.us_index, and stats.us_short_rate.",
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.627947+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

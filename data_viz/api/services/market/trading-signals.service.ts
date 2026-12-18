@@ -26,6 +26,7 @@
 // ---------------------------------------------------------------------------
 import { queryRows, formatDate } from "../infra/db.service.js";
 import { querySqlView, renderSqlView, sqlFrag } from "../../lib/sql-views.js";
+import { MAX_LOOKBACK_DAYS } from "../../lib/lookback.js";
 import {
   labelDecodeSql,
   LABEL_CODE,
@@ -453,6 +454,19 @@ export interface SignalRuleRow {
    *  dir_ave gate; the portfolio tier's combined audit lives in
    *  history_portfolio_signal_performance. */
   is_in_portfolio: boolean;
+  /** The COMPOUNDING axis (a signal_rules PK member since 2026-12-15):
+   *  true = the CO-FIRE TWIN of a standalone trading cell — the SAME
+   *  rule (same key) whose population is the plain cell's triggers on
+   *  the (code, date) day-sides where at least one OTHER detection
+   *  family fires the SAME side; it carries its OWN latest snapshot
+   *  (history_signal_performance.is_compounding — the LATERAL equi-joins
+   *  the flag) and its definition + evidence in rule_params.compounding
+   *  (plain / co-fire / lone populations, the conflict count, the
+   *  partner family). false = the plain cell. An EVIDENCE variant: it
+   *  has no history_signals rows and never enters the trading set (the
+   *  live active set and the forecast's active cells read the FALSE
+   *  rows only). */
+  is_compounding: boolean;
   /** The engine entry that runs the rule (the RuleEntry subclass name
    *  under analysis/analysis_signals/engines/signal_families/). */
   rule_entry: string;
@@ -492,7 +506,10 @@ interface PerformanceSnapshotRow {
  *  history_signal_performance snapshot (the 2026-10-19 split: the
  *  stored rule_params are constant-only; the measured items are dated
  *  daily snapshots). PK-equi-joined on the full cell key, newest date
- *  first — partition-pruned by the code-leading PK. Alias: `perf`. */
+ *  first — partition-pruned by the code-leading PK. The COMPOUNDING
+ *  axis equi-joins too (2026-12-15): a plain cell and its co-fire twin
+ *  never share a snapshot row, so each reads its own measure. Alias:
+ *  `perf`. */
 const LATEST_PERFORMANCE_JOIN = `
      LEFT JOIN LATERAL (
         SELECT to_char(p.date, 'YYYY-MM-DD') AS perf_date,
@@ -508,6 +525,7 @@ const LATEST_PERFORMANCE_JOIN = `
           AND p.trend = r.trend
           AND p.regime_state = r.regime_state
           AND p.action = r.action
+          AND p.is_compounding = r.is_compounding
         ORDER BY p.date DESC LIMIT 1
      ) perf ON TRUE`;
 
@@ -1289,6 +1307,13 @@ export interface TrendSpanRow {
   start_date: string;
   end_date: string;
   span_days: number;
+  /** The span's continuation-period percentile WITHIN the code's own
+   *  same-phase spans of the window (cume_dist over span_days — the
+   *  share of spans at-or-below it; ties ride together). The MaSpread
+   *  Trend section's 2nd row filters the shades on it: 20% top =
+   *  rank_pct >= 0.8 (the longest continuation periods), 80% regular =
+   *  rank_pct < 0.8, 100% all = unfiltered (default). */
+  rank_pct: number;
 }
 
 export interface TrendSpansResponse {
@@ -1308,7 +1333,8 @@ export async function fetchTrendSpans(
   if (!c) {
     throw Object.assign(new Error("code is required"), { status: 400 });
   }
-  const days = Math.min(Math.max(Math.round(windowDays ?? 1095), 90), 3650);
+  const days = Math.min(
+    Math.max(Math.round(windowDays ?? 1095), 90), MAX_LOOKBACK_DAYS);
   // The SELECT lives in the sql view
   // data_viz/api/services/trading-signals/trend_spans.
   const rows = await querySqlView<TrendSpanRow & QueryResultRow>(
@@ -1327,6 +1353,7 @@ export async function fetchTrendSpans(
       start_date: r.start_date,
       end_date: r.end_date,
       span_days: r.span_days,
+      rank_pct: Number(r.rank_pct ?? 0),
     });
   }
   return { sec_type: st, code: c, window_days: days, spans };

@@ -101,6 +101,7 @@ from downloads._common.filescan import (
 # --- code canonicalization ---------------------------------------------------
 from downloads._common.codes import (
     AMBIGUOUS_PREFIXES,
+    ETF_CODE_PREFIXES,
     SHANGHAI_BROADMARKET_INDEX_CODES,
     SHANGHAI_EXCLUSIVE_PREFIXES,
     SHENZHEN_EXCLUSIVE_PREFIXES,
@@ -115,6 +116,7 @@ from downloads._common.codes import (
     load_classification_index_names,
     load_classification_indices,
     normalize_code_column,
+    sec_type_of_code,
     strip_exchange_suffix,
 )
 
@@ -136,8 +138,11 @@ from downloads._common.io_csv import (
 
 # --- download plans -----------------------------------------------------------
 from downloads._common.plans import (
+    ARCHIVE_RECENT_YEARS,
     DEFAULT_START_DATE,
     EMPTY_MARKER_RETRY_DAYS,
+    ArchiveRange,
+    load_archive_range,
     ChunkCoverage,
     build_chunk_download_plan,
     build_day_download_plan,

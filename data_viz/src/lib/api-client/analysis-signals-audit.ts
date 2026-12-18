@@ -1,12 +1,18 @@
 /**
  * API client for the Signal Rules Audit composite — reads the per-family
- * census (analysis_signals.signal_type_audit) and the pairwise family
- * overlap (analysis_signals.signal_overlap_audit).
+ * census (analysis_signals.signal_type_audit), the pairwise family
+ * overlap (analysis_signals.signal_overlap_audit), the COMPOUNDING
+ * axis's current-state census (signal_compounding_audit +
+ * signal_compounding_pairs_audit) and the CONTINUOUS valuation / risk
+ * per-year audits (valuation_audit / risk_audit).
  */
 import { fetchJson } from "./_cache";
 import type { AnalysisRunResponse } from "./analysis-run";
 import type {
   SignalAuditMetaResponse,
+  SignalCompoundingAuditResponse,
+  SignalCompoundingPairsResponse,
+  SignalContinuousAuditResponse,
   SignalOverlapAuditResponse,
   SignalSideBalanceResponse,
   SignalSideSplitResponse,
@@ -82,6 +88,51 @@ export function fetchSignalSideBalance(
   const qs = params.toString();
   return fetchJson<SignalSideBalanceResponse>(
     `/api/analysis/signals-audit/balance?${qs}`,
+  );
+}
+
+/** The COMPOUNDING axis census (current state — no period): one row per
+ *  family — co-fire twins beside the plain bearers + the pair-rule
+ *  aggregates (2026-12-16 widening). */
+export function fetchSignalCompoundingAudit(
+  secType = "index",
+): Promise<SignalCompoundingAuditResponse> {
+  const params = new URLSearchParams();
+  params.set("sec_type", secType);
+  const qs = params.toString();
+  return fetchJson<SignalCompoundingAuditResponse>(
+    `/api/analysis/signals-audit/compounding?${qs}`,
+  );
+}
+
+/** The COMPOUNDING axis per ORDERED pair (current state): the
+ *  "<signal-1> + <signal-2>" pair rules per bearer × partner family. */
+export function fetchSignalCompoundingPairs(
+  secType = "index",
+): Promise<SignalCompoundingPairsResponse> {
+  const params = new URLSearchParams();
+  params.set("sec_type", secType);
+  const qs = params.toString();
+  return fetchJson<SignalCompoundingPairsResponse>(
+    `/api/analysis/signals-audit/compounding-pairs?${qs}`,
+  );
+}
+
+/** The CONTINUOUS valuation / risk rules' per-year audit — one row per
+ *  rule per target × horizon. Period-scoped: "all" resolves to the
+ *  newest run-date year of the picked kind (the response's period). */
+export function fetchSignalContinuousAudit(
+  kind: "valuation" | "risks",
+  period: SignalAuditPeriod,
+  secType = "index",
+): Promise<SignalContinuousAuditResponse> {
+  const params = new URLSearchParams();
+  params.set("sec_type", secType);
+  params.set("kind", kind);
+  params.set("period", String(period));
+  const qs = params.toString();
+  return fetchJson<SignalContinuousAuditResponse>(
+    `/api/analysis/signals-audit/continuous?${qs}`,
   );
 }
 

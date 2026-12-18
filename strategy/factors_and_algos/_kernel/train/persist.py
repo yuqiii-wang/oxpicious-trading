@@ -28,7 +28,7 @@ import datetime
 import json
 from typing import Any, Dict, List
 
-from strategy.factors_and_algos._kernel.config import PARAMS_VERSION
+from strategy.factors_and_algos._kernel.config import coerce_kernel
 
 # Keys that must NOT leak from the optimization run into algo_configs.
 _STRIP_KEYS = ("skip_final_liquidation", "fault_tolerance", "ft_annotate",
@@ -68,12 +68,16 @@ async def upsert_best_params(
     rows (narrower ranges with later start_date) are never clobbered —
     by design, so hand-tuned date-ranged configs keep precedence.
 
-    New rows carry the current ``params_version`` (``_kernel.config``;
-    readers treat a missing tag as legacy — a former weight-matrix row
-    resolves to the default kernel by design).
+    New rows carry the kernel's own ``params_version`` when the caller
+    left none (``_kernel.config`` — 12 for a kernel that names a history
+    descriptor, the unchanged v11 shape for a ``total``-only one; readers
+    treat a missing tag as legacy — a former weight-matrix row resolves
+    to the default kernel by design).
     """
     stored = clean_params_for_storage(params)
-    stored.setdefault("params_version", PARAMS_VERSION)
+    if "params_version" not in stored:
+        stored["params_version"] = coerce_kernel(
+            stored.get("kernel")).params_version
     start = train_date or datetime.date.today()
     await conn.execute(
         _UPSERT_SQL,

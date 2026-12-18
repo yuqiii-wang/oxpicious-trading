@@ -2,13 +2,24 @@
  * Barrel re-export for the analysis service modules.
  * Extracted from the former analysis.service.ts.
  */
-export { listMovAveSpreadCodes, getMovAveSpreadChart, getMovAveSpreadChartPairs, getMovAveSpreadChartEma, getMovAveSpreadChartShared, getMovAveSpreadChartExtras, getMovAveSpreadRsiPeriods, getMarketRegimeSpans, listMovAveSpreadThemes, listMovAveSpreadStrategyThemes } from "./mov-ave-spreads/index.js";
+export { listMovAveSpreadCodes, getMovAveSpreadChart, getMovAveSpreadChartPairs, getMovAveSpreadChartEma, getMovAveSpreadChartShared, getMovAveSpreadChartExtras, getMovAveSpreadRsiPeriods, getMarketRegimeSpans, getMarketRegimeWaitAudit, listMovAveSpreadThemes,
+  listMovAveSpreadStrategyThemes } from "./mov-ave-spreads/index.js";
 export { listPerfAttrCodes, getPerfAttrAttribution, listPerfAttrThemes, getPerfAttrChart, listPerfAttrStrategyThemes } from "./perf-attribution/index.js";
 export { listMarketBetaThemes, listMarketBetaStrategyThemes, getMarketBetaBenchmarks, getMarketBetaCharts, getMarketBetaChartByCode, getMarketBetaIndexSeries, getMarketBetaBeta, getIndustryCurve, getMarketParticipation, type MarketParticipationRow } from "./market-beta/index.js";
 export { getIndustryCorrelations } from "./industry-correlations.js";
 export { getIndustryCorrOffsets, listIndustryCorrOffsetBenchmarks, listIndustryCorrOffsetIndustries, invalidateIndustryCorrOffsetCoverage } from "./industry-corr-offsets.js";
 export {
+  getRiseFallDaily,
+  getRiseFallLegs,
+  getRiseFallReliefs,
+  getRiseFallClose,
+  getRiseFallCodes,
+} from "./rise-fall.js";
+export {
   getSignalAuditMeta,
+  getSignalCompoundingAudit,
+  getSignalCompoundingPairs,
+  getSignalContinuousAudit,
   getSignalOverlap,
   getSignalSideBalance,
   getSignalSideSplits,
@@ -45,6 +56,8 @@ export {
   listRiskThemes,
   listRiskStrategyThemes,
 } from "./signals/risks/themes.js";
+export { getTrendRegimesSeries } from "./signals/trend-regimes/series.js";
+export { getTrendRegimesRules } from "./signals/trend-regimes/rules.js";
 export {
   listMarketCrowdednessCodes,
   getMarketCrowdednessChart,
@@ -52,6 +65,7 @@ export {
   listMarketCrowdednessHotYears,
   listMarketCrowdednessThemes,
   listMarketCrowdednessStrategyThemes,
+  getMarketCrowdednessSmallCap,
 } from "./market-crowdedness/index.js";
 export {
   listMarginTrendThemes,

@@ -1,0 +1,14 @@
+{
+  "service": "downloads.macro.pboc.repo_news.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-shot deep-history backfill [range.start, today - recent_years] (the static.download_range 'archive' row is the source of record, currently 2018-01-01 → today−1y); the nightly chain re-runs it each pass (the monitor.non_daily_progress ledger resumes past done chunks) until a normal exit satisfies the once window",
+  "notes": "PBoC repo-news deep-history archive seed (temps/pboc_repo_news): the daily downloads.macro.pboc.repo_news keeps the trend window (today−recent_years, today]; one 'source' chunk per category corpus (omo_transaction / outright_repo) — the daily's list walk forward from the archive start until meeting present data, the announcement cache keeping covered days request-free.",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-17T00:00:00.000000+00:00"
+}

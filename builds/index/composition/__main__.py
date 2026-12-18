@@ -28,10 +28,20 @@ CSVs whose snapshot date matches are read and the missing-pair skip is
 bypassed, so rows already in the DB are refreshed through the upsert
 path (no DELETE, no truncation). Mutually exclusive with --force.
 
+With --archive (user-directed 2026-12-16): the archive repair mode
+(_common.archive_compare) — ALL snapshot CSVs are read (no missing-pair
+gate) and compared against stats.sec_composition at the
+(snapshot_date, code, stock_code) grain over the FULL history: every
+constituent row missing from the DB anywhere in history plus every stored
+row whose weight diverged is recomputed through the normal per-pair
+upsert path. DB-only rows are reported, never deleted. Mutually
+exclusive with --force / --date.
+
 Usage:
   python -m builds.index.composition
   python -m builds.index.composition --force
   python -m builds.index.composition --date 2026-08-14   (force one snapshot date)
+  python -m builds.index.composition --archive   (full source-vs-DB repair)
 
 The :class:`IndexCompositionBuild` entry class (an :class:`IndexBuild`
 subclass — inheritance mirrors the directory layout) owns the runtime
@@ -65,6 +75,10 @@ class IndexCompositionBuild(IndexBuild):
 
     def add_arguments(self, parser) -> None:
         self.add_date_range_args(parser)
+        # --archive (the source-vs-DB repair run mode; user-directed
+        # 2026-12-16) — the flag's usage contract (--force/--date
+        # exclusion) is validated centrally in DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         # --date mode: mutual exclusion + parse (SystemExit 2 on bad input),
@@ -100,6 +114,9 @@ class IndexCompositionBuild(IndexBuild):
             build_index_composition_rows,
             build_szse_index_composition_rows,
         )
+        from builds.index.composition.build import archive_recompute_pairs
+
+        archive = bool(getattr(self.args, "archive", False))
 
         # ------------------------------------------------------------------
         # (1) Connect to DB and find existing (code, snapshot_date) pairs
@@ -111,11 +128,20 @@ class IndexCompositionBuild(IndexBuild):
             if self.args.force:
                 logger.info("    [DB] Force mode: deleting existing index composition rows "
                       "(source_type='index', ETF rows preserved)")
+                # chunked_purge_async lives in _common.db_commons (NOT
+                # re-exported by build_commons) — imported here; it was
+                # previously referenced unimported (NameError on --force).
+                from _common.db_commons import chunked_purge_async
+
                 await chunked_purge_async(
                     conn, "stats.sec_composition",
                     where_sql="source_type = 'index'",
                 )
                 existing_comp_keys = set()
+            elif archive:
+                # --archive (user-directed 2026-12-16): the FULL source-vs-DB
+                # comparison decides the plan — no missing-pair skip here.
+                existing_comp_keys = None
             else:
                 comp_existing_rows = await conn.fetch(
                     "SELECT DISTINCT code, snapshot_date "
@@ -130,25 +156,64 @@ class IndexCompositionBuild(IndexBuild):
             # ------------------------------------------------------------------
             # (2) Build composition rows from CSI + SZSE CSVs
             # ------------------------------------------------------------------
-            logger.info("\n[2/4] Building CSI index composition rows …")
-            index_comp_rows = await build_index_composition_rows(
-                conn=conn, force=self.args.force, forced_date=self.forced_date)
+            if archive:
+                # Archive source read: ALL snapshot files, no pair gate.
+                logger.info("\n[2/4] Building ALL CSI index composition rows "
+                            "(archive source read) …")
+                index_comp_rows = await build_index_composition_rows(conn=None)
+                logger.info("\n[3/4] Building ALL SZSE index composition rows "
+                            "(archive source read) …")
+                szse_index_comp_rows = await build_szse_index_composition_rows(
+                    conn=None)
+            else:
+                logger.info("\n[2/4] Building CSI index composition rows …")
+                index_comp_rows = await build_index_composition_rows(
+                    conn=conn, force=self.args.force, forced_date=self.forced_date)
 
-            logger.info("\n[3/4] Building SZSE index composition rows …")
-            szse_index_comp_rows = await build_szse_index_composition_rows(
-                conn=conn, force=self.args.force, forced_date=self.forced_date)
+                logger.info("\n[3/4] Building SZSE index composition rows …")
+                szse_index_comp_rows = await build_szse_index_composition_rows(
+                    conn=conn, force=self.args.force, forced_date=self.forced_date)
 
             all_rows = index_comp_rows + szse_index_comp_rows
             logger.info(f"\n    → total: {len(all_rows):,} index composition rows "
                   f"({len(index_comp_rows):,} CSI + {len(szse_index_comp_rows):,} SZSE)")
 
             # ------------------------------------------------------------------
-            # (3) Filter to missing (code, snapshot_date) pairs and insert
+            # (3) Filter to the write scope and insert
             # ------------------------------------------------------------------
-            logger.info("\n[4/4] Filtering to missing pairs and inserting …")
-            # --date mode bypasses the missing-pair filter: every row built from
-            # the forced snapshot date is (re)written via the upsert path.
-            if not self.args.force and existing_comp_keys and not self.forced_date:
+            logger.info("\n[4/4] Filtering to write-candidate pairs and inserting …")
+            if archive:
+                # --archive: the comparison's recompute pairs (missing ∪
+                # divergent at the (snapshot_date, code, stock_code) grain,
+                # collapsed to (code, snapshot_date)) ARE the write scope;
+                # upsert only, db-only pairs reported by the plan. The rows
+                # are CSI-first deduped on the write PK BEFORE the
+                # comparison (both trees publish overlapping snapshots and
+                # their weights differ — the write keeps the FIRST
+                # occurrence = CSI, so comparing the raw concatenation
+                # would flag every overlapping snapshot's SZSE row
+                # divergent against its stored CSI row on EVERY archive
+                # run and the plan would never converge).
+                _seen: set = set()
+                _deduped = []
+                for _r in all_rows:
+                    _k = (_r["code"], _r["snapshot_date"], _r["rank"])
+                    if _k in _seen:
+                        continue
+                    _seen.add(_k)
+                    _deduped.append(_r)
+                all_rows = _deduped
+                recompute_pairs = await archive_recompute_pairs(
+                    conn, all_rows, logger=logger)
+                all_rows = [
+                    _r for _r in all_rows
+                    if (_r["code"], _r["snapshot_date"]) in recompute_pairs
+                ]
+                logger.info(f"    [ARCHIVE] {len(all_rows):,} rows to insert "
+                            f"({len(recompute_pairs):,} recompute pairs)")
+            elif not self.args.force and existing_comp_keys and not self.forced_date:
+                # --date mode bypasses the missing-pair filter: every row built from
+                # the forced snapshot date is (re)written via the upsert path.
                 n_before = len(all_rows)
                 all_rows = [
                     r for r in all_rows

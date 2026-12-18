@@ -56,6 +56,8 @@ from _common.df_utils import (
     grouped_shift,
 )
 
+from _common.lookback import MAX_LOOKBACK
+
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.engines.no_action.base import NoActionRule
 from analysis.analysis_signals.engines.no_action.quiet_market import (
@@ -63,7 +65,7 @@ from analysis.analysis_signals.engines.no_action.quiet_market import (
     VolPanicSell,
 )
 
-_HIST_SIGMA_WINDOW = 2520   # the family's own trailing depth window
+_HIST_SIGMA_WINDOW = MAX_LOOKBACK.rows   # the family's own trailing depth window (5y cap, was 2520)
 _HIST_MIN_PERIODS = 252
 
 

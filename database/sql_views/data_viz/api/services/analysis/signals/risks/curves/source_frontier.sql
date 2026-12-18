@@ -40,18 +40,31 @@
 --     slope_252d / slope_504d (2026-12-12, the day-range slope
 --     rules): the ma-spread roof/floor lines table's rows at
 --     {{source_window}} (the pipeline's per-rule period)
+--   risk_type 2 (trend, sub_type 10 leg_monotone; 2026-12-16): the
+--     TREND-LEG days — analysis.trend_days' directional-state rows
+--     (2 rise / 3 fall) of this security LEFT JOINed to its base-stats
+--     close ({{close_table}} FRAGMENT — the per-scope table the
+--     service names; a leg day without a close produces no risk row),
+--     at AGE >= 3 within the consecutive same-state run (the run id
+--     is the rn_all − rn_state ordinal trick, so a weekend gap does
+--     not break a run). sec_types 0 etf / 1 index / 2 stock.
 -- Serves GET /api/analysis/signals/risks/curves (source_last_date)
 -- args:
 --   sec_type:      value smallint — 0 etf / 1 index / 2 stock /
 --                  3 industry / 6 exchange
 --   codes:         value text[] — the security's STORED code forms
---   risk_type:     value smallint — 0 margin / 1 roof_floor_gap
+--   risk_type:     value smallint — 0 margin / 1 roof_floor_gap /
+--                  2 trend
 --   risk_sub_type: value smallint — 0 balance / 6..9
 --                  range_position_60d / range_position_120d /
 --                  range_position_252d / range_position_504d / 2..5
---                  slope_60d / slope_120d / slope_252d / slope_504d
+--                  slope_60d / slope_120d / slope_252d / slope_504d /
+--                  10 leg_monotone
 --   source_window: value int — the rule's ma-spread period (the rule
---                  document's window_days; unused by the margin arm)
+--                  document's window_days; unused by the margin /
+--                  trend arms)
+--   close_table:   fragment — the sec_type's base-stats close table
+--                  (the trend arm's JOIN target; unused elsewhere)
     SELECT MAX(p.date) AS source_last_date
     FROM (
         SELECT f.date
@@ -94,4 +107,30 @@
           AND {{risk_sub_type}}::smallint IN (2, 3, 4, 5, 6, 7, 8, 9)
           AND s.code = ANY({{codes}}::text[])
           AND s.period = {{source_window}}::int
+        UNION ALL
+        SELECT g.date
+        FROM (
+            SELECT t.date,
+                   row_number() OVER (PARTITION BY t.code, t.trend,
+                                      t.rn_all - t.rn_state
+                                      ORDER BY t.date) AS age,
+                   (b.code IS NOT NULL) AS has_close
+            FROM (
+                SELECT t.code, t.date, t.trend,
+                       row_number() OVER (PARTITION BY t.code
+                                          ORDER BY t.date) AS rn_all,
+                       row_number() OVER (PARTITION BY t.code, t.trend
+                                          ORDER BY t.date) AS rn_state
+                FROM analysis.trend_days t
+                WHERE t.sec_type = {{sec_type}}::smallint
+                  AND {{risk_type}}::smallint = 2
+                  AND {{risk_sub_type}}::smallint = 10
+                  AND t.trend IN (2, 3)  -- rise / fall ('trend')
+                  AND t.code = ANY({{codes}}::text[])
+            ) t
+            LEFT JOIN {{close_table}} b
+                   ON b.code = t.code AND b.date = t.date
+        ) g
+        WHERE g.age >= 3
+          AND g.has_close
     ) p

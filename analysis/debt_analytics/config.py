@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from _common.lookback import MAX_LOOKBACK
 from _common.labels import (
     BOND_TENOR_CODE,
     BOND_TENOR_MEAN_CODES,
@@ -84,12 +85,37 @@ YIELD_STREAKS_PCTS: tuple[int, ...] = (1, 5, 10)
 # debt rules' HP_DEBT_RSI_WINDOWS, not the equity grid; 6 added
 # 2026-12-02, user-directed "rsi 6 should also be present" in the
 # Short-Term Movements substrate — the overlay's third window and the
-# lattice the debt signal reads). The RSI TAILS are the rank-bar
+# lattice the debt signal reads). 60 + 90 added 2026-12-16 (user-directed
+# "study ma spread stats audit such as rsi and trend etc … re-adjust the
+# time … for debt is less volatile": the debt-window study
+# temp_scripts/debt_stm_stats_study_2026-12-16.py — on credit >=1Y the
+# recent-high entries at RSI(60)/RSI(90) measure +13.3/+15.6 bp above the
+# ~5.3 bp carry baseline (hit 73-75%, t 17.7/20.3, 6/7 positive years)
+# vs the shipped 30's +9.3 and the equity grid 6-20's +7.6-8.4 — the
+# LONG windows carry the debt edge; 30/25/6 stay first (the hedge_pairs
+# debt rules read those column names). The RSI TAILS are the rank-bar
 # percentiles the lattice stores both sides of (mirrors the hedge_pairs
-# debt rules' HP_DEBT_RSI_TAILS — keep the two in step).
+# debt rules' HP_DEBT_RSI_TAILS — keep the two in step); the same study
+# reads tail 5% as the debt-optimal cut (hit 72.8-77.3% vs 65-69% at 1%).
 CURVE_RULE_RANGE_WINDOW: int = 252
-CURVE_RULE_RSI_WINDOWS: tuple[int, ...] = (30, 25, 6)
+CURVE_RULE_RSI_WINDOWS: tuple[int, ...] = (30, 25, 6, 60, 90)
 CURVE_RULE_RSI_TAILS: tuple[int, ...] = (2, 5)
+
+# The MA TREND block of the rule substrate (2026-12-16, the same
+# user-directed study): the yield's SMA at the DEBT-SIZED windows
+# 20/60/120 — the study's alignment chains compare the equity chain
+# (y>ma5>ma20>ma60) against the debt chain (y>ma20>ma60>ma120) and the
+# debt chain wins on every read (full-stack BREAK on credit >=1Y: +24.1 bp
+# blend hit 86.3% t 27.7 7/7 positive years at ~2.0 flips/series/yr, vs
+# the equity chain's +12.8; occupancy a cleaner 8-9.5% vs 12%) — "for
+# debt ma20 can be more useful than ma5 for debt is less volatile". The
+# plain yield-vs-SMA trend STATE never beats buy&hold on the CGB legs
+# (0/9 series at every window) — the state columns are context; the
+# measured timing stat is the FULL-STACK edge (ma_stack_ent / exit and
+# the score-0 bear mirror). The windows are the equity MA-Spread
+# MA_WINDOWS (5, 20, 60, 120, 252) minus the twitchy 5 (ma5 crosses
+# ~6.3x/series/yr on CGB — whipsaw) and the redundant 252.
+CURVE_RULE_MA_WINDOWS: tuple[int, ...] = (20, 60, 120)
 
 # The roof/floor trendlines + level estimates (压力支撑趋势线) — the
 # MA-Spread roof/floor stack ported to the yield series: the anchor-line
@@ -190,7 +216,7 @@ SEESAW_SIGNAL_SEESAW_GATE: float = 0.05    # the SELL's see-saw corr gate (c120 
 SEESAW_SIGNAL_DEEP_FLOOR_DLO_BP: float = 10.0  # the deep floor grade (dlo <= this)
 SEESAW_SIGNAL_RSI_WINDOW: int = 10         # the driver's blow-off RSI (the study's w10)
 SEESAW_SIGNAL_BLOWOFF_TAIL_PCT: float = 2.0  # its top-tail bar (the study's t2)
-SEESAW_SIGNAL_BAR_WINDOW: int = 2520       # the mov_rsi bar convention: trailing 10y
+SEESAW_SIGNAL_BAR_WINDOW: int = MAX_LOOKBACK.rows       # the mov_rsi bar convention: trailing 5y (2026-12-15 cap, was 2520)
 SEESAW_SIGNAL_BAR_MIN_PERIODS: int = 252
 
 
@@ -204,6 +230,9 @@ class DebtAnalyticsConfig:
     erp_benchmark: str = "cb_10y"   # the risk-free leg
     erp_window: int = 756           # 3 x 252 trading days
     erp_min_obs: int = 250          # obs before the channel / rank exists
+    erp_pct_rank_window: int = MAX_LOOKBACK.rows
+    # the rank's trailing window — the 5y lookback cap (2026-12-15; the
+    # rank was EXPANDING over the index's whole history before)
 
     # --- stock-bond see-saw ---------------------------------------------
     seesaw_tenors: tuple[str, ...] = SEESAW_TENORS
@@ -211,12 +240,19 @@ class DebtAnalyticsConfig:
     seesaw_windows: tuple[int, ...] = SEESAW_WINDOWS
     # a rolling window needs half its pairs; the expanding corr this many
     # pairs; a calendar year's YTD corr this many
-    seesaw_min_expanding: int = 120
+    seesaw_cap_window: int = MAX_LOOKBACK.rows
+    # the trailing corr window at the lookback cap (2026-12-15; the
+    # cumulative corr was EXPANDING since the index's first row,
+    # >= 120 pairs, before); needs half the window's pairs
     seesaw_min_ytd: int = 20
 
     # --- curve PCA + carry share the tenor set --------------------------
     curve_tenors: tuple[tuple[str, float], ...] = CURVE_TENORS
-    pca_min_changes: int = 120      # changes before the expanding fit starts
+    pca_window: int = MAX_LOOKBACK.rows
+    # the trailing change window of the fit — the 5y lookback cap
+    # (2026-12-15; the covariance was EXPANDING from the curve's first
+    # date before)
+    pca_min_changes: int = 120      # changes before the fit starts
     curvature_belly: str = "cb_2y"  # the butterfly the curvature score is restated on
 
     # --- NCD vs policy rates --------------------------------------------
@@ -310,6 +346,10 @@ class DebtAnalyticsConfig:
     curve_rule_rsi_tail_pct: int = 2
     curve_rule_rsi_rank_window: int = 252
     curve_rule_rsi_rank_min: int = 120
+    # The MA TREND block (2026-12-16, CURVE_RULE_MA_WINDOWS above): the
+    # yield's SMA per window + the above/below state + the cross edges +
+    # the debt-sized alignment chain's score and full-stack edges.
+    curve_rule_ma_windows: tuple[int, ...] = CURVE_RULE_MA_WINDOWS
 
     # --- the policy-bound signal (政策利率边界) ---------------------------
     policy_bound_window: int = POLICY_BOUND_WINDOW

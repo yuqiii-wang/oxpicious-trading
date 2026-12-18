@@ -71,7 +71,7 @@ COMMENT ON COLUMN strategy.strategy_results.sec_type         IS 'Security univer
 COMMENT ON COLUMN strategy.strategy_results.code             IS 'Security code (denormalized from strategy_identity).';
 COMMENT ON COLUMN strategy.strategy_results.start_date       IS 'Inclusive run start date = min(decisions.exec_date).';
 COMMENT ON COLUMN strategy.strategy_results.end_date         IS 'Inclusive run end date = max(decisions.exec_date). NULL = open-ended.';
-COMMENT ON COLUMN strategy.strategy_results.total_buy_cost   IS 'Peak capital deployed = (max(total_qty_after across all decisions) / 100) × normalized_mean_buy_price at that decision. Money uses shares = total_qty/100. Total Return = final_cash / total_buy_cost.';
+COMMENT ON COLUMN strategy.strategy_results.total_buy_cost   IS 'Peak capital deployed = (max(total_qty_after across all decisions) / 100) × normalized_mean_buy_price at that decision. Money uses shares = total_qty/100. The risk score''s loss_fraction denominator and the Portfolio list''s return_pct basis (the UI return metric is the annualized return on an assumed start cash of 100, computed by the API).';
 COMMENT ON COLUMN strategy.strategy_results.currency         IS 'Settlement currency of cash/price columns. Defaults to CNY.';
 COMMENT ON COLUMN strategy.strategy_results.first_buy_date   IS 'exec_date of the FIRST BUY decision — the normalization anchor date. NULL only if no BUY occurred.';
 COMMENT ON COLUMN strategy.strategy_results.first_buy_fill_price IS 'fill_price of the FIRST BUY decision. trade_decision.normalized_fill_price = fill_price / this * 100, so the first BUY reads as 100. NULL only if no BUY occurred.';

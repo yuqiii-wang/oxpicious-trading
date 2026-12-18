@@ -39,6 +39,7 @@ from downloads._common import (
     antibot_config_for,
     is_fresh_within,
     resolve_out_dir,
+    sleep_sec_for,
 )
 
 from ._api import CnindexApi
@@ -46,7 +47,6 @@ from ._config import (
     CNINDEX_ARCHIVE_CODES,
     REFETCH_MIN_INTERVAL_HOURS,
     SERVICE,
-    SLEEP_SEC,
     logger,
 )
 from ._history import (
@@ -61,10 +61,20 @@ class CnindexArchiveRunner:
     """Runner for the CNINDEX archive fetch cycle — the former
     ``download_cnindex_archive`` function is the method of the same name
     (same keyword-only signature and body verbatim); state (session /
-    proxy / stats) stays per-call locals exactly as before."""
+    proxy / stats) stays per-call locals exactly as before.
 
-    def __init__(self) -> None:
-        self.api = CnindexApi()
+    TREND/ARCHIVE SPLIT (2026-12-17, user-directed "let split archive vs
+    trend as two processes"): the runner serves BOTH identities — the
+    daily trend process ``downloads.index.cnindex`` (new
+    ``downloads/index/cnindex/__main__.py``) keeps each session's final
+    row landing, the once archive seed (this package's ``__main__.py``)
+    closes its window on the first normal exit. The identity is a
+    constructor argument — pacing / anti-bot lookups and the API
+    endpoint/headers resolve from that service's JSON rows."""
+
+    def __init__(self, service: str = SERVICE) -> None:
+        self.service = service
+        self.api = CnindexApi(service=service)
 
     def download_cnindex_archive(
         self,
@@ -90,13 +100,13 @@ class CnindexArchiveRunner:
         )
 
         session = requests.Session()
-        # Pacing from the service's external_request_config JSON row (sleep_sec,
-        # sleep_jitter, timeouts, anti-bot toggles); an explicit --sleep-sec
-        # overrides the row's base sleep only.
+        # Pacing from the runner identity's external_request_config JSON row
+        # (sleep_sec, sleep_jitter, timeouts, anti-bot toggles); an explicit
+        # --sleep-sec overrides the row's base sleep only.
         if sleep_sec is None:
-            sleep_sec = SLEEP_SEC
+            sleep_sec = sleep_sec_for(self.service)
         proxy = AntiBotProxy(replace(
-            antibot_config_for(SERVICE), base_sleep_sec=sleep_sec,
+            antibot_config_for(self.service), base_sleep_sec=sleep_sec,
         ))
         stats = RunStats()
 

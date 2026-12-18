@@ -81,6 +81,7 @@ import valuationRouter from "./valuation.js";
 import signalsValuationRouter from "./signals-valuation.js";
 import signalsRisksRouter from "./signals-risks.js";
 import signalsCustomRouter from "./signals-custom.js";
+import trendRegimesRouter from "./trend-regimes.js";
 import crowdednessRouter from "./crowdedness.js";
 import marginTrendsRouter from "./margin-trends.js";
 import volatilityRouter from "./volatility.js";
@@ -90,6 +91,7 @@ import debtRouter from "./debt.js";
 import macroRouter from "./macro.js";
 import optionsRouter from "./options.js";
 import holidayRouter from "./holiday.js";
+import riseFallRouter from "./rise-fall.js";
 
 const router = Router();
 
@@ -103,6 +105,7 @@ router.use(valuationRouter);
 router.use(signalsValuationRouter);
 router.use(signalsRisksRouter);
 router.use(signalsCustomRouter);
+router.use(trendRegimesRouter);
 router.use(crowdednessRouter);
 router.use(marginTrendsRouter);
 router.use(volatilityRouter);
@@ -112,9 +115,11 @@ router.use(debtRouter);
 router.use(macroRouter);
 router.use(optionsRouter);
 router.use(holidayRouter);
+router.use(riseFallRouter);
 
 // Re-exported for parity with the old routes/analysis.ts module surface.
 export { INDUSTRY_CORR_RUN_TAG, INDUSTRY_CORR_OFFSET_RUN_TAG } from "./industry-corr.js";
+export { RISE_FALL_RUN_TAG } from "./rise-fall.js";
 export { SIGNAL_RULES_AUDIT_RUN_TAG } from "./signal-rules-audit.js";
 
 export default router;

@@ -1,0 +1,4 @@
+{
+  "view": "server_cluster/maintainer/daily_check/analysis/smallcap_rotation",
+  "notes": "analysis_daily step 31 (analysis.smallcap_rotation): analysis.smallcap_rotation max(date) vs the study's own source frontier — LEAST(the 沪深300 large-cap pool's crowdedness frontier, the comparators' close frontier from stats.index_basic_stats (codes 000300 沪深300 + 000001 上证指数; the frontier SQL reads the large-cap code — the two comparators' bars land in the same nightly pass)). A lagging row means the nightly rotation pass stopped. STRICT (0-day): sources fill in the same nightly pass, compared at 07:00 the morning after."
+}

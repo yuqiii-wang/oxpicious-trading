@@ -34,12 +34,15 @@ import { useNavigate } from "react-router-dom";
 import CodeSearchBar from "@/components/CodeSearchBar";
 import RefreshButton from "@/components/RefreshButton";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
+import type { PairNavEntry } from "@/shared/components/sec-classification/navDerived";
+import type { NavNodeGate } from "@/shared/components/sec-classification/navGate";
 import {
   SEC_TYPE_LABELS,
   SEC_TYPE_SHAPE,
   itemKindFor,
   type NavItemKind,
   type NavScopeGroup,
+  type NavSelection,
 } from "@/shared/components/sec-classification/navScope";
 import type { SecNavSecType, SecNavState } from "./types";
 
@@ -98,12 +101,41 @@ interface SecNavShellProps {
    *  When secTypes has ≤ 1 option, these replace the single-option secType
    *  group so there is no redundant 1-button toggle. */
   extraScopeGroups?: readonly NavScopeGroup[];
+  /** Additional MODE toggle groups rendered on the nav's own MODE row
+   *  BELOW the Scope row (2026-12-17, user-directed "the mode should be in
+   *  a diff row rather than on the same row as scope" — e.g. Market
+   *  Crowdedness's 大盘 | 中小盘). A mode switches what the page renders,
+   *  never which tree loads. */
+  extraModeGroups?: readonly NavScopeGroup[];
   /** Custom Exchange row options forwarded to SecClassificationNav (e.g.
    *  MARGIN_EXCHANGE_OPTIONS for exchange-only or custom venue lists). */
   exchangeOptions?: ReadonlyArray<{ value: string; label: string }>;
   /** Override the L3 row kind derived from nav.secType (`null` hides the L3
    *  row; `undefined` uses itemKindFor(nav.secType)). */
   itemKind?: NavItemKind | null;
+  // ---- Selection grain + PAIR channel + PICK GATE passthrough (2026-12-17,
+  //      the Market Crowdedness page's 中小盘 pair mode; every prop optional
+  //      and defaulting to today's single-grain behavior) ----
+  /** The nav's selection grain (SecClassificationNav's `selection`).
+   *  Undefined = "single". The Selection row itself renders only when
+   *  `selectionOptions` lists more than one grain. */
+  selection?: NavSelection;
+  /** Which grains the page offers (the Selection row's options). */
+  selectionOptions?: readonly NavSelection[];
+  /** Selection change (controlled; only with `selection`). */
+  onSelectionChange?: (s: NavSelection) => void;
+  /** The controlled PAIR pick list — pick order, oldest first (see
+   *  PairNavEntry). Only meaningful while `selection` is "pair". */
+  pairEntries?: PairNavEntry[];
+  /** Pair pick change (controlled). */
+  onPairEntriesChange?: (entries: PairNavEntry[]) => void;
+  /** The node-level PICK GATE (SecClassificationNav's `isNodeAllowed`):
+   *  a refused L1/L2 chip renders DISABLED with `disabledReason` as its
+   *  tooltip; refusal propagates bottom-up to the parent chip. */
+  isNodeAllowed?: NavNodeGate;
+  /** The gate-refused chip's tooltip (default: nav.codeRefusedMessage, the
+   *  shell's existing behavior for the L3 item gate). */
+  disabledReason?: string;
   children: ReactNode;
 }
 
@@ -155,8 +187,16 @@ export default function SecNavShell({
   allowAll = false,
   skipDefaults = false,
   extraScopeGroups,
+  extraModeGroups,
   exchangeOptions,
   itemKind,
+  selection,
+  selectionOptions,
+  onSelectionChange,
+  pairEntries,
+  onPairEntriesChange,
+  isNodeAllowed,
+  disabledReason,
   children,
 }: SecNavShellProps) {
   const navigate = useNavigate();
@@ -248,6 +288,7 @@ export default function SecNavShell({
       {navSlot ?? (
         <SecClassificationNav
           scope={scopeGroups}
+          modeGroups={extraModeGroups}
           exchangeOptions={exchangeOptions}
           sectors={nav.sectors}
           sectorId={nav.sectorId}
@@ -266,7 +307,13 @@ export default function SecNavShell({
           onItemSelected={nav.onItemSelected}
           onClearItemSelection={nav.onClearItemSelection}
           isItemAllowed={nav.isCodeAllowed}
-          itemDisabledReason={nav.codeRefusedMessage}
+          itemDisabledReason={disabledReason ?? nav.codeRefusedMessage}
+          selection={selection}
+          selectionOptions={selectionOptions}
+          onSelectionChange={onSelectionChange}
+          pairEntries={pairEntries}
+          onPairEntriesChange={onPairEntriesChange}
+          isNodeAllowed={isNodeAllowed}
           navRows={navRows}
           preRows={preRows}
           allowAll={allowAll}

@@ -34,6 +34,18 @@ Usage:
   python -m builds.classification --no-db         # same but skip DB upsert
   python -m builds.classification --force         # truncate sec_classification before upsert (removes stale rows)
   python -m builds.classification --reclassify    # reclassify ALL indices from keyword rules (ignores JSON cache)
+  python -m builds.classification --archive       # repair mode (see below)
+
+With --archive (user-directed 2026-12-16, _common.archive_compare): this
+build is an IDEMPOTENT FULL REWRITE every run — the ETF/stock mappings
+are recomputed from the staged etf_index_map csv + the JSON cache + the
+live sec_composition and upserted WHOLESALE (index tags, ETFs, stocks,
+feeder links, macro classification, plus the derived
+is_primary_exchange / is_active recomputes). No dated plan exists for a
+key compare to narrow, so --archive cannot decide anything meaningful
+(rule-7 no-op): the flag is declared for contract completeness and the
+run logs its one-line reason — the normal rewrite itself is the repair.
+Mutually exclusive with --force (validated centrally).
 
 The :class:`ClassificationBuild` entry class (a :class:`DataBuild`
 subclass) owns the runtime lifecycle; this package's modules are
@@ -76,6 +88,11 @@ class ClassificationBuild(DataBuild):
                                  "Use this after changing the JSON rules "
                                  "(database/sec_statics/classification_rules/*.json) to propagate new rules.")
         self.add_force_arg(parser)
+        # --archive (user-directed 2026-12-16): declared for contract
+        # completeness — see the module docstring: this build is an
+        # idempotent full rewrite (rule-7 no-op for the comparison), so
+        # run() logs the reason and runs the normal rewrite as the repair.
+        self.add_archive_arg(parser)
 
     def header_fields(self) -> dict:
         from _common.build_commons import TODAY_STR
@@ -83,6 +100,9 @@ class ClassificationBuild(DataBuild):
         mode_parts = []
         if self.args.no_db:
             mode_parts.append("no-db")
+        if self.args.archive:
+            mode_parts.append("archive (rule-7 no-op — full idempotent "
+                              "rewrite serves as the repair)")
         mode_parts.append("FORCE (truncate + recompute)" if self.args.force
                           else "incremental (upsert)")
         if self.args.reclassify:
@@ -94,6 +114,18 @@ class ClassificationBuild(DataBuild):
         }
 
     async def run(self) -> None:
+        if self.args.archive:
+            # --archive no-op reason (user-directed 2026-12-16, rule 7):
+            # every run already recomputes the whole classification from
+            # the staged csv + JSON cache + live sec_composition and
+            # upserts it wholesale — there is no dated work set a
+            # source-vs-DB key compare could narrow, so the comparison
+            # stage is skipped and the rewrite below IS the repair.
+            logger.info("[ARCHIVE] comparison no-op: this build is a full "
+                        "idempotent rewrite every run (staged csv + JSON + "
+                        "live composition → wholesale upsert) — running "
+                        "that rewrite as the repair")
+
         # --- Load JSON (index classifications — the authoritative source) ---
         prev_state = load_json()
         if prev_state:

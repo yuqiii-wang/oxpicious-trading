@@ -33,7 +33,6 @@ import requests
 
 from _common.pre_check_and_load import check_identity
 from downloads._common import (
-    DEFAULT_START_DATE,
     MIN_VALID_BYTES,
     EMPTY_HTML_MAX_BYTES,
     AntiBotProxy,
@@ -44,6 +43,7 @@ from downloads._common import (
     business_days,
     is_valid_file,
     is_error_html,
+    load_archive_range,
     parse_date_window,
     resolve_out_dir,
     service_urls,
@@ -135,6 +135,27 @@ class SseOptionsRiskDownload(DownloadJob):
 
         sz = len(resp.content)
         if sz < MIN_VALID_BYTES:
+            # A header-only CSV (just the 日期,合约编码,... line) is the
+            # site's confirmed NO-DATA answer for the date — served as a
+            # regular csv attachment far below MIN_VALID_BYTES (2026-12-16:
+            # 20181231 answered the 76-byte header line on every pass and
+            # the archive's year never completed). Same contract as the
+            # html branch above: write the empty marker so the date
+            # converges instead of failing forever. Anything else this
+            # small stays a fetch failure.
+            text = resp.content.decode("utf-8", errors="replace").strip()
+            looks_header_only = (
+                ("csv" in content_type.lower() or content_disposition)
+                and len(text.splitlines()) <= 1
+            )
+            if looks_header_only:
+                logger.warning(
+                    "%s header-only csv (%d bytes, no data), writing empty marker",
+                    log_tag, sz,
+                )
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(b"")
+                return out_file
             logger.warning("%s content too small (%d bytes), skipping save", log_tag, sz)
             return None
 
@@ -149,13 +170,22 @@ class SseOptionsRiskDownload(DownloadJob):
         self,
         out_root: Optional[str] = None,
         end_date: Optional[str] = None,
-        start_date: str = DEFAULT_START_DATE,
+        start_date: Optional[str] = None,
         sleep_sec: Optional[float] = None,
         session: Optional[requests.Session] = None,
         db_table: str = "stats.options_identity",
     ) -> dict:
+        """Download SSE options risk indicators per trade date — the TREND
+        half. The default window is the trend window
+        ``(today - ARCHIVE_RECENT_YEARS, today]`` — the latest missing
+        dates (resolved from the ``static.download_range`` 'archive' row);
+        the deep history is the once archive's
+        (``downloads.options.sse.risk.archive``)."""
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "sse_options_risk", out_root)
         sess = session or requests.Session()
+
+        if start_date is None:
+            start_date = load_archive_range().recent_start().isoformat()
 
         # Pacing from the service's external_request_config JSON row (sleep_sec,
         # sleep_jitter, timeouts, anti-bot toggles); an explicit sleep_sec
@@ -196,9 +226,9 @@ class SseOptionsRiskDownload(DownloadJob):
 
         # Bound the download to dates the build can actually build: risk rows
         # are only consumed for dates with a 当日合约 listing CSV
-        # (temps/sse_options_price). Without this bound the SSE-exchange gate
-        # (DEFAULT_START_DATE 2020) would re-fetch the whole listing-less
-        # history whenever those DB rows are purged.
+        # (temps/sse_options_price). Without this bound the SSE-exchange
+        # identity gate would re-fetch the whole listing-less history
+        # whenever those DB rows are purged.
         listing_dir = resolve_out_dir(
             str(Path(__file__).resolve()), "sse_options_price", None)
         listing_dates = {

@@ -1,6 +1,7 @@
 /**
  * PE ratio vs benchmark — getPeRatio, one asset's daily PE-ratio series
- * (analysis.pe_ratio, computed by analysis.pe_and_dividends' pe stage)
+ * (analysis.pe_ratio, computed by the pe stage — the weekly
+ * analysis.pe_and_dividends.pe process)
  * against the benchmark's own daily PE series (analysis.pe, the SSE
  * Composite 000001). The two series share the benchmark's date axis so
  * the UI can plot the ratio and the benchmark level over ONE shared

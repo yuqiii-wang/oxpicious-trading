@@ -1,15 +1,19 @@
 /**
  * Signal Rules Audit (composite analysis) — the per-family census
  * (analysis_signals.signal_type_audit), the pairwise family overlap
- * (analysis_signals.signal_overlap_audit) and the buy/sell side-balance
- * ladder (analysis_signals.signal_side_balance) over the standalone
- * trading tier of analysis_signals.history_signals.
+ * (analysis_signals.signal_overlap_audit), the buy/sell side-balance
+ * ladder (analysis_signals.signal_side_balance), the COMPOUNDING axis's
+ * current-state census (signal_compounding_audit +
+ * signal_compounding_pairs_audit) and the CONTINUOUS valuation / risk
+ * per-year audits (valuation_audit / risk_audit).
  *
  * Source: built by `python -m analysis.signal_rules_audit`; the UI
  * refresh runs it via POST /api/analysis/signals-audit/run. Periods are
  * calendar years — the per-year views read the stored rows, the "all"
  * views SUM-re-aggregate (counts are additive across the disjoint year
- * buckets; ratios re-derive from the sums).
+ * buckets; ratios re-derive from the sums). The compounding census is
+ * CURRENT-STATE (no period) and the continuous audits are period-scoped
+ * ("all" resolves to the newest run-date year of the picked kind).
  */
 import { formatDate, toNum } from "../../lib/db.js";
 import { querySqlView, sqlFrag } from "@api/lib/sql-views";
@@ -18,6 +22,12 @@ import type { QueryResultRow } from "pg";
 import type {
   SignalAuditMetaResponse,
   SignalAuditPeriodRow,
+  SignalCompoundingAuditResponse,
+  SignalCompoundingAuditRow,
+  SignalCompoundingPairRow,
+  SignalCompoundingPairsResponse,
+  SignalContinuousAuditResponse,
+  SignalContinuousAuditRow,
   SignalOverlapAuditResponse,
   SignalOverlapAuditRow,
   SignalSideBalanceResponse,
@@ -395,4 +405,274 @@ export async function getSignalOverlap(
   }));
 
   return { sec_type: secType, period, enable_filters: true, rows: pairs };
+}
+
+// ----------------------------------------------------------------------------
+//  GET compounding — the COMPOUNDING axis census (current state): one
+//  row per family — co-fire twins beside the plain bearers, the twins'
+//  latest snapshots and the pair-rule aggregates. Feeds the audit
+//  page's COMPOUNDING section (2026-12-16 widening).
+// ----------------------------------------------------------------------------
+interface DbCompoundingRow extends QueryResultRow {
+  signal_type: number;
+  signal_type_label: string | null;
+  n_plain_cells: string | number;
+  plain_dir_ave_pct: string | number | null;
+  n_twin_cells: string | number;
+  n_twin_valid: string | number;
+  twin_dir_ave_pct: string | number | null;
+  twin_hit_rate: string | number | null;
+  n_pairs: string | number;
+  n_pairs_valid: string | number;
+  pair_lift_pct: string | number | null;
+  pair_beat_share: string | number | null;
+  n_option_pairs: string | number;
+  as_of: Date | string | null;
+  computed_at: Date | string;
+}
+
+export async function getSignalCompoundingAudit(
+  rawSecType: string | undefined,
+): Promise<SignalCompoundingAuditResponse> {
+  const secType = resolveSecType(rawSecType);
+  const rows = await querySqlView<DbCompoundingRow>(
+    "data_viz/api/services/analysis/signal-rules-audit/compounding",
+    {
+      sec_type: secTypeCode(rawSecType),
+      signal_type_decode: sqlFrag(
+        labelDecodeSql("signal_type", "c.signal_type"),
+      ),
+    },
+  );
+
+  const compounding: SignalCompoundingAuditRow[] = rows.map((r) => ({
+    signal_type: r.signal_type,
+    signal_type_label: r.signal_type_label,
+    n_plain_cells: toNum(r.n_plain_cells) ?? 0,
+    plain_dir_ave_pct: toNum(r.plain_dir_ave_pct),
+    n_twin_cells: toNum(r.n_twin_cells) ?? 0,
+    n_twin_valid: toNum(r.n_twin_valid) ?? 0,
+    twin_dir_ave_pct: toNum(r.twin_dir_ave_pct),
+    twin_hit_rate: toNum(r.twin_hit_rate),
+    n_pairs: toNum(r.n_pairs) ?? 0,
+    n_pairs_valid: toNum(r.n_pairs_valid) ?? 0,
+    pair_lift_pct: toNum(r.pair_lift_pct),
+    pair_beat_share: toNum(r.pair_beat_share),
+    n_option_pairs: toNum(r.n_option_pairs) ?? 0,
+    as_of: r.as_of == null ? null : formatDate(r.as_of),
+    computed_at: new Date(r.computed_at).toISOString(),
+  }));
+
+  return { sec_type: secType, rows: compounding };
+}
+
+// ----------------------------------------------------------------------------
+//  GET compounding-pairs — the COMPOUNDING axis per ORDERED pair
+//  (current state): the pair rules "<signal-1> + <signal-2>" each
+//  bearer family's twins carry per partner family. The compounding
+//  table's row-expansion feed.
+// ----------------------------------------------------------------------------
+interface DbCompoundingPairRow extends QueryResultRow {
+  signal_type: number;
+  signal_type_label: string | null;
+  partner_signal_type: number;
+  partner_signal_type_label: string | null;
+  n_pairs: string | number;
+  n_pairs_valid: string | number;
+  mean_with_dir_ave_pct: string | number | null;
+  mean_without_dir_ave_pct: string | number | null;
+  mean_lift_pct: string | number | null;
+  beat_share: string | number | null;
+  n_option_pairs: string | number;
+  computed_at: Date | string;
+}
+
+export async function getSignalCompoundingPairs(
+  rawSecType: string | undefined,
+): Promise<SignalCompoundingPairsResponse> {
+  const secType = resolveSecType(rawSecType);
+  const rows = await querySqlView<DbCompoundingPairRow>(
+    "data_viz/api/services/analysis/signal-rules-audit/compounding-pairs",
+    {
+      sec_type: secTypeCode(rawSecType),
+      signal_type_decode: sqlFrag(
+        labelDecodeSql("signal_type", "p.signal_type"),
+      ),
+      partner_decode: sqlFrag(
+        labelDecodeSql("signal_type", "p.partner_signal_type"),
+      ),
+    },
+  );
+
+  const pairs: SignalCompoundingPairRow[] = rows.map((r) => ({
+    signal_type: r.signal_type,
+    signal_type_label: r.signal_type_label,
+    partner_signal_type: r.partner_signal_type,
+    partner_signal_type_label: r.partner_signal_type_label,
+    n_pairs: toNum(r.n_pairs) ?? 0,
+    n_pairs_valid: toNum(r.n_pairs_valid) ?? 0,
+    mean_with_dir_ave_pct: toNum(r.mean_with_dir_ave_pct),
+    mean_without_dir_ave_pct: toNum(r.mean_without_dir_ave_pct),
+    mean_lift_pct: toNum(r.mean_lift_pct),
+    beat_share: toNum(r.beat_share),
+    n_option_pairs: toNum(r.n_option_pairs) ?? 0,
+    computed_at: new Date(r.computed_at).toISOString(),
+  }));
+
+  return { sec_type: secType, rows: pairs };
+}
+
+// ----------------------------------------------------------------------------
+//  GET continuous — the CONTINUOUS valuation / risk rules' per-year
+//  audit (one row per rule per target × horizon). Period-scoped: the
+//  separation shares cannot re-aggregate across years, so period "all"
+//  resolves to the newest run-date year of the picked kind.
+// ----------------------------------------------------------------------------
+type ContinuousKind = "valuation" | "risks";
+
+interface DbContinuousRow extends QueryResultRow {
+  period: number;
+  period_start: Date | string;
+  period_end: Date | string;
+  valuation_type?: number;
+  valuation_type_label?: string | null;
+  valuation_sub_type?: number;
+  valuation_sub_type_label?: string | null;
+  risk_type?: number;
+  risk_type_label?: string | null;
+  risk_sub_type?: number;
+  risk_sub_type_label?: string | null;
+  target: number;
+  target_label: string | null;
+  horizon: number;
+  horizon_label: string | null;
+  n_curves: string | number;
+  n_runs: string | number;
+  n_cheap?: string | number;
+  n_expensive?: string | number;
+  n_high?: string | number;
+  n_low?: string | number;
+  n_side_null: string | number;
+  n_sep_codes: string | number | null;
+  sep_high_share: string | number | null;
+  sep_low_share: string | number | null;
+  mean_high_cheap?: string | number | null;
+  mean_high_expensive?: string | number | null;
+  mean_low_cheap?: string | number | null;
+  mean_low_expensive?: string | number | null;
+  mean_high_high?: string | number | null;
+  mean_high_low?: string | number | null;
+  mean_low_high?: string | number | null;
+  mean_low_low?: string | number | null;
+  computed_at: Date | string;
+}
+
+interface DbContinuousMetaRow extends QueryResultRow {
+  kind: string;
+  latest_period: number | null;
+}
+
+export async function getSignalContinuousAudit(
+  rawSecType: string | undefined,
+  rawKind: string | undefined,
+  rawPeriod: string | undefined,
+): Promise<SignalContinuousAuditResponse> {
+  const secType = resolveSecType(rawSecType);
+  const secCode = secTypeCode(rawSecType);
+  const kindRaw = (rawKind ?? "").trim().toLowerCase();
+  const kind: ContinuousKind = kindRaw === "risks" ? "risks" : "valuation";
+
+  // Period "all" (or absent) → the newest run-date year of the kind.
+  const meta = await querySqlView<DbContinuousMetaRow>(
+    "data_viz/api/services/analysis/signal-rules-audit/continuous-meta",
+    { sec_type: secCode },
+  );
+  const latest =
+    meta.find((r) => r.kind === kind)?.latest_period ?? null;
+  const period = resolvePeriod(rawPeriod) === "all" || latest == null
+    ? latest
+    : resolvePeriod(rawPeriod) as number;
+  if (period == null) {
+    return { sec_type: secType, kind, period: 0, rows: [] };
+  }
+
+  const rows = await querySqlView<DbContinuousRow>(
+    kind === "risks"
+      ? "data_viz/api/services/analysis/signal-rules-audit/continuous-risks"
+      : "data_viz/api/services/analysis/signal-rules-audit/continuous-valuation",
+    {
+      sec_type: secCode,
+      period,
+      ...(kind === "risks"
+        ? {
+            risk_type_decode: sqlFrag(
+              labelDecodeSql("risk_type", "a.risk_type"),
+            ),
+            risk_sub_type_decode: sqlFrag(
+              labelDecodeSql("risk_sub_type", "a.risk_sub_type"),
+            ),
+          }
+        : {
+            valuation_type_decode: sqlFrag(
+              labelDecodeSql("valuation_type", "a.valuation_type"),
+            ),
+            valuation_sub_type_decode: sqlFrag(
+              labelDecodeSql("valuation_sub_type", "a.valuation_sub_type"),
+            ),
+          }),
+      target_decode: sqlFrag(
+        labelDecodeSql(
+          kind === "risks" ? "risk_target" : "valuation_target",
+          "a.target",
+        ),
+      ),
+      horizon_decode: sqlFrag(
+        labelDecodeSql(
+          kind === "risks" ? "risk_horizon" : "valuation_horizon",
+          "a.horizon",
+        ),
+      ),
+    },
+  );
+
+  const auditRows: SignalContinuousAuditRow[] = rows.map((r) => ({
+    period: r.period,
+    period_start: formatDate(r.period_start),
+    period_end: formatDate(r.period_end),
+    rule_type: (kind === "risks" ? r.risk_type : r.valuation_type) ?? 0,
+    rule_type_label:
+      (kind === "risks" ? r.risk_type_label : r.valuation_type_label) ?? null,
+    rule_sub_type:
+      (kind === "risks" ? r.risk_sub_type : r.valuation_sub_type) ?? 0,
+    rule_sub_type_label:
+      (kind === "risks" ? r.risk_sub_type_label
+        : r.valuation_sub_type_label) ?? null,
+    target: r.target,
+    target_label: r.target_label,
+    horizon: r.horizon,
+    horizon_label: r.horizon_label,
+    n_curves: toNum(r.n_curves) ?? 0,
+    n_runs: toNum(r.n_runs) ?? 0,
+    n_pos: toNum(kind === "risks" ? r.n_high : r.n_cheap) ?? 0,
+    n_neg: toNum(kind === "risks" ? r.n_low : r.n_expensive) ?? 0,
+    n_side_null: toNum(r.n_side_null) ?? 0,
+    n_sep_codes: toNum(r.n_sep_codes) ?? 0,
+    sep_pos_share: toNum(r.sep_high_share),
+    sep_neg_share: toNum(r.sep_low_share),
+    mean_high_pos: toNum(
+      kind === "risks" ? r.mean_high_high : r.mean_high_cheap,
+    ),
+    mean_high_neg: toNum(
+      kind === "risks" ? r.mean_high_low : r.mean_high_expensive,
+    ),
+    mean_low_pos: toNum(
+      kind === "risks" ? r.mean_low_high : r.mean_low_cheap,
+    ),
+    mean_low_neg: toNum(
+      kind === "risks" ? r.mean_low_low : r.mean_low_expensive,
+    ),
+    computed_at: new Date(r.computed_at).toISOString(),
+  }));
+
+  return { sec_type: secType, kind, period, rows: auditRows };
 }

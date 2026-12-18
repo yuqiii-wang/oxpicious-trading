@@ -37,12 +37,14 @@ per-kind gates only derive their own boolean conditions from it).
 """
 from __future__ import annotations
 
+from collections import deque
 from typing import ClassVar
 
 import numpy as np
 import pandas as pd
 
 from _common.df_utils import host_array
+from _common.lookback import MAX_LOOKBACK
 
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.engines._variant_base import VariantGate
@@ -54,19 +56,34 @@ __all__ = ["PE_PCT_COL", "PeBoostGate", "trailing_pct_rank"]
 PE_PCT_COL = "_pe_pct"
 
 
-def trailing_pct_rank(vals: np.ndarray, min_periods: int) -> np.ndarray:
+def trailing_pct_rank(vals: np.ndarray, min_periods: int,
+                      dates_us: np.ndarray | None = None) -> np.ndarray:
     """Per-day percentile of vals[t] within the PRIOR values (strictly
-    before t; 0..1). HOST-NUMPY BOUNDARY (see the module docstring):
-    sorted-insertion buffer; NaN before min_periods observations or
-    where the value itself is NaN."""
+    before t; 0..1), the pool bounded to the 5y lookback cap
+    (``MAX_LOOKBACK.days`` calendar days ending at t — older readings
+    evicted; needs ``dates_us``, int64 microseconds, when the cap is
+    in force). HOST-NUMPY BOUNDARY (see the module docstring):
+    sorted-insertion buffer + a date-ordered eviction deque; NaN
+    before min_periods observations or where the value itself is
+    NaN."""
     n = len(vals)
     out = np.full(n, np.nan)
     hist = np.empty(n, dtype=np.float64)
     nh = 0
+    seen: deque = deque()
+    if dates_us is not None:
+        cutoff_us = float(MAX_LOOKBACK.days) * 86_400_000_000.0
     for t in range(n):
         v = vals[t]
         if not np.isfinite(v):
             continue
+        if dates_us is not None:
+            oldest = int(dates_us[t]) - cutoff_us
+            while seen and seen[0][0] < oldest:
+                _, old_v = seen.popleft()
+                del hist[int(np.searchsorted(hist[:nh], old_v,
+                                             side="left"))]
+                nh -= 1
         if nh >= min_periods:
             out[t] = float(np.searchsorted(hist[:nh], v,
                                            side="left")) / nh
@@ -74,6 +91,8 @@ def trailing_pct_rank(vals: np.ndarray, min_periods: int) -> np.ndarray:
         hist[pos + 1:nh + 1] = hist[pos:nh]
         hist[pos] = v
         nh += 1
+        if dates_us is not None:
+            seen.append((int(dates_us[t]), float(v)))
     return out
 
 
@@ -108,17 +127,21 @@ class PeBoostGate(VariantGate):
 
     def attach(self, frame: pd.DataFrame) -> None:
         """The per-code trailing PE rank onto the shared column
-        (HOST-NUMPY BOUNDARY, computed once — idempotent)."""
+        (HOST-NUMPY BOUNDARY, computed once — idempotent). The pool is
+        the 5y lookback cap: each slice's rank evicts the readings
+        older than 5 calendar days x 365.25 before it."""
         if PE_PCT_COL in frame.columns:
             return
         codes = host_array(frame["code"])
         vals = host_array(frame["pe"])
+        dates = host_array(frame["date"]).astype("int64")
         bnd = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]])
         bnd = np.r_[bnd, len(codes)]
         rank = np.full(len(frame), np.nan)
         for i in range(len(bnd) - 1):
             s, e = int(bnd[i]), int(bnd[i + 1])
-            rank[s:e] = trailing_pct_rank(vals[s:e], self.min_periods)
+            rank[s:e] = trailing_pct_rank(vals[s:e], self.min_periods,
+                                          dates_us=dates[s:e])
         frame[PE_PCT_COL] = rank
 
     def _condition(self, frame: pd.DataFrame) -> pd.Series:

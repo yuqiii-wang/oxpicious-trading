@@ -191,7 +191,12 @@ interface DbStrikeProfileRow extends QueryResultRow {
 /**
  * Per-strike OI-wall / GEX profile of ONE underlying on ONE session
  * (analysis.options_strike_oi_gex) — every strike of the date, ascending.
- * An unset / not-yet-settled date carries no rows.
+ * The view serves the requested date when written, else the newest
+ * written session at or before it (the pipeline writes settled sessions
+ * only — SSE's settle publishes with a one-day lag, so the venue's
+ * newest session trails its analyzable frontier); `date` carries the
+ * SERVED session and `requested_date` the one asked for, equal when not
+ * clamped. No written session at or before the request → no rows.
  */
 export async function getOptionsStrikeProfile(
   underlying: string,
@@ -217,9 +222,11 @@ export async function getOptionsStrikeProfile(
     put_gex: toNum(r.put_gex),
     net_gex: toNum(r.net_gex),
   }));
+  const servedDate = transformed.length > 0 ? transformed[0].date : null;
   return {
     underlying_code: code || null,
-    date: date || null,
+    date: servedDate,
+    requested_date: date || null,
     rows: transformed,
   };
 }

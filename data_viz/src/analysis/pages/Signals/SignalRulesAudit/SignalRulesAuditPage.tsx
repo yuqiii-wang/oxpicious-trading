@@ -51,6 +51,8 @@ import {
   runSignalRulesAuditRefresh,
 } from "@/lib/api-client";
 import { AUDIT_API_PREFIX } from "./auditMeta";
+import CompoundingAuditPanel from "./CompoundingAuditPanel";
+import ContinuousAuditPanel from "./ContinuousAuditPanel";
 import FamilyAuditTable from "./FamilyAuditTable";
 import OverlapHeatmap from "./OverlapHeatmap";
 import SideBalancePanel from "./SideBalancePanel";
@@ -73,6 +75,8 @@ export default function SignalRulesAuditPage() {
   const [metric, setMetric] = useState<HeatmapMetric>("overlap");
   const [runBusy, setRunBusy] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  /** Bumped on a refresh click — the self-fetching panels refetch. */
+  const [refreshKey, setRefreshKey] = useState(0);
 
   // The period selector's options + the trailing (partial) year mark.
   const {
@@ -139,6 +143,7 @@ export default function SignalRulesAuditPage() {
     if (r.success || r.already_running) {
       // the refetch must reach the server — drop the cached answers
       invalidateCacheForPrefix(AUDIT_API_PREFIX);
+      setRefreshKey((k) => k + 1);
       refreshMeta();
       refreshSummary();
       refreshOverlap();
@@ -243,16 +248,23 @@ export default function SignalRulesAuditPage() {
         filterScopeDeps={[period]}
       />
 
+      <ContinuousAuditPanel period={period} refreshKey={refreshKey} />
+
+      <CompoundingAuditPanel refreshKey={refreshKey} />
+
       <SideBalancePanel />
 
       <Typography variant="caption" sx={{ opacity: 0.6 }}>
-        Population: history_signals standalone trading tier (buy/sell,
-        confidence ≥ 0, no portfolio-sourced rows), events collapsed to
-        distinct (code, date) per family. Overlap asymmetry: row = base
-        family, column = observed-in family. The rule-cell columns and
-        the side-balance ladder read the current rule state (whole
-        history); the side-balance run is whole-universe, so it is not
-        narrowed by the period.
+        Population: history_signals standalone trading tier UNION the
+        custom tier's positive fires (buy/sell, confidence ≥ 0, no
+        portfolio-sourced rows), events collapsed to distinct (code,
+        date) per family. Overlap asymmetry: row = base family, column =
+        observed-in family. The rule-cell columns and the side-balance
+        ladder read the current rule state (whole history); the
+        side-balance run is whole-universe, so it is not narrowed by the
+        period. Compounding census: current state (twins + pair rules).
+        Continuous rules: period-scoped — "all" resolves to the newest
+        run-date year.
       </Typography>
     </Box>
   );

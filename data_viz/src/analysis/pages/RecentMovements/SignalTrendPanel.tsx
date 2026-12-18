@@ -38,6 +38,46 @@
  * nightly signals scope (all indices + the important stocks) has no
  * rules in any family: the four are then its only options — the pick
  * lands on VWAP and a caption says the charts carry indicators alone.
+ *
+ * THE COMPOUNDING FILTER (2026-12-15, user-directed "add a filter in
+ * short term move is compounding, then show the rule name as <signal-1>
+ * + <signal-2>, e.g., RSI + MA Cross"): the strip's Compounding toggle
+ * switches the RULES panel to the compounding rules — the picked
+ * family's cells paired with each partner family firing the same side
+ * (signal_rules.is_compounding twins' compounding.pairs), one row per
+ * "<signal-1> + <signal-2>" rule with its own evidence and verdict. The
+ * family pick stays signal-1; the chart and the history below keep the
+ * family's own events (a pair's triggers are a subset of them).
+ *
+ * THE OPTIONS -> UNDERLYING FAMILIES (options_vix / options_wall,
+ * 2026-12-15 — the study docs/options_to_underlying_signal_study_
+ * 2026-12-15.md) plot the Analysis Options page's own chart for their
+ * signal type with the markers ON THE UNDERLYING's CLOSE CURVE: the VIX
+ * family the Vol Index chart (vol index 30d / 90d + the close), the wall
+ * family the walls-vs-spot plot (SignalOptionsVixChart /
+ * SignalOptionsWallChart — the Options page's builders extended with the
+ * marker layer). They list like any other family wherever the code has
+ * their rules/history (the CFFEX index options 000300 / 000852 / 000016
+ * under the index scope, the SZSE ETF options under the etf scope); the
+ * page's OPTIONS scope (`familyScope = "options"`) lists ONLY the two on
+ * every underlying and skips the money-flow fetch — its pick is an option
+ * UNDERLYING, read on the venue's own kind (CFFEX = index, SSE / SZSE =
+ * etf).
+ *
+ * THE OPTIONS SCOPE'S COMPOUNDING VIEW (2026-12-16, user-directed "go
+ * online options wall and vix by what combination with that regular
+ * signals can give a good result … implement signals rules as
+ * compounding, show the compounding in classification scope options"):
+ * the strip's Compounding toggle lists every compounding rule at the
+ * underlying that names the picked options family — the options cells'
+ * own pairs (signal-1: "Options VIX + RSI") AND the regular cells' pairs
+ * with it (signal-2: "RSI + Options VIX", "Bollinger + Options Wall").
+ * These pairs ride the OPTIONS CO-FIRE WINDOW (the pipeline's
+ * compounding pass, engine.py): an options signal and a regular signal
+ * almost never fire the same day, so the partner counts when its
+ * same-side signal lies within the prior N traded rows — each row wears
+ * the "w≤Nr" token (the definition on hover). The wall family (wait
+ * rows, no cells of its own) appears as signal-2 only.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -60,11 +100,15 @@ import {
   MONEY_FLOW_CHECKING_WORD,
   MONEY_FLOW_NEEDS,
   MONEY_FLOW_SIGNAL_TYPES,
+  OPTIONS_SIGNAL_TYPES,
   SIGNAL_TYPE_LABELS,
   firstEnabledSignalType,
+  isCompoundingRule,
   isMoneyFlowFamily,
+  isOptionsFamily,
   moneyFlowUnavailableWord,
   onlyMoneyFlowSignalTypes,
+  pairWindowRows,
 } from "@/shared/components/signal-code-trend";
 import type { MovAveSpreadMoneyFlowGroup } from "@shared/types";
 import type { CodeTrendChartOptions, CodeTrendSecType } from "@/ui/OhlcChart";
@@ -76,12 +120,20 @@ import {
   type SignalRule,
   type TradingSignalHistoryResponse,
 } from "@/lib/api-client";
+import SignalOptionsVixChart from "./SignalOptionsVixChart";
+import SignalOptionsWallChart from "./SignalOptionsWallChart";
 
 export interface SignalTrendPanelProps {
   secType: CodeTrendSecType;
   code: string;
   /** Display name (e.g. from the nav tree); falls back to the API's. */
   name?: string;
+  /** The panel's family universe. "all" (default): every family the
+   *  security has rules / history for + the four money-flow picks.
+   *  "options" (the page's OPTIONS scope): ONLY the two options ->
+   *  underlying families, always listed, and no money-flow fetch — the
+   *  pick is an option UNDERLYING. */
+  familyScope?: "all" | "options";
 }
 
 /** mov_rsi leads the Signal picker (the flagship family), the rest
@@ -103,7 +155,11 @@ export default function SignalTrendPanel({
   secType,
   code,
   name,
+  familyScope = "all",
 }: SignalTrendPanelProps) {
+  // The OPTIONS scope: the two options families alone, no money-flow
+  // availability fetch (its "checking" hold would never release).
+  const optionsOnly = familyScope === "options";
   const [history, setHistory] = useState<TradingSignalHistoryResponse | null>(
     null,
   );
@@ -117,6 +173,10 @@ export default function SignalTrendPanel({
   // it drives the rules rows AND the history events below. Null =
   // nothing chosen yet.
   const [signalType, setSignalType] = useState<string | null>(null);
+  // The COMPOUNDING filter — on: the rules panel lists the
+  // "<signal-1> + <signal-2>" pair rules of the picked family's cells
+  // in place of the plain cells (SignalRulesPanel pairRules)
+  const [compounding, setCompounding] = useState(false);
 
   // The code's RULE CELLS (signal_rules — the self-adaptive prepared
   // params per (sub · trend · regime · action); fetched HERE, the
@@ -178,6 +238,7 @@ export default function SignalTrendPanel({
   );
   const [moneyFlowError, setMoneyFlowError] = useState<string | null>(null);
   useEffect(() => {
+    if (optionsOnly) return;
     let cancelled = false;
     setMoneyFlow(undefined);
     setMoneyFlowError(null);
@@ -191,18 +252,20 @@ export default function SignalTrendPanel({
     return () => {
       cancelled = true;
     };
-  }, [secType, code]);
+  }, [secType, code, optionsOnly]);
 
   // The Signal picker's options: the rules' families unioned with the
   // history's (a family is pickable wherever either surface has it) —
   // plus the four money-flow families, ALWAYS listed on this panel
   // (disabled below where the security's inputs cannot compute them).
+  // The OPTIONS scope lists the two options families alone.
   const signalTypes = useMemo(() => {
+    if (optionsOnly) return [...OPTIONS_SIGNAL_TYPES];
     const set = new Set(rules.map((r) => r.signal_type));
     for (const s of history?.signals ?? []) set.add(s.signal_type);
     for (const f of MONEY_FLOW_SIGNAL_TYPES) set.add(f);
     return signalTypeOrder([...set]);
-  }, [rules, history]);
+  }, [rules, history, optionsOnly]);
 
   // The money-flow picks the security CANNOT compute — the API's
   // availability verdict worded (the strip's disabled tooltips). While
@@ -219,7 +282,9 @@ export default function SignalTrendPanel({
     }
     return out;
   }, [moneyFlow]);
-  const moneyFlowChecking = moneyFlow === undefined && moneyFlowError == null;
+  // (no money-flow fetch in the OPTIONS scope — nothing to wait for)
+  const moneyFlowChecking =
+    !optionsOnly && moneyFlow === undefined && moneyFlowError == null;
   // what the strip renders: the real reasons, plus "checking" on the
   // four while the verdict is in flight (a pick never lands on a family
   // that is about to turn off)
@@ -272,10 +337,11 @@ export default function SignalTrendPanel({
   // A SIGNAL pick switch re-scopes the rule rows — the expanded cell of
   // the old family is stale (the Options page resets the expansion with
   // its family pick the same way). The history date orphans clear with
-  // the signals effect below.
+  // the signals effect below. The compounding filter swaps the rows the
+  // same way (a pair view-row's key is no plain cell's).
   useEffect(() => {
     setExpandedRule(null);
-  }, [signalType]);
+  }, [signalType, compounding]);
 
   // The signal-filtered RULE CELLS (the panel's family pick) with the
   // hidden EMA sub types dropped, and the signal-filtered events (chart
@@ -287,6 +353,33 @@ export default function SignalTrendPanel({
         .filter((r) => signalType == null || r.signal_type === signalType)
         .filter((r) => !isHiddenEmaSubType(r.signal_sub_type)),
     [rules, signalType],
+  );
+  // THE OPTIONS SCOPE's compounding rows: the picked family's cells PLUS
+  // every other family's twin whose pairs name the picked options family
+  // (the regular cells + the options family, signal-2) — the panel's
+  // pairFamily narrowing keeps only the pairs that name the pick
+  const optionsPairRows = useMemo(
+    () => (optionsOnly && compounding
+      ? [
+          ...ruleRows,
+          ...rules.filter((r) => isCompoundingRule(r)
+            && r.signal_type !== signalType
+            && (r.rule_params.compounding?.pairs ?? []).some(
+              (p) => p.family === signalType)),
+        ]
+      : ruleRows),
+    [rules, ruleRows, optionsOnly, compounding, signalType],
+  );
+  // the window the options scope's compounding rows ride — the widest
+  // co-fire window among the view's twins' pair rules (read off the
+  // payload, never a literal; 0 = none, the caption then carries no
+  // tail)
+  const optionsWindowRows = useMemo(
+    () => optionsPairRows.reduce(
+      (w, r) => (r.rule_params.compounding?.pairs ?? []).reduce(
+        (w2, p) => Math.max(w2, pairWindowRows(p)), w),
+      0),
+    [optionsPairRows],
   );
   const signals = useMemo(
     () =>
@@ -320,6 +413,16 @@ export default function SignalTrendPanel({
     setExpandedDate(null);
   }, [signals]);
 
+  // The OPTIONS scope: an underlying the options families do not cover
+  // (the SSE venues — their open interest is an estimator, so the study's
+  // universe leaves them out) carries neither family's rules nor events;
+  // the two picks then hold the options charts alone.
+  const optionsRowsAbsent =
+    optionsOnly
+    && rulesSettled
+    && !rules.some((r) => isOptionsFamily(r.signal_type))
+    && !(history?.signals ?? []).some((s) => isOptionsFamily(s.signal_type));
+
   return (
     <Stack spacing={2}>
       {/* the panel's pick — the SIGNAL pick drives the rules panel, the
@@ -332,6 +435,12 @@ export default function SignalTrendPanel({
             signalTypeOptions={signalTypes}
             onSignalTypeChange={setSignalType}
             signalTypeDisabled={stripDisabled}
+            // the compounding filter — every scope, the OPTIONS scope's
+            // included (its pairs ride the options co-fire window)
+            compounding={{
+              value: compounding,
+              onChange: setCompounding,
+            }}
           />
           {/* the money-flow picks the security cannot compute — the
               disabled buttons' reasons in words (hover a button for its
@@ -356,6 +465,15 @@ export default function SignalTrendPanel({
               stocks; the money-flow picks show the indicator charts only.
             </Typography>
           ) : null}
+          {/* an underlying the options families do not cover (the SSE
+              venues): the two picks carry the options charts alone — say
+              why the rules below are empty */}
+          {optionsRowsAbsent ? (
+            <Typography variant="caption" color="text.secondary">
+              No signal rules measured for {code} — the options families
+              cover the CFFEX index options and the SZSE ETF options.
+            </Typography>
+          ) : null}
         </>
       )}
       <Paper variant="outlined" sx={{ px: 1.5, py: 1 }}>
@@ -368,7 +486,11 @@ export default function SignalTrendPanel({
             mb: 0.5,
           }}
         >
-          <Typography variant="subtitle2">Signal rules — self-adaptive cells</Typography>
+          <Typography variant="subtitle2">
+            {compounding
+              ? "Signal rules — compounding · signal-1 + signal-2"
+              : "Signal rules — self-adaptive cells"}
+          </Typography>
           {/* Ask AI on the rules surface: the metrics table carries the
               cells' input values for the picked security */}
           <SignalRulesAskButton
@@ -388,9 +510,16 @@ export default function SignalTrendPanel({
           </Box>
         ) : (
           <SignalRulesPanel
-            rules={ruleRows}
+            rules={optionsPairRows}
             expandedKey={expandedRule}
             onExpandedKeyChange={setExpandedRule}
+            pairRules={compounding}
+            pairFamily={optionsOnly && compounding
+              ? (signalType ?? undefined)
+              : undefined}
+            captionTail={optionsOnly && compounding && optionsWindowRows > 0
+              ? `— every pair across an options family, same side within the prior ${optionsWindowRows} rows (options co-fire window); click a row for the pair's evidence`
+              : undefined}
           />
         )}
       </Paper>
@@ -421,6 +550,29 @@ export default function SignalTrendPanel({
           selectedSignalDate={expandedDate}
           onDateClick={handleDateClick}
         />
+      ) : isOptionsFamily(signalType) ? (
+        // the options -> underlying families: the Analysis Options page's
+        // own chart for the signal type (vol index / walls) with the
+        // markers on the underlying's close curve
+        signalType === "options_vix" ? (
+          <SignalOptionsVixChart
+            code={code}
+            name={name}
+            targetType={secType === "index" ? "INDEX" : "ETF"}
+            population={signals}
+            selectedSignalDate={expandedDate}
+            onDateClick={handleDateClick}
+          />
+        ) : (
+          <SignalOptionsWallChart
+            code={code}
+            name={name}
+            targetType={secType === "index" ? "INDEX" : "ETF"}
+            population={signals}
+            selectedSignalDate={expandedDate}
+            onDateClick={handleDateClick}
+          />
+        )
       ) : isMoneyFlowFamily(signalType) ? (
         <SignalMoneyFlowChart
           code={code}

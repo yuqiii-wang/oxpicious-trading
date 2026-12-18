@@ -77,8 +77,13 @@ def rows_to_df(rows, numeric_cols) -> pd.DataFrame:
         ok = ~bad
         f[ok] = arr[ok].astype("float64")
         data[c] = f
-    df = pd.DataFrame._fsproxy_slow(data)
-    return df
+    # The REAL DataFrame ctor — under cudf.pandas that is the proxy's
+    # unwrapped class (``_fsproxy_slow``); under plain (unpatched) pandas
+    # there is no such attribute and pd.DataFrame itself is already the
+    # real one (the getattr fallback — the oracle trainer's pandas-free
+    # import path, see strategy/factors_and_algos/_oracle/__init__.py).
+    real_dataframe = getattr(pd.DataFrame, "_fsproxy_slow", pd.DataFrame)
+    return real_dataframe(data)
 
 
 __all__ = ["basic_stats_table", "tech_stats_table", "rows_to_df"]

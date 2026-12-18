@@ -11,7 +11,10 @@ SELECT date,
        index_count
 FROM stats.industry_basic_stats
 WHERE industry_id = {{industry_id}}::text
-  -- pool_size = 3 is the 'all' slice (static.label_dim 'pool_size')
+  -- pool_size = 3 is the 'all' slice (static.label_dim 'pool_size');
+  -- aggregation_src = 3 the composite row (the per-source margin rows
+  -- carry NULL mean_close)
   AND pool_size = 3
+  AND aggregation_src = 3
   AND mean_close IS NOT NULL
 ORDER BY date ASC

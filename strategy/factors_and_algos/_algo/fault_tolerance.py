@@ -134,17 +134,23 @@ def _stress_ohlc_directional(
 # ---------------------------------------------------------------------------
 #  Stressed-confidence attachment (bidirectional)
 # ---------------------------------------------------------------------------
-def _build_conf_lookup(stressed_df: pd.DataFrame) -> Dict[tuple, float]:
-    """Build (code, date) → signal_confidence lookup from a stressed df.
+def _build_conf_lookup(
+    stressed_df: pd.DataFrame, column: str = "signal_confidence",
+) -> Dict[tuple, float]:
+    """Build (code, date) -> confidence lookup from a stressed df.
+
+    ``column`` is the frame column the stressed confidence is read from
+    — ``signal_confidence`` (the default), or the algo's own confidence
+    column when it declares ``FT_CONFIDENCE_COLUMN`` (an algo whose
+    engine confidence is a quantity, not a confidence).
 
     One host-array extraction per column — an ``iterrows`` here pays a
     cudf.pandas fast→slow dispatch per cell over the FULL stressed OHLC
     history of every code.
     """
-    if stressed_df.empty or "signal_confidence" not in stressed_df.columns:
+    if stressed_df.empty or column not in safe_columns(stressed_df):
         return {}
-    sub = stressed_df[["code", "date", "signal_confidence"]].dropna(
-        subset=["signal_confidence"])
+    sub = stressed_df[["code", "date", column]].dropna(subset=[column])
     # Keys carry the date as python date (py_date_scalar) — the decision
     # side of attach_ft_stressed_conf speaks python dates; mixed key
     # types hash differently and miss silently.
@@ -153,7 +159,7 @@ def _build_conf_lookup(stressed_df: pd.DataFrame) -> Dict[tuple, float]:
         for code, date, val in zip(
             host_array(sub["code"]),
             host_array(sub["date"]),
-            host_array(sub["signal_confidence"]),
+            host_array(sub[column]),
         )
     }
 
@@ -177,20 +183,23 @@ def attach_ft_stressed_conf(
     decisions: List[Dict[str, Any]],
     stressed_up_df: pd.DataFrame,
     stressed_down_df: pd.DataFrame,
+    *,
+    column: str = "signal_confidence",
 ) -> List[Dict[str, Any]]:
     """Attach ``ft_stressed_conf_up`` and ``ft_stressed_conf_down`` to each
     baseline decision.
 
-    For each decision, the stressed ``signal_confidence`` is looked up in
-    BOTH the up-shifted and down-shifted signal dfs. Each direction's
-    magnitude is stored independently (no "adverse" pick — the UI shows
-    both so the user can see which direction was adverse for that algo).
+    For each decision, the stressed confidence is looked up (``column``,
+    default ``signal_confidence``) in BOTH the up-shifted and
+    down-shifted signal dfs. Each direction's magnitude is stored
+    independently (no "adverse" pick — the UI shows both so the user can
+    see which direction was adverse for that algo).
     """
     if not decisions:
         return decisions
 
-    up_lookup = _build_conf_lookup(stressed_up_df)
-    down_lookup = _build_conf_lookup(stressed_down_df)
+    up_lookup = _build_conf_lookup(stressed_up_df, column)
+    down_lookup = _build_conf_lookup(stressed_down_df, column)
 
     for d in decisions:
         key = (d["code"], d["exec_date"])
@@ -260,9 +269,12 @@ def run_ft_stress(
         if dust:
             stressed_down = tune_signals(stressed_down)
 
-    # 3. Attach both directional stressed confidences to each decision.
+    # 3. Attach both directional stressed confidences to each decision —
+    #    read off the algo's own confidence column when it declares one
+    #    (``FT_CONFIDENCE_COLUMN``), else off ``signal_confidence``.
     baseline_decisions = attach_ft_stressed_conf(
         baseline_decisions, stressed_up, stressed_down,
+        column=getattr(algo, "FT_CONFIDENCE_COLUMN", None) or "signal_confidence",
     )
 
     return baseline_decisions

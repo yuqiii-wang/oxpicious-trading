@@ -78,6 +78,18 @@ Usage:
   python -m builds.options.sse --code 510050           (single-underlying test filter)
   python -m builds.options.sse --date 2026-09-21       (force single-date refresh)
 
+With --archive: the archive repair mode (_common.archive_compare) — the
+staged SSE source-of-record (EOD quotes + 当日合约 listings with the
+next-listing settle recovery) is compared against stats.options_settlement
+over the FULL history, exchange-scoped, and exactly the recomputed dates
+are rebuilt through the builder's own always-upsert write path. The
+settle-lag and listing-only refreshes are subsumed by the comparison (a
+stored NULL settle / NULL close against a now-known source value is a
+divergence); the intraday→daily reconstruction stays the normal run's
+healing path — the comparison sees only the staged daily files as they
+are. Mutually exclusive with --force / --date. See the --archive branch
+in run() for the per-table comparison mapping.
+
 Also embedded as PHASE 3 of ``python -m builds.options``.
 """
 
@@ -135,6 +147,66 @@ _EPOCH = datetime.date(1970, 1, 1)
 logger = setup_logging("sse_options")
 
 
+def _sse_archive_source_frame(quote_files, meta_files, available_dates,
+                              code_filter=None):
+    """Full-history RAW settlement frame for the --archive comparison.
+
+    Mirrors run()'s step-3 composition over ALL in-range dates — final
+    EOD quotes + listing-only synth rows (listing dates without a final
+    quotes file: close NULL, prev_settle from the listing's own
+    前结算价) + the official settle recovered from the next listing's
+    前结算价 (build_settle_map's one-day look-ahead) — minus the derived
+    legs (the accumulated-volume OI chain, moneyness, greeks), which the
+    comparison never reads. ``meta_files`` stay UNFILTERED: the settle
+    look-ahead needs the listings after the range's last date too.
+    ``code_filter`` (bare underlying ETF code) narrows the frame — the
+    scope composition rule (--code narrows the comparison, never the
+    table).
+
+    Returns a frame with (date, exchange, contract_code) +
+    prev_settle/close/settle — empty when nothing parses.
+    """
+    range_ymds = {d.strftime("%Y%m%d") for d in available_dates}
+    in_range_quote_files = [
+        f for f in quote_files
+        if ymd_from_filename(f, "sse_options_daily_") in range_ymds
+    ]
+    meta_ymds = {
+        ymd_from_filename(f, "sse_options_price_") for f in meta_files
+    } - {None}
+    final_quote_ymds, _n_not_final = _scan_final_quote_ymds(
+        quote_files, meta_ymds, None)
+
+    quotes_df = build_quotes_df(in_range_quote_files)
+    meta_df = build_contract_meta_df(meta_files)
+    if len(meta_df) == 0:
+        return pd.DataFrame()
+
+    listing_only_ymd = range_ymds - final_quote_ymds
+    synth_df = build_listing_only_quotes(meta_df, listing_only_ymd)
+    if len(quotes_df) and len(synth_df):
+        quotes_df = pd.concat([quotes_df, synth_df], ignore_index=True)
+    elif len(synth_df):
+        quotes_df = synth_df
+    if len(quotes_df) == 0:
+        return pd.DataFrame()
+
+    options_df = quotes_df.merge(
+        meta_df.drop(columns=["prev_settle"]),
+        on=["date", "trade_code"], how="inner")
+    settle_map = build_settle_map(meta_df, verbose=False)
+    if len(settle_map):
+        options_df = options_df.merge(
+            settle_map, on=["date", "contract_code"], how="left")
+    else:
+        options_df = options_df.assign(settle=np.nan)
+    if code_filter:
+        options_df = options_df[
+            options_df["underlying_code"] == code_filter
+        ].reset_index(drop=True)
+    return options_df
+
+
 class SseOptionsBuild(OptionsBuild):
     """``python -m builds.options.sse`` — SSE ETF options ETL → DB.
 
@@ -148,6 +220,10 @@ class SseOptionsBuild(OptionsBuild):
     def add_arguments(self, parser) -> None:
         self.add_date_range_args(parser)
         self.add_code_arg(parser)
+        # --archive repair mode (user-directed 2026-12-16) — the usage
+        # contract (--archive ⊕ --force/--date) is validated centrally
+        # in DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         self.forced_date = self.apply_date_force_args()
@@ -296,6 +372,35 @@ class SseOptionsBuild(OptionsBuild):
             return None
         return cand
 
+    async def _listing_only_built_dates(self, conn, bound_date) -> set:
+        """Already-built SSE dates whose EOD quotes never made their rows.
+
+        A date built while its quotes file was not final takes the
+        listing-only path: settlement rows carry no ``close`` (and no
+        builder greeks — IV prices off settle-else-close, both NULL) and
+        OI carries no that-day volume. The date then counts as built and
+        a normal run never revisits it, so the missing legs stayed
+        missing for good (2026-12-14: the session built 15:50 Beijing
+        while its quotes materialized 21:00). Candidates = dates at or
+        before ``bound_date`` holding a close-less settlement row, bounded
+        like the settle refresh to the recent listing window; the caller
+        re-includes only those whose quotes file is FINAL now.
+
+        Args:
+            conn: async DB connection.
+            bound_date: newest date probed (the recent-listing window's
+                upper bound — the newest available listing date).
+        """
+        rows = await conn.fetch(
+            "SELECT DISTINCT t.date FROM stats.options_terms t "
+            "JOIN stats.options_settlement s "
+            "  ON s.date = t.date AND s.contract_code = t.contract_code "
+            "WHERE t.exchange = 'SSE' AND s.close IS NULL AND t.date <= $1 "
+            "ORDER BY t.date DESC LIMIT 60",
+            bound_date,
+        )
+        return {r["date"] for r in rows}
+
     async def run(self) -> None:
         args = self.args
         code_filter = self.code_filter
@@ -365,6 +470,67 @@ class SseOptionsBuild(OptionsBuild):
                 missing_dates = available_dates
             elif forced_date:
                 missing_dates = forced_date_scope(available_dates, forced_date)
+            elif self.args.archive:
+                # --archive (user-directed 2026-12-16): the FULL
+                # source-vs-DB comparison decides the plan over ALL
+                # available dates. Source = the staged SSE files composed
+                # the way the build composes them
+                # (_sse_archive_source_frame — EOD quotes + listings with
+                # the next-listing settle recovery); primary comparison
+                # target = stats.options_settlement. Per-table mapping of
+                # the 7 options_* tables (all PK (contract_code, date),
+                # each carrying the denormalized exchange):
+                #   options_settlement — PRIMARY: keys (date, exchange,
+                #     contract_code) = the PK members + venue, value-
+                #     compared on the SOURCE-PROVIDED prev_settle/close/
+                #     settle only (pct_change is also source-provided but
+                #     stored NUMERIC(10,4) while chg_rate publishes finer
+                #     precision → false divergence; underlying_close /
+                #     moneyness_ratio / greeks are derived);
+                #   options_identity / options_terms / options_strike /
+                #     options_greeks / options_volume_oi /
+                #     options_aggregate — ride the plan's recompute
+                #     dates: those dates are rebuilt through the normal
+                #     7-table split, refreshing every table.
+                # The settle-lag refresh and the listing-only upgrade are
+                # SUBSUMED here (a stored NULL settle / NULL close against
+                # a now-known source value is a divergence). The
+                # intraday→daily reconstruction is NOT part of the
+                # archive source: the comparison reads the staged daily
+                # files as they are; the normal run's upgrade path
+                # regenerates a partial day first, after which this
+                # comparison sees the final file. db-only rows (stored,
+                # no staged record) are reported by the plan, never
+                # deleted; archive never purges.
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+
+                src_df = _sse_archive_source_frame(
+                    quote_files, meta_files, available_dates, code_filter)
+                if len(src_df) == 0:
+                    logger.info("    [INFO] No SSE option rows parsed from the staged CSVs — nothing to compare")
+                    return
+                src_df["exchange"] = "SSE"
+                comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda frame=src_df: frame,
+                        key_cols=("date", "exchange", "contract_code"),
+                        value_cols=("prev_settle", "close", "settle"),
+                        label="temps/sse_options_* + sse_options_price CSVs",
+                    ),
+                    target_table="stats.options_settlement",
+                    conn=conn,
+                    # 4dp storage vs the publisher's finer precision —
+                    # the default 1e-6 would permanently flag rows whose
+                    # staged value exceeds 4dp (pct_change is excluded
+                    # from the value set for the same reason).
+                    atol=1e-4,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                missing_dates = set(plan.recompute_dates)
             else:
                 missing_dates = await self.find_missing_sse_dates(
                     conn, available_dates, code_filter=code_filter,
@@ -379,6 +545,40 @@ class SseOptionsBuild(OptionsBuild):
                 if refresh_date:
                     logger.info(f"    [DB] settle-lag refresh of already-built date {refresh_date}")
                     missing_dates = set(missing_dates) | {refresh_date}
+
+                # Listing-only upgrade: a date BUILT while its quotes file
+                # was not final (settlement.close IS NULL — no EOD close,
+                # no that-day volume in the OI chain, no builder greeks)
+                # never re-entered the missing-date set, so those legs
+                # stayed missing for good (2026-12-14: the session built
+                # 15:50 Beijing while its quotes materialized 21:00).
+                # Materialize the candidates' daily CSVs from the intraday
+                # archives first (idempotent — a final file is never
+                # touched), then re-include those whose file is FINAL now
+                # together with every later date: the accumulated-volume
+                # OI chain must re-run through the repaired window to keep
+                # the levels continuous. Permanently non-final dates (a
+                # crashed streamer's partial archive) never match and stay
+                # out.
+                upgrade_cands = await self._listing_only_built_dates(
+                    conn, max(available_dates)) if available_dates else set()
+                upgrade_cands -= set(missing_dates)
+                if upgrade_cands:
+                    backfill_daily_from_intraday({
+                        d.strftime("%Y%m%d") for d in upgrade_cands})
+                    upgrade_final_ymds, _ = _scan_final_quote_ymds(
+                        quote_files, meta_ymds, forced_date)
+                    upgrade_dates = {
+                        d for d in upgrade_cands
+                        if d.strftime("%Y%m%d") in upgrade_final_ymds
+                    }
+                    if upgrade_dates:
+                        first_upgrade = min(upgrade_dates)
+                        logger.info(
+                            f"    [DB] listing-only upgrade of built dates "
+                            f"{sorted(upgrade_dates)} — re-chaining OI from {first_upgrade}")
+                        missing_dates = set(missing_dates) | {
+                            d for d in available_dates if d >= first_upgrade}
 
             logger.info(f"    [DB] {len(missing_dates)} dates to build "
                   f"(missing or settle-refresh; out of {len(available_dates)} available)")
@@ -516,6 +716,9 @@ class SseOptionsBuild(OptionsBuild):
             # options stream co-writes options_identity rows (FK parent for
             # intraday bars) before this builder runs each day, so fresh
             # normal-mode inserts would conflict on existing identity rows.
+            # --archive rides the same path for free — its recomputed
+            # divergent keys may already exist and rest through the
+            # upsert; it never purges.
             await self.upsert_split_tables_date_mode(conn, tables)
 
         finally:

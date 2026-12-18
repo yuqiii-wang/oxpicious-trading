@@ -98,17 +98,21 @@ def daily_request(
     target: Optional[datetime.date] = None,
     *,
     count: int = DAILY_COUNT,
+    engine: Optional[str] = None,
 ) -> Tuple[str, SearchOptions]:
     """The complete daily request: (query, search options).
 
     The single entry point a scheduled driver needs — the query is the
     date-embedded market/sector question and the options carry the
     anchor-aware recency window and the wider default reference count.
+    *engine* pins the search engine (None = the zhipu provider's
+    pack-first round-robin across ENGINE_POOL).
     """
     d = target if target is not None else default_daily_target()
     query = daily_market_query(d)
     opts = SearchOptions(
-        count=count, recency=daily_recency(d), content_size="high")
+        engine=engine, count=count, recency=daily_recency(d),
+        content_size="high")
     opts.validate()
     return query, opts
 
@@ -208,6 +212,7 @@ def daily_geo_asks(
     target: Optional[datetime.date] = None,
     *,
     count: int = DAILY_COUNT,
+    engine: Optional[str] = None,
 ) -> List[GeoAsk]:
     """The daily broad-market asks besides the general summary.
 
@@ -218,6 +223,8 @@ def daily_geo_asks(
     needs — one GeoAsk per (scope, language), each carrying the
     date-embedded question and the anchor-aware search options (same
     recency window and reference count as the broad-market summary).
+    *engine* pins the search engine (None = the zhipu provider's
+    pack-first round-robin across ENGINE_POOL).
     """
     d = target if target is not None else default_daily_target()
     asks = []
@@ -228,7 +235,8 @@ def daily_geo_asks(
         (GEO_SCOPE_INVESTORS, daily_investor_focus_query_zh(d), "zh"),
     ):
         opts = SearchOptions(
-            count=count, recency=daily_recency(d), content_size="high")
+            engine=engine, count=count, recency=daily_recency(d),
+            content_size="high")
         opts.validate()
         asks.append(GeoAsk(scope=scope, lang=lang, query=query, opts=opts))
     return asks

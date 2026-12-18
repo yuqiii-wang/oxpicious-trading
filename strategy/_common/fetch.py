@@ -227,25 +227,3 @@ async def fetch_daily_unrealized(
     return [{"trade_date": r["trade_date"],
              "unrealized_pnl": float(r["unrealized_pnl"])}
             for r in rows]
-
-
-# ---------------------------------------------------------------------------
-# strategy_results reads — total_buy_cost (peak capital deployed) is the
-# stable denominator for the risk score's loss_fraction. Reads from the 1:1
-# strategy_results row written by the backtest runner.
-# ---------------------------------------------------------------------------
-async def fetch_total_buy_cost(conn, seq_id: int) -> float:
-    """Return total_buy_cost (peak normalized capital deployed) for a seq_id.
-
-    Used by the risk pipeline as the denominator for loss_fraction
-    (|window loss| / total_buy_cost) — the standard "% of capital" basis.
-    Returns 0.0 when the row is missing.
-    """
-    row = await conn.fetchrow(
-        "SELECT total_buy_cost FROM strategy.strategy_results "
-        "WHERE seq_id = $1",
-        seq_id,
-    )
-    if row is None or row["total_buy_cost"] is None:
-        return 0.0
-    return float(row["total_buy_cost"])

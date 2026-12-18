@@ -83,6 +83,16 @@ class AlgoBase(ABC):
     TUNES_EXEC_DELAYS: bool = True  # shift BUY/SELL execution N bars later
     TUNES_MIN_HOLDING: bool = True  # engine SELL gate: N bars since last BUY
 
+    # Optional frame column carrying the algo's OWN 0-100 confidence for
+    # the FT annotation (``_algo.fault_tolerance.run_ft_stress`` reads
+    # it off the stressed re-run). For an algo whose engine
+    # ``signal_confidence`` is not a confidence but a quantity — the
+    # oracle's compounding account sizes a BUY as the whole current
+    # wealth, which outgrows the ledger's NUMERIC(8,4) FT cells and is
+    # not a confidence to begin with. None (every signal family) = the
+    # annotation reads ``signal_confidence``, as it always did.
+    FT_CONFIDENCE_COLUMN: str | None = None
+
     # JSON-serializable declaration of the algo's TUNABLE model params.
     # Empty dict = no tunable model params — the standing truth since
     # signals became PICKED-UP (every analysis-source family's space is

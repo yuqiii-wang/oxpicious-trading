@@ -4,10 +4,135 @@
  * key and the breach-bar word decoded from the family's bar_def.
  * Pure .ts (no component) so the panels stay fast-refresh clean.
  */
-import type { SignalRule } from "@/lib/api-client";
+import type {
+  SignalCompounding,
+  SignalCompoundingPair,
+  SignalRule,
+} from "@/lib/api-client";
+import { SIGNAL_TYPE_LABELS, signalSubWord } from "./families";
 
-export const ruleCellKey = (r: SignalRule): string =>
+/** Whether the row is a CO-FIRE TWIN (signal_rules.is_compounding —
+ *  the compounding pass's evidence variant of a plain trading cell,
+ *  2026-12-15). Custom-tier rows carry no flag → false. */
+export const isCompoundingRule = (
+  r: Pick<SignalRule, "is_compounding">,
+): boolean => r.is_compounding === true;
+
+/** The PLAIN cell's key — "sub|trend|regime|action"; a twin shares it
+ *  with the cell it variants (the host chart's bolded-cell key). */
+export const ruleBaseKey = (r: SignalRule): string =>
   `${r.signal_sub_type}|${r.trend}|${r.regime_state}|${r.action}`;
+
+/** The PAIR a PAIR VIEW-ROW names — rule_params.compounding.pair, set
+ *  by compoundingPairRows on a client-built row (never on a server
+ *  row); null on every other row. */
+export const pairOf = (r: SignalRule): SignalCompoundingPair | null =>
+  (compoundingOf(r) as (SignalCompounding & { pair?: SignalCompoundingPair }) | null)
+    ?.pair ?? null;
+
+/** A pair rule's CO-FIRE WINDOW in traded rows — 0 = the same-day grain;
+ *  > 0 = the options co-fire window (the bearer or the partner is an
+ *  options family: signal-2's same-side signal within that many prior
+ *  rows of the code's own grid). */
+export const pairWindowRows = (
+  pair: SignalCompoundingPair | null | undefined,
+): number => pair?.window_rows ?? 0;
+
+/** The window token on a pair view-row — "w≤10r"; empty on a same-day
+ *  pair (the default grain carries no token). */
+export const pairWindowWord = (
+  pair: SignalCompoundingPair | null | undefined,
+): string => {
+  const w = pairWindowRows(pair);
+  return w > 0 ? `w≤${w}r` : "";
+};
+
+/** The row's own key: the base key, suffixed "|cofire" on a twin (and
+ *  the partner family on a pair view-row) so a cell, its co-fire twin
+ *  and each of its pair rules never collide as a row / expansion key. */
+export const ruleCellKey = (r: SignalRule): string => {
+  if (!isCompoundingRule(r)) return ruleBaseKey(r);
+  const pair = pairOf(r);
+  return `${ruleBaseKey(r)}|cofire${pair != null ? `|${pair.family}` : ""}`;
+};
+
+/** A twin's evidence block (rule_params.compounding); null on a plain
+ *  row or a twin whose payload lacks it. */
+export const compoundingOf = (r: SignalRule): SignalCompounding | null =>
+  isCompoundingRule(r) ? (r.rule_params?.compounding ?? null) : null;
+
+/** The partner families outside the equity registry (the custom tier
+ *  keeps its own rule tables — its fires are a PARTNER family of the
+ *  compounding pass); every other partner reads SIGNAL_TYPE_LABELS. */
+const PARTNER_LABELS: Record<string, string> = { custom: "Custom" };
+
+/** A partner family's display label (signal-2 of a pair rule). */
+export const partnerLabel = (family: string): string =>
+  SIGNAL_TYPE_LABELS[family] ?? PARTNER_LABELS[family] ?? family;
+
+/** The pair rule's NAME — "<signal-1> + <signal-2>" (the family labels:
+ *  "RSI + MA Cross"; the cell's own sub signal rides the caller's
+ *  suffix). Null on a row that names no pair. */
+export const compoundingPairName = (r: SignalRule): string | null => {
+  const pair = pairOf(r);
+  if (pair == null) return null;
+  const one = SIGNAL_TYPE_LABELS[r.signal_type] ?? r.signal_type;
+  return `${one} + ${partnerLabel(pair.family)}`;
+};
+
+/** The COMPOUNDING VIEW's rows (2026-12-15, user-directed "add a
+ *  filter … is compounding, then show the rule name as <signal-1> +
+ *  <signal-2>"): each co-fire twin's pair rules listed as their own
+ *  rows — the twin's row with the PAIR's evidence swapped in (measure,
+ *  the action chip's confidence base, the pair-grain verdict) and the
+ *  pair marked on the block (rule_params.compounding.pair). Rows keep
+ *  the server's cell order; a cell's pairs sort by the partner's
+ *  label. Twins without a pair (no single partner clears the sample
+ *  floor) and plain rows list nothing. `pairFamily` narrows the rows to
+ *  the pair rules that name that family on EITHER side — the cell is
+ *  the family (signal-1) or the partner is (signal-2; the options scope
+ *  lists a regular cell + the picked options family beside the options
+ *  cells' own pairs, 2026-12-16); undefined = every pair. */
+export const compoundingPairRows = <R extends SignalRule>(
+  rules: R[],
+  pairFamily?: string,
+): R[] => {
+  const out: R[] = [];
+  for (const r of rules) {
+    const c = compoundingOf(r);
+    if (c?.pairs == null) continue;
+    const pairs = [...c.pairs]
+      .filter((p) => pairFamily == null
+        || r.signal_type === pairFamily || p.family === pairFamily)
+      .sort((a, b) => partnerLabel(a.family).localeCompare(partnerLabel(b.family)));
+    for (const p of pairs) {
+      const conf = r.rule_params.confidence;
+      out.push({
+        ...r,
+        is_valid: p.valid,
+        rule_params: {
+          ...r.rule_params,
+          measure: {
+            n_episodes: p.n,
+            dir_ave_pct: p.dir_ave_pct,
+            dir_std_pct: p.dir_std_pct ?? null,
+            t_stat: p.t_stat ?? null,
+            hit_rate: p.hit_rate,
+          },
+          confidence: conf == null ? conf : { ...conf, base_pct: p.dir_ave_pct },
+          compounding: { ...c, pair: p } as SignalCompounding,
+        },
+      });
+    }
+  }
+  return out;
+};
+
+/** The pair view-row's Sub-signal word: the bare sub word of the
+ *  cell's own sub signal (the muted suffix beside "<signal-1> +
+ *  <signal-2>"). */
+export const pairSubWord = (r: SignalRule): string =>
+  signalSubWord(r.signal_type, r.signal_sub_type);
 
 const fmtPct = (v: number): string => {
   const s = (v * 100).toFixed(v * 100 % 1 === 0 ? 0 : 2).replace("-", "−");
@@ -339,6 +464,87 @@ function baseBarWord(barDef: Record<string, unknown>): string {
       const sw = num("slope_window");
       return `A/D line ${sw ?? 20}d slope vs price ${sw ?? 20}d change`
         + " · opposite signs";
+    }
+    // the options -> underlying families (2026-12-15, the study
+    // docs/options_to_underlying_signal_study_2026-12-15.md): the
+    // options_vix event bars over the 30-day vol index + the close, and
+    // the options_wall breach flag (the wall distance's sign flip)
+    case "ovix_atr_vol": {
+      // the day move past k x its ATR20 DOWN, with the vol index's
+      // 5-options-session response (bar_def.atr_window / atr_break_k /
+      // vol_chg_window / vol_chg_min_pct)
+      const k = num("atr_break_k");
+      const w = num("atr_window");
+      const vw = num("vol_chg_window");
+      const vc = num("vol_chg_min_pct");
+      return `day ≤ −${k != null ? fmtNum(k) : 2}×ATR${w ?? 20}`
+        + (vc != null ? ` · VIX ${vw ?? 5}d > +${fmtNum(vc)}%` : "");
+    }
+    case "ovix_spike": {
+      // the vol index's 5-session spike past the bar with the realized
+      // vol elevated (rv_20's z over bar_def.rv_z_window above rv_z_min)
+      const vw = num("vol_chg_window");
+      const vc = num("vol_chg_min_pct");
+      const rw = num("rv_z_window");
+      const rz = num("rv_z_min");
+      return `VIX ${vw ?? 5}d ≥ +${fmtNum(vc ?? 20)}%`
+        + (rz != null ? ` · RV z${rw ?? 20} > ${fmtNum(rz)}` : "");
+    }
+    case "ovix_zlo": {
+      // the vol index under its own rolling-z bar — the collapse
+      const vw = num("vol_z_window");
+      const z = num("vol_z_max");
+      return `VIX z${vw ?? 20} < ${z != null ? fmtNum(z) : "−2"}`;
+    }
+    case "ovix_panic_peak": {
+      // a statistical vol extreme (the stored vol_z_20 >= peak_z_min)
+      // reached by a significant rise, on a down leg (the close below
+      // its level vol_chg_window sessions back) — the 2026-12-17 peak
+      // reshape (the former prior-window max × excess level bar left)
+      const zw = num("peak_z_window");
+      const zm = num("peak_z_min");
+      const vw = num("vol_chg_window");
+      const vc = num("vol_chg_min_pct");
+      return `VIX z${zw ?? 20} ≥ ${zm != null ? fmtNum(zm) : 2}`
+        + (vc != null ? ` · VIX ${vw ?? 5}d > +${fmtNum(vc)}% · close ↓` : "");
+    }
+    case "ovix_euphoria_peak": {
+      // the panic peak's mirror — the same z-extreme escalation bar on
+      // an UP leg: the observational consider-SELL flag (OBSERVATION_SIDE
+      // window partner of the compounding pass)
+      const zw = num("peak_z_window");
+      const zm = num("peak_z_min");
+      const vw = num("vol_chg_window");
+      const vc = num("vol_chg_min_pct");
+      return `VIX z${zw ?? 20} ≥ ${zm != null ? fmtNum(zm) : 2}`
+        + (vc != null ? ` · VIX ${vw ?? 5}d > +${fmtNum(vc)}% · close ↑` : "");
+    }
+    case "ow_breach": {
+      // the close crossing a wall (bar_def.distance_col names the side:
+      // put_dist = below the put wall, call_dist = above the call wall)
+      return barDef.distance_col === "put_dist"
+        ? "close crosses below the put wall"
+        : "close crosses above the call wall";
+    }
+    case "ow_reclaim": {
+      // the close returning INSIDE a wall after a breach (the
+      // 2026-12-17 study's lifecycle completion — wait rows)
+      return barDef.distance_col === "put_dist"
+        ? "close returns above the put wall (breach reclaimed)"
+        : "close returns below the call wall (breach re-lost)";
+    }
+    case "ow_exit_flush": {
+      // the OI-mass corridor's EXIT_LOW graded FLUSH — the
+      // capitulation-grade breach snaps back (the 2026-12-17 study's
+      // trading graduate); dev_z_min = the FLUSH bar in sigma20 units
+      const dz = num("dev_z_min");
+      return `corridor exit LOW · flush (depth ≥ ${dz != null ? fmtNum(dz) : "1.5"} σ)`;
+    }
+    case "ow_exit_noise": {
+      // the corridor's EXIT_LOW graded NOISE — the sub-fluctuation
+      // cross that continues (the observational continuation flag)
+      const dz = num("dev_z_max");
+      return `corridor exit LOW · noise (depth < ${dz != null ? fmtNum(dz) : "0.5"} σ)`;
     }
     default:
       return kind ? kind : "—";

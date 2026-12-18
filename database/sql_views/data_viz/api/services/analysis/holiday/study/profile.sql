@@ -40,9 +40,14 @@ WITH base AS (
            d.weekday, d.to_kind, d.to_offset, d.from_kind, d.from_offset,
            d.in_long_span
     FROM analysis.holiday_study_days s
+    -- the 5y lookback cap (2026-12-15): the cross-session medians and
+    -- hit rates pool the study's trailing 5y (was the whole history)
     JOIN analysis.holiday_days d
       ON d.date = s.date
     WHERE s.sec_type = {{sec_type}}
+      AND s.date >= (SELECT max(s2.date) - interval '5 years'
+                     FROM analysis.holiday_study_days s2
+                     WHERE s2.sec_type = {{sec_type}})
       AND s.scope = {{scope}}
 ), cells AS (
     SELECT {{weekend_code}}::smallint AS kind,

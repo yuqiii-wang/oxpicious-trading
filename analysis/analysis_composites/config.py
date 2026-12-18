@@ -89,3 +89,108 @@ BENCHMARK_TABLE = "stats.index_basic_stats"
 # Broad-market offset benchmarks materialized by default. benchmark_code is
 # part of the PK, so additional benchmarks can coexist (--benchmark).
 DEFAULT_BENCHMARKS = ("000300",)
+
+# ---------------------------------------------------------------------------
+#  Rise/Fall Asymmetry (--rf-only; 2026-12-18 study
+#  temp_scripts/study_rise_fall_asymmetry_2026-12-18.py) — how fast a
+#  security rises vs falls, and how many relief rallies the falls carry.
+# ---------------------------------------------------------------------------
+
+TABLE_RF_LEGS = "analysis_composites.rise_fall_legs"
+TABLE_RF_RELIEFS = "analysis_composites.rise_fall_reliefs"
+TABLE_RF_DAILY = "analysis_composites.rise_fall_daily"
+
+ANALYSIS_NAME_RF = "rise_fall_asymmetry"
+
+# Mirrors the identity description in
+# database/sql/analysis/analysis_composites/rise_fall_legs.sql.
+ANALYSIS_DESCRIPTION_RF = (
+    "Rise/Fall Asymmetry: how fast a security RISES vs how fast it "
+    "FALLS, and to what extent each direction reaches toward the "
+    "lows/highs — measured per the 2026-12-18 speed/extent study, no "
+    "trading signals. The close path is segmented into alternating "
+    "zigzag legs (pivot confirmed on a >=5% close reversal; ETF "
+    "adjusted close, index/stock raw); each leg carries SPEED "
+    "(bp/trading-day, Kaufman-style path efficiency, sigma-unit "
+    "amplitude, time-to-extreme of the adverse extreme) and EXTENT "
+    "(the pivot's position inside the trailing 120-row close range, "
+    ">=2% relief moves with count/sizes/first-half share/retracement "
+    "fraction, max adverse excursion) — analysis_composites."
+    "rise_fall_legs + rise_fall_reliefs. Per day, trailing-252-row "
+    "gauges over the legs completed in-window beside the close-range "
+    "dwell/freshness reads (analysis_composites.rise_fall_daily): "
+    "speed_ratio (median rise / |fall| leg speed), dur_ratio, er_ratio "
+    "(direction-split path efficiency), sigma_speed_ratio, "
+    "tte_rise/tte_fall (front-loading), amp_ratio, sigma_extent_ratio, "
+    "pivot_pos_rise/pivot_pos_fall, dwell near the 60d/252d range "
+    "extremes, days-since the 60d close high/low, recovery/retrace "
+    "ratios, relief_rate / retracement_frac / relief_early_share, each "
+    "headline with its own trailing-1260-row history percentile and "
+    "the write-time speed_state / relief_state classifications. Built "
+    "by python -m analysis.analysis_composites --rf-only."
+)
+
+# sec_types the rise/fall analysis computes (--sec-type). Industry and
+# macro series are composite/rebased curves — excluded (a rebased index
+# has no meaningful leg asymmetry).
+RF_SEC_TYPES = ("index", "etf", "stock")
+
+# Zigzag reversal threshold: a leg's pivot is confirmed once the close
+# reverses >= REVERSAL_PCT off the running extreme. The 2026-12-18 study
+# measured theta = 5% as the discriminator (3% legs fragment; 5% matches
+# the multi-week swing the card audits).
+REVERSAL_PCT = 0.05
+
+# Relief-move threshold inside a leg (fall: rebound rallies; rise:
+# pullbacks). The study's measured definition: >=2%, each closed by a
+# later new leg extreme (the trailing unclosed relief belongs to the
+# NEXT leg).
+RELIEF_PCT = 0.02
+
+# A security needs at least this many rows for any legs/gauges.
+RF_MIN_ROWS = 120
+
+# The daily gauge's trailing window (trading rows) — anchored at each
+# row's own date.
+GAUGE_WINDOW_ROWS = 252
+
+# Minimum daily rows in the gauge window for the gauge columns to be
+# non-NULL.
+GAUGE_MIN_ROWS = 120
+
+# Own-history percentile window for the headline gauge ranks (the 5y
+# MAX_LOOKBACK.rows cap — _common.lookback).
+GAUGE_RANK_WINDOW_ROWS = 1260
+
+# The leg-window gauges need at least this many legs PER SIDE in the
+# window (a median of one value is not a median).
+MIN_LEGS_PER_SIDE = 2
+
+# rf_speed_state thresholds on speed_ratio (labels 'rf_speed_state':
+# fall_fast < 1-FAST_BAND <= balanced < 1+FAST_BAND <= rise_fast).
+SPEED_FAST_BAND = 0.15
+
+# rf_relief_state thresholds on retracement_frac (labels
+# 'rf_relief_state': one_way < RELIEF_ONE_WAY <= mild_relief <
+# RELIEF_CHOPPY <= choppy).
+RELIEF_ONE_WAY = 0.10
+RELIEF_CHOPPY = 0.30
+
+# --- the 2026-12-18 speed/extent study's constants ------------------------
+
+# The close range behind each leg's pivot_pos (trading rows ending at
+# the pivot; close-based — mov_ave_high_low carries the intraday
+# variants).
+PIVOT_POS_WINDOW = 120
+
+# The sigma behind each leg's sigma_ext: trailing-252-row std of daily
+# close returns at the pivot (local, time-varying — the study's rule
+# that pooled sigma mislabels legs under reverse-leverage regimes);
+# NULL under SIGMA_MIN_RETURNS.
+SIGMA_WINDOW = 252
+SIGMA_MIN_RETURNS = 60
+
+# The dwell / freshness close-range windows (the daily reads).
+DWELL_WINDOWS = (60, 252)
+DWELL_TOP_FRAC = 0.80     # range_pos > this counts as near the high
+DWELL_BOT_FRAC = 0.20     # range_pos < this counts as near the low

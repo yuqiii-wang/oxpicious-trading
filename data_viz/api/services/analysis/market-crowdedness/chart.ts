@@ -63,7 +63,8 @@ export const CHART_FROM_CLAUSE = {
     "FROM (SELECT industry_id AS code, date, mean_close AS close,\n" +
     "              total_trading_amount AS trading_amount\n" +
     "        FROM stats.industry_basic_stats\n" +
-    "        WHERE pool_size = 3 AND mean_close IS NOT NULL) b",
+    "        WHERE pool_size = 3 AND aggregation_src = 3\n" +
+    "          AND mean_close IS NOT NULL) b",
 } as const;
 
 /** Per-sec_type identity source for the display-name lookup. */

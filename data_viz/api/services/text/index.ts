@@ -18,4 +18,5 @@ export {
   getNewsTopicSeries,
   getNewsTopicLadder,
 } from "./news-topics/evidence.js";
+export { getNewsTopicImplications } from "./news-topics/implications.js";
 export { getNewsTopicUnderlyings } from "./news-topics/underlyings.js";

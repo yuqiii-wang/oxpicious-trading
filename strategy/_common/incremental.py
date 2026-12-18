@@ -263,12 +263,19 @@ class IncrementalPlanner:
         params: Mapping[str, Any],
         horizon: Optional[datetime.date],
         force: bool,
+        archive_repair: Optional[set] = None,
     ) -> None:
         self._conn = conn
         self._strategy_name = strategy_name
         self._sec_type = sec_type
         self._horizon = horizon
         self._force = force
+        # The --archive plan's flagged codes (strategy._common.archive.
+        # RunSourceCoverageCompare): their stored coverage does not
+        # reproduce the source event keys, so they may never ride the
+        # cheap UP_TO_DATE skip — the extend pass recomputes whole and
+        # lets HeadDiff escalate to a rebuild (user-directed 2026-12-16).
+        self._archive_repair = archive_repair or set()
         self._fingerprint = config_fingerprint(params)
 
     async def plan(self, codes: Sequence[str]) -> RunPlan:
@@ -354,6 +361,13 @@ class IncrementalPlanner:
             # period that no longer matches the bars)
             return CodePlan(code=code, verdict=Verdict.REBUILD, live=live, bars=bars)
         if live.end_date >= bars.last_date and live.seq_id in with_risks:
+            if code in self._archive_repair:
+                # --archive flagged this run's stored coverage (a source
+                # event key inside its stored span with no daily row):
+                # recompute whole and verify — HeadDiff rebuilds in place
+                # when the stored head diverges (the plan never purges;
+                # user-directed 2026-12-16)
+                return CodePlan(code=code, verdict=Verdict.EXTEND, live=live, bars=bars)
             return CodePlan(code=code, verdict=Verdict.UP_TO_DATE, live=live, bars=bars)
         # bars behind — or a run whose risk row never got written: the
         # extend pass rewrites the stored last day (identical when nothing

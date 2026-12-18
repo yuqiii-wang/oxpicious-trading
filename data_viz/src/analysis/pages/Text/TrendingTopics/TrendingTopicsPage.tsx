@@ -25,30 +25,49 @@
  * LAYOUT — the AI Market Sentiments QA page's composition (2026-12-13,
  * user-directed "reference AI Market Sentiments QA for UI layout"): the
  * shared shell over the classification nav, then the panel, then the
- * trending list under a date strip.
+ * trending list.
  *
  *   Scope      News — the news corpus, the page's one universe (locked).
  *   Category   All topics | Industry | Market state | Theme, and the
  *              minimum rung of the trending list (the page's former Scope
  *              row, moved and renamed).
- *   Sector →   EVERY topic is an Industry chip (./topicTree — the Topic
- *   Industry   picker merged into the row, user-directed): the news
- *              classification's own groups, then 未分类 for the keyword
- *              industries outside it, then the market-state and theme
- *              topics. An L1 pick scopes the trending list; an L2 chip
- *              reads that topic in the panel. A Category pick drops the
- *              groups outside it, so the nav can never lead the list
- *              into an empty scope.
+ *   Sector →   EVERY topic is an L2 chip (./topicTree — the Topic picker
+ *   Industry   merged into the L2 row, user-directed), across the news
+ *              classification's TWO columns (2026-12-15, user-directed: the
+ *              two columns had been merged into one Sector column — split
+ *              again): LEFT Sector → Industry holds the industry
+ *              classification's groups then 未分类 for the keyword
+ *              industries outside it; RIGHT Strategy → Theme holds the
+ *              strategy classification's groups (宽基, 策略, …) then the
+ *              market-state and theme topics. An L1 pick in EITHER column
+ *              scopes the trending list; an L2 chip reads that topic in the
+ *              panel. A Category pick drops the groups outside it, so the
+ *              nav can never lead the list into an empty scope.
  *
- * TIME — the topic chart's slider is the page's ONE time control. The
- * date strip above the trending list has no slider of its own: its
- * visible window IS the chart's window (read with the chart kit's
- * readVisibleRange on every zoom event and series rebuild, so dragging the
- * slider re-windows the dots in lockstep — the Sentiments pages' chart ↔
- * strip idiom). A dot is a trading day holding topics at the picked rung
- * in scope (its color the day's highest rung, its size the topic count);
- * clicking one — or a day on the chart — reads that day's list. No
- * single-date selector.
+ * THE PANEL READS A PICKED TOPIC (user-directed 2026-12-14 "why by
+ * default it is on consumption while classification nav on all"): it
+ * opens EMPTY on the nav's All — nothing is read until the user picks a
+ * topic (an L2 chip, a trending row). It used to follow the scoped
+ * list's first row, which put a topic nobody picked on screen under an
+ * All nav. A scope change that leaves the picked topic behind empties
+ * the panel again.
+ *
+ * TIME — the topic chart's slider is the page's ONE time control. Clicking
+ * a day on the chart reads that day's list. No single-date selector.
+ * Chart 3's 60-trading-day run-up is the read's fixed lookback
+ * (user-directed 2026-12-14 "by default use lookback 60d, remove the
+ * lookback filter"). Charts 3 + 4 are the implications pair (2026-12-14,
+ * user-directed "do tooltip tick mapping … show both tooltip in both
+ * chart even on T+<num days>, do UI calculation to show the mapped date
+ * tooltip"): the event-aligned paths (3) and the underlying's close
+ * trend they read off (4) — the two x axes measure different things (an
+ * offset against a date) and one ECharts instance cannot hold two
+ * tooltips, so the grids are two sibling charts whose pointers sync
+ * through syncTipTo with the offset↔date index mapping built over the
+ * response in the UI (buildImpTipMaps): hovering a T±n column raises
+ * both tooltips — the paths' stats and the trend's at the mapped date —
+ * and hovering a trend day raises the paths' at the column that day
+ * sits at (./implicationsOption).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ECharts } from "echarts";
@@ -62,25 +81,15 @@ import {
 } from "@mui/material";
 import type {
   NewsTopic,
-  NewsTopicCalendarDay,
   NewsTopicDay,
+  NewsTopicImplicationsResponse,
   NewsTopicLadderResponse,
   NewsTopicLadderRow,
   NewsTopicSeriesResponse,
   NewsTopicSeriesRow,
   NewsTrendingRow,
 } from "@shared/types";
-import {
-  DIVIDEND_COLOR,
-  NEUTRAL_FILL,
-  SPOT_COLOR,
-  TRIGGER_STREAK_COLOR,
-} from "@/theme/chart-palette";
 import { useChartData, useChartThemeMode } from "@/shared/charts/base-chart";
-import DateEventStrip, {
-  type DateEvent,
-  type DateEventTypeMeta,
-} from "@/shared/components/date-events/DateEventStrip";
 import ExpandedTable from "@/shared/components/ExpandedTable";
 import { ChipRow } from "@/shared/components/sec-classification/ChipRow";
 import NavToggleGroup, {
@@ -88,20 +97,16 @@ import NavToggleGroup, {
 } from "@/shared/components/sec-classification/NavToggleGroup";
 import SecClassificationNav from "@/shared/components/sec-classification/SecClassificationNav";
 import type { NavScopeGroup } from "@/shared/components/sec-classification/navScope";
-import { SecNavShell, useSecNav } from "@/shared/components/sec-nav";
-import type { SecNavThemesSource } from "@/shared/components/sec-nav/types";
-import {
-  readVisibleRange,
-  type VisibleRange,
-} from "@/ui/OhlcChart/useVisibleRange";
+import { SecNavShell, useSecNav, NEWS_NAV_SOURCE } from "@/shared/components/sec-nav";
+import type {
+  SecNavSecType,
+  SecNavThemesSource,
+} from "@/shared/components/sec-nav/types";
+import { syncTipTo } from "@/shared/charts/tooltipSync";
 import AnalysisSubChart from "@/analysis/pages/shared/AnalysisSubChart";
+import { invalidateCacheForPrefix } from "@/lib/api-client";
 import {
-  fetchNewsStrategyThemes,
-  fetchNewsThemes,
-  invalidateCacheForPrefix,
-} from "@/lib/api-client";
-import {
-  fetchNewsTopicCalendar,
+  fetchNewsTopicImplications,
   fetchNewsTopicLadder,
   fetchNewsTopics,
   fetchNewsTopicSeries,
@@ -109,6 +114,11 @@ import {
   type NewsTopicRef,
 } from "@/lib/api-client/text-news-topics";
 import TopicMapping from "./TopicMapping";
+import {
+  buildImpPathsOption,
+  buildImpTipMaps,
+  buildImpTrendOption,
+} from "./implicationsOption";
 import { buildLadderOption, buildTopicOption } from "./topicChartOption";
 import { tableColumns, type TopicRow } from "./trendTable";
 import {
@@ -121,33 +131,19 @@ import {
   fmtPct,
   refKey,
   refOf,
-  topicKeyOf,
 } from "./topicFormat";
 import { buildTopicTree, type TopicTree } from "./topicTree";
 
 const NOOP = () => undefined;
 
 /** The nav's trees — the news corpus's own classification (the AI Market
- *  Sentiments QA page's News scope), delivered as ONE list of L1 groups:
- *  the sector column, then the strategy column (a group id the sector
- *  column already holds is the same fallback bucket — kept once). The
- *  shared nav hook prunes an L1 pick missing from its tree on every
- *  reload, so the page's flattened tree must be the hook's own. */
-const TOPIC_THEMES_SOURCES: Record<"text", SecNavThemesSource> = {
-  text: {
-    themes: async () => {
-      const [sectors, strategies] = await Promise.all([
-        fetchNewsThemes(),
-        fetchNewsStrategyThemes(),
-      ]);
-      const sectorIds = new Set(sectors.map((s) => s.sector_id));
-      return [
-        ...sectors,
-        ...strategies.filter((s) => !sectorIds.has(s.sector_id)),
-      ];
-    },
-    strategyThemes: async () => [],
-  },
+ *  Sentiments QA page's News scope), its TWO columns served by the shared
+ *  news source: LEFT sector → industry, RIGHT strategy → theme. The page
+ *  rebuilds them into its topic tree (./topicTree) — every topic an L2
+ *  chip under its L1 group — and the shared nav hook prunes an L1 pick
+ *  missing from the rebuilt tree. */
+const THEMES_SOURCES: Partial<Record<SecNavSecType, SecNavThemesSource>> = {
+  text: NEWS_NAV_SOURCE,
 };
 
 /** The nav's Scope row — the page's ONE universe, locked: the news corpus
@@ -177,25 +173,15 @@ const LEVEL_OPTIONS: readonly NavToggleOption<string>[] = [
   { value: String(TREND_LEVEL.none), label: "All levels" },
 ];
 
-/** The date strip's dot types — a day's highest rung in scope, in the
- *  topic chart's own rung colors (gold elevated · orange burst · purple
- *  strong; the gray "none" only under "All levels"). Module-level: the
- *  strip's option memo reads the map's identity. */
-const STRIP_TYPES: Record<string, DateEventTypeMeta> = {
-  [TREND_LEVEL.none]: { label: "None", color: NEUTRAL_FILL },
-  [TREND_LEVEL.elevated]: { label: "Elevated", color: DIVIDEND_COLOR },
-  [TREND_LEVEL.burst]: { label: "Burst", color: SPOT_COLOR },
-  [TREND_LEVEL.strong]: { label: "Strong", color: TRIGGER_STREAK_COLOR },
-};
-
-/** A day's dot grows with its trending topics: 4px for one, 8px from
- *  seventeen (the roster is dense — a trading day every ~11px at the
- *  chart's default half-year window). */
-function stripSize(nTopics: number): number {
-  return Math.min(8, 3 + Math.ceil(Math.sqrt(nTopics)));
-}
-
 type LadderScope = "topic" | "kind";
+
+/** The rung word of the implications chart (the minimum rung its events
+ *  counted from — the study's event definition is burst+). */
+const IMP_RUNG_LABEL: Record<number, string> = {
+  [TREND_LEVEL.elevated]: "elevated+",
+  [TREND_LEVEL.burst]: "burst+",
+  [TREND_LEVEL.strong]: "strong",
+};
 
 /** How long the pointer must rest on a day before the peek reads it. */
 const PEEK_DEBOUNCE_MS = 260;
@@ -209,7 +195,6 @@ const EMPTY_TOPICS: NewsTopic[] = [];
 const EMPTY_TREND: NewsTrendingRow[] = [];
 const EMPTY_SERIES: NewsTopicSeriesRow[] = [];
 const EMPTY_LADDER_ROWS: NewsTopicLadderRow[] = [];
-const EMPTY_CALENDAR: NewsTopicCalendarDay[] = [];
 const EMPTY_DAYS: string[] = [];
 const EMPTY_LADDER: NewsTopicLadderResponse = {
   topic_kind: null, industry_id: null, category_code: null,
@@ -263,7 +248,7 @@ export default function TrendingTopicsPage() {
 
   // ---- The nav (the Sentiments pages' shell) ----------------------------
   const nav = useSecNav({
-    themesSources: TOPIC_THEMES_SOURCES,
+    themesSources: THEMES_SOURCES,
     defaultSecType: "text",
     dataLabel: "trending-topics",
     onInvalidateCache: () => {
@@ -278,10 +263,12 @@ export default function TrendingTopicsPage() {
   const [focus, setFocus] = useState<NewsTopicRef | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [ladderScope, setLadderScope] = useState<LadderScope>("topic");
+  // Chart 3's controls — the minimum rung its events count from (the
+  // studies' event definition is burst+) and whether the single episodes
+  // draw; its 60-day lookback is the read's fixed one (no pick).
+  const [impRung, setImpRung] = useState<number>(TREND_LEVEL.burst);
+  const [impShowEpisodes, setImpShowEpisodes] = useState(true);
   const [peek, setPeek] = useState<Peek | null>(null);
-  /** The topic chart's visible window — the date strip's axis. */
-  const [chartRange, setChartRange] = useState<VisibleRange>(null);
-  const topicChartRef = useRef<ECharts | null>(null);
 
   // The scope is ALWAYS a passed argument: the kinds and the minimum rung
   // ride the request (no topic list lives on the page).
@@ -300,19 +287,27 @@ export default function TrendingTopicsPage() {
     () => new Map(topics.map((t) => [refKey(t), t])),
     [topics],
   );
-  // The unified tree: every topic an Industry chip under its L1 group.
+  // The two-column tree: every topic an L2 chip under its L1 group (LEFT:
+  // the industry classification + 未分类; RIGHT: the strategy
+  // classification + Market state / Theme).
   const tree = useMemo<TopicTree>(
-    () => buildTopicTree(nav.sectors, topics, kinds),
-    [nav.sectors, topics, kinds],
+    () => buildTopicTree(nav.sectors, nav.strategies, topics, kinds),
+    [nav.sectors, nav.strategies, topics, kinds],
   );
 
   // --- The nav pick's scope ------------------------------------------------
-  /** The L1 pick's group (NULL = the unscoped All view). */
+  /** The L1 pick's group in EITHER column (NULL = the unscoped All view);
+   *  the columns are mutually exclusive, so at most one is non-null. */
   const activeSector = useMemo(
     () => tree.sectors.find((s) => s.sector_id === nav.sectorId) ?? null,
     [tree, nav.sectorId],
   );
-  const { handleSectorChange } = nav;
+  const activeStrategy = useMemo(
+    () => tree.strategies.find((s) => s.sector_id === nav.strategyId) ?? null,
+    [tree, nav.strategyId],
+  );
+  const activeGroup = activeSector ?? activeStrategy;
+  const { handleSectorChange, handleStrategyChange } = nav;
 
   // A Category pick can drop the group an L1 pick sits in — the pick goes
   // with it (the All tag is the unscoped view again). Waits for a loaded
@@ -321,38 +316,25 @@ export default function TrendingTopicsPage() {
     if (nav.sectorId == null || tree.sectors.length === 0 || activeSector != null) return;
     handleSectorChange(null);
   }, [tree.sectors, nav.sectorId, activeSector, handleSectorChange]);
+  useEffect(() => {
+    if (nav.strategyId == null || tree.strategies.length === 0 || activeStrategy != null) return;
+    handleStrategyChange(null);
+  }, [tree.strategies, nav.strategyId, activeStrategy, handleStrategyChange]);
 
   /** The L1 pick's topics — the trending list's scope (NULL = unscoped). */
   const scopeKeys = useMemo<Set<string> | null>(
-    () => (activeSector == null
+    () => (activeGroup == null
       ? null
-      : new Set(activeSector.industries.flatMap((i) => {
+      : new Set(activeGroup.industries.flatMap((i) => {
           const t = tree.topicByNodeId.get(i.industry_id);
           return t ? [refKey(t)] : [];
         }))),
-    [activeSector, tree.topicByNodeId],
-  );
-  /** The same scope on the panel's flattened identity — the day
-   *  calendar's topic set. */
-  const scopeTopicKeys = useMemo<string[] | null>(
-    () => (activeSector == null
-      ? null
-      : activeSector.industries.flatMap((i) => {
-          const t = tree.topicByNodeId.get(i.industry_id);
-          return t ? [topicKeyOf(t)] : [];
-        })),
-    [activeSector, tree.topicByNodeId],
+    [activeGroup, tree.topicByNodeId],
   );
 
   const trend = useChartData(
     () => fetchNewsTrending(pinnedDate, kinds ?? undefined, minLevel),
     [pinnedDate, kinds, minLevel, nav.refreshKey],
-  );
-  // The day calendar rides the trending list's scope (kinds, rung, L1
-  // pick) without its date — the strip's dots.
-  const calendar = useChartData(
-    () => fetchNewsTopicCalendar(kinds, minLevel, scopeTopicKeys),
-    [kinds, minLevel, scopeTopicKeys, nav.refreshKey],
   );
   const focusKey = refKey(focus);
   const series = useChartData<NewsTopicSeriesResponse | null>(
@@ -371,6 +353,12 @@ export default function TrendingTopicsPage() {
       ? Promise.resolve(EMPTY_LADDER)
       : fetchNewsTopicLadder(ladderRef)),
     [focusKey, ladderScope, nav.refreshKey],
+  );
+  const implications = useChartData<NewsTopicImplicationsResponse | null>(
+    () => (focus == null
+      ? Promise.resolve(null)
+      : fetchNewsTopicImplications(focus, impRung)),
+    [focusKey, impRung, nav.refreshKey],
   );
 
   const trendRows = useMemo<NewsTrendingRow[]>(
@@ -396,18 +384,16 @@ export default function TrendingTopicsPage() {
   );
 
   // ---- The Industry row IS the topic picker -------------------------------
-  /** FALSE once the user picks a topic — the panel then stays on it;
-   *  re-armed when the scope moves off the focused topic. */
-  const followList = useRef(true);
   /** Read a topic in the panel (its chart and its own ladder) — the
-   *  user's pick: the panel stops following the list. */
+   *  user's pick: an L2 chip or a trending row. */
   const readTopic = (topic: Parameters<typeof refOf>[0]) => {
-    followList.current = false;
     setFocus(refOf(topic));
     setLadderScope("topic");
   };
   // An L2 chip reads its topic; the row's All chip only clears the
-  // highlight (the panel keeps reading the last topic).
+  // highlight (the panel keeps reading the last topic). Both columns'
+  // L2 rows are topic pickers — the LEFT row is labeled Industry, the
+  // RIGHT row Theme.
   const handleIndustryChange = (slug: string | null) => {
     nav.handleIndustryChange(slug);
     const picked = slug == null
@@ -416,58 +402,42 @@ export default function TrendingTopicsPage() {
     const topic = picked && tree.topicByNodeId.get(picked.industry_id);
     if (topic) readTopic(topic);
   };
+  const handleThemeChange = (slug: string | null) => {
+    nav.handleThemeChange(slug);
+    const picked = slug == null
+      ? undefined
+      : activeStrategy?.industries.find((t) => t.industry_slug === slug);
+    const topic = picked && tree.topicByNodeId.get(picked.industry_id);
+    if (topic) readTopic(topic);
+  };
   const onRowClick = (r: TopicRow) => {
     const key = refKey(r);
     readTopic(r);
     setExpandedKey((prev) => (prev === key ? null : key));
-    // the Industry row highlights the topic when it sits in the active group
+    // the L2 rows highlight the topic when it sits in the active group
     const node = tree.nodeByKey.get(key);
     if (node && activeSector?.industries.includes(node)) {
       nav.handleIndustryChange(node.industry_slug);
+    } else if (node && activeStrategy?.industries.includes(node)) {
+      nav.handleThemeChange(node.industry_slug);
     }
   };
 
-  // The panel follows the scoped list's first topic until the user picks
-  // one. A scope change that leaves the focused topic behind (another L1
-  // group, a Category without its kind) re-arms the follow, so the panel
-  // never keeps reading a topic of a scope the user has left.
+  // The panel never keeps reading a topic of a scope the user has left: a
+  // scope change that leaves the picked topic behind (another L1 group, a
+  // Category without its kind) clears the pick — the panel empties and
+  // waits for the next pick.
   useEffect(() => {
     const inScope = focusKey !== ""
       && (scopeKeys == null || scopeKeys.has(focusKey))
       && (kinds == null || (focus != null && kinds.includes(focus.topic_kind)));
-    if (!inScope) followList.current = true;
+    if (focus != null && !inScope) setFocus(null);
   }, [scopeKeys, kinds, focusKey, focus]);
-  useEffect(() => {
-    if (!followList.current) return;
-    const first = scopedTableRows[0];
-    if (first == null) return;
-    followList.current = false;
-    setFocus(refOf(first));
-  }, [scopedTableRows]);
 
   const seriesRows = useMemo<NewsTopicSeriesRow[]>(
     () => series.data?.rows ?? EMPTY_SERIES,
     [series.data],
   );
-  const chartDates = useMemo<string[]>(
-    () => seriesRows.map((r) => r.date),
-    [seriesRows],
-  );
-  /** The chart's visible window → the date strip's axis (the shared
-   *  visible-range reading of the chart kit). */
-  const reportVisibleRange = useCallback(() => {
-    setChartRange(readVisibleRange(topicChartRef.current, chartDates));
-  }, [chartDates]);
-  // Reported after every series rebuild (the chart wrapper has applied
-  // the option by then — child effects run first) and on every zoom event.
-  // The zoom event rides the chart's OWN onEvents binding: that one
-  // follows the live instance through React StrictMode's dev remount of
-  // the wrapper's effects, where a chart.on binding made in this
-  // component's effect stays on the disposed first instance (this chart's
-  // mount and its dates land in one commit — useVisibleRange.ts).
-  useEffect(() => {
-    reportVisibleRange();
-  }, [reportVisibleRange]);
 
   const coveredDays = useMemo<string[]>(
     () => registry.data?.days ?? EMPTY_DAYS,
@@ -493,7 +463,7 @@ export default function TrendingTopicsPage() {
   const kindWord = focus == null
     ? "industry"
     : (KIND_LABEL[focus.topic_kind] ?? "").toLowerCase();
-  const scopeLabel = activeSector ? `${activeSector.sector_label} (All)` : null;
+  const scopeLabel = activeGroup ? `${activeGroup.sector_label} (All)` : null;
 
   const hasSeries = seriesRows.length > 0;
   // the marker rides the table's day: an incidental rebuild (a filter
@@ -509,31 +479,54 @@ export default function TrendingTopicsPage() {
       : null),
     [ladderRows, themeMode],
   );
-
-  /** The date strip: one dot per trading day holding topics at the picked
-   *  rung in scope. */
-  const stripEvents = useMemo<DateEvent[]>(
-    () => (calendar.data?.days ?? EMPTY_CALENDAR).map((d) => ({
-      date: d.date,
-      id: d.date, // the date string IS the selection id
-      type: String(d.max_level),
-      size: stripSize(d.n_topics),
-      title: `${d.n_topics} topic${d.n_topics === 1 ? "" : "s"} at or above the picked rung`,
-    })),
-    [calendar.data],
+  const impData = implications.data;
+  const impRungWord = IMP_RUNG_LABEL[impRung] ?? "burst+";
+  const impOption = useMemo(
+    () => (impData != null && impData.events.length > 0
+      ? buildImpPathsOption(impData, themeMode, impShowEpisodes)
+      : null),
+    [impData, themeMode, impShowEpisodes],
   );
-  // The strip has NO slider of its own — its visible window IS the topic
-  // chart's window (null pins while the chart holds no series: the strip
-  // falls back to the calendar's own range).
-  const stripRange = hasSeries ? chartRange : null;
+  const impTrendOption = useMemo(
+    () => (impData != null && impData.trend.dates.length > 0
+      ? buildImpTrendOption(impData, themeMode)
+      : null),
+    [impData, themeMode],
+  );
+
+  // CHARTS 3 + 4, ONE MAPPED POINTER (see the header): the two siblings
+  // sync their tooltips through syncTipTo with the offset↔date index
+  // mapping built over the response — hovering a T±n column shows the
+  // trend chart's tooltip at the mapped date (the latest event's T±n
+  // day) even where no single date exists, and hovering a trend day
+  // shows the paths' tooltip at the column that day sits at.
+  const impChartRefs = useRef<[ECharts | null, ECharts | null]>([null, null]);
+  const impTipSyncing = useRef(false);
+  const impTipMaps = useMemo(
+    () => (impData != null ? buildImpTipMaps(impData) : null),
+    [impData],
+  );
+  const impChartOnReady = useCallback((idx: 0 | 1) => (inst: ECharts) => {
+    impChartRefs.current[idx] = inst;
+  }, []);
+  const impEvents = useMemo(() => {
+    const pairEvent = (idx: 0 | 1) => (params: unknown) => {
+      const to = impChartRefs.current[idx === 0 ? 1 : 0];
+      if (to == null || impTipMaps == null) return;
+      syncTipTo(
+        to,
+        params,
+        impTipSyncing,
+        impChartRefs.current[idx],
+        idx === 0 ? impTipMaps.slotToTrendIndex : impTipMaps.trendIndexToSlot,
+      );
+    };
+    return [{ updateAxisPointer: pairEvent(0) }, { updateAxisPointer: pairEvent(1) }];
+  }, [impTipMaps]);
 
   /** A day on the topic chart pins the list's day. */
   const pin = useCallback((date: string) => {
     setPinnedDate(date === latestCovered ? null : date);
-  }, [latestCovered]);
-  /** A strip dot toggles: the viewed day's dot returns to the latest. */
-  const pinFromStrip = useCallback((date: string) => {
-    setPinnedDate((cur) => (cur === date || date === latestCovered ? null : date));
   }, [latestCovered]);
 
   // HOVER PEEK: the topic chart's crosshair names a day; after a rest the
@@ -603,9 +596,7 @@ export default function TrendingTopicsPage() {
       if (row != null) schedulePeek(row.date);
     },
     globalout: () => clearPeek(),
-    // the time slider: the date strip re-windows with the chart
-    datazoom: reportVisibleRange,
-  }), [schedulePeek, clearPeek, reportVisibleRange]);
+  }), [schedulePeek, clearPeek]);
 
   const onCanvasClick = useCallback((dataIndex: number) => {
     const row = seriesRowsRef.current[dataIndex];
@@ -622,7 +613,7 @@ export default function TrendingTopicsPage() {
       title="Trending Topics (热门话题)"
       backPath="/analysis/text"
       backLabel="back to text"
-      subtitle={`News — what the news talked about each trading day, and by how much more than usual — each increment beside its underlying's same-day move; a same-day reading, not a forecast. Category picks the topic families (Industry / Market state / Theme) and the minimum rung of the trending list; Sector → Industry is the merged topic tree: the news classification's own groups, 未分类 for the keyword industries outside it, then the market-state and theme topics — chip counts are the articles that mentioned the topic's keywords. An L1 pick scopes the trending list; an Industry chip reads that topic in the panel. The topic chart's slider is the time control — the date strip above the list follows its window, a dot is a day with topics at the picked rung in scope, and clicking a dot (or a chart day) reads that day's list.`}
+      subtitle={`News — what the news talked about each trading day, and by how much more than usual — each increment beside its underlying's same-day move; a same-day reading, not a forecast. Category picks the topic families (Industry / Market state / Theme) and the minimum rung of the trending list; the topic tree rides the news classification's two columns — Sector → Industry holds the industry groups then 未分类, Strategy → Theme holds the strategy groups (宽基, 策略, …) then the market-state and theme topics; chip counts are the articles that mentioned the topic's keywords. An L1 pick in either column scopes the trending list; an L2 chip reads that topic in the panel. Clicking a chart day reads that day's list.`}
       // No code search — the page has no per-code trend; its topics are
       // the Industry row's chips.
       showSearch={false}
@@ -656,6 +647,11 @@ export default function TrendingTopicsPage() {
           industrySlug={nav.industrySlug}
           onSectorChange={nav.handleSectorChange}
           onIndustryChange={handleIndustryChange}
+          strategies={tree.strategies}
+          strategyId={nav.strategyId}
+          themeSlug={nav.themeSlug}
+          onStrategyChange={nav.handleStrategyChange}
+          onThemeChange={handleThemeChange}
           exchange={nav.exchange}
           onExchangeChange={nav.handleExchangeChange}
           loading={navLoading}
@@ -675,13 +671,14 @@ export default function TrendingTopicsPage() {
           </Typography>
           <Typography variant="caption" color="text.secondary">
             {topicGroup ? `${topicGroup} · ` : ""}
-            underlying: {basisLabel(series.data?.underlying_basis ?? null)} · pick an
-            Industry chip (or click a trending row) to read a topic here
+            {series.data
+              ? `underlying: ${basisLabel(series.data.underlying_basis)} · pick a topic chip (or click a trending row) to read another topic here`
+              : "pick a topic chip (or click a trending row) to read a topic here"}
           </Typography>
         </Box>
         <AnalysisSubChart
           caption={`1 · ${topicName ?? "Topic"} — presence ↔ underlying's same-day move`}
-          note="bars: articles mentioning the topic's keywords against the trailing-60d baseline (dashed), colored by rung — gray none · gold elevated · orange burst · purple strong; line: the underlying's same-day return — a same-day reading, not a forecast; time slider here — it windows the date strip below; hover peeks a day, click pins it"
+          note="bars: articles mentioning the topic's keywords against the trailing-60d baseline (dashed), colored by rung — gray none · gold elevated · orange burst · purple strong; line: the underlying's same-day return — a same-day reading, not a forecast; hover peeks a day, click pins it"
           option={topicOption}
           loading={series.loading}
           error={fail("the topic series")(series.error)}
@@ -689,9 +686,6 @@ export default function TrendingTopicsPage() {
           height={280}
           aiAskTitle="Text — Trending Topics"
           aiAskSpec={null}
-          onReady={(inst) => {
-            topicChartRef.current = inst;
-          }}
           onEvents={chartEvents}
           onCanvasClick={onCanvasClick}
         />
@@ -701,7 +695,9 @@ export default function TrendingTopicsPage() {
           option={ladderOption}
           loading={ladder.loading}
           error={fail("the evidence ladder")(ladder.error)}
-          emptyText="No ladder for this scope yet"
+          emptyText={focus == null
+            ? "Pick a trending topic below"
+            : "No ladder for this scope yet"}
           height={210}
           aiAskTitle="Text — Trending Topics"
           aiAskSpec={null}
@@ -709,6 +705,8 @@ export default function TrendingTopicsPage() {
             <ToggleButtonGroup
               exclusive
               size="small"
+              // no picked topic — nothing to pool yet
+              disabled={focus == null}
               value={ladderScope}
               onChange={(_, v: string | null) => {
                 if (v === "topic" || v === "kind") setLadderScope(v);
@@ -719,10 +717,78 @@ export default function TrendingTopicsPage() {
             </ToggleButtonGroup>
           )}
         />
+        <AnalysisSubChart
+          caption={`3 · ${topicName ?? "Topic"} — price path around its ${impRungWord} days`
+            + (impData != null && impData.events.length > 0
+              ? ` (${impData.events.length} events)`
+              : "")}
+          note="the underlying's close ÷ its close on the trending day (×100), by trading-day offset — bold: the trending days' average · dashed: all measured days' average (the no-trending reference) · thin: single episodes; dotted verticals mark +20/60/120/252d, shading the 60d lookback; hover the T0 column for the day list (rung · z · year-range position · forward return), a horizon column for the events-vs-all-days stats, any T±n column for the dates it aggregates — the close-trend chart below maps the hovered column onto the curve"
+          option={impOption}
+          loading={implications.loading}
+          error={fail("the implications paths")(implications.error)}
+          emptyText={impData == null
+            ? "Pick a trending topic below"
+            : impData.underlying_basis == null
+              ? "No priced underlying for this topic — no close curve to rebase"
+              : impData.events.length === 0
+                ? `No ${impRungWord} day for this topic yet`
+                : ""}
+          // 280 = the paths grid of ./implicationsOption (buildImpPathsOption
+          // geometry) above the kit's slider
+          height={280}
+          aiAskTitle="Text — Trending Topics"
+          aiAskSpec={null}
+          onReady={impChartOnReady(0)}
+          onEvents={impEvents[0]}
+          controls={(
+            <>
+              <ToggleButtonGroup
+                exclusive
+                size="small"
+                value={impRung}
+                onChange={(_, v: number | null) => {
+                  if (v != null) setImpRung(v);
+                }}
+              >
+                <ToggleButton value={TREND_LEVEL.elevated} sx={toggleSx}>Elevated +</ToggleButton>
+                <ToggleButton value={TREND_LEVEL.burst} sx={toggleSx}>Burst +</ToggleButton>
+                <ToggleButton value={TREND_LEVEL.strong} sx={toggleSx}>Strong</ToggleButton>
+              </ToggleButtonGroup>
+              <ToggleButton
+                size="small"
+                value="episodes"
+                selected={impShowEpisodes}
+                onChange={() => setImpShowEpisodes((v) => !v)}
+                sx={toggleSx}
+              >
+                Episodes
+              </ToggleButton>
+            </>
+          )}
+        />
+        <AnalysisSubChart
+          caption={`4 · ${topicName ?? "Topic"} — the underlying's close trend`}
+          note="the underlying's own close trend by trading day (the code-trend curve, teal) with the trending days dotted on it by rung — where the episodes sit on the price's own history; hover a day for its close and its paths column (T±n from the latest trending day covering it) — the paths chart above maps the day onto its columns"
+          option={impTrendOption}
+          loading={implications.loading}
+          error={fail("the close trend")(implications.error)}
+          emptyText={impData == null
+            ? "Pick a trending topic below"
+            : impData.underlying_basis == null
+              ? "No priced underlying for this topic — no close curve"
+              : ""}
+          // 210 = the trend grid of ./implicationsOption
+          // (buildImpTrendOption geometry)
+          height={210}
+          aiAskTitle="Text — Trending Topics"
+          aiAskSpec={null}
+          onReady={impChartOnReady(1)}
+          onEvents={impEvents[1]}
+        />
       </Paper>
 
       {/* ---- The trending list — the Sentiments pages' feed section: heading
-            + readout, the date strip, then the list. ---- */}
+            + readout, then the list. ---- */}
       <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mt: 2.5, mb: 0.5, flexWrap: "wrap" }}>
         <Typography variant="h6" sx={{ fontWeight: 700 }}>
           Trending topics{tableDate ? ` · ${tableDate}` : ""}
@@ -744,28 +810,6 @@ export default function TrendingTopicsPage() {
         ) : (
           dayLine(tableDate, day)
         )}
-      </Typography>
-      <DateEventStrip
-        events={stripEvents}
-        typeMeta={STRIP_TYPES}
-        minDate={stripRange?.start ?? null}
-        maxDate={stripRange?.end ?? null}
-        selectedId={tableDate}
-        onEventClick={(e) => pinFromStrip(e.date)}
-        height={64}
-        // the legend is the strip's color key — a chip per rung on it
-        countNoun="days"
-        emptyText={calendar.loading ? "Loading the day calendar…" : "No trading day holds a topic at the picked rung in this scope"}
-      />
-      {calendar.error && (
-        <Typography variant="caption" color="error">
-          {fail("the day calendar")(calendar.error)}
-        </Typography>
-      )}
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 0.5 }}>
-        date strip — a dot is a trading day with topics at the picked rung: its color the
-        day&apos;s highest rung, its size the topic count; it follows the chart&apos;s time
-        slider — click a dot to read that day
       </Typography>
       <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 0.5 }}>
         list — sorted by rung, then the increment; click a row to read the topic in the

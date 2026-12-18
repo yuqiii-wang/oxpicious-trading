@@ -89,6 +89,7 @@ export function newsTopicCtes(
   opts: { dateScope?: boolean; topicScope?: boolean } = {},
 ): string {
   const poolAll = LABEL_CODE.pool_size.all;
+  const aggSrcAll = LABEL_CODE.aggregation_src.all;
   const industry = NEWS_TOPIC_KIND.industry;
   const barDate = opts.dateScope
     ? `AND (b.date >= (SELECT since FROM win)
@@ -127,11 +128,13 @@ mkt AS (
           ${barDate}) b
 ),
 -- the industry composite: the mean close over the industry's member
--- indices (stats.industry_basic_stats, pool 'all')
+-- indices (stats.industry_basic_stats, pool 'all', aggregation_src 'all'
+-- = the composite row; the per-source margin rows carry NULL mean_close)
 comp_px AS MATERIALIZED (
     SELECT b.industry_id, b.date, b.mean_close::float8 AS close
     FROM stats.industry_basic_stats b
-    WHERE b.pool_size = ${poolAll} AND b.mean_close IS NOT NULL
+    WHERE b.pool_size = ${poolAll} AND b.aggregation_src = ${aggSrcAll}
+      AND b.mean_close IS NOT NULL
     ${barDate}
     ${compAim}
 ),

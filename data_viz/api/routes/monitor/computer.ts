@@ -11,7 +11,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { HttpError, intParam, strParam, wrapAsync } from "../../lib/http.js";
-import { getReadPool } from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView, sqlFrag } from "@api/lib/sql-views";
 import { labelDecodeSql } from "../../services/infra/label-codes.js";
 
@@ -188,7 +188,6 @@ router.get("/computer", wrapAsync(async (req: Request, res: Response) => {
     }
     sinceMs = Math.min(parsed, nowMs);
   }
-  const pool = getReadPool();
   // One row past the limit tells a truncated window apart (the view
   // keeps the NEWEST rows, oldest-first output: the surplus is first).
   const { sql, params } = renderSqlView(
@@ -203,7 +202,7 @@ router.get("/computer", wrapAsync(async (req: Request, res: Response) => {
       ),
     },
   );
-  const rows = await pool.query<HostHealthRow>(sql, params);
+  const rows = await query<HostHealthRow>(sql, params);
   const truncated = rows.rows.length > limit;
   const kept = truncated ? rows.rows.slice(rows.rows.length - limit) : rows.rows;
   res.json({

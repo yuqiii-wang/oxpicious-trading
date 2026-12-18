@@ -156,6 +156,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
@@ -464,7 +465,11 @@ class JevDigestionConfig(BaseModel):
     intensity_floor: float = Field(default=INTENSITY_FLOOR, ge=0.0, le=1.0)
     read_timeout_s: float = Field(default=20.0, gt=0.0,
                                   description="Per-request read timeout "
-                                  "(keep SHORT inside pipeline runs)")
+                                  "(keep SHORT inside pipeline runs). A "
+                                  "COLD model load outruns it — 16-30 s "
+                                  "measured 2026-12-14 — which is why a "
+                                  "batch warms the model up first "
+                                  "(JevDigestionEngine.warm_up).")
 
 
 class JevDigestionEngine:
@@ -562,6 +567,39 @@ class JevDigestionEngine:
         still loading answers 503). Raises LocalModelHostError otherwise."""
         self._read_sync({"task": "liveness probe"},
                         {"ok": {"type": "noul", "instructions": "一加一等于二"}})
+
+    async def warm_up(self, budget_s: float = 180.0) -> bool:
+        """Cold-start guard before a batch of reads.
+
+        The host pages jev's weights in ON the first request, and a
+        cold load takes 16-30 s (measured 2026-12-14: 20.6 s to ready on
+        a quiet GPU, 30.5 s while other pipelines shared it) — longer
+        than the reads' 20 s ``read_timeout_s``. Without this guard the
+        first articles of a batch that starts after an idle offload (the
+        host's ``idle_offload_s`` is 10 min) fail soft on a read
+        timeout and wait for the next run (observed 2026-12-14; the
+        nightly normally dodges it only because the image stage's 60 s
+        gate timeout loads the model first).
+
+        The admin load route answers once the weights are in (it
+        carries its own long timeout, ``budget_s``); ONE probe read
+        then proves they answer. Never raises: False when the host is
+        down or the load failed — the batch then runs exactly as
+        before and fails per article."""
+        from server_cluster.llm.client import LocalModelHostClient  # noqa: PLC041
+
+        client = LocalModelHostClient()
+        t0 = time.perf_counter()
+        try:
+            await asyncio.to_thread(client.load, self.config.model, budget_s)
+            await asyncio.to_thread(self.probe)
+        except Exception as exc:  # noqa: BLE001 — the reads own the fail-soft
+            logger.warning("    [jev-digest] warm-up failed (%s: %s) — "
+                           "the reads run anyway", type(exc).__name__, exc)
+            return False
+        logger.info("    [jev-digest] %s ready (%.1fs)", self.config.model,
+                    time.perf_counter() - t0)
+        return True
 
     # -- article → row -----------------------------------------------------
 
@@ -717,9 +755,37 @@ async def digest_new_articles_jev(
 
     Fetches the full article rows still missing a digestion row
     (idempotent — an article digested by an earlier run is skipped),
-    runs the engine under a small semaphore and upserts each row as it
+    warms the model up (``JevDigestionEngine.warm_up``), runs the
+    engine under a small semaphore and upserts each row as it
     completes. Returns {digested, failed, pending}. Raises nothing
     except on a dead DB connection — a jev failure is per-article.
+
+    ``concurrency`` stays small and the host's jev lane stays
+    single-item (``systemone.max_batch = 1``) ON PURPOSE — the
+    2026-12-14 batch study (``temp_scripts/text_gpu_study/jev_ocr``):
+
+    * The lane runs one forward at a time, so articles in flight only
+      queue: 9.8 forwards/s with 1 in flight, 10.6 with 4, no more with
+      8 (a quiet GPU; 104 ms per forward, near the raw model's floor).
+      The stage's cost is the 11.6 forwards an article needs, 84.8% of
+      their prompt tokens the same article state re-prefilled per
+      question — a caller-side pool cannot touch that.
+    * Opening the lane's batch (``max_batch`` 4) buys 1.5-1.7x and
+      costs exactness: only 38-44% of the reads stay bit-identical
+      (|dp| up to 0.021 on the intensity score, 0.008 on the gated
+      nouls), the gates above were calibrated on single reads, and
+      0.3-4.7% of the stored reads sit within that drift of a gate. A
+      re-read must reproduce the stored row byte for byte (the
+      backfill's contract), so the batched lane is not a good choice
+      here.
+    * Sharing the state between a request's questions (prefill the
+      common prefix once, read each question's tail against the cached
+      state — ``JevBackend._systemone_locked``) is the other lever on
+      those tokens: 1.3x serial, 3.3x with the tails batched, and not
+      exact either (50 / 72 of 169 reads bit-identical, |dp| up to
+      0.016, the rounded sentiment level moving on 12 / 7 of 16
+      articles). Kept as the plain per-question forward for the same
+      reason.
     """
     articles: List[Dict[str, Any]] = await fetch_pending_articles(
         conn, news_ids=list(news_ids))
@@ -727,6 +793,9 @@ async def digest_new_articles_jev(
         return {"digested": 0, "failed": 0, "pending": 0}
     engine = JevDigestionEngine(config)
     detector = FakeNewsDetector()
+    # the weights in VRAM before the first read's 20 s clock starts
+    # (a cold load outruns it — the detector rides the same model)
+    await engine.warm_up()
     sem = asyncio.Semaphore(max(1, concurrency))
 
     async def run_one(article: Dict[str, Any]) -> Optional[Dict[str, Any]]:

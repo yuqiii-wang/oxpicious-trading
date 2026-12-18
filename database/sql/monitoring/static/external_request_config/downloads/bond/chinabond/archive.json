@@ -1,0 +1,29 @@
+[
+  {
+    "service": "downloads.bond.chinabond.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 30,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 20,
+    "timeout_read_sec": 180,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "yield_main": "https://yield.chinabond.com.cn/cbweb-mn/yield_main?locale=zh_CN",
+      "query_tree": "https://yield.chinabond.com.cn/cbweb-mn/yc/queryTree?locale=zh_CN",
+      "down_bzqx_detail": "https://yield.chinabond.com.cn/cbweb-mn/yc/downBzqxDetail",
+      "down_year_bzqx_list": "https://yield.chinabond.com.cn/cbweb-mn/yc/downYearBzqxList",
+      "down_year_bzqx": "https://yield.chinabond.com.cn/cbweb-mn/yc/downYearBzqx"
+    },
+    "notes": "ChinaBond trend/archive split (2026-12-15): the once archive's own pacing row — mirrors downloads.bond.chinabond (same yield.chinabond.com.cn endpoints, 30s base sleep); closed-year files cost ~1 request per curve.",
+    "source_ref": "downloads/bond/chinabond/archive.py",
+    "updated_at": "2026-12-15T00:00:00.000000+00:00"
+  }
+]

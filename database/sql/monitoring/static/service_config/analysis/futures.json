@@ -7,11 +7,13 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "builds_daily"
+    "builds.bond",
+    "builds.futures",
+    "builds.index"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after builds_daily in the 21:00 nightly chain (analysis_daily loop order)",
+  "schedule": "every A-share trading date, after builds.futures / index / bond (treasury yields) in the 21:00 nightly chain (analysis_daily loop order)",
   "notes": null,
   "source_ref": "scripts/orchestration/analysis_daily.json",
-  "updated_at": "2026-12-13T03:30:07.230822+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

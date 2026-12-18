@@ -8,6 +8,15 @@ strictly-causal Roof/Floor Trendlines rules (``debt_rf_reject``,
 already-known 60d OLS channel and 120d anchor trendline bands.
 
 House debt axiom: yield HIGH = BUY (cheap bond), yield LOW = SELL (rich bond).
+
+THE EVENTS ARE THE STRATEGY'S (2026-12-14): each fired rule IS a debt
+FAMILY's event of the synthetic day — the three rules are the nightly
+debt portfolio's algos, and their replay is flat ±100 (the debt algos
+record no breach evidence, so the signal normalization passes them
+through). The kernel blend, the engine's book and the execution gate
+are the shared path's (``sync.ForecastService``); a rule's own state
+machine is its K-absorb — a trigger is a stance transition, never a
+continuation day.
 """
 from __future__ import annotations
 
@@ -16,7 +25,6 @@ import statistics
 from datetime import date
 from typing import Dict, List, Sequence, Tuple
 
-import numpy as np
 from pydantic import BaseModel, ConfigDict
 
 from _common.labels import REGIME_CODE, ROOF_FLOOR_METHOD_CODE, TREND_CODE
@@ -33,11 +41,7 @@ from strategy.forecast_next_day import (
     RETURNS_WINDOW,
     SIGMA_MULTS,
 )
-from strategy.forecast_next_day.evaluation import (
-    MIN_HOLDING_PERIOD,
-    FiredSignal,
-    PositionState,
-)
+from strategy.forecast_next_day.evaluation import FiredSignal
 from strategy.forecast_next_day.scenarios import ScenarioSpec
 
 _INPUTS_VIEW = "strategy/debt/roof_floor_inputs"
@@ -48,6 +52,11 @@ _MIN_YIELD_PCT = 0.01
 # the 60d channel midline 10-session slope confirms the side's sharpener).
 _BASE_CONF_BP = 100
 _SLOPE_SHARPENER_BP = 50
+
+#: The debt event's day context: the rules carry no trend / regime split
+#: (the pooled stamps).
+_CONTEXT_TREND = TREND_CODE["all"]
+_CONTEXT_REGIME = REGIME_CODE["all"]
 
 
 class DebtRuleAnchorState(BaseModel):
@@ -71,8 +80,8 @@ class DebtCurveContext(BaseModel):
 
     code: str
     anchor_date: date
-    dates: list[date]
-    yields: list[float]
+    dates: List[date]
+    yields: List[float]
     slope_falling: bool | None = None
     reject_state: DebtRuleAnchorState
     touch_state: DebtRuleAnchorState
@@ -248,12 +257,12 @@ class DebtSigmaLadder:
 
     def scenarios(
         self, code: str, anchor: date, yields: Sequence[float],
-    ) -> list[ScenarioSpec]:
+    ) -> List[ScenarioSpec]:
         sigma_dy = self.sigma_20d_yield(yields)
         if sigma_dy is None:
             return []
         base = float(yields[-1])
-        out: list[ScenarioSpec] = []
+        out: List[ScenarioSpec] = []
         for direction in DIRECTIONS:
             sign = -1.0 if direction == "down" else 1.0
             for mult in SIGMA_MULTS:
@@ -274,18 +283,14 @@ class DebtSigmaLadder:
 
 class DebtForecastEvaluator:
     """Evaluate the three Roof/Floor Trendlines rules under one synthetic
-    next-day yield scenario."""
+    next-day yield scenario — each fire is its rule's family event."""
+
+    # the pooled day context every debt event stamps
+    trend_state: int = _CONTEXT_TREND
+    regime_state: int = _CONTEXT_REGIME
 
     def __init__(self, ctx: DebtCurveContext) -> None:
         self._ctx = ctx
-
-    @staticmethod
-    def _would_execute(action: str, position: PositionState) -> bool:
-        if action != "sell":
-            return True
-        if not position.position_open or position.last_buy_idx is None:
-            return False
-        return (position.ladder_len - position.last_buy_idx) >= MIN_HOLDING_PERIOD
 
     def _confidence_bp(self, action: str) -> int:
         sf = self._ctx.slope_falling
@@ -301,7 +306,6 @@ class DebtForecastEvaluator:
         action: str,
         synth_yield: float,
         threshold: float,
-        position: PositionState,
     ) -> FiredSignal:
         excess = synth_yield - threshold
         return FiredSignal(
@@ -315,10 +319,8 @@ class DebtForecastEvaluator:
                 if threshold != 0.0 else None
             ),
             confidence_bp=self._confidence_bp(action),
-            trend_state=TREND_CODE["all"],
-            regime_state=REGIME_CODE["all"],
-            position_open=position.position_open,
-            would_execute=self._would_execute(action, position),
+            trend_state=_CONTEXT_TREND,
+            regime_state=_CONTEXT_REGIME,
         )
 
     def _eval_rule(
@@ -327,7 +329,6 @@ class DebtForecastEvaluator:
         mode: str,
         state: DebtRuleAnchorState,
         synth_yield: float,
-        position: PositionState,
     ) -> FiredSignal | None:
         if state.stance == 0:
             return None
@@ -354,26 +355,29 @@ class DebtForecastEvaluator:
             sell_thr = floor + RF_RULE_FLOOR_ZONE * span
 
         if state.stance == -1 and buy_trig and not sell_trig:
-            return self._make_signal(
-                sub_type, "buy", synth_yield, buy_thr, position,
-            )
+            return self._make_signal(sub_type, "buy", synth_yield, buy_thr)
         if state.stance == 1 and sell_trig:
-            return self._make_signal(
-                sub_type, "sell", synth_yield, sell_thr, position,
-            )
+            return self._make_signal(sub_type, "sell", synth_yield, sell_thr)
         return None
 
-    def evaluate(
-        self, synth_yield: float, position: PositionState,
-    ) -> list[FiredSignal]:
-        out: list[FiredSignal] = []
-        checks: tuple[tuple[str, str, DebtRuleAnchorState], ...] = (
+    def evaluate(self, synth_yield: float) -> List[FiredSignal]:
+        out: List[FiredSignal] = []
+        checks: Tuple[Tuple[str, str, DebtRuleAnchorState], ...] = (
             ("debt_rf_reject", "reject", self._ctx.reject_state),
             ("debt_rf_touch", "touch", self._ctx.touch_state),
             ("debt_rf_trendline_reject", "reject", self._ctx.trendline_state),
         )
         for sub_type, mode, state in checks:
-            sig = self._eval_rule(sub_type, mode, state, synth_yield, position)
+            sig = self._eval_rule(sub_type, mode, state, synth_yield)
             if sig is not None:
                 out.append(sig)
         return out
+
+
+__all__ = [
+    "DebtCurveContext",
+    "DebtForecastEvaluator",
+    "DebtRuleAnchorState",
+    "DebtSigmaLadder",
+    "fetch_debt_curve_contexts",
+]

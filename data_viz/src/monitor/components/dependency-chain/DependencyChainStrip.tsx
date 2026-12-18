@@ -32,7 +32,9 @@ function stateColor(state: string): "success" | "info" | "warning" | "default" {
       return "info";
     case "ready":
     case "waiting":
-      return "warning"; // outstanding — data not loaded yet
+    case "held":
+      return "warning"; // outstanding — data not loaded yet (held = an
+      // active operator halt: the node queues until it lifts)
     default:
       return "default"; // resident | not_daily
   }

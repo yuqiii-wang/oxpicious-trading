@@ -14,9 +14,12 @@
 --     (the line BREAKS instead of dipping to 0);
 --   n_members — members behind that date's average (sum/avg per side,
 --     consumer-side, the same derivation the combined curve uses).
--- close/trading_amount come from the industry composite in
--- stats.industry_basic_stats (pool_size = 3 'all' slice); regime joins
--- stats.market_regimes sec_type=3 (the composite's own regime labels).
+-- close/trading_amount come from stats.industry_basic_stats' STOCK
+-- aggregation-source row (pool_size = 3 'all' + aggregation_src = 2
+-- 'stock' — since 2026-12-18 the stock category's turnover context is
+-- its OWN member-stock turnover instead of the blended composite row's
+-- stock+ETF sum); regime joins stats.market_regimes sec_type=3 (the
+-- composite's own regime labels).
 -- Serves GET /api/analysis/margin-trends/industry-series
 -- (?attribution=industry&category=stock, ?normalize=1|true)
 -- args:
@@ -32,9 +35,12 @@
   LEFT JOIN LATERAL (
     SELECT mean_close, total_trading_amount
     FROM stats.industry_basic_stats b
-    -- pool_size = 3 is the 'all' slice (static.label_dim 'pool_size')
+    -- pool_size = 3 is the 'all' slice (static.label_dim 'pool_size');
+    -- aggregation_src = 2 the member-stock turnover row ('stock'
+    -- category's own source universe)
     WHERE b.industry_id = mi.industry_id AND b.date = mi.date
       AND b.pool_size = 3
+      AND b.aggregation_src = 2
     LIMIT 1
   ) ib ON TRUE
   LEFT JOIN LATERAL (

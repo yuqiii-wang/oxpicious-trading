@@ -327,6 +327,37 @@ inside the harness ("code filters first, the model judges only what passes"):
   instance); after a serving change compare every self-test payload
   against `self_test_jev_out_baseline.json` (strip the `seconds`
   field).
+- The 2026-12-14 batch study (`temp_scripts/text_gpu_study/jev_ocr/`:
+  side instance + the real workloads on a quiet GPU) is why those
+  defaults stay. `systemone` at `max_batch` 4 is 1.5-1.7x on the
+  nightly digestion (9.8-10.6 → 15.5-16.8 forwards/s) and NOT exact:
+  38-44% of 185 reads bit-identical, |Δp| mean 0.002 / p99 0.015 /
+  max 0.021, 0 gate flips, while 0.3-4.7% of the stored reads sit
+  within that drift of a gate; GPU contention widens it (single path
+  2.2 vs batched 10-14 forwards/s). Sharing a request's state between
+  its questions (one prefix prefill + per-question tails against the
+  cached state) is 1.3x serial / 3.3x batched and not exact either
+  (50 / 72 of 169 reads, |Δp| up to 0.016, the rounded sentiment level
+  moving on 12 / 7 of 16 articles) — kept as a comment in
+  `_systemone_locked`. `logits_to_keep=1` on the single path is not
+  exact either (one bf16 ulp on some vocabulary entries, max |Δlogit|
+  1.6e-02; the yes/no and letter entries were equal on the probes) and
+  no faster on text, so `_logits_after_prompt` keeps the full-sequence
+  logits and instead hands the allocator's UNUSED cache back to the
+  driver once it tops 2 GiB (`_UNUSED_CACHE_RELEASE_BYTES`, checked
+  after every single-path read; 18-31 ms): the logits are 248,320
+  entries per prompt token — 0.3 GiB for a 700-token digestion prompt,
+  2.3 GiB for a 5,000-token media read — and the allocator kept every
+  freed block while the model stayed busy: 17 → 32 GB device memory
+  during the 2026-12-14 image stage and 27.6 GB reserved ten minutes
+  into a digestion stage with only jev + OCR loaded (every pipeline's
+  8 GiB pre-check failed). OCR is where batching pays: the ocr lane's
+  continuous session at `max_batch` 4 decodes four SINGLE-image
+  requests together at 2.6x (117 s → 45 s for 8 real screenshots),
+  while ONE request carrying several images is a static batch (1.43x)
+  — send single-image requests (`builds.text.image_text` runs exactly
+  gate pool 8 / OCR lead 16 / OCR pool 4). `JEV_CHARS_PER_TOKEN` is
+  1.8 (CJK measured 1.81 chars/token), not 3.5.
 - Editing `server_cluster/**` restarts EVERY cluster server, not just
   the host (one code fingerprint covers the tree), and the third
   restart inside 15 min puts a server into a 10-minute crash-loop

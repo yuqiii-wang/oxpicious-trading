@@ -58,7 +58,7 @@ import type { ValuationSecType } from "@shared/types";
 import { VALUATION_THEMES_SOURCES } from "@/analysis/pages/shared/valuationNav";
 import { DEBT_ANALYTICS_API_PREFIX } from "@/analysis/pages/Debt/constants";
 import ValuationPanel from "./ValuationPanel";
-import { VALUATION_API_PREFIX } from "./valuationMeta";
+import { VALUATION_API_PREFIX } from "./valuationFamily";
 
 /** Nav trees endpoints per sec_type — the equity scopes ride the shared
  *  valuation universe (the PE / Dividends pages' classification trees);

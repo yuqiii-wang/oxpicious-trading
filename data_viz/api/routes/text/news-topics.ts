@@ -6,6 +6,7 @@
 import { Router, type Request, type Response } from "express";
 import {
   getNewsTopicCalendar,
+  getNewsTopicImplications,
   getNewsTopicKeywords,
   getNewsTopicLadder,
   getNewsTopics,
@@ -74,6 +75,21 @@ const router = Router();
 //     Returns NewsTopicUnderlyingsResponse: the industry's indices and
 //     ETFs (stats.sec_classification — the explicit topic -> security
 //     mapping) with the day's close and return, and its stock count.
+//   GET /api/text/news-topics/implications?topic_kind=&industry_id=|
+//     category_code=[&min_level=2]
+//     Returns NewsTopicImplicationsResponse: the topic's trending days
+//     aligned into EVENT-ALIGNED price paths — the underlying rebased to
+//     100 at each trending day over -60 … +252 trading days (the four
+//     mov_ave windows; the 60-day lookback is the read's fixed one — the
+//     page's former 20d / 60d pick was removed 2026-12-14), averaged over
+//     the events beside the same rebasing anchored at every measured day
+//     (the all-days baseline), the most recent episodes' individual paths,
+//     each day's close position inside its rolling 20/60/120/252-day
+//     ranges (analysis.mov_ave_high_low), the per-horizon forward-return
+//     stats (mean / median / hit rate / excess vs baseline) and the
+//     underlying's own close trend (`trend` — the code-trend curve the
+//     paths read off, the page draws it under the paths). A reading of
+//     what trending days were followed by, never a forecast.
 router.get("/news-topics/topics", wrapAsync(async (_req: Request, res: Response) => {
   res.json(await getNewsTopics());
 }));
@@ -96,6 +112,10 @@ router.get("/news-topics/series", wrapAsync(async (req: Request, res: Response) 
 
 router.get("/news-topics/ladder", wrapAsync(async (req: Request, res: Response) => {
   res.json(await getNewsTopicLadder(req));
+}));
+
+router.get("/news-topics/implications", wrapAsync(async (req: Request, res: Response) => {
+  res.json(await getNewsTopicImplications(req));
 }));
 
 router.get("/news-topics/underlyings", wrapAsync(async (req: Request, res: Response) => {

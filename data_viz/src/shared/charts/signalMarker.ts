@@ -52,7 +52,13 @@ export interface SignalMarkerSpec {
   symbol: string;
   symbolSize: [number, number];
   symbolOffset: [number, number];
-  itemStyle: { color: string; shadowBlur?: number; shadowColor?: string };
+  itemStyle: {
+    color: string;
+    shadowBlur?: number;
+    shadowColor?: string;
+    /** Alpha 0..1 — the faded variant (the turned-off signals). */
+    opacity?: number;
+  };
 }
 
 /** The canonical buy/sell marker for one action ("buy" | "sell"; any
@@ -86,6 +92,29 @@ export function signalMarkerSpec(
 /** Emphasis scale of the SELECTED signal day's marker (the clicked
  *  date — Recent Movements marker clicks). */
 export const SIGNAL_MARKER_EMPHASIS_SCALE = 1.6;
+
+/** Alpha of the TURNED-OFF marker — a fired signal whose trained kernel
+ *  gave its gate dim weight 0 (confidence 0): the action's own triangle
+ *  at a low alpha, so the off signal reads as the same marker gone
+ *  faint, never as an action (user-directed 2026-12-17, the singleton
+ *  plot's "what did training switch off" layer). */
+export const OFF_MARKER_OPACITY = 0.3;
+
+/** The TURNED-OFF marker — the action's OWN triangle at
+ *  `OFF_MARKER_OPACITY`, same geometry and anchor as the plain
+ *  `signalMarkerSpec`: a signal that fired but carries zero confidence
+ *  because the run's trained kernel switched its family / custom rule
+ *  off. Distinct from the veto ✕ (`crossedMarkerSpec` — the
+ *  negative-confidence no-action advice) and from the grey diamond
+ *  (`rejectionMarkerSpec` — the gate-declined wait). */
+export function offMarkerSpec(
+  action: string,
+  opts?: { scale?: number; placement?: "hug" | "onPoint" },
+): SignalMarkerSpec {
+  const spec = signalMarkerSpec(action, opts);
+  spec.itemStyle.opacity = OFF_MARKER_OPACITY;
+  return spec;
+}
 
 /** markPoint name of the NO-ACTION (rejected) diamond — the emphasis
  *  effect skips it exactly like the dividend markers (a rejected day

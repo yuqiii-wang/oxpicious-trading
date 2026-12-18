@@ -52,24 +52,25 @@ from __future__ import annotations
 
 import argparse
 import csv
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
 from downloads._common import (
-    DEFAULT_START_DATE,
     MIN_VALID_BYTES,
     AntiBotProxy,
     build_headers_with_referer,
     DownloadJob,
     is_valid_file,
     last_business_day,
+    load_archive_range,
     resolve_out_dir,
     service_urls,
     setup_logger,
 )
+from downloads._common.codes import sec_type_of_code
 from downloads._common.exchanges.sse import (
     CSV_ENCODING,
     JSONP_CALLBACK,
@@ -81,6 +82,7 @@ from downloads._common.exchanges.sse import (
     _write_rows,
 )
 from _common.db_commons import get_db_connection
+from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
 
 
 # --- History (dayk) constants ----------------------------------------------
@@ -93,12 +95,21 @@ SSE_DAYK_URL = URLS["sse_dayk_url"]
 # yunhq list/dayk headers — the page referer comes from the row's "referer"
 # role (the shared helper's old SSE_HEADERS constant).
 SSE_HEADERS = build_headers_with_referer(URLS["referer"], extra={"Accept": "*/*"})
-# Default start date for trend data (imported from _download_commons).
+# Default start date for trend data — the code-side fallback of the
+# static.download_range 'archive' row (2018-01-01 since 2026-12-15); the
+# walk resolves the live row through load_archive_range().
 # The dayk endpoint returns the full listing history (some SSE stocks date
-# back to 1999); by default we only keep data from 2020-01-01 onwards.
+# back to 1999); rows before the archive window start are dropped.
 # Field tokens for dayk endpoint
 DAYK_SELECT_FIELDS = "date,open,high,low,close,volume,amount,prev_close"
 DAYK_MAX_DAYS = 10000  # Fetch up to 10000 trading days per stock
+
+# The archive-window coverage slack: a trend CSV whose earliest row sits
+# within this many calendar days of the window start counts as covering it
+# (a stock first listed just after the window start has no pre-listing
+# rows to backfill; its ledger chunk marks it done after the one redundant
+# refetch — the csindex price archive's rule).
+_COVER_SLACK_DAYS: int = 31
 
 # Per-stock archive directory: one CSV per stock holding its full fetched
 # history. Lives under temps/sse_archive/, sibling of the date-grouped
@@ -385,9 +396,10 @@ def _find_earliest_biz_date_from_trend_dir(trend_dir: Path) -> Optional[date]:
 
     Looks for ``sse_trend_stock_{YYYYMMDD}.csv`` files (written by
     ``download_sse_trend``) and returns the min date. Used to determine the
-    earliest date of daily snapshot tracking, so the archive only needs to
-    cover the historical gap from DEFAULT_START_DATE (2020-01-01) up to this
-    date. Stocks whose archive already covers this range can be skipped.
+    earliest date of daily snapshot tracking — the archive's upper
+    coverage bound. The lower bound is the archive window start
+    (static.download_range 'archive'). Stocks whose archive already covers
+    both bounds can be skipped.
 
     Returns None if the directory is empty or doesn't exist.
     """
@@ -452,17 +464,24 @@ class SseStockArchiveDownload(DownloadJob):
         endpoint (yunhq.sse.com.cn) and write ``{code}_trend.csv``. (The
         former per-stock PE step moved to downloads.stock.sse.pe.)
 
-        Output lives under ``temps/sse_archive/``. Resumable: an existing
-        ``{code}_trend.csv`` covering the skip threshold is reused unless
-        ``force=True``.
+        Output lives under ``temps/sse_archive/``. Resumable twice over: an
+        existing ``{code}_trend.csv`` covering BOTH bounds is reused unless
+        ``force=True``, and the code-chunk ledger
+        (``monitor.non_daily_progress``) resumes an interrupted walk past
+        its done stocks on the next pass.
 
-        Archive skip logic: the archive only needs to cover historical data from
-        DEFAULT_START_DATE (2020-01-01) up to the earliest date found in the
-        ``sse_trend`` directory (where daily snapshots are written by
-        ``download_sse_trend.py``). Stocks whose ``{code}_trend.csv`` already
-        contains data up to this threshold date are skipped to avoid unnecessary
-        API calls. If the ``sse_trend`` directory is empty or missing, falls back
-        to checking against the expected latest business day.
+        Archive coverage rule (2026-12-16 horizon repair): a stock is
+        covered when its ``{code}_trend.csv`` (a) reaches up to the earliest
+        date found in the ``sse_trend`` directory (where daily snapshots are
+        written by ``download_sse_trend.py``; the expected latest business
+        day when that directory is empty) AND (b) reaches back to the
+        archive window start — the ``static.download_range`` 'archive' row,
+        2018-01-01 since 2026-12-15. Bound (b) is what the 2020→2018
+        horizon move changed: files written under the old 2020 horizon fail
+        it and are refetched whole (the dayk endpoint returns the full
+        listing history; rows are filtered to >= the window start). A stock
+        first listed after the window start refetches once and then sits
+        covered; its ledger chunk keeps the re-check request-free.
 
         For TODAY's snapshot (date-grouped ``sse_trend_stock_<date>.csv``), run
         ``download_sse_trend.py`` — it fetches the SSE list endpoint (same data
@@ -482,10 +501,10 @@ class SseStockArchiveDownload(DownloadJob):
         # fallback when the sse_trend directory is empty/missing.
         expected_latest_biz_date = last_business_day(today)
 
-        # Find the earliest date from sse_trend directory to determine the start of
-        # daily snapshot tracking. The archive only needs to cover from DEFAULT_START_DATE
-        # (2020-01-01) up to this earliest date — stocks with archive data already
-        # covering this range can be skipped.
+        # Find the earliest date from sse_trend directory to determine the
+        # archive's UPPER coverage bound (the lower one is the archive
+        # window start, resolved below) — stocks with archive data already
+        # covering both bounds can be skipped.
         trend_dir = resolve_out_dir(
             str(Path(__file__).resolve()), "sse_trend", out_root
         )
@@ -497,13 +516,32 @@ class SseStockArchiveDownload(DownloadJob):
         logger.info("Today: %s, expected latest trading day: %s", today, expected_latest_biz_date)
         if earliest_trend_date:
             logger.info("Earliest biz date from sse_trend dir: %s", earliest_trend_date)
-            logger.info("Archive skip threshold: %s (covers %s to %s)", skip_check_str, DEFAULT_START_DATE, skip_check_str)
+
+        # The archive window's lower bound — the static.download_range
+        # 'archive' row (2018-01-01 since the 2026-12-15 horizon move; the
+        # module constant stays the DB-less fallback). Bound check: a file
+        # whose earliest row sits above start + slack predates the move
+        # (or the stock listed later — the slack covers that) and is
+        # refetched whole.
+        rng = load_archive_range()
+        horizon_start = rng.start
+        horizon_str = horizon_start.isoformat()
+        horizon_slack_str = (
+            horizon_start + timedelta(days=_COVER_SLACK_DAYS)
+        ).isoformat()
+        logger.info(
+            "Archive window: %s -> %s (skip threshold %s, cover slack %dd)",
+            horizon_start, rng.end(), skip_check_str, _COVER_SLACK_DAYS,
+        )
 
         # --- Pre-scan existing archive files FIRST before DB/API ---
         # This is critical for idempotency: only fetch for stocks that actually
-        # need updating. A stock is skipped when its {code}_trend.csv covers
-        # up to skip_check_str (earliest sse_trend date).
-        up_to_date_stocks: set = set()
+        # need updating. A stock is covered when its {code}_trend.csv (a)
+        # reaches up to skip_check_str (earliest sse_trend date) AND (b)
+        # reaches back to the archive window start (+ slack) — the 2018
+        # horizon rule; every other valid file is a refetch candidate.
+        covered_stocks: set = set()
+        file_names: Dict[str, str] = {}
         if not force and archive_dir.exists():
             for csv_file in archive_dir.glob("*_trend.csv"):
                 if not is_valid_file(csv_file, min_bytes=MIN_VALID_BYTES):
@@ -513,20 +551,25 @@ class SseStockArchiveDownload(DownloadJob):
                     with open(csv_file, encoding=CSV_ENCODING, newline="") as f:
                         reader = csv.DictReader(f)
                         ohlcv_rows = [dict(r) for r in reader]
-                    if ohlcv_rows:
-                        latest_date_in_archive = max(
-                            r["交易日期"] for r in ohlcv_rows if r.get("交易日期")
-                        )
-                        # Skip if archive already covers up to the earliest sse_trend date
-                        # (or expected_latest_biz_date if sse_trend is empty)
-                        if latest_date_in_archive < skip_check_str:
-                            continue  # trend not up-to-date
-                        up_to_date_stocks.add(code)
+                    dated = [r for r in ohlcv_rows if r.get("交易日期")]
+                    if not dated:
+                        continue
+                    latest_date_in_archive = max(r["交易日期"] for r in dated)
+                    earliest_date_in_archive = min(r["交易日期"] for r in dated)
+                    file_names[code] = dated[-1].get("证券简称") or code
+                    # Skip only when the archive covers up to the earliest
+                    # sse_trend date (or expected_latest_biz_date when the
+                    # sse_trend dir is empty) AND back to the window start.
+                    if latest_date_in_archive < skip_check_str:
+                        continue  # trend not up-to-date -> refetch
+                    if earliest_date_in_archive > horizon_slack_str:
+                        continue  # pre-horizon file -> backfill refetch
+                    covered_stocks.add(code)
                 except Exception:
                     continue
             logger.info(
-                "Pre-scanned archive: %d stocks already up-to-date (skip them)",
-                len(up_to_date_stocks),
+                "Pre-scanned archive: %d stocks covered (window %s -> %s)",
+                len(covered_stocks), horizon_str, skip_check_str,
             )
 
         # dayk + list endpoints (yunhq.sse.com.cn) run on the service's
@@ -547,13 +590,47 @@ class SseStockArchiveDownload(DownloadJob):
             logger.error("No stocks found")
             return {"downloaded": 0, "failed": 1, "archive_dir": str(archive_dir)}
 
-        # Filter out already-up-to-date stocks to avoid unnecessary fetching
-        if up_to_date_stocks:
-            stocks = [(code, name) for code, name in stocks if code not in up_to_date_stocks]
+        # Archive backfill ledger — one code chunk per stock (the csindex
+        # price archive's shape): a pass interrupted mid-walk resumes past
+        # its done stocks on the next chain pass, and the Monitor board
+        # shows live per-stock progress. Codes holding a trend.csv but no
+        # longer in the ETF-held universe (their file predates the current
+        # composition) join the plan with their stored name so their
+        # horizon gap is repaired too.
+        progress = ChunkProgressSync(SERVICE, "code")
+        by_code: Dict[str, str] = dict(stocks)
+        for code, name in file_names.items():
+            by_code.setdefault(code, name)
+        # STOCK-archive boundary (2026-12-17): the list endpoint and the
+        # on-disk file rejoin above can both carry NON-stock codes (the
+        # 588xxx STAR ETFs once entered this way and were re-stamped
+        # sec_type="stock" with an empty board every sweep — the
+        # builds.stock identity NaN crash). The code shape is the one
+        # classifier; a non-stock code is never walked, never stamped.
+        _non_stock = sorted(
+            c for c in by_code if sec_type_of_code(c, "SS") != "stock")
+        if _non_stock:
+            for c in _non_stock:
+                del by_code[c]
             logger.info(
-                "Filtered to %d stocks needing update (removed %d up-to-date)",
-                len(stocks), len(up_to_date_stocks),
+                "Dropped %d non-stock code(s) from the stock-archive walk: %s",
+                len(_non_stock), _non_stock[:20],
             )
+        resume = progress.begin(ChunkPlan(
+            chunk_kind="code",
+            chunks=sorted(by_code),
+        ))
+        # Covered stocks leave the plan at once — no request spent on them.
+        for code in sorted(covered_stocks):
+            progress.chunk_done(code)
+
+        todo = set(resume.todo) - covered_stocks
+        stocks = sorted((code, name) for code, name in by_code.items()
+                        if code in todo)
+        logger.info(
+            "Filtered to %d stocks needing walk (covered %d, ledger todo %d)",
+            len(stocks), len(covered_stocks), len(resume.todo),
+        )
 
         logger.info(
             "Starting SSE archive download: %d stocks. Per-stock workflow: "
@@ -564,77 +641,111 @@ class SseStockArchiveDownload(DownloadJob):
         stocks_done = 0
         stocks_failed = 0
         trend_rows_written = 0
+        completed = False
 
         # ----- Per-stock workflow: trend (cached or API) -> next stock -----
-        for idx, (code, name) in enumerate(stocks):
-            if dayk_proxy.is_blocked(SSE_DAYK_URL.format(code=code)):
-                logger.warning("  [host-blocked] yunhq.sse.com.cn blocked, stopping")
-                stocks_failed += len(stocks) - idx
-                break
+        try:
+            for idx, (code, name) in enumerate(stocks):
+                if dayk_proxy.is_blocked(SSE_DAYK_URL.format(code=code)):
+                    logger.warning("  [host-blocked] yunhq.sse.com.cn blocked, stopping")
+                    stocks_failed += len(stocks) - idx
+                    break
 
-            if (idx + 1) % 25 == 0 or idx == 0:
-                logger.info(
-                    "Stock %d/%d: %s %s", idx + 1, len(stocks), code, name,
-                )
-
-            trend_file = archive_dir / f"{code}_trend.csv"
-
-            # Skip if trend file already exists and is valid (resumable), but only
-            # if it contains data up to the earliest sse_trend date (or expected
-            # latest if sse_trend is empty). The archive only needs to cover the
-            # historical gap from DEFAULT_START_DATE (2020-01-01) up to this date.
-            ohlcv_rows: Optional[List[Dict[str, Any]]] = None
-            if not force and is_valid_file(trend_file, min_bytes=MIN_VALID_BYTES):
-                with open(trend_file, encoding=CSV_ENCODING, newline="") as f:
-                    cached_rows = [dict(r) for r in csv.DictReader(f)]
-                if cached_rows:
-                    latest_date_in_archive = max(
-                        r["交易日期"] for r in cached_rows if r.get("交易日期")
-                    )
-                    if latest_date_in_archive >= skip_check_str:
-                        ohlcv_rows = cached_rows
-                        logger.info(
-                            "  -> %s trend: %d rows (cached, up-to-date)",
-                            code, len(ohlcv_rows),
-                        )
-
-            if ohlcv_rows is None:
-                # Auto-sleep handled by proxy.get()/post()
-                dayk_data = _fetch_dayk(sess, code, dayk_proxy)
-                if dayk_data is None:
-                    logger.error("  dayk fetch failed for %s, skipping", code)
-                    stocks_failed += 1
-                    continue
-
-                kline = dayk_data.get("kline", []) or []
-                trend_start = DEFAULT_START_DATE
-                ohlcv_rows = []
-                for row in kline:
-                    parsed = _parse_dayk_row(row, code, name)
-                    if parsed and parsed["交易日期"] >= trend_start:
-                        ohlcv_rows.append(parsed)
-
-                if ohlcv_rows:
-                    _write_rows(trend_file, ohlcv_rows, write_header=True)
-                    # canonicalize 证券代码 -> "NNNNNN.SS" + exchange/board/sec_type cols
-                    from downloads._common import ensure_canonical_csv
-                    ensure_canonical_csv(trend_file, "SS", sec_type="stock")
-                    trend_rows_written += len(ohlcv_rows)
+                if (idx + 1) % 25 == 0 or idx == 0:
                     logger.info(
-                        "  -> %s trend: %d rows -> %s",
-                        code, len(ohlcv_rows), trend_file.name,
+                        "Stock %d/%d: %s %s", idx + 1, len(stocks), code, name,
                     )
-                else:
-                    logger.info("  -> %s trend: no dayk data", code)
-                    continue  # no OHLCV -> cannot compute PE dates
 
-            stocks_done += 1
+                progress.chunk_started(code)
+                trend_file = archive_dir / f"{code}_trend.csv"
+
+                # Reuse the cached file (resumable) only when it covers BOTH
+                # bounds — up to the earliest sse_trend date (or expected
+                # latest if sse_trend is empty) AND back to the archive
+                # window start; every other valid file is refetched whole.
+                ohlcv_rows: Optional[List[Dict[str, Any]]] = None
+                if not force and is_valid_file(trend_file, min_bytes=MIN_VALID_BYTES):
+                    with open(trend_file, encoding=CSV_ENCODING, newline="") as f:
+                        cached_rows = [dict(r) for r in csv.DictReader(f)]
+                    if cached_rows:
+                        dated_rows = [r for r in cached_rows if r.get("交易日期")]
+                        if dated_rows:
+                            latest_date_in_archive = max(
+                                r["交易日期"] for r in dated_rows
+                            )
+                            earliest_date_in_archive = min(
+                                r["交易日期"] for r in dated_rows
+                            )
+                            if (latest_date_in_archive >= skip_check_str
+                                    and earliest_date_in_archive
+                                    <= horizon_slack_str):
+                                ohlcv_rows = cached_rows
+                                logger.info(
+                                    "  -> %s trend: %d rows (cached, covered)",
+                                    code, len(ohlcv_rows),
+                                )
+
+                if ohlcv_rows is None:
+                    # Auto-sleep handled by proxy.get()/post()
+                    dayk_data = _fetch_dayk(sess, code, dayk_proxy)
+                    if dayk_data is None:
+                        logger.error("  dayk fetch failed for %s, skipping", code)
+                        stocks_failed += 1
+                        progress.chunk_failed(code, "dayk fetch failed")
+                        continue
+
+                    kline = dayk_data.get("kline", []) or []
+                    trend_start = horizon_str
+                    ohlcv_rows = []
+                    for row in kline:
+                        parsed = _parse_dayk_row(row, code, name)
+                        if parsed and parsed["交易日期"] >= trend_start:
+                            ohlcv_rows.append(parsed)
+
+                    if ohlcv_rows:
+                        _write_rows(trend_file, ohlcv_rows, write_header=True)
+                        # canonicalize 证券代码 -> "NNNNNN.SS" + exchange/board/sec_type cols
+                        from downloads._common import ensure_canonical_csv
+                        ensure_canonical_csv(trend_file, "SS", sec_type="stock")
+                        trend_rows_written += len(ohlcv_rows)
+                        logger.info(
+                            "  -> %s trend: %d rows -> %s",
+                            code, len(ohlcv_rows), trend_file.name,
+                        )
+                    else:
+                        logger.info("  -> %s trend: no dayk data", code)
+                        progress.chunk_done(code)  # confirmed no data
+                        continue  # no OHLCV -> cannot compute PE dates
+
+                progress.chunk_done(code)
+                stocks_done += 1
+            else:
+                completed = True
+        except KeyboardInterrupt:
+            logger.warning("[archive] interrupted by user")
+        finally:
+            # a failed / interrupted pass keeps its done stocks: the next
+            # chain pass resumes past them
+            success = completed and stocks_failed == 0
+            progress.finish(success=success)
 
         logger.info(
             "Per-stock workflow done: %d/%d stocks done, %d failed, "
             "%d trend rows written",
             stocks_done, len(stocks), stocks_failed, trend_rows_written,
         )
+
+        if not success:
+            # a clean process exit that did NOT cover the window must not
+            # read normal — the arranger keeps the job due and the next
+            # chain pass resumes past the done stocks
+            from _common.service_heartbeat import note_exit  # lazy: cheap-import convention
+            note_exit(
+                f"archive window incomplete: failed={stocks_failed}"
+                + (" host blocked" if not completed and stocks_failed == 0
+                   else ""),
+                normal=False,
+            )
 
         logger.info(
             "Done SSE archive. stocks_done=%d stocks_failed=%d "
@@ -647,6 +758,7 @@ class SseStockArchiveDownload(DownloadJob):
             "trend_rows_written": trend_rows_written,
             "archive_dir": str(archive_dir),
             "total_stocks": len(stocks),
+            "covered_stocks": len(covered_stocks),
         }
 
     def run(self) -> None:

@@ -83,6 +83,25 @@ it holds a settled contract (stats.options_settlement.settle > 0 —
 rewritten, so a pre-close "skeleton" session (terms / strike / OI before
 the EOD data lands) must wait until the builder refreshes it, whatever
 mode the run is in.
+
+--archive mode (user-directed 2026-12-16, _common.archive_compare):
+  DECLARED but a declared no-op here: every sub-pipeline's incremental
+  detection ALREADY IS the full-history source-vs-DB key compare at its
+  own grain — fetch_missing_skewness_groups / _oi / _walls / _iv_skew
+  anti-join the complete valid stats.options_* candidate set (terms +
+  strike + settlement + volume_oi, no date bound, no recency window)
+  against the target table's FULL existing PKs, and the date-grain
+  pipelines (vol index / bands / moneyness / spot / corr / stats /
+  strike walls) do the same at (underlying, date). An archive
+  comparison would therefore decide nothing extra — the run below
+  computes exactly the missing keys already. Two further reasons the
+  engine's comparison is not wired on top: the expiry-group grain
+  carries TWO date columns (date + expiry_date) and the engine's key
+  contract normalizes exactly one date column (a reported gap), and the
+  expiry-group derivation the plan would need already exists as these
+  planners themselves. When --archive is set the run logs the reason
+  and proceeds unchanged (db-only rows would need that engine gap
+  closed to be reported; none is purged either way).
 """
 from __future__ import annotations
 
@@ -208,6 +227,7 @@ from analysis.options.fetch import (  # noqa: E402
     fetch_missing_strike_oi_gex_dates,
     fetch_strike_walls_rows,
     fetch_settled_sessions,
+    fetch_computed_zone_rows,
 )
 from analysis.options.compute import (  # noqa: E402
     compute_options_skewness_stats,
@@ -1006,7 +1026,16 @@ async def _run_bands_pipeline(
     logger.info(f"    {len(iv_df):,} contract-date rows")
 
     logger.info("\n  [3/4] Computing options bands...")
-    result_df = compute_options_bands(walls_df, iv_df)
+    # the zone walls' exit-quality context (wall_side_broken /
+    # wall_state_prior): the walls step's own rows — read on the WRITE
+    # connection, the walls step may have written them earlier in this
+    # same run (a lag-gated replica read could see nothing). Found
+    # dropped 2026-12-17 (the wall-context columns NULL on every row
+    # since the pass-through left — the 2026-12-17 wall-rules study's
+    # P11 population was unmeasurable because of it).
+    zone_rows = await fetch_computed_zone_rows(conn, sec_type)
+    logger.info(f"    {len(zone_rows):,} zone-wall context rows")
+    result_df = compute_options_bands(walls_df, iv_df, zone_rows=zone_rows)
     logger.info(f"    {len(result_df):,} (underlying, date) result rows")
 
     logger.info("\n  [4/4] Writing bands to DB...")
@@ -1352,6 +1381,7 @@ class OptionsAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         parser.add_argument(
             "--sec-type",
             choices=["index", "etf"],
@@ -1370,14 +1400,32 @@ class OptionsAnalysis(DataAnalysis):
                        f"{STRIKE_OI_GEX_TABLE_NAME}, "
                        f"{WALL_GEX_STATS_TABLE_NAME}"),
             "sec_type": self.args.sec_type or "all",
-            "mode": "FORCE (full recompute)" if self.args.force
-                    else "incremental (missing groups only)",
+            "mode": ("FORCE (full recompute)" if self.args.force
+                     else "ARCHIVE (declared no-op — the detection is "
+                          "already the full-history key compare)"
+                     if self.args.archive
+                     else "incremental (missing groups only)"),
         }
 
     async def run(self) -> None:
         conn = self.conn
         force = self.args.force
         sec_type = self.args.sec_type
+
+        if self.args.archive:
+            # --archive: declared no-op (the class docstring's --archive
+            # section) — the sub-pipelines' missing-group detection below
+            # already IS the full-history source-vs-DB key compare at
+            # each table's own grain, so a comparison plan would decide
+            # nothing extra. Nothing is purged, nothing is skipped: the
+            # run proceeds exactly as an incremental one.
+            logger.info(
+                "\n  [archive] no-op for analysis.options: every "
+                "sub-pipeline's fetch_missing_* detection already "
+                "anti-joins the FULL-history valid stats.options_* "
+                "candidate set against the target PKs (no date bound), "
+                "so the archive comparison would decide nothing; "
+                "proceeding unchanged.")
 
         # Each sub-pipeline gets read_conn (the lag-gated read route)
         # ALONGSIDE conn: read_conn carries its SRC fetches; conn keeps

@@ -10,9 +10,11 @@
 --  llm.deep_agent_langgraph_templates (langgraph_type — which of a
 --  run's three chained LangGraphs a template drives),
 --  text.news_digestions (news_category — the discourse-category read
---  of the fake-news detector's classification lane) and
+--  of the fake-news detector's classification lane),
 --  text.news_providers (news_type — the origin's media type: social
---  media, financial report, news article, …), and the text-analytics
+--  media, financial report, news article, …),
+--  text.news_images (news_image_state — the image stage's settled
+--  outcome per image), and the text-analytics
 --  reference vocabulary static.fin_sentiment_dict (fin_dict_polarity —
 --  the CFSD dictionary word polarity). First domain of
 --  the schema's LLM-layer enums converted
@@ -301,3 +303,26 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('news_trend_level', 1, 'elevated', 1),
     ('news_trend_level', 2, 'burst',    2),
     ('news_trend_level', 3, 'strong',   3);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- news_image_state: text.news_images.is_ocr_done — the news image
+    -- stage's settled outcome per DISTINCT image (sha256 of the bytes,
+    -- 2026-12-14). Code order = the stage's reading order: the gate
+    -- verdict first, then the two successful second-stage reads, then
+    -- the unusable-transcription case. 0 gate_other = the jev gate read
+    -- the image as neither a text screenshot nor a stats chart (its
+    -- anchor stays untouched; the most common outcome — 112 of 169
+    -- distinct images on 2026-12-14); 1 text_ocr_done = text
+    -- screenshot, OCR transcribed (reading carries the OcrReading
+    -- payload later rows rebuild their ````ocr fence from — the fence
+    -- URL is per row, never the stored first_url); 2 chart_done =
+    -- stats chart, cloud comprehension read (reading carries the
+    -- ChartComprehension payload); 3 ocr_unusable = text screenshot
+    -- whose transcription failed the junk guard. Rows exist only in
+    -- these settled states — a failed read (host outage, failed
+    -- download/comprehension) writes nothing, so the next run retries
+    -- the image. Thirteenth vocabulary in this file
+    ('news_image_state', 0, 'gate_other',    0),
+    ('news_image_state', 1, 'text_ocr_done', 1),
+    ('news_image_state', 2, 'chart_done',    2),
+    ('news_image_state', 3, 'ocr_unusable',  3);

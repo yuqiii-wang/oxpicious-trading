@@ -403,6 +403,24 @@ def compute_band_excursion_streaks(
                 std_dev=("_std", "max"),
                 daily_ave_trading_amt=("amount", "mean"),
             )
+            # ---- NOT NULL guard: open/high/low are NOT NULL in the DDL,
+            # but the source view only requires a non-NULL close. A vendor
+            # artifact row (the composite industry base-100 anchor carries
+            # a NULL mean_open — a history re-extension can land it on a
+            # TRADING day; 2026-12-17: CLOUD at 2020-01-02 crashed the
+            # nightly write mid-rebase) would emit a streak with a NULL
+            # open and abort the whole run. Such artifact streaks are
+            # DROPPED, never priced wrong (no sentinel fill for prices).
+            bad_ohlc = (
+                agg["open"].isna() | agg["close"].isna()
+                | agg["high"].isna() | agg["low"].isna()
+            )
+            if bad_ohlc.any():
+                logger.info(
+                    f"      [p{period}/{pct}] dropped {int(bad_ohlc.sum())} "
+                    f"artifact streak(s) with NULL open/high/low "
+                    f"(vendor/anchor gap rows)")
+                agg = agg[~bad_ohlc]
             agg.insert(2, "period", np.int64(period))
             agg.insert(3, "pct_type", np.int64(pct))
             frames.append(agg)

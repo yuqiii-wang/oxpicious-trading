@@ -6,7 +6,7 @@
  * writes results to:
  *   - strategy.strategy_identity (pure identity: one row per (strategy, code) run)
  *   - strategy.strategy_results  (1:1 with strategy_identity: run RESULTS — dates,
- *     total_buy_cost, the first-buy normalization anchor, P&L summary)
+ *     the first-buy normalization anchor, P&L summary)
  *   - strategy.trade_decision (ordered decisions; each carries
  *     normalized_fill_price = fill_price / first_buy_fill_price * 100, so the
  *     first BUY reads as 100 and later fills as % change from entry)
@@ -23,8 +23,13 @@
 import { getMovAveSpreadChart } from "../analysis/mov-ave-spreads/index.js";
 import { formatDate, toNum } from "../infra/db.service.js";
 import { querySqlView } from "@api/lib/sql-views";
-import type { StrategyDailyRow, StrategySecType } from "../../../shared/types.js";
+import type {
+  StrategyDailyRow,
+  StrategySecType,
+  StrategySignalMark,
+} from "../../../shared/types.js";
 import { parseDebtCode } from "./important-stocks.js";
+import { fetchSignalMarks } from "./kernel-marks.js";
 import {
   DEFAULT_STRATEGY_NAME,
   type TradeDecisionRow,
@@ -33,6 +38,7 @@ import {
   type DailyRow,
   mapDecision,
   mapDaily,
+  swingModelConfidence,
 } from "./_shared.js";
 
 // ---------------------------------------------------------------------------
@@ -43,6 +49,9 @@ export interface StrategyDecision {
   side: "BUY" | "SELL";
   exec_date: string;
   qty: number;
+  /** The model's own 0-100 confidence — set only on a run whose engine
+   *  confidence is a quantity (the oracle's swing models); null otherwise. */
+  confidence?: number | null;
   fill_price: number;
   /** fill_price rebased to 100 at the first BUY fill (= fill_price /
    *  strategy_results.first_buy_fill_price * 100). First BUY = 100; later fills
@@ -102,8 +111,9 @@ export interface StrategyBacktestResponse {
     n_sells: number;
     realized_pnl: number;
     final_cash: number;
-    total_return_pct: number;
-    total_buy_cost: number;
+    /** Annualized return % — equity rebased to an assumed start cash of 100,
+     *  compounded over the run's trading-day span at 252 days/year. */
+    annualized_return_pct: number;
     /** exec_date of the FIRST BUY decision — the normalization anchor date
      *  (null if the run made no BUY). */
     first_buy_date: string | null;
@@ -121,6 +131,11 @@ export interface StrategyBacktestResponse {
   /** The displayed run's stored config (params JSONB: trading keys + the
    *  comb block + params_version on portfolio runs). null = no run found. */
   params: Record<string, unknown> | null;
+  /** The fired-but-turned-off signals (confidence 0) + the no-action marks
+   *  (negative confidence) of the displayed run — the light buy/sell
+   *  triangles and the veto ✕ beside the executed decisions. See
+   *  kernel-marks.ts; empty for debt / solo modes. */
+  signal_marks: StrategySignalMark[];
 }
 
 // JSONB cells arrive as JSON strings (no pg codec registered in this app).
@@ -219,27 +234,32 @@ export async function runSingletonBacktest(
       daily: [],
       summary: {
         n_buys: 0, n_sells: 0, realized_pnl: 0,
-        final_cash: 0, total_return_pct: 0, total_buy_cost: 0,
+        final_cash: 0, annualized_return_pct: 0,
         first_buy_date: null, first_buy_fill_price: null,
       },
       fault_tolerance: 0,
       seq_id: null,
       seq_no: null,
       params: null,
+      signal_marks: [],
     };
   }
 
   const { seq_id, seq_no, fault_tolerance: ftRaw, params: paramsRaw } = seqRows[0];
   const faultTolerance = toNum(ftRaw) ?? 0;
+  // The run's stored config: decides whether its decisions carry the
+  // model's own confidence (the oracle's swing models size a BUY by a
+  // quantity, not a confidence).
+  const params = parseJsonObj(paramsRaw);
+  const modelConfidence = swingModelConfidence(params);
 
-  // 3. Fetch the 1:1 strategy_results row (run RESULTS: total_buy_cost, first-
-  //    buy normalization anchor, P&L summary). The summary is sourced from
+  // 3. Fetch the 1:1 strategy_results row (run RESULTS: first-buy
+  //    normalization anchor, P&L summary). The summary is sourced from
   //    here rather than recomputed from decisions so it stays consistent
   //    with the Python-written values.
   const infoRows = await querySqlView<InfoRow>(
     "strategy/_shared/info", { seq_id });
   const info = infoRows[0];
-  const totalBuyCost = toNum(info?.total_buy_cost) ?? 0;
   const firstBuyDate = info?.first_buy_date ? formatDate(info.first_buy_date) : null;
   const firstBuyFillPrice = toNum(info?.first_buy_fill_price);
   const nBuys = info?.n_buys ?? 0;
@@ -250,12 +270,20 @@ export async function runSingletonBacktest(
   //    filter needed).
   const decisionRows = await querySqlView<TradeDecisionRow>(
     "strategy/_shared/decisions", { seq_id });
-  const decisions = decisionRows.map(mapDecision);
+  const decisions = decisionRows.map((r) => mapDecision(r, modelConfidence));
 
   // 5. Fetch strategy_daily rows (daily portfolio state with unrealized_pnl).
   const dailyRows = await querySqlView<DailyRow>(
     "strategy/_shared/daily", { seq_id });
   const daily = dailyRows.map(mapDaily);
+
+  // 5b. The run's SIGNAL MARKS — the fired-but-turned-off signals
+  //     (confidence 0) + the no-action marks (negative confidence) the
+  //     chart overlays as the light triangles / veto crosses. Derived
+  //     read-side from the displayed run's identity (kernel-marks.ts);
+  //     equity only — debt has no kernel and no marks.
+  const signalMarks = await fetchSignalMarks(
+    seq_id, seqRows[0].strategy_name, params, secType, resolvedCode);
 
   // 6. final_cash = cash_after of the last decision (cash starts at 0; goes
   //    negative on BUY = borrowing, comes back on SELL). Can be negative if
@@ -272,11 +300,25 @@ export async function runSingletonBacktest(
     ? daily[daily.length - 1].position_value
     : 0;
   const finalEquity = finalCash + lastPositionValue;
-  // Total Return = MTM equity / total_buy_cost (percentage return on peak
-  // capital deployed).
-  const totalReturnPct = totalBuyCost > 0
-    ? (finalEquity / totalBuyCost) * 100
-    : 0;
+  // Annualized Return — assumed start cash 100 (the normalization base: one
+  // full first BUY deploys exactly 100 normalized money). Cash and the open
+  // position both start at 0, so finalEquity IS the cumulative P&L and the
+  // end equity level is 100 + finalEquity. Compounded over the run's
+  // trading-day span (the daily rows run from the first BUY to the last
+  // close) at 252 trading days / year:
+  //   annualized = (equity_level / 100)^(252 / n_trading_days) − 1
+  // A ratio ≤ 0 (equity wiped out) reads as a flat −100%; no daily rows or
+  // a non-finite result read as 0.
+  const TRADING_DAYS_PER_YEAR = 252;
+  const equityRatio = (100 + finalEquity) / 100;
+  const years = daily.length / TRADING_DAYS_PER_YEAR;
+  let annualizedReturnPct = 0;
+  if (years > 0) {
+    annualizedReturnPct = equityRatio > 0
+      ? (Math.pow(equityRatio, 1 / years) - 1) * 100
+      : -100;
+    if (!Number.isFinite(annualizedReturnPct)) annualizedReturnPct = 0;
+  }
 
   return {
     code: resolvedCode,
@@ -290,14 +332,14 @@ export async function runSingletonBacktest(
       n_sells: nSells,
       realized_pnl: Math.round(realizedPnl * 100) / 100,
       final_cash: Math.round(finalEquity * 100) / 100,
-      total_return_pct: Math.round(totalReturnPct * 100) / 100,
-      total_buy_cost: Math.round(totalBuyCost * 100) / 100,
+      annualized_return_pct: Math.round(annualizedReturnPct * 100) / 100,
       first_buy_date: firstBuyDate,
       first_buy_fill_price: firstBuyFillPrice,
     },
     fault_tolerance: faultTolerance,
     seq_id,
     seq_no,
-    params: parseJsonObj(paramsRaw),
+    params,
+    signal_marks: signalMarks,
   };
 }

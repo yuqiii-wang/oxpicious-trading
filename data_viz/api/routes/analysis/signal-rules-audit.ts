@@ -1,13 +1,17 @@
 /**
- * Signal Rules Audit routes (/signals-audit*) — the per-family census
- * and the pairwise family overlap of the standalone signal history,
- * including the fixed process-id-tag for the run endpoint. Full route
- * docs: see index.ts.
+ * Signal Rules Audit routes (/signals-audit*) — the per-family census,
+ * the pairwise family overlap, the COMPOUNDING axis census (+ per-pair
+ * rows) and the CONTINUOUS valuation / risk per-year audits of the
+ * signal rules history, plus the fixed process-id-tag for the run
+ * endpoint. Full route docs: see index.ts.
  */
 
 import { Router, type Request, type Response } from "express";
 import {
   getSignalAuditMeta,
+  getSignalCompoundingAudit,
+  getSignalCompoundingPairs,
+  getSignalContinuousAudit,
   getSignalOverlap,
   getSignalSideBalance,
   getSignalSideSplits,
@@ -38,6 +42,22 @@ const router = Router();
 //     Returns SignalSideSplitResponse: one row per standalone SUB TYPE —
 //     its buy / sell event rows in the period beside the current rule
 //     cells per side (trading + reject).
+//   GET /api/analysis/signals-audit/compounding?sec_type=index
+//     Returns SignalCompoundingAuditResponse: the COMPOUNDING axis
+//     census (CURRENT-STATE, no period) — one row per family: co-fire
+//     twins beside the plain bearer cells, the twins' latest snapshots
+//     and the pair-rule aggregates (2026-12-16 widening).
+//   GET /api/analysis/signals-audit/compounding-pairs?sec_type=index
+//     Returns SignalCompoundingPairsResponse: one row per ORDERED
+//     bearer × partner family pair — the "<signal-1> + <signal-2>"
+//     pair rules with their with/without populations and lifts (the
+//     compounding table's row-expansion feed).
+//   GET /api/analysis/signals-audit/continuous?sec_type=index&kind=valuation|risks&period=<year|all>
+//     Returns SignalContinuousAuditResponse: the CONTINUOUS valuation
+//     / risk rules' per-year audit — one row per rule per target ×
+//     horizon (the census side balance + the separation over complete
+//     windows). Period-scoped: "all" resolves to the newest run-date
+//     year of the picked kind.
 //   GET /api/analysis/signals-audit/balance?sec_type=index
 //     Returns SignalSideBalanceResponse: the buy/sell side-balance
 //     LADDER (whole history, as of the last balance run) — one row per
@@ -67,6 +87,22 @@ router.get("/signals-audit/overlap", wrapAsync(async (req: Request, res: Respons
 
 router.get("/signals-audit/sides", wrapAsync(async (req: Request, res: Response) => {
   res.json(await getSignalSideSplits(strParam(req, "sec_type"), strParam(req, "period")));
+}));
+
+router.get("/signals-audit/compounding", wrapAsync(async (req: Request, res: Response) => {
+  res.json(await getSignalCompoundingAudit(strParam(req, "sec_type")));
+}));
+
+router.get("/signals-audit/compounding-pairs", wrapAsync(async (req: Request, res: Response) => {
+  res.json(await getSignalCompoundingPairs(strParam(req, "sec_type")));
+}));
+
+router.get("/signals-audit/continuous", wrapAsync(async (req: Request, res: Response) => {
+  res.json(await getSignalContinuousAudit(
+    strParam(req, "sec_type"),
+    strParam(req, "kind"),
+    strParam(req, "period"),
+  ));
 }));
 
 router.get("/signals-audit/balance", wrapAsync(async (req: Request, res: Response) => {

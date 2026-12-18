@@ -21,7 +21,16 @@ def parse_args() -> argparse.Namespace:
                          "tables; run it after a --force rebuild so the UI's "
                          "prepared-statement reads keep their index plans)")
     add_common_build_args(ap)
-    return ap.parse_args()
+    # --archive (the repair run mode; user-directed 2026-12-16) — declared on
+    # the parser actually parsed, validated here right after it (this parser
+    # is strict; StockBuild itself delegates leniently with
+    # allow_unknown_args and never sees the flag).
+    from _common.archive_compare import add_archive_arg, validate_archive_mode
+
+    add_archive_arg(ap)
+    args = ap.parse_args()
+    validate_archive_mode(args)
+    return args
 
 
 def normalize_code(code: str | None) -> str | None:

@@ -101,9 +101,16 @@ export function deriveTextStates(rows: NewsTextStatesChartRow[]): TextStates {
       }
     : null;
 
-  // mood band on the persistent line, against its OWN quantiles over the
-  // loaded history
-  const ema10 = rows.flatMap((r) => (r.sent_ema10 == null ? [] : [r.sent_ema10]));
+  // mood band on the persistent line, against its OWN quantiles over
+  // the TRAILING 5y (the 2026-12-15 lookback cap; was the loaded history)
+  const cutoffMs = rows.length > 0
+    ? Date.parse(rows[rows.length - 1].date) - 1826 * 86_400_000
+    : 0;
+  const cutoff = rows.length > 0
+    ? new Date(cutoffMs).toISOString().slice(0, 10) : "";
+  const ema10 = rows
+    .filter((r) => r.sent_ema10 != null && r.date >= cutoff)
+    .map((r) => r.sent_ema10 as number);
   const p95 = quantile(ema10, 0.95);
   const p65 = quantile(ema10, 0.65);
   const p35 = quantile(ema10, 0.35);

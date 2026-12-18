@@ -52,6 +52,16 @@ const LINE_PERF = {
 // too); re-exported so the page keeps the local path.
 export { stripZoomSlider } from "@/shared/charts/dataZoom";
 
+/** The finite values of the series' TRAILING 5y (5 x 365.25 days off
+ *  the latest row — the _common/lookback.py mirror). */
+function ema10Recent(values: number[], rows: NewsTextStatesChartRow[]):
+    number[] {
+  if (rows.length === 0) return [];
+  const cutoffMs = Date.parse(rows[rows.length - 1].date) - 1826 * 86_400_000;
+  const cutoff = new Date(cutoffMs).toISOString().slice(0, 10);
+  return values.filter((_, i) => rows[i] != null && rows[i].date >= cutoff);
+}
+
 /** Linear-interpolated quantile of the finite values (null when empty). */
 export function quantile(values: number[], q: number): number | null {
   const sorted = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
@@ -151,11 +161,12 @@ export function buildMoodOption(
         symbol: "none", lineStyle: { color: MA60_COLOR, width: 2.4 },
         connectNulls: true,
         // the persistent line is NARROW (sd ~0.3): its stretched / washed-out
-        // tails are its own p95 / p5 over the loaded history — the same cuts
-        // the mood chip reads
+        // tails are its own p95 / p5 over the TRAILING 5y (the 2026-12-15
+        // lookback cap; was the loaded history) — the same cuts the mood
+        // chip reads
         markLine: refLines(c, [
-          { y: quantile(ema10, 0.95), label: "p95" },
-          { y: quantile(ema10, 0.05), label: "p5" },
+          { y: quantile(ema10Recent(ema10, rows), 0.95), label: "p95" },
+          { y: quantile(ema10Recent(ema10, rows), 0.05), label: "p5" },
         ]),
         ...LINE_PERF,
       },

@@ -21,6 +21,8 @@ Usage:
   python -m builds.index --date 2026-08-14   (force single-date rebuild)
   python -m builds.index --start-date 2024-01-01 --end-date 2026-07-23
   python -m builds.index --code 000300               (single-index test filter)
+  python -m builds.index --archive   (full source-vs-DB repair — phases 1-2;
+      phase 3 exts carry no staged source-of-record and keep their own planners)
 """
 from __future__ import annotations
 
@@ -42,7 +44,7 @@ logger = setup_logging("index")
 
 
 async def _run_composition(force: bool, code_filter: str | None = None,
-                           forced_date=None) -> None:
+                           forced_date=None, archive: bool = False) -> None:
     """Run index composition build (CSI + SZSE) → stats.sec_composition.
 
     Date-check fast-path: filenames are checked first to identify missing
@@ -50,7 +52,9 @@ async def _run_composition(force: bool, code_filter: str | None = None,
     code_filter, only that index's files/rows are processed. With
     forced_date (--date mode), the missing-pair skip is bypassed and only
     that snapshot date's rows are (re)built via the upsert path — the
-    force-mode DELETE of sec_composition never runs.
+    force-mode DELETE of sec_composition never runs. With archive, the
+    source-vs-DB comparison decides the write scope (user-directed
+    2026-12-16) — no pair skip, no purge.
     """
     from _common.build_commons import get_db_or_exit, copy_or_upsert_split_async
     from builds.index.composition import (
@@ -73,17 +77,30 @@ async def _run_composition(force: bool, code_filter: str | None = None,
 
     conn = await get_db_or_exit()
     try:
-        logger.info("\n    Building CSI index composition rows …")
-        index_comp_rows = await build_index_composition_rows(
-            conn=conn, force=force, code_filter=code_filter,
-            forced_date=forced_date,
-        )
+        if archive:
+            # --archive source read: ALL snapshot files, no pair gate
+            # (user-directed 2026-12-16).
+            logger.info("\n    Building ALL CSI index composition rows "
+                        "(archive source read) …")
+            index_comp_rows = await build_index_composition_rows(
+                conn=None, code_filter=code_filter)
 
-        logger.info("\n    Building SZSE index composition rows …")
-        szse_index_comp_rows = await build_szse_index_composition_rows(
-            conn=conn, force=force, code_filter=code_filter,
-            forced_date=forced_date,
-        )
+            logger.info("\n    Building ALL SZSE index composition rows "
+                        "(archive source read) …")
+            szse_index_comp_rows = await build_szse_index_composition_rows(
+                conn=None, code_filter=code_filter)
+        else:
+            logger.info("\n    Building CSI index composition rows …")
+            index_comp_rows = await build_index_composition_rows(
+                conn=conn, force=force, code_filter=code_filter,
+                forced_date=forced_date,
+            )
+
+            logger.info("\n    Building SZSE index composition rows …")
+            szse_index_comp_rows = await build_szse_index_composition_rows(
+                conn=conn, force=force, code_filter=code_filter,
+                forced_date=forced_date,
+            )
 
         all_rows = index_comp_rows + szse_index_comp_rows
         # CSI and SZSE closeweight sets can overlap — e.g. 399812 is
@@ -107,7 +124,21 @@ async def _run_composition(force: bool, code_filter: str | None = None,
         logger.info(f"\n    → total: {len(all_rows):,} index composition rows "
               f"({len(index_comp_rows):,} CSI + {len(szse_index_comp_rows):,} SZSE)")
 
-        if force:
+        if archive:
+            # --archive (user-directed 2026-12-16): the comparison's
+            # recompute pairs ARE the write scope — upsert only, db-only
+            # pairs reported by the plan.
+            from builds.index.composition.build import archive_recompute_pairs
+
+            recompute_pairs = await archive_recompute_pairs(
+                conn, all_rows, logger=logger)
+            all_rows = [
+                r for r in all_rows
+                if (r["code"], r["snapshot_date"]) in recompute_pairs
+            ]
+            logger.info(f"    [ARCHIVE] {len(all_rows):,} rows to upsert "
+                        f"({len(recompute_pairs):,} recompute pairs)")
+        elif force:
             if code_filter:
                 logger.info(f"    [DB] Force mode for code {code_filter}: deleting existing index composition rows")
                 await conn.execute(
@@ -116,6 +147,11 @@ async def _run_composition(force: bool, code_filter: str | None = None,
                 )
             else:
                 logger.info("    [DB] Force mode: deleting existing index composition rows")
+                # chunked_purge_async lives in _common.db_commons (NOT
+                # re-exported by build_commons) — imported here; it was
+                # previously referenced unimported (NameError on --force).
+                from _common.db_commons import chunked_purge_async
+
                 await chunked_purge_async(
                     conn, "stats.sec_composition",
                     where_sql="source_type = 'index'",
@@ -162,6 +198,11 @@ class IndexBuild(DataBuild):
     def add_arguments(self, parser) -> None:
         self.add_date_range_args(parser)
         self.add_code_arg(parser)
+        # --archive (the source-vs-DB repair run mode; user-directed
+        # 2026-12-16) — the flag's usage contract (--force/--date
+        # exclusion) is validated centrally in DataPipeline.parse_argv;
+        # phase 2 (daily) and phase 1 (composition) carry it.
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         # --date mode: mutual exclusion + parse (SystemExit 2 on bad input).
@@ -195,13 +236,21 @@ class IndexBuild(DataBuild):
         import argparse as _ap
 
         args = self.args
+        # --archive rides onto the child Namespace: the child class's own
+        # archive branch handles it (getattr guard for a Namespace built
+        # without the flag). The nightly self-heal stays off — the archive
+        # comparison subsumes it (NULL-OHLC rows diverge from the source
+        # and are revisited by the plan).
+        archive = bool(getattr(args, "archive", False))
         return _ap.Namespace(
             start_date=args.start_date,
             end_date=args.end_date,
             force=args.force,
             date=args.date,
+            archive=archive,
             code=self.code_filter,
-            refresh_estimated_days=0 if (args.force or args.date) else 10,
+            refresh_estimated_days=0
+            if (args.force or args.date or archive) else 10,
         )
 
     async def run(self) -> None:
@@ -228,7 +277,8 @@ class IndexBuild(DataBuild):
         logger.info("=" * 78)
         t1 = time.time()
         await _run_composition(force=args.force, code_filter=code_filter,
-                               forced_date=forced)
+                               forced_date=forced,
+                               archive=bool(getattr(args, "archive", False)))
         logger.info(f"\n  Composition phase done ({int(time.time() - t1)}s)")
 
         # ---- Phase 2: Index daily build (CSIndex daily) ----------------------
@@ -256,6 +306,14 @@ class IndexBuild(DataBuild):
         logger.info("\n" + "=" * 78)
         logger.info("  PHASE 3: INDEX EXTS (ETF metrics + exchange trading amt + sec similars)")
         logger.info("=" * 78)
+        if getattr(args, "archive", False):
+            # --archive (user-directed 2026-12-16): the exts steps compute
+            # from upstream DB tables, not a staged source tree, and have
+            # no clean one-comparison source→target mapping — the archive
+            # repair is carried by phases 1-2; phase 3 keeps its own
+            # incremental missing-date planners.
+            logger.info("    [ARCHIVE] phase 3 has no staged source-of-record "
+                        "— archive scope is carried by phases 1-2")
         t3 = time.time()
 
         conn = await self.open_conn()

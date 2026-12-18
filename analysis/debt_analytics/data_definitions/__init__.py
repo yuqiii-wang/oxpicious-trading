@@ -45,7 +45,8 @@ class DebtEquityPremiumRow(BaseModel):
 class DebtStockBondSeesawRow(BaseModel):
     """One analysis.debt_stock_bond_seesaw row (grain: index x date) —
     the index return against the CGB yield change; corr / beta per tenor
-    per rolling window, the expanding and the calendar-year corr. The
+    per rolling window, the 5y cap window and the calendar-year corr.
+    The
     first differences and every statistic are NULL where undefined."""
 
     code: str
@@ -88,10 +89,10 @@ class DebtStockBondSeesawRow(BaseModel):
     beta_30y_60: Optional[float] = None
     beta_30y_120: Optional[float] = None
 
-    exp_corr_1y: Optional[float] = None
-    exp_corr_5y: Optional[float] = None
-    exp_corr_10y: Optional[float] = None
-    exp_corr_30y: Optional[float] = None
+    corr_1y_1260: Optional[float] = None
+    corr_5y_1260: Optional[float] = None
+    corr_10y_1260: Optional[float] = None
+    corr_30y_1260: Optional[float] = None
 
     ytd_corr_1y: Optional[float] = None
     ytd_corr_5y: Optional[float] = None
@@ -315,6 +316,67 @@ class DebtRoofFloorLineRow(BaseModel):
     recent_low5_6: Optional[int] = None
     recent_high_ent5_6: Optional[int] = None
     recent_low_ent5_6: Optional[int] = None
+    # The LONG RSI windows (2026-12-16, user-directed "study ma spread
+    # stats audit such as rsi and trend etc … re-adjust the time … for
+    # debt is less volatile" — the debt-window study
+    # temp_scripts/debt_stm_stats_study_2026-12-16.py: on credit >=1Y
+    # the recent-high entries at RSI(60)/(90) measure +13.3/+15.6 bp
+    # above carry (hit 73-75%) vs the shipped windows' +7.6-9.3 — the
+    # long windows carry the debt edge). Same triple + lattice shape.
+    yrsi_60: Optional[float] = None
+    yrsi_bar_60: Optional[float] = None
+    recent_high_60: Optional[int] = None
+    yrsi_bar_h2_60: Optional[float] = None
+    yrsi_bar_l2_60: Optional[float] = None
+    recent_high2_60: Optional[int] = None
+    recent_low2_60: Optional[int] = None
+    recent_high_ent2_60: Optional[int] = None
+    recent_low_ent2_60: Optional[int] = None
+    yrsi_bar_h5_60: Optional[float] = None
+    yrsi_bar_l5_60: Optional[float] = None
+    recent_high5_60: Optional[int] = None
+    recent_low5_60: Optional[int] = None
+    recent_high_ent5_60: Optional[int] = None
+    recent_low_ent5_60: Optional[int] = None
+    yrsi_90: Optional[float] = None
+    yrsi_bar_90: Optional[float] = None
+    recent_high_90: Optional[int] = None
+    yrsi_bar_h2_90: Optional[float] = None
+    yrsi_bar_l2_90: Optional[float] = None
+    recent_high2_90: Optional[int] = None
+    recent_low2_90: Optional[int] = None
+    recent_high_ent2_90: Optional[int] = None
+    recent_low_ent2_90: Optional[int] = None
+    yrsi_bar_h5_90: Optional[float] = None
+    yrsi_bar_l5_90: Optional[float] = None
+    recent_high5_90: Optional[int] = None
+    recent_low5_90: Optional[int] = None
+    recent_high_ent5_90: Optional[int] = None
+    recent_low_ent5_90: Optional[int] = None
+    # The MA TREND block (2026-12-16, the same study): the yield's SMA
+    # per window + the above/below state + the cross edges, and the
+    # debt-sized alignment chain y>ma20>ma60>ma120 — the 0..3 leg score
+    # (NULL until every leg's window warms up; 0 IS a meaningful score)
+    # and the full-stack entry/exit edges (the study's measured timing
+    # stat: the stack BREAK on credit >=1Y +24.1 bp hit 86% t 27.7
+    # 7/7y; the score-0 bear mirror is a definitional gauge).
+    yma_20: Optional[float] = None
+    yma_state_20: Optional[int] = None
+    yma_cross_up_20: Optional[int] = None
+    yma_cross_dn_20: Optional[int] = None
+    yma_60: Optional[float] = None
+    yma_state_60: Optional[int] = None
+    yma_cross_up_60: Optional[int] = None
+    yma_cross_dn_60: Optional[int] = None
+    yma_120: Optional[float] = None
+    yma_state_120: Optional[int] = None
+    yma_cross_up_120: Optional[int] = None
+    yma_cross_dn_120: Optional[int] = None
+    ma_align_score: Optional[float] = None
+    ma_stack_ent: Optional[int] = None
+    ma_stack_exit: Optional[int] = None
+    ma_bear_stack_ent: Optional[int] = None
+    ma_bear_stack_exit: Optional[int] = None
 
 
 class DebtRoofFloorEstimateRow(BaseModel):
@@ -345,8 +407,9 @@ class DebtRsiRankRow(BaseModel):
     """One analysis.debt_rsi_ranks row (grain: curve x tenor x date) —
     ordinal rank of each Wilder yield-RSI window (30 primary / 25
     secondary / 6 the fastest, 2026-12-02 user-directed "rsi 6 should
-    also be present") within the (curve, tenor) series' own full
-    non-null RSI history: 1 = highest yield-RSI, N = lowest, earlier
+    also be present"; 60 + 90 the LONG windows added 2026-12-16 by the
+    debt-window study) within the (curve, tenor) series' own TRAILING
+    1260-row window: 1 = highest yield-RSI, N = lowest, earlier
     session wins ties, dense 1..N; NULL where that window's yrsi_<w>
     is NULL."""
 
@@ -357,6 +420,10 @@ class DebtRsiRankRow(BaseModel):
     rank_yrsi_30: Optional[int] = None
     rank_yrsi_25: Optional[int] = None
     rank_yrsi_6: Optional[int] = None
+    # The LONG windows (2026-12-16, the debt-window study — the config's
+    # CURVE_RULE_RSI_WINDOWS gained 60 + 90; see DebtRoofFloorLineRow).
+    rank_yrsi_60: Optional[int] = None
+    rank_yrsi_90: Optional[int] = None
 
 
 class DebtPolicyBoundRow(BaseModel):

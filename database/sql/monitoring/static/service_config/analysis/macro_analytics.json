@@ -7,11 +7,14 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "builds_daily"
+    "builds.bond",
+    "builds.index",
+    "builds.macro",
+    "builds.us_macro"
   ],
   "priority": 60,
-  "schedule": "every A-share trading date, after builds_daily in the 21:00 nightly chain (analysis_daily step 21 — the LAST step since 2026-12-05: it reads only stats.* (index bars, us_index, us_treasury, macro_basic_stats, debt_treasury, debt_omo, debt_repo) and no other analysis table depends on it)",
+  "schedule": "every A-share trading date, after builds.bond / macro / us_macro / index in the 21:00 nightly chain (analysis_daily step 21 — the LAST step since 2026-12-05: it reads only stats.* (index bars, us_index, us_treasury, macro_basic_stats, debt_treasury, debt_omo, debt_repo) and no other analysis table depends on it)",
   "notes": "US / global -> CN macro transmission analytics behind the Analysis app's Commons 'Macro' card (GET /api/analysis/macro/*; the 2026-12-05 macro regions study), four tables: analysis.macro_overnight_passthrough (EVERY index code with a real-open bar — the run's passed --codes default; the US / global sessions labelled in [prev bar date, date) — the information known at the CN open — against the index open gap / day / open->close log return: rolling / expanding / calendar-year pass-through corr and beta, the other overnight drivers' expanding corr, the 2s10s curve lead record; incremental by missing (code, date) keys, an interior backfill restates the code forward; the Macro page builds any index on demand via --code, a single-index run that upserts that code's rows and skips the three market-level tables) plus three market-level tables rebuilt wholesale on every full-scope run (MacroTableWriter.REPLACE_TABLES): analysis.macro_market_regime (per calendar half-year — the cross-index medians of the within-period pass-through, the rates pass-through, the CN vol regime, the US / global co-movements, the curve lead record), analysis.macro_market_daily (per ChinaBond curve date — the overnight moves into the CN day, the CGB changes, the rolling US -> CN 10Y rates pass-through, the CN-US 10Y spread, the COMEX -> SGE gold / silver pass-through, the 2s10s change, the OMO / repo liquidity gauges) and analysis.macro_policy_events (each 7D OMO rate step through 2026-10-30 with the CGB 10Y and CN equity-universe median answers over the event session and the next 20 / 60 sessions). Every per-index row is point-in-time, so the frame is always built over the full history and only missing keys are written (incremental); --force truncates + COPY-rebuilds. ~1 min of GPU compute over ~700k real-open rows.",
   "source_ref": "scripts/orchestration/analysis_daily.json",
-  "updated_at": "2026-12-13T03:30:07.242710+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

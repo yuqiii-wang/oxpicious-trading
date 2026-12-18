@@ -7,9 +7,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { HttpError, intParam, strParam, wrapAsync } from "../../lib/http.js";
-import {
-  getReadPool,
-} from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView } from "@api/lib/sql-views";
 import { decodeLabel } from "../../services/infra/label-codes.js";
 import {
@@ -125,7 +123,6 @@ export interface ExtRequestConfigsResponse {
  *  client-side. */
 router.get("/ext-resources/stats", wrapAsync(async (req: Request, res: Response) => {
   const days = intParam(req, "days", { default: 30, clamp: [1, 365] });
-  const pool = getReadPool();
   const statsView = renderSqlView(
     "data_viz/api/routes/monitor/ext_stats_rows",
     { days },
@@ -134,8 +131,8 @@ router.get("/ext-resources/stats", wrapAsync(async (req: Request, res: Response)
     "data_viz/api/routes/monitor/ext_stats_computed_at",
     { days },
   );
-  const stats = await pool.query<ExtStatRow>(statsView.sql, statsView.params);
-  const computed = await pool.query<{ computed_at: Date | null }>(
+  const stats = await query<ExtStatRow>(statsView.sql, statsView.params);
+  const computed = await query<{ computed_at: Date | null }>(
     computedView.sql,
     computedView.params,
   );
@@ -194,7 +191,6 @@ router.get("/ext-resources/audit", wrapAsync(async (req: Request, res: Response)
     }
     statusParam = Number(statusRaw);
   }
-  const pool = getReadPool();
   const view =
     statusRaw === "none"
       ? "data_viz/api/routes/monitor/ext_audit_rows_none"
@@ -207,7 +203,7 @@ router.get("/ext-resources/audit", wrapAsync(async (req: Request, res: Response)
       ? { service, date, status_code: statusParam, limit }
       : { service, date, limit },
   );
-  const rows = await pool.query<ExtAuditRow>(rendered.sql, rendered.params);
+  const rows = await query<ExtAuditRow>(rendered.sql, rendered.params);
   res.json({
     success: true,
     service,

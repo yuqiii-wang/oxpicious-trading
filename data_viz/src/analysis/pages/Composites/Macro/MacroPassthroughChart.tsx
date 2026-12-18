@@ -15,7 +15,7 @@
  *   overnight          the nightly evidence over time: the overnight
  *                      S&P 500 move against the index's open gap (the only
  *                      chart that keeps the commonDataZoom time slider)
- *   rolling / year     the pass-through correlation, rolling / expanding /
+ *   rolling / year     the pass-through correlation, rolling (incl. the 5y cap window) /
  *                      calendar-year
  *   states             WHEN the US night passes through — the correlations
  *                      inside each CN-side state known at the open
@@ -199,7 +199,7 @@ export default function MacroPassthroughChart({ code, name, refreshKey }: Props)
     : [
       `250-row gap ${fmtCorr(last.corr_gap_250)}`,
       `day ${fmtCorr(last.corr_close_250)}`,
-      `since ${axisDates[0].slice(0, 4)} ${fmtCorr(last.exp_corr_gap)}`,
+      `since ${axisDates[0].slice(0, 4)} ${fmtCorr(last.corr_gap_1260)}`,
       `2s10s lead ${fmtCorr(last.lead_corr_250)}`,
     ].join(" · ");
 
@@ -360,7 +360,7 @@ export default function MacroPassthroughChart({ code, name, refreshKey }: Props)
           emptyText={emptyText}
           height={210}
           aiAskTitle={askTitle}
-          aiAskSubtitle={askSubtitle("calendar-year + expanding pass-through")}
+          aiAskSubtitle={askSubtitle("calendar-year + 5y-window pass-through")}
           aiAskSpec={null}
           extraOptions={siblings(yearOption)}
         />

@@ -1,0 +1,16 @@
+{
+  "service": "strategy.factors_and_algos._oracle.train",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "on_demand",
+  "dependent_prev_task": [
+    "analysis.oracle_signals"
+  ],
+  "priority": 0,
+  "schedule": "on-demand (the Oracle mode's Train Model — separate task from the daily incremental strategy.singleton_trading run and from the kernel trainer strategy.factors_and_algos._kernel.train; never on a scheduled orchestration tier)",
+  "notes": "Singleton strategy ORACLE model trainer — the oracle's OWN trainer, isolated from the kernel trainer and from the signal families (strategy/factors_and_algos/_oracle: signals.py = the pickup of analysis.oracle_signals, config.py = the model config, train/ = this optimization; it imports nothing from _kernel and the kernel trainer rejects oracle). The oracle's signals are static (fixed by the analysis tier), so nothing is learned: every model of the closed confidence space (197 points — the PRODUCTION DEFAULT first: the compounding swing account, all-in of the whole current wealth at a run's lowest-priced BUY pivot and all-out at its sell pivot, net-negative swings not taken; then the account's variants entry x swings, the positive fixed lots, and the 192-point fixed-lot grade curve with its legacy identity) is replayed once on IS for the HIGHEST PNL / RETURN the page shows (the median per-code annualized return of the model's account, the summed account PNL as the tiebreak; guard: no code's account draws down more than 25% of its peak wealth — NOT the kernel trainer's Calmar; a mapping that reproduces an already-replayed confidence column reuses that replay) -> OOS grade -> strict OOS ship gate vs the production default (the point rule alone; no bootstrap) -> upsert the trained oracle_model block to strategy.algo_configs under strategy_name 'oracle' on PASS (the default itself winning writes nothing) -> chain a final strategy.singleton_trading --algo oracle --force run per code with the finished active model config (pass --no-run for training-only). Distinct on-demand task; NOT on any scheduled tier. excluded_parallel_services stays empty because it chains strategy.singleton_trading as its final step.",
+  "source_ref": "strategy/factors_and_algos/_oracle/train/__main__.py",
+  "updated_at": "2026-12-15T00:00:00+00:00"
+}

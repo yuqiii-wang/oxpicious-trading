@@ -49,6 +49,16 @@
 --     level is undefined (a flat window, max = min) — the anti-join
 --     re-lists those keys every run and the mask merge writes none of
 --     them, the range steps' standing trade-off.
+--   risk_type 2 trend (2026-12-16) — sub_type 10 leg_monotone: the
+--     TREND-LEG days — analysis.trend_days' rows of the sec_type's
+--     directional states (2 rise / 3 fall, static.label_dim 'trend')
+--     LEFT JOINed to the sec_type's base-stats close (a leg day
+--     without a close produces NO risk row — the has_close admission;
+--     the close table is the {{close_table}} FRAGMENT, the per-scope
+--     base-stats table the caller names), at AGE >= 3 within their
+--     consecutive same-state run (a 1-2-day leg is trivially perfect;
+--     the run id is the rn_all − rn_state ordinal trick, so a weekend
+--     gap does not break a run). sec_types 0 etf / 1 index / 2 stock.
 -- Per-key exact detection — a never-built code lands its whole history,
 -- a staggered late source row lands with the next pass, and an interior
 -- hole is found like any other missing key.
@@ -56,17 +66,59 @@
 -- args:
 --   sec_type:      value smallint — 0 etf / 1 index / 2 stock /
 --                  3 industry / 6 exchange
---   risk_type:     value smallint — 0 margin / 1 roof_floor_gap
+--   risk_type:     value smallint — 0 margin / 1 roof_floor_gap /
+--                  2 trend
 --   risk_sub_type: value smallint — 0 balance / 6..9
 --                  range_position_60d / range_position_120d /
 --                  range_position_252d / range_position_504d / 2..5
---                  slope_60d / slope_120d / slope_252d / slope_504d
+--                  slope_60d / slope_120d / slope_252d / slope_504d /
+--                  10 leg_monotone
 --   codes:         value text[] — the run's PASSED code scope
+--                  (the exchange_mean arm instead reads its own
+--                  storage code from {{mean_code}}; its venue
+--                  derivation is self-contained)
+--   mean_code:     value text — the market-mean margin curve's
+--                  storage code (config.MARGIN_MEAN_CODE; consumed by
+--                  the exchange_mean arm only)
 --   source_window: value int — the rule's ma-spread period (each
---                  range-position / slope rule its own day range)
+--                  range-position / slope rule its own day range;
+--                  unused by the margin / trend arms)
+--   close_table:   fragment — the sec_type's base-stats close table
+--                  (the trend arm's JOIN target; unused elsewhere)
     SELECT p.code,
            extract(epoch FROM p.date)::float8 AS date_epoch
     FROM (
+        -- risk_type 0 (margin) / sub_type 1 (exchange_mean) —
+        -- 2026-12-17, user-directed "add mean value of two exchanges'
+        -- margin curve in every industry 2nd plot": the MARKET-WIDE
+        -- MEAN curve, ONE series stored under the exchange scope's
+        -- mean_code arg code (the venues are its DERIVERS). Its source
+        -- = the dates BOTH venues publish a usable rz_balance (a
+        -- one-venue date states no market reading); self-contained by
+        -- construction, so the codes arg (the caller passes the
+        -- storage code) carries no arm filter — the venue coverage
+        -- gate lives in the driver (a run that does not cover both
+        -- venues skips the curve entirely). The venue codes mirror
+        -- analysis.exchange_margin_summary's CHECK vocabulary.
+        SELECT {{mean_code}}::text AS code, j.date
+        FROM (
+            SELECT s.date
+            FROM analysis.exchange_margin_summary s
+            WHERE {{sec_type}}::smallint = 6
+              AND {{risk_type}}::smallint = 0
+              AND {{risk_sub_type}}::smallint = 1
+              AND s.exchange = 'SS'
+              AND s.rz_balance IS NOT NULL
+            INTERSECT
+            SELECT z.date
+            FROM analysis.exchange_margin_summary z
+            WHERE {{sec_type}}::smallint = 6
+              AND {{risk_type}}::smallint = 0
+              AND {{risk_sub_type}}::smallint = 1
+              AND z.exchange = 'SZ'
+              AND z.rz_balance IS NOT NULL
+        ) j
+        UNION ALL
         SELECT f.industry_id AS code, f.date
         FROM (
             SELECT m.*,
@@ -99,14 +151,45 @@
           AND {{risk_sub_type}}::smallint = 0
           AND e.exchange = ANY({{codes}}::text[])
           AND e.rz_balance IS NOT NULL
-        UNION ALL
-        SELECT s.code, s.date
-        FROM analysis.mov_ave_spreads_roof_and_floor_lines s
-        WHERE s.sec_type = {{sec_type}}::smallint
-          AND {{risk_type}}::smallint = 1
-          AND {{risk_sub_type}}::smallint IN (2, 3, 4, 5, 6, 7, 8, 9)
-          AND s.code = ANY({{codes}}::text[])
-          AND s.period = {{source_window}}::int
+    UNION ALL
+    SELECT s.code, s.date
+    FROM analysis.mov_ave_spreads_roof_and_floor_lines s
+    WHERE s.sec_type = {{sec_type}}::smallint
+      AND {{risk_type}}::smallint = 1
+      AND {{risk_sub_type}}::smallint IN (2, 3, 4, 5, 6, 7, 8, 9)
+      AND s.code = ANY({{codes}}::text[])
+      AND s.period = {{source_window}}::int
+    UNION ALL
+    -- risk_type 2 (trend) / sub_type 10 (leg_monotone): the trend-leg
+    -- days at age >= 3 with a close (see the header's admission note;
+    -- window functions are not allowed in WHERE — the age is computed
+    -- in the inner SELECT)
+    SELECT g.code, g.date
+    FROM (
+        SELECT t.code, t.date, t.trend,
+               row_number() OVER (PARTITION BY t.code, t.trend,
+                                  t.rn_all - t.rn_state
+                                  ORDER BY t.date) AS age,
+               t.has_close
+        FROM (
+            SELECT t.code, t.date, t.trend,
+                   row_number() OVER (PARTITION BY t.code
+                                      ORDER BY t.date) AS rn_all,
+                   row_number() OVER (PARTITION BY t.code, t.trend
+                                      ORDER BY t.date) AS rn_state,
+                   (b.code IS NOT NULL) AS has_close
+            FROM analysis.trend_days t
+            LEFT JOIN {{close_table}} b
+                   ON b.code = t.code AND b.date = t.date
+            WHERE t.sec_type = {{sec_type}}::smallint
+              AND {{risk_type}}::smallint = 2
+              AND {{risk_sub_type}}::smallint = 10
+              AND t.trend IN (2, 3)  -- rise / fall (label_dim 'trend')
+              AND t.code = ANY({{codes}}::text[])
+        ) t
+    ) g
+    WHERE g.age >= 3
+      AND g.has_close
     ) p
     WHERE NOT EXISTS (
         SELECT 1 FROM analysis_signals.risk r

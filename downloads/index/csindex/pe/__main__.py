@@ -26,6 +26,15 @@ that start through. A start the backoff holds is a non-normal no-op too.
 The fetch is the shared :class:`CsindexQuoteRunner` (the price
 package's machinery) driven with ``pe_only=True`` — see that
 docstring for the mode's semantics.
+
+``--archive`` (user-directed 2026-12-17): the PE caches were seeded while
+the backfill horizon was 2020-01-01 and the incremental fetch_start
+never looks backward, so the peg series in the caches/history CSVs (and
+``stats.index_valuation.pe``) starts 2020-01-02 even though the price
+rows reach the 2018 horizon. The archive walk re-fetches the peg series
+from the ``static.download_range`` 'archive' start per code whose cache
+starts after it; the merge dedupes by date, so nothing already present
+is re-paid and nothing is ever deleted.
 """
 from __future__ import annotations
 
@@ -78,13 +87,37 @@ class CsindexPeDownload(DownloadJob):
                  "or the last run was source-throttled today).",
         )
         parser.add_argument(
+            "--archive", action="store_true",
+            help="Forward-walk repair (user-directed 2026-12-17): per code, "
+                 "re-fetch the PE (peg) series from the static.download_range "
+                 "'archive' start when the cached series starts after it "
+                 "(the caches were seeded while the horizon was 2020-01-01 "
+                 "and the incremental fetch never looks backward); caches "
+                 "already reaching the start are the walk's "
+                 "found-already-present stop. Nothing is ever deleted. "
+                 "Mutually exclusive with --force.",
+        )
+        parser.add_argument(
             "--sleep-sec", type=float, default=None,
             help="Sleep seconds between requests "
                  f"(default: external_request_config JSON for {SERVICE})",
         )
 
+    def apply_args(self) -> None:
+        """Pre-registration validation: --archive and --force are mutually
+        exclusive (--archive never deletes; --force is the bypass hammer)."""
+        args = self.args
+        if getattr(args, "archive", False) and getattr(args, "force", False):
+            self.parser.error(
+                "--archive and --force are mutually exclusive. Drop one."
+            )
+
     def run(self) -> None:
-        if not self.args.force:
+        # An explicit --archive run is an operator repair, not a scheduled
+        # sweep: the weekly gate and the T+1 backoff hold stand aside for it
+        # exactly as for --force (the in-sweep throttle verdict below still
+        # stops the walk and records the throttled exit).
+        if not (self.args.force or self.args.archive):
             backoff = ThrottleBackoff.read(SERVICE)
             if backoff.blocked_on(china_today()):
                 # T+1 rule: the last run was source-throttled today. A
@@ -122,12 +155,21 @@ class CsindexPeDownload(DownloadJob):
         # whole (each code's PE fetch + merge is idempotent either way)
         progress = ChunkProgressSync(SERVICE, "run")
         progress.begin(ChunkPlan(chunk_kind="run", chunks=["run"]))
+        archive_start = None
+        if getattr(self.args, "archive", False):
+            from downloads._common import load_archive_range  # lazy: cheap-import convention
+            archive_start = load_archive_range().start
+            logger.info(
+                "[archive] PE forward walk from %s: codes whose cached "
+                "series already reach it are skipped", archive_start,
+            )
         success = False
         try:
             runner = CsindexQuoteRunner(service=SERVICE)
             runner.download_index(
                 pe_only=True,
                 sleep_sec=self.args.sleep_sec,
+                pe_archive_start=archive_start,
             )
             verdict = ThrottleVerdict.from_tally(runner.last_tally)
             if verdict.throttled:

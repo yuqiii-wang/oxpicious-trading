@@ -8,9 +8,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { HttpError, intParam, strParam, wrapAsync } from "../../lib/http.js";
-import {
-  getReadPool,
-} from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView } from "@api/lib/sql-views";
 import { type HostResource, parseHostSample } from "./_shared.js";
 
@@ -94,14 +92,13 @@ router.get("/stream/resources", wrapAsync(async (req: Request, res: Response) =>
     }
     sinceMs = Math.min(parsed, nowMs);
   }
-  const pool = getReadPool();
   // One row past the limit tells a truncated window apart (the view
   // keeps the NEWEST rows, oldest-first output: the surplus is first).
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/stream_resources",
     { service, since: new Date(sinceMs).toISOString(), limit: limit + 1 },
   );
-  const rows = await pool.query<ResourceRow>(sql, params);
+  const rows = await query<ResourceRow>(sql, params);
   const truncated = rows.rows.length > limit;
   const kept = truncated ? rows.rows.slice(rows.rows.length - limit) : rows.rows;
   res.json({

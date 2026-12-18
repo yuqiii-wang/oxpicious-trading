@@ -43,6 +43,7 @@ from __future__ import annotations
 import pandas as pd
 
 from _common.df_utils import epoch_col_to_dt64
+from _common.labels import SEC_TYPE_CODE
 from _common.sql_views import frag, render_sql_view
 
 from analysis.mov_ave_spread.config import OHL_EST_FILTER, PRICE_SOURCE
@@ -128,6 +129,39 @@ async def fetch_custom_inputs(conn, sec_type: str,
 
     from _common.build_commons import rec_cols
     df = pd.DataFrame(rec_cols(rows), columns=CUSTOM_FETCH_COLUMNS)
+    df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
+    return df
+
+
+# the CONFLICT rules' regular-fire view (the scope's positive
+# history_signals rows — the compounding cancel's evidence)
+_REGULAR_FIRES_VIEW = "analysis/analysis_signals/custom/regular_fires"
+
+
+async def fetch_regular_fires(conn, sec_type: str,
+                              codes: list[str]) -> pd.DataFrame:
+    """The scope's REGULAR-family fire rows (code, date, action) — the
+    CONFLICT no-action rules' second input (2026-12-16): the positive
+    analysis_signals.history_signals rows (confidence >= 0, actions
+    buy/sell — the wait rows and the negative-confidence REJECT tier
+    excluded) of the requested codes. The conflict mark is a same-code
+    same-day state: a custom rule's fire whose day an OPPOSITE-side
+    regular signal fired on the SAME security, so the read passes the
+    run's own codes (the scope passed is the scope held). A missing /
+    empty read = no regular evidence — the rules mark nothing (an honest
+    absence), never an invented mark."""
+    if not codes:
+        return pd.DataFrame(columns=["code", "date", "action"])
+    view = render_sql_view(
+        _REGULAR_FIRES_VIEW,
+        sec_type_code=SEC_TYPE_CODE[sec_type],
+        codes=sorted(set(codes)),
+    )
+    rows = await conn.fetch(view.sql, *view.params)
+    if not rows:
+        return pd.DataFrame(columns=["code", "date", "action"])
+    from _common.build_commons import rec_cols
+    df = pd.DataFrame(rec_cols(rows), columns=["code", "date", "action"])
     df["date"] = epoch_col_to_dt64(df["date"], index=df.index)
     return df
 

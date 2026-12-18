@@ -25,6 +25,10 @@ DB — nullable exceptions noted):
   pool_size   small=0 mid=1 large=2 all=3
               (semantic order — differs from the old alphabetical TEXT
               order; API sites order via decode, not ORDER BY code)
+  aggregation_src index=0 etf=1 stock=2 all=3
+              (stats.industry_basic_stats — which member universe the row
+              aggregates; semantic order, union code last like pool_size;
+              3 = the blended composite every consumer reads)
   px_speed    sharp_dn=0 slow_dn=1 flat=2 slow_up=3 sharp_up=4
               (signed semantic order)
   vol_state   shrink=0 normal=1 heavy=2
@@ -172,6 +176,10 @@ DB — nullable exceptions noted):
   news_trend_level none=0 elevated=1 burst=2 strong=3
                (text.news_topic_presence.trend_level — how far a topic's
                keyword presence rose above its own trailing baseline)
+  news_image_state gate_other=0 text_ocr_done=1 chart_done=2
+               ocr_unusable=3
+               (text.news_images.is_ocr_done — the news image stage's
+               settled outcome per DISTINCT image, sha256-keyed)
 
 PENDING domains (vocabulary registered in label_dim and the mirrors, but
 the target columns are STILL TEXT and the writers still emit strings —
@@ -295,10 +303,14 @@ TREND_CODE: dict[str, int] = {"top": 0, "bottom": 1, "rise": 2, "fall": 3,
 # the detection family (analysis_signals.signal_thresholds /
 # history_signals / signal_curves — converted 2026-10-10; registry
 # order = pipeline order). options_wall (3) / options_vix (4) RETIRED
-# 2026-12-09 (the options signal families removed, user-directed —
-# codes stay reserved)
+# 2026-12-09 (the options signal families removed, user-directed) and
+# RECLAIMED 2026-12-15 by the options -> underlying study's re-designed
+# families (docs/options_to_underlying_signal_study_2026-12-15.md:
+# options_wall = the OBSERVATIONAL strike-wall breach flags, never a
+# trade; options_vix = the vol-index panic rules)
 SIGNAL_TYPE_CODE: dict[str, int] = {
     "mov_rsi": 0, "bollinger": 1, "ma_cross": 2,
+    "options_wall": 3, "options_vix": 4,
     "momentum": 5,
     "rf_break": 6, "hedge_pairs": 7,
     # hp_rsi (2026-10-18, the two-layer merge): the hedge_pairs
@@ -425,7 +437,9 @@ SIGNAL_SUB_TYPE_SERIES: dict[str, int] = {
     "ma120_egap": 27,
     "ma252_egap": 28,
     # ow_* / ovix_* (2026-10-12..13) RETIRED 2026-12-09 with the
-    # options signal families (series codes 40-43 stay reserved)
+    # options signal families (series codes 40-43 stay reserved; the
+    # RECLAIMED type codes 3/4 use the NEW threshold blocks 6700+ /
+    # 6800+)
     # momentum (2026-10-15): the five lookback axes of the log-return
     # momentum family — mom5/mom20 the FIXED 5/20d anchors,
     # momshort/mommid/momlong the VOL-ADAPTIVE lookbacks of
@@ -538,11 +552,13 @@ SIGNAL_SUB_TYPE_THRESHOLD: dict[str, int] = {
     "ma252_eg8pct": 2902,
     # ow_* / ovix_* (2026-10-12..19) RETIRED 2026-12-09 with the
     # options signal families (threshold codes 4100-4307 / 4400 stay
-    # reserved)
+    # reserved; the RECLAIMED type codes 3/4 use the NEW blocks
+    # 6700+ / 6800+ below)
     # momentum (2026-10-15): the log-return momentum family — THRESHOLD
     # codes (series + 1) * 100 + tail ordinal at 5100..5502 — the
-    # nested 1/2/3% tail carve of the axis's own trailing-10y
-    # log-return ln(1+momentum) quantile
+    # nested 1/2/3% tail carve of the axis's own trailing-5y
+    # (1260-row, the 2026-12-15 lookback cap) log-return
+    # ln(1+momentum) quantile
     "mom5_1pct": 5100,
     "mom5_2pct": 5101,
     "mom5_3pct": 5102,
@@ -1134,6 +1150,91 @@ SIGNAL_SUB_TYPE_THRESHOLD: dict[str, int] = {
     "no_climax_buy": 6607,
     "no_lone_jump_buy": 6608,
     "no_panic_sell": 6609,
+    # conflict no-action 6610..6611 (2026-12-16, user-directed
+    # "investigate strategy singleton custom no action, there are only a
+    # few no action signals, study more to populate more no action; ok
+    # to add compounding to study signal combination; study existing no
+    # action rules to understand general purposes of the no action which
+    # should be to avoid buy/sell with already missed opportunities"):
+    # the custom tier's CONFLICT no-action rules — the COMPOUNDING
+    # CANCEL lens as a mark. On a day a POSITIVE custom rule fired (the
+    # run's own open_close_gap / ema6_slope_gap /
+    # ema6_slope_deacceleration fires), an OPPOSITE-side REGULAR-family
+    # signal (analysis_signals.history_signals, confidence >= 0) fired
+    # the SAME day on the same security; each rule blocks the action the
+    # custom rule fired at the fixed NEGATIVE confidence −150bp — the
+    # marked cohorts fail their own side's gate everywhere, the kept
+    # populations measure positive. 6610 no_conflict_buy: NO BUY on a
+    # custom BUY fire the day a regular SELL signal fired (a top-tail
+    # day wearing the reversal's costume — the rebound is already gone;
+    # index −39bp date-equal on 5 of 6 lenses, etf −40 / 6 of 6, stock
+    # −60 / 6 of 6). 6611 no_conflict_sell: NO SELL on a custom SELL
+    # fire the day a regular BUY signal fired (a washout day — the
+    # exit's top is behind it; index −39bp date-equal 6 of 6, etf −85
+    # t −12.8, stock −128 t −12.1). The same-side co-fire is the
+    # CONFIRMATION control (never a mark); the lateness states (extreme
+    # age, prev-window distance, day chase, self recency) measured out.
+    "no_conflict_buy": 6610,
+    "no_conflict_sell": 6611,
+    # options_vix 6700+ (2026-12-15, the options -> underlying study,
+    # docs/options_to_underlying_signal_study_2026-12-15.md; bars
+    # LOOSENED 2026-12-16 user-directed "loosen the options rules to
+    # populate more signals", the measured sweep
+    # temp_scripts/options_compound_study/p5_loosen{,b}.out.txt): the
+    # vol-index (VIX-style, analysis.options_vol_index) panic rules on
+    # the UNDERLYING. 6700 ovix_atr_vol (BUY): the day move <= -1.5 x
+    # its ATR20 WITH a vol response (the 5-session vol change > +10%)
+    # — the only rule whose options leg is proven by a same-event
+    # price-only twin; 6701 ovix_spike (BUY): the 5-session vol change
+    # >= +20% gated by realized vol not depressed (rv_20's trailing-20
+    # z > -0.5); 6702 ovix_zlo (SELL, exit timing): the stored
+    # vol_z_20 < -1.5 (the vol collapse); 6703 ovix_panic_peak (BUY):
+    # the vol index above its prior 120-session max x 1.02 with the
+    # vol change > +10% and the close below its 5-sessions-ago close
+    "ovix_atr_vol": 6700,
+    "ovix_spike": 6701,
+    "ovix_zlo": 6702,
+    "ovix_panic_peak": 6703,
+    # 6704 ovix_euphoria_peak (2026-12-16, user-directed "on vix peak
+    # must consider buy or sell if underlying observed significant rise
+    # or fall" — the peak's SELL flag, the panic peak's mirror): the vol
+    # index above its prior 120-session max x 1.02 with the 5-session
+    # vol change > +10% and the close ABOVE its level 5 options sessions
+    # ago — OBSERVATIONAL wait rows (the standalone SELL measured out:
+    # index euphoria events -9.12%/event as a sell, hit 0%) whose value
+    # is the consider-sell flag on the chart and a sell-side WINDOW
+    # PARTNER of the compounding pass (compounding.config
+    # OBSERVATION_SIDE; never a twin bearer)
+    "ovix_euphoria_peak": 6704,
+    # options_wall 6800+ (2026-12-15, the same study): the strike-wall
+    # breaches — the close crossing the largest near-term (<= 45 DTE)
+    # open-interest strike (analysis.options_wall_gex_stats) — as
+    # OBSERVATIONAL wait rows: no wall event clears the bar in any
+    # split (the breach reads ~0 on the house blend), so the family
+    # records the context flags and never trades. 6800 ow_put_breach:
+    # the close crosses BELOW the put wall; 6801 ow_call_breach: the
+    # close crosses ABOVE the call wall. 6802+ (2026-12-17, the
+    # options_wall rule-design study
+    # docs/options_wall_rules_study_2026-12-17.md — user-approved
+    # trading promotion for rules that clear the house bar): 6802
+    # ow_exit_flush_low is the study's ONE TRADING graduate — the
+    # OI-mass corridor's EXIT_LOW day graded FLUSH (options_bands
+    # exit_class, dev_z >= 1.5) is the capitulation snap-back: 15 index
+    # events +1.64% blend 73% hit t 2.34, both halves positive, 5d
+    # +1.68 / 20d +4.39 / 60d +5.78, all fall-trend, while the NOISE
+    # twin continues (-0.90% t -2.34); 6803 ow_exit_noise_low is that
+    # NOISE twin as an OBSERVATIONAL wait row (the continuation flag,
+    # sell-side window partner; the effect mean-reverts by 60d); 6804
+    # ow_put_reclaim / 6805 ow_call_relose complete the breach
+    # lifecycle (the close back inside the wall after a breach) as
+    # wait rows — the put reclaim reads +0.24% 5/7 years on the index
+    # (below the t bar, inverted on the 1.5-year ETF sample)
+    "ow_put_breach": 6800,
+    "ow_call_breach": 6801,
+    "ow_exit_flush_low": 6802,
+    "ow_exit_noise_low": 6803,
+    "ow_put_reclaim": 6804,
+    "ow_call_relose": 6805,
     # no-action 7000+ (2026-12-13, user-directed "migrate them out to
     # as independent sub signal type rules ... follow the same set up
     # logic as a proper rule as typical buy/sell signals but it is for
@@ -1213,6 +1314,12 @@ STOCK_CHANGE_BUCKET_CODE: dict[str, int] = {
     ">=17.5%": 11,
 }
 POOL_SIZE_CODE: dict[str, int] = {"small": 0, "mid": 1, "large": 2, "all": 3}
+# Which member universe a stats.industry_basic_stats row aggregates —
+# stats.industry_basic_stats.aggregation_src (2026-12-18). Code order is
+# semantic index -> etf -> stock -> all (union code last, like pool_size);
+# the aggregation_src = 3 row is the blended composite every existing
+# consumer reads. Margin Trends' category all/etf/stock = codes 3/1/2.
+AGGREGATION_SRC_CODE: dict[str, int] = {"index": 0, "etf": 1, "stock": 2, "all": 3}
 PX_SPEED_CODE: dict[str, int] = {
     "sharp_dn": 0, "slow_dn": 1, "flat": 2, "slow_up": 3, "sharp_up": 4,
 }
@@ -1297,7 +1404,18 @@ VALUATION_TARGET_CODE: dict[str, int] = {"curve": 0, "underlying": 1}
 # Roof/Floor Gaps read: the close's position inside its trailing
 # 252-session roof/floor close range, the two gap lines folded into
 # one bounded gauge; the etf / index / stock scopes).
-RISK_TYPE_CODE: dict[str, int] = {"margin": 0, "roof_floor_gap": 1}
+RISK_TYPE_CODE: dict[str, int] = {
+    "margin": 0,
+    "roof_floor_gap": 1,
+    # 2 trend (2026-12-16, user-directed "study and implement the
+    # trending in continuous kernel for the top 20% percentile"): the
+    # TREND-STRUCTURE type — the risk reading of the security's own
+    # price-trend leg (analysis.trend_days). Sub type 10 leg_monotone =
+    # the leg's Kaufman-efficiency monotonicity — the continuous
+    # kernel's trending dim's curve (the equity scopes, the scopes
+    # analysis.trend_days classifies).
+    "trend": 2,
+}
 # The RISK SUB TYPE of an analysis_signals.risk_rules /
 # analysis_signals.risk_performance row — and (since 2026-12-12,
 # user-directed "under the Roof/Floor Gaps implement another sub type
@@ -1323,6 +1441,15 @@ RISK_TYPE_CODE: dict[str, int] = {"margin": 0, "roof_floor_gap": 1}
 # 1:1: 60d / 120d / 252d / 504d (2y), no parameter.
 RISK_SUB_TYPE_CODE: dict[str, int] = {
     "balance": 0,
+    # 1 exchange_mean (2026-12-17, user-directed "add mean value of two
+    # exchanges' margin curve in every industry 2nd plot"): the
+    # margin type's MARKET-WIDE MEAN curve — the arithmetic mean of the
+    # two venues' official rz_balance totals on the dates BOTH publish,
+    # as its EMA6 + own-history rank. It rides NO rule row: it is the
+    # industry margin charts' reference overlay (the 2nd plot) and the
+    # continuous kernel's market-wide risk dim's curve, stored under
+    # the exchange scope's 'MEAN' code.
+    "exchange_mean": 1,
     "slope_60d": 2,
     "slope_120d": 3,
     "slope_252d": 4,
@@ -1331,6 +1458,12 @@ RISK_SUB_TYPE_CODE: dict[str, int] = {
     "range_position_120d": 7,
     "range_position_252d": 8,
     "range_position_504d": 9,
+    # 10 leg_monotone (2026-12-16, the trend type's only sub type): the
+    # CURRENT rise/fall leg's Kaufman-efficiency monotonicity so far —
+    # |move from the leg's open| / sum|day moves| in (0, 1], read on the
+    # leg's 3rd day on (a 1-2-day leg is trivially perfect); rows only
+    # on leg days, own-history rank 756 / min 252.
+    "leg_monotone": 10,
 }
 # The FORECAST HORIZON of an analysis_signals.risk_performance run
 # (the valuation evaluation's twin): over how many rows after an entry
@@ -1352,6 +1485,30 @@ RISK_SIDE_CODE: dict[str, int] = {"high": 0, "low": 1}
 # UNDERLYING movement curve, no benchmark (the price chain / composite
 # level — never the balance itself).
 RISK_TARGET_CODE: dict[str, int] = {"curve": 0, "underlying": 1}
+# The TREND REGIME TYPE of an analysis_signals.trend_regimes_rules row
+# (2026-12-14, the Trends & Regimes page's type pick — day signal meta
+# importing existing DB tables as underlying with no duplicate
+# computation; the tier renamed from 'metadata' 2026-12-16):
+#   0 trend_regimes      = price trend (analysis.trend_days) + market regime
+#                          (stats.market_regimes);
+#   1 ma_chain_alignment = five-leg MA-chain alignment
+#                          (analysis.mov_ave_spreads_detail).
+TREND_REGIME_TYPE_CODE: dict[str, int] = {
+    "trend_regimes": 0,
+    "ma_chain_alignment": 1,
+}
+# The TREND REGIME SUB TYPE of an analysis_signals.trend_regimes_rules row
+# — WHICH RULE under the trend-regime type (one rule = one underlying
+# day-meta store):
+#   0 trend     = price trend classification (analysis.trend_days);
+#   1 regime    = volatility/volume market regime (stats.market_regimes);
+#   2 alignment = five-leg MA-chain alignment
+#                 (analysis.mov_ave_spreads_detail).
+TREND_REGIME_SUB_TYPE_CODE: dict[str, int] = {
+    "trend": 0,
+    "regime": 1,
+    "alignment": 2,
+}
 # The ohlc_gaps pattern vocabulary — the day's classified OHLC shape.
 # The DB column (analysis.mov_ave_spreads_detail_ohlc_gaps.pattern) is
 # deliberately TEXT, NOT a label_dim domain (the label-map-only TEXT
@@ -1555,6 +1712,12 @@ TRADE_SIDE_CODE: dict[str, int] = {"BUY": 0, "SELL": 1}
 # strategy.forecast_next_day.direction — the ±kσ next-day scenario's side
 # of the move (the forecast register's own vocabulary, converted at birth)
 FORECAST_DIRECTION_CODE: dict[str, int] = {"down": 0, "up": 1}
+# strategy.forecast_next_day.kernel_state — the kernel blend's decision
+# state at the forecast's synthetic bar (the _kernel.data_definitions
+# STATE_* codes: no weighted gate signal / gate fires alone / amplified
+# by an agreeing history / a disagreeing gate nullified)
+KERNEL_STATE_CODE: dict[str, int] = {
+    "inactive": 0, "gate": 1, "amplify": 2, "nullify": 3}
 # strategy.portfolio_classification / portfolio_performance — which
 # strategy surface's universe the portfolio rows mirror (1 pairs / 2 multi
 # reserved for the future hedge-pair / multi-asset surfaces)
@@ -1570,11 +1733,14 @@ PORTFOLIO_CATEGORY_CODE: dict[str, int] = {
 # strategy.training_trials.stage — WHICH stage of the kernel trainer's
 # HIERARCHICAL search evaluated a trial (strategy/factors_and_algos/
 # _kernel/train/search.py: Stage A gate → Stage B history → Stage C
-# amplify → Stage D today — the valuation / risk / position confidence
-# scalers that read today only, 2026-12-13; the OOS ship gate stays the
+# scaling — the amplification factor and the valuation / risk / position
+# confidence scalers that read today only, set together by ONE exhaustive
+# grid since 2026-12-14; codes 3 amplify / 4 today are the two stages it
+# replaced on runs recorded 2026-12-12..14; the OOS ship gate stays the
 # final arbiter). NULL row = a pre-staged flat-sweep trial.
 TRAINING_STAGE_CODE: dict[str, int] = {
     "baseline": 0, "gate": 1, "history": 2, "amplify": 3, "today": 4,
+    "scaling": 5,
 }
 # analysis.holiday_events.kind + analysis.holiday_days.to_kind / from_kind
 # — the market-closure taxonomy of the holiday / weekend study
@@ -1837,6 +2003,24 @@ RF_REBOUND_OUTCOME_CODE: dict[str, int] = {
     "no_rebound": 0, "never_retested": 1, "held": 2,
     "broken": 3, "unresolved": 4,
 }
+# the Rise/Fall Asymmetry composite (analysis_composites.rise_fall_legs /
+# rise_fall_reliefs .side) — the zigzag leg direction (2026-12-18): a leg
+# is a confirmed >=REVERSAL_PCT close swing between alternating pivots
+RF_LEG_SIDE_CODE: dict[str, int] = {"rise": 0, "fall": 1}
+# analysis_composites.rise_fall_daily.speed_state — the write-time
+# classification of the window's speed_ratio (median rise-leg speed /
+# median |fall-leg speed|): fall_fast = falls run sharper than rises,
+# rise_fast = the A-share "elevator up, stairs down" shape
+RF_SPEED_STATE_CODE: dict[str, int] = {
+    "fall_fast": 0, "balanced": 1, "rise_fast": 2,
+}
+# analysis_composites.rise_fall_daily.relief_state — the write-time
+# classification of the window's retracement_frac (relief moves /
+# |fall move|): one_way = capitulation-style one-way declines, choppy =
+# heavy relief rallies sold into (supply-overhang grind)
+RF_RELIEF_STATE_CODE: dict[str, int] = {
+    "one_way": 0, "mild_relief": 1, "choppy": 2,
+}
 # the dominant investing logic of a llm.llm_qa_by_research row's
 # underlying industry/security (logic_label) — 99 other = the fallback
 # (the logic did not fit / the model could not classify); first text.*
@@ -2030,6 +2214,16 @@ NEWS_TREND_LEVEL_CODE: dict[str, int] = {
     "none": 0, "elevated": 1, "burst": 2, "strong": 3,
 }
 
+# text.news_images.is_ocr_done — the news image stage's settled outcome
+# per DISTINCT image (sha256 of the bytes), in the stage's reading order:
+# the gate verdict first, then the two successful second-stage reads,
+# then the unusable transcription (builds.text.image_text.NewsImageStore,
+# 2026-12-14). Rows exist only in these settled states — a failed read
+# writes nothing, so the next run retries the image.
+NEWS_IMAGE_STATE_CODE: dict[str, int] = {
+    "gate_other": 0, "text_ocr_done": 1, "chart_done": 2, "ocr_unusable": 3,
+}
+
 # static.keyword_maps (database/sql/static/keyword_maps/) — the seeded
 # keyword → category map for news-text auditing (2026-11-01). Industry rows
 # carry industry_id TEXT (the standing exception); the other two columns
@@ -2107,6 +2301,7 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "weighting": WEIGHTING_CODE,
     "rank_side": RANK_SIDE_CODE,
     "pool_size": POOL_SIZE_CODE,
+    "aggregation_src": AGGREGATION_SRC_CODE,
     "pair_grain": PAIR_GRAIN_CODE,
     "stock_change_bucket": STOCK_CHANGE_BUCKET_CODE,
     "px_speed": PX_SPEED_CODE,
@@ -2134,6 +2329,7 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "attribution_type": ATTRIBUTION_TYPE_CODE,
     "trade_side": TRADE_SIDE_CODE,
     "forecast_direction": FORECAST_DIRECTION_CODE,
+    "kernel_state": KERNEL_STATE_CODE,
     "portfolio_mode": PORTFOLIO_MODE_CODE,
     "portfolio_category": PORTFOLIO_CATEGORY_CODE,
     "training_stage": TRAINING_STAGE_CODE,
@@ -2170,6 +2366,9 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "roof_floor_method": ROOF_FLOOR_METHOD_CODE,
     "extreme_leg": EXTREME_LEG_CODE,
     "rf_rebound_outcome": RF_REBOUND_OUTCOME_CODE,
+    "rf_leg_side": RF_LEG_SIDE_CODE,
+    "rf_speed_state": RF_SPEED_STATE_CODE,
+    "rf_relief_state": RF_RELIEF_STATE_CODE,
     "valuation_type": VALUATION_TYPE_CODE,
     "valuation_sub_type": VALUATION_SUB_TYPE_CODE,
     "valuation_horizon": VALUATION_HORIZON_CODE,
@@ -2180,6 +2379,8 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "risk_horizon": RISK_HORIZON_CODE,
     "risk_side": RISK_SIDE_CODE,
     "risk_target": RISK_TARGET_CODE,
+    "trend_regime_type": TREND_REGIME_TYPE_CODE,
+    "trend_regime_sub_type": TREND_REGIME_SUB_TYPE_CODE,
     "research_logic": RESEARCH_LOGIC_CODE,
     "prompt_type": PROMPT_TYPE_CODE,
     "agent_context_kind": AGENT_CONTEXT_KIND_CODE,
@@ -2196,6 +2397,7 @@ LABEL_MAPS: dict[str, dict[str, int]] = {
     "news_importance": NEWS_IMPORTANCE_CODE,
     "news_topic_kind": NEWS_TOPIC_KIND_CODE,
     "news_trend_level": NEWS_TREND_LEVEL_CODE,
+    "news_image_state": NEWS_IMAGE_STATE_CODE,
     "kw_category_type": KW_CATEGORY_TYPE_CODE,
     "kw_market": KW_MARKET_CODE,
     "kw_pos": KW_POS_CODE,
@@ -2219,6 +2421,7 @@ SIGNAL_SUB_TYPE_LABEL: dict[int, str] = CODE_MAPS["signal_sub_type"]
 WEIGHTING_LABEL: dict[int, str] = CODE_MAPS["weighting"]
 RANK_SIDE_LABEL: dict[int, str] = CODE_MAPS["rank_side"]
 POOL_SIZE_LABEL: dict[int, str] = CODE_MAPS["pool_size"]
+AGGREGATION_SRC_LABEL: dict[int, str] = CODE_MAPS["aggregation_src"]
 STOCK_CHANGE_BUCKET_LABEL: dict[int, str] = CODE_MAPS["stock_change_bucket"]
 PX_SPEED_LABEL: dict[int, str] = CODE_MAPS["px_speed"]
 VOL_STATE_LABEL: dict[int, str] = CODE_MAPS["vol_state"]
@@ -2251,6 +2454,7 @@ ANALYSIS_CACHE_KIND_LABEL: dict[int, str] = CODE_MAPS["analysis_cache_kind"]
 PORTFOLIO_TYPE_LABEL: dict[int, str] = CODE_MAPS["portfolio_type"]
 PORTFOLIO_SUB_TYPE_LABEL: dict[int, str] = CODE_MAPS["portfolio_sub_type"]
 ROOF_FLOOR_METHOD_LABEL: dict[int, str] = CODE_MAPS["roof_floor_method"]
+KERNEL_STATE_LABEL: dict[int, str] = CODE_MAPS["kernel_state"]
 EXTREME_LEG_LABEL: dict[int, str] = CODE_MAPS["extreme_leg"]
 RF_REBOUND_OUTCOME_LABEL: dict[int, str] = CODE_MAPS["rf_rebound_outcome"]
 RESEARCH_LOGIC_LABEL: dict[int, str] = CODE_MAPS["research_logic"]
@@ -2281,6 +2485,10 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "weighting": tuple(WEIGHTING_CODE),
     "rank_side": tuple(RANK_SIDE_CODE),
     "pool_size": ("all", "large", "mid", "small"),
+    # aggregation_src keeps the Margin Trends category chip order (all /
+    # etf / stock) — the pre-existing MarginCategory presentation; index
+    # is reserved and lists last
+    "aggregation_src": ("all", "etf", "stock", "index"),
     "pair_grain": ("index", "industry"),
     "portfolio_mode": ("singleton", "pairs", "multi"),
     "portfolio_category": ("debt_treasury", "debt_credit",
@@ -2307,6 +2515,8 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "risk_horizon": ("1y", "2y", "3y", "5y"),
     "risk_side": ("high", "low"),
     "risk_target": ("curve", "underlying"),
+    "trend_regime_type": ("trend_regimes", "ma_chain_alignment"),
+    "trend_regime_sub_type": ("trend", "regime", "alignment"),
     "board": ("MAIN", "STAR", "GEM", "BSE"),
     "sec_owner_type": tuple(SEC_OWNER_TYPE_CODE),
     "sec_owner_sub_type": tuple(SEC_OWNER_SUB_TYPE_CODE),
@@ -2331,6 +2541,7 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "attribution_type": ("equal", "trading_amt"),
     "trade_side": ("BUY", "SELL"),
     "forecast_direction": ("down", "up"),
+    "kernel_state": ("inactive", "gate", "amplify", "nullify"),
     "ext_resource": tuple(EXT_RESOURCE_CODE),
     "ext_http_source": tuple(EXT_HTTP_SOURCE_CODE),
     "ext_llm_provider": tuple(EXT_LLM_PROVIDER_CODE),
@@ -2361,6 +2572,9 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "roof_floor_method": tuple(ROOF_FLOOR_METHOD_CODE),
     "extreme_leg": tuple(EXTREME_LEG_CODE),
     "rf_rebound_outcome": tuple(RF_REBOUND_OUTCOME_CODE),
+    "rf_leg_side": tuple(RF_LEG_SIDE_CODE),
+    "rf_speed_state": tuple(RF_SPEED_STATE_CODE),
+    "rf_relief_state": tuple(RF_RELIEF_STATE_CODE),
     "research_logic": tuple(RESEARCH_LOGIC_CODE),
     "prompt_type": tuple(PROMPT_TYPE_CODE),
     "agent_context_kind": tuple(AGENT_CONTEXT_KIND_CODE),
@@ -2377,6 +2591,7 @@ LABEL_ORDER: dict[str, tuple[str, ...]] = {
     "news_importance": tuple(NEWS_IMPORTANCE_CODE),
     "news_topic_kind": tuple(NEWS_TOPIC_KIND_CODE),
     "news_trend_level": tuple(NEWS_TREND_LEVEL_CODE),
+    "news_image_state": tuple(NEWS_IMAGE_STATE_CODE),
     "kw_category_type": tuple(KW_CATEGORY_TYPE_CODE),
     "kw_market": tuple(KW_MARKET_CODE),
     "kw_pos": tuple(KW_POS_CODE),

@@ -66,6 +66,14 @@ def normalize_code_column(df: pd.DataFrame, suffix: str) -> pd.DataFrame:
 # Canonical code schema: 证券代码 -> "NNNNNN.XX" + exchange + board + sec_type
 # ---------------------------------------------------------------------------
 
+#: ETF/fund 2-digit code prefixes per exchange — the ONE home of the
+#: prefix vocabulary (classify_sec_type and the scalar twin read it;
+#: never copy the list elsewhere).
+ETF_CODE_PREFIXES: Dict[str, tuple] = {
+    "SS": ("50", "51", "52", "56", "58"),
+    "SZ": ("15", "16", "18"),
+}
+
 
 def classify_sec_type(base6: pd.Series, exchange: pd.Series) -> pd.Series:
     """Classify rows into security types (vectorized, no regex).
@@ -81,13 +89,31 @@ def classify_sec_type(base6: pd.Series, exchange: pd.Series) -> pd.Series:
         | ((exchange == "BJ") & (p3 == "899"))
     )
     is_etf = (
-        ((exchange == "SS") & p2.isin(["50", "51", "52", "56", "58"]))
-        | ((exchange == "SZ") & p2.isin(["15", "16", "18"]))
+        ((exchange == "SS") & p2.isin(ETF_CODE_PREFIXES["SS"]))
+        | ((exchange == "SZ") & p2.isin(ETF_CODE_PREFIXES["SZ"]))
     )
     sec_type = pd.Series("stock", index=base6.index, dtype=object)
     sec_type = sec_type.mask(is_etf, "etf")
     sec_type = sec_type.mask(is_index, "index")
     return sec_type
+
+
+def sec_type_of_code(base6: str, exchange: str) -> str:
+    """Scalar twin of :func:`classify_sec_type` for universe filters —
+    one code at a time (a download walk deciding whether a code belongs
+    in its sweep). The code SHAPE alone decides, off the same prefix
+    tables; "" for an exchange outside the vocabulary.
+    """
+    ex = str(exchange).strip().upper()
+    if ex not in ("SS", "SZ", "BJ"):
+        return ""
+    p3, p2 = base6[:3], base6[:2]
+    if (ex == "SS" and p3 == "000") or (ex == "SZ" and p3 == "399") \
+            or (ex == "BJ" and p3 == "899"):
+        return "index"
+    if p2 in ETF_CODE_PREFIXES.get(ex, ()):
+        return "etf"
+    return "stock"
 
 
 def classify_board(base6: pd.Series, exchange: pd.Series) -> pd.Series:

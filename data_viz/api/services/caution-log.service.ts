@@ -87,12 +87,47 @@ const TITLE_MAX = 300;
 const DEDUPE_MAX = 300;
 const DETAIL_MAX_CHARS = 16000;
 
+/** The human-check signature set — provider answers that mean the ACCOUNT
+ *  is out of money: balance / resource pack (资源包) exhausted (zhipu
+ *  error 1113 余额不足或无可用资源包,请充值; the Tencent TokenHub trial
+ *  401008). The Python twin is HUMAN_CHECK_SIGNATURES in
+ *  _common/caution_log.py — by the time an error reaches this API the
+ *  exception object is long gone, so the TEXT signatures carry the class.
+ *  Only a human can top up, so a caution whose title/detail carries one
+ *  ESCALATES to severity critical (bold dark red in the Cautions tab). */
+const HUMAN_CHECK_SIGNATURES = [
+  "API error 1113",
+  "余额不足",
+  "无可用资源包",
+  "请充值",
+  "401008",
+] as const;
+
+/** The caution severity for an error text: critical on a human-check
+ *  signature, the caller's severity otherwise (escalation-only — an
+ *  explicit critical stays critical, a signature never downgrades). */
+function severityForReason(
+  text: string,
+  fallback: CautionInput["severity"],
+): CautionInput["severity"] {
+  return HUMAN_CHECK_SIGNATURES.some((sig) => text.includes(sig))
+    ? "critical"
+    : fallback;
+}
+
 /** Upsert one caution row (deduped on (service, dedupeKey) over open
- *  rows). Resolves even on total failure (false) — never throws. */
+ *  rows). The severity escalates to critical when the title/detail text
+ *  carries a human-check signature (see severityForReason — the account
+ *  balance / resource-pack exhausted family). Resolves even on total
+ *  failure (false) — never throws. */
 export async function recordCaution(entry: CautionInput): Promise<boolean> {
   try {
     const source = LABEL_CODE.caution_source[entry.source];
-    const severity = LABEL_CODE.caution_severity[entry.severity];
+    const severityText = severityForReason(
+      entry.title + JSON.stringify(entry.detail ?? {}),
+      entry.severity,
+    );
+    const severity = LABEL_CODE.caution_severity[severityText];
     if (source == null || severity == null) {
       throw new Error(
         `unknown caution label (source=${entry.source}, severity=${entry.severity})`,

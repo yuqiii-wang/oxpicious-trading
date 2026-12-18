@@ -28,9 +28,27 @@ import { fmtNum } from "@/lib/series";
 import type { ThemeMode } from "@/store/filters";
 import type { VolIndexCorrRow, VolIndexRow } from "@shared/types";
 import type { EChartsOption } from "echarts";
+import {
+  signalEventScatterSeries,
+  type SignalEventPoint,
+} from "@/shared/charts/signalMarker";
 
 export function volIndexUnderlyingLabel(code: string): string {
   return UNDERLYING_LABELS[code] ?? code;
+}
+
+/** The SIGNAL context the Short-Term Movs options_vix family's chart
+ *  adds (2026-12-15 — this page's chart imported as the family's
+ *  trigger-source plot): the family's signal events as the shared
+ *  buy ▲ / sell ▼ / no-action markers anchored ON THE SPOT CLOSE
+ *  CURVE (the right-hand axis — the actions read on the traded
+ *  curve, the vol curves stay the trigger evidence beside them), plus
+ *  the in-chart title the signal card names. Absent (the Options
+ *  page) = the plain chart. */
+export interface VolIndexSignalOpts {
+  signalEvents?: readonly SignalEventPoint[];
+  selectedDate?: string | null;
+  title?: string;
 }
 
 /** Colored series dot inside tooltip rows (repo ColoredDot convention). */
@@ -53,6 +71,9 @@ export function buildVolIndexOption(
    *  date → value. Drawn as a dashed line in its VIX's own hue; absent →
    *  no VIX3M series. */
   vix3mByUnderlying?: Map<string, Map<string, number | null>>,
+  /** Optional signal context (the Short-Term Movs options_vix chart):
+   *  the event markers on the spot curve + the title override. */
+  signal?: VolIndexSignalOpts,
 ): EChartsOption {
   const c = axisColors(themeMode);
 
@@ -81,9 +102,26 @@ export function buildVolIndexOption(
   const spotName =
     codes.length === 1 ? volIndexUnderlyingLabel(codes[0]) : "Spot";
 
+  // The signal markers ride the spot close curve (the right-hand axis);
+  // an event on a date with no close that day skips (the shared layer's
+  // honest gap).
+  const events = signal?.signalEvents ?? [];
+  const markerSeries =
+    hasSpot && events.length > 0
+      ? signalEventScatterSeries(
+          events,
+          new Map<string, number | null | undefined>(spotByDate!),
+          {
+            selectedDate: signal?.selectedDate ?? null,
+            axisIndices: { xAxisIndex: 0, yAxisIndex: 1 },
+            z: 12,
+          },
+        )
+      : [];
+
   return baseChartOption(themeMode, {
     title: {
-      text: "Vol Index (vol pts) — smile LEVEL per underlying",
+      text: signal?.title ?? "Vol Index (vol pts) — smile LEVEL per underlying",
       left: 4,
       top: 0,
       textStyle: { color: c.textColor, fontSize: 11, fontWeight: 600 },
@@ -126,6 +164,7 @@ export function buildVolIndexOption(
         ...codes.map((code) => volName(code)),
         ...(hasVix3m ? codes.filter((code) => vix3mByUnderlying!.has(code)).map((code) => vix3mName(code)) : []),
         ...(hasSpot ? [spotName] : []),
+        ...markerSeries.map((s) => String(s.name)),
       ],
     }),
     dataZoom: commonDataZoom(),
@@ -222,6 +261,8 @@ export function buildVolIndexOption(
             },
           ]
         : []),
+      // The signal events ON the spot curve (the signal context only)
+      ...markerSeries,
     ],
   });
 }

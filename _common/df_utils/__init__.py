@@ -137,6 +137,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "grouped_rolling_agg": ("_common.df_utils.rolling", "grouped_rolling_agg"),
     "grouped_rolling_quantile": ("_common.df_utils.rolling", "grouped_rolling_quantile"),
     "grouped_rolling_rank_pct": ("_common.df_utils.rolling", "grouped_rolling_rank_pct"),
+    # Trailing-window ordinal rank (the 5y cap's own-history rank)
+    "trailing_ordinal_rank": ("_common.df_utils.trailing_rank", "trailing_ordinal_rank"),
     # rolling Pearson corr from running sums (cuDF lacks rolling().corr)
     "corr_from_running_sums": ("_common.df_utils.rolling", "corr_from_running_sums"),
     # Pairwise rolling corr — CuPy fallback for the op cuDF lacks

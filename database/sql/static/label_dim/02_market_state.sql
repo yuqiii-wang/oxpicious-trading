@@ -98,6 +98,34 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('rf_rebound_outcome', 2, 'held',           2),
     ('rf_rebound_outcome', 3, 'broken',         3),
     ('rf_rebound_outcome', 4, 'unresolved',     4),
+    -- rf_leg_side: analysis_composites.rise_fall_legs /
+    -- rise_fall_reliefs (side) — the Rise/Fall Asymmetry composite's
+    -- zigzag leg direction (2026-12-18). A leg is a confirmed
+    -- >=5% close swing between alternating pivots; its reliefs are the
+    -- >=2% moves against the leg closed by a later new leg extreme
+    -- (fall: relief rallies; rise: pullbacks).
+    ('rf_leg_side', 0, 'rise', 0),
+    ('rf_leg_side', 1, 'fall', 1),
+    -- rf_speed_state: analysis_composites.rise_fall_daily
+    -- (speed_state) — the write-time classification of the window's
+    -- speed_ratio (median rise-leg speed / median |fall-leg speed|,
+    -- bp/trading day): 0 fall_fast = the code's falls run sharper than
+    -- its rises (speed_ratio < 0.85), 1 balanced (0.85-1.15), 2
+    -- rise_fast = sharp-rise / slow-fall (the A-share "elevator up,
+    -- stairs down" shape, speed_ratio > 1.15).
+    ('rf_speed_state', 0, 'fall_fast', 0),
+    ('rf_speed_state', 1, 'balanced',  1),
+    ('rf_speed_state', 2, 'rise_fast', 2),
+    -- rf_relief_state: analysis_composites.rise_fall_daily
+    -- (relief_state) — the write-time classification of the window's
+    -- retracement_frac (relief moves / |leg move| over fall legs): 0
+    -- one_way = falls retrace under 10% (capitulation-style one-way
+    -- declines), 1 mild_relief (10-30%), 2 choppy = heavy relief
+    -- rallies sold into (over 30% of the fall's path retraced —
+    -- supply-overhang grind).
+    ('rf_relief_state', 0, 'one_way',     0),
+    ('rf_relief_state', 1, 'mild_relief', 1),
+    ('rf_relief_state', 2, 'choppy',      2),
     -- valuation_type: analysis.valuation / analysis.valuation_rules /
     -- analysis.valuation_performance (valuation_type) — the VALUATION
     -- TYPE of the Signals Valuation page (its type pick): WHICH valuation
@@ -170,6 +198,14 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- index / stock scopes).
     ('risk_type', 0, 'margin', 0),
     ('risk_type', 1, 'roof_floor_gap', 1),
+    -- 2 trend (2026-12-16, user-directed "study and implement the
+    -- trending in continuous kernel for the top 20% percentile"): the
+    -- TREND-STRUCTURE type — the risk reading of the security's own
+    -- price-trend leg (analysis.trend_days). Sub type 10 leg_monotone =
+    -- the leg's Kaufman-efficiency monotonicity — the continuous
+    -- kernel's trending dim's curve (the equity scopes, the scopes
+    -- analysis.trend_days classifies).
+    ('risk_type', 2, 'trend', 2),
     -- risk_sub_type: analysis_signals.risk / risk_rules /
     -- risk_performance (risk_sub_type) — WHICH RULE under the risk
     -- type, and (2026-12-12, user-directed "under the Roof/Floor Gaps
@@ -194,6 +230,15 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- session, no parameter. BOTH day-range families' codes ascend by
     -- window and map 1:1: 60d / 120d / 252d / 504d (2y).
     ('risk_sub_type', 0, 'balance', 0),
+    -- 1 exchange_mean (2026-12-17, user-directed "add mean value of two
+    -- exchanges' margin curve in every industry 2nd plot"): the margin
+    -- type's MARKET-WIDE MEAN curve — the arithmetic mean of the two
+    -- venues' official rz_balance totals on the dates BOTH publish, as
+    -- its EMA6 + own-history trailing rank (756 / min 252). It rides NO
+    -- rule row: it is the industry margin charts' reference overlay
+    -- (the 2nd plot) and the continuous kernel's market-wide risk dim's
+    -- curve, stored under the exchange scope's 'MEAN' code.
+    ('risk_sub_type', 1, 'exchange_mean', 1),
     ('risk_sub_type', 2, 'slope_60d', 2),
     ('risk_sub_type', 3, 'slope_120d', 3),
     ('risk_sub_type', 4, 'slope_252d', 4),
@@ -202,6 +247,12 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('risk_sub_type', 7, 'range_position_120d', 7),
     ('risk_sub_type', 8, 'range_position_252d', 8),
     ('risk_sub_type', 9, 'range_position_504d', 9),
+    -- 10 leg_monotone (2026-12-16, the trend type's only sub type): the
+    -- CURRENT rise/fall leg's Kaufman-efficiency monotonicity so far —
+    -- |move from the leg's open| / sum|day moves| in (0, 1], carried
+    -- from the leg's 3rd day on (a 1-2-day leg is trivially perfect);
+    -- rows only on leg days, own-history trailing rank 756 / min 252.
+    ('risk_sub_type', 10, 'leg_monotone', 10),
     -- risk_horizon: analysis_signals.risk_performance (horizon) — the
     -- FORECAST HORIZON of the risk evaluation: over how many rows after
     -- an entry the forward high / low are measured (252 / 504 / 756 /
@@ -228,4 +279,26 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- benchmark (the price chain / composite level — never the balance
     -- itself).
     ('risk_target', 0, 'curve',      0),
-    ('risk_target', 1, 'underlying', 1);
+    ('risk_target', 1, 'underlying', 1),
+    -- trend_regime_type: analysis_signals.trend_regimes_rules
+    -- (trend_regime_type) — the TREND REGIME TYPE of the Trends & Regimes
+    -- page (its type pick; 2026-12-14, describing the day signal meta with
+    -- existing DB tables imported as underlying, no duplicate computation;
+    -- the tier renamed from 'metadata' 2026-12-16):
+    --   0 trend_regimes      = price trend state (analysis.trend_days) +
+    --                          market volatility/volume regime
+    --                          (stats.market_regimes);
+    --   1 ma_chain_alignment = five-leg MA-chain alignment verdict and
+    --                          score (analysis.mov_ave_spreads_detail).
+    ('trend_regime_type', 0, 'trend_regimes',      0),
+    ('trend_regime_type', 1, 'ma_chain_alignment', 1),
+    -- trend_regime_sub_type: analysis_signals.trend_regimes_rules
+    -- (trend_regime_sub_type) — WHICH RULE under the trend-regime type
+    -- (one rule = one underlying day-meta dimension):
+    --   0 trend     = price trend classification (analysis.trend_days);
+    --   1 regime    = volatility/volume market regime (stats.market_regimes);
+    --   2 alignment = five-leg MA-chain alignment
+    --                 (analysis.mov_ave_spreads_detail).
+    ('trend_regime_sub_type', 0, 'trend',     0),
+    ('trend_regime_sub_type', 1, 'regime',    1),
+    ('trend_regime_sub_type', 2, 'alignment', 2);

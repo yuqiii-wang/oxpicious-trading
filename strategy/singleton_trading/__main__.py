@@ -35,6 +35,16 @@ keeps the old one as inactive history; ``--force`` rebuilds the run in
 place. The contract lives in ``strategy._common.incremental``; the risk
 pass recomputes exactly the runs written.
 
+ARCHIVE REPAIR MODE (2026-12-16, user-directed; default off) —
+``--archive`` compares the run's source-of-record (the selected
+families' event keys in ``analysis_signals.history_signals``) against
+its stored ``strategy.strategy_daily`` coverage over the FULL history
+(``strategy._common.archive``) and feeds the plan into the verdict
+computation: flagged codes get EXTEND verdicts (the extend pass's
+whole-run recompute + HeadDiff verification escalates to an in-place
+rebuild) instead of riding the UP_TO_DATE skip. Db-only rows are
+reported, never deleted. Mutually exclusive with ``--force`` (exit 2).
+
 Per-(security, date-range) algo params are loaded from
 ``strategy.algo_configs`` (a default row is inserted on first run if none
 exists); trading-layer keys (min_holding_period, buy_notional) come from STRATEGY_PARAMS / CLI.
@@ -78,6 +88,7 @@ from strategy.factors_and_algos import (
 # __getattr__ machinery stays untouched.
 from strategy.factors_and_algos.portfolio import PortfolioRunner
 from strategy.factors_and_algos._algo.fault_tolerance import append_ft_suffix
+from strategy.factors_and_algos._algo.registry import solo_conflict
 import strategy.factors_and_algos._kernel.position  # noqa: F401
 
 # Load the disk-cached position-walk @cached_njit kernel from
@@ -116,9 +127,11 @@ def _parse_algo_arg(raw: str) -> dict:
 
     ORACLE is SOLO-ONLY (2026-11-21, user-directed "the optimization
     only optimizes on oracle only if on oracle mode, not to load other
-    signals"): any multi-name selection carrying "oracle" is rejected —
-    the hindsight replay never loads or blends other families (the UI's
-    oracle mode toggle already forces this; this guards the CLI).
+    signals"): any multi-name selection carrying a SOLO mode is rejected
+    — the hindsight replay never loads or blends other families (the
+    UI's oracle mode toggle already forces this; this guards the CLI).
+    The solo algos are the registry's declaration (``SOLO_ALGOS``) —
+    never a name hardcoded here.
     """
     selection: dict = {}
     for part in raw.split(","):
@@ -128,11 +141,11 @@ def _parse_algo_arg(raw: str) -> dict:
         selection[name] = 1.0
     if not selection:
         raise ValueError(f"--algo '{raw}' parsed to an empty selection")
-    if "oracle" in selection and len(selection) > 1:
+    solo = solo_conflict(selection)
+    if solo is not None:
         raise SystemExit(
-            "oracle is solo-only (oracle mode): the hindsight replay "
-            "never loads other signal families — "
-            f"got '--algo {raw}'"
+            f"{solo} is solo-only ({solo} mode): a solo mode never "
+            f"loads other signal families — got '--algo {raw}'"
         )
     return selection
 
@@ -165,6 +178,7 @@ class SingletonTradingStrategy(StrategyPipeline):
         parser.add_argument("--buy-notional", type=float, default=DEFAULT_BUY_NOTIONAL)
         parser.add_argument("--seq-no", type=int, default=None)
         parser.add_argument("--force", action="store_true")
+        self.add_archive_arg(parser)
         parser.add_argument("--dry-run", action="store_true")
         parser.add_argument(
             "--fault-tolerance", type=float, default=DEFAULT_FAULT_TOLERANCE,
@@ -184,8 +198,9 @@ class SingletonTradingStrategy(StrategyPipeline):
                 "(the neutral kernel: the naive gate, history off) — e.g. "
                 '\'{"enabled": false}\' to disable the kernel comb, or '
                 '\'{"gate": {"macd": 1.0, "mov_rsi": 2.0}, "history": '
-                '[{"lag": 1, "weights": {"macd": 1.0}}], "amplify": 1.0}\' '
-                "for an explicit kernel set. "
+                '[{"lag": 1, "buy": 1.0, "sell": 0.5}], "amplify": 1.0}\' '
+                "for an explicit kernel set (the history is the "
+                "day-potential matrix — a buy / sell weight per lag day). "
                 "See strategy/factors_and_algos/_kernel/config.py."
             ),
         )
@@ -346,6 +361,14 @@ class SingletonTradingStrategy(StrategyPipeline):
             outcome = await StrategyRunner(
                 conn, force=args.force, seq_no=args.seq_no,
                 dry_run=args.dry_run, t0=t0,
+                # --archive (user-directed 2026-12-16): the run's
+                # source-of-record vs its stored daily coverage — the
+                # families' history_signals event keys vs
+                # strategy.strategy_daily over the FULL history; flagged
+                # codes recompute and verify instead of riding the
+                # up-to-date skip. Mutually exclusive with --force
+                # (validate_archive_mode, exit 2).
+                archive=args.archive, archive_families=(algo_name,),
             ).discover_and_run(
                 strategy_name=strategy_name,
                 sec_types=list(sec_types), codes_by_st=codes_by_st,
@@ -382,6 +405,7 @@ class SingletonTradingStrategy(StrategyPipeline):
                 trading_layer=self.trading_layer, fault_tolerance=ft,
                 kernel_overrides=self.kernel_overrides,
                 force=args.force, seq_no=args.seq_no, t0=t0,
+                archive=args.archive,
             )
 
             for st in sec_types:
@@ -442,15 +466,25 @@ class SingletonTradingStrategy(StrategyPipeline):
                 sec_types=tuple(sec_types), force=args.force,
             )
 
-            # Forecast sync — the forecast reads the nightly portfolio's
-            # POSITION STATE, so a run of that portfolio re-forecasts the
-            # codes it just wrote (2026-12-14, user-directed "study and
-            # implement forecast and portfolio to get hooked up to
-            # singleton run" — the reverse link, the forecast spawning a
-            # stale strategy run, already existed). Any other strategy
-            # (oracle / a single family / another selection) is not what
-            # the forecast reads and is skipped. Same contract as the
-            # portfolio sync: awaited, best-effort, never fails the run.
+            # Forecast sync — THE RUN'S OWN σ-SCENARIO TEST (2026-12-14,
+            # user-directed "strategy singleton daily incremental run
+            # will also test the diff 6 std scenarios as assumed next
+            # day, and record the result to forecast"): a run of the
+            # NIGHTLY PORTFOLIO decides the six ±kσ next-day scenarios
+            # for its whole scope right here — the strategy's own signal
+            # path (the synthetic day's picked-up family events → this
+            # run's kernel blend → the engine's execution gate) — and
+            # registers each decision + its constituent factors + the
+            # model config in strategy.forecast_next_day (incremental: a
+            # code whose anchor is current under its current model config
+            # AND its current inputs horizon — the last bar the
+            # analysis_signals step has recorded for it — is skipped). The
+            # forecast no longer reads a stored position state and no
+            # longer spawns a strategy run. Any other
+            # strategy (oracle / a single family / another selection) is
+            # not the nightly portfolio and is skipped. Same contract as
+            # the portfolio sync: awaited, best-effort, never fails the
+            # run.
             from strategy.forecast_next_day.sync import ForecastSyncRunner
 
             await ForecastSyncRunner(conn).sync_after_run(forecast_runs)

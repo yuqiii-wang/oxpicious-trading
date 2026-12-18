@@ -3,5 +3,5 @@
   "params": {
     "min_closes": 21
   },
-  "notes": "strategy_daily step 5 (important stocks forecast): strategy.forecast_next_day max(anchor_date) per important stock (stats.sec_importance_ranks rank <= 1 with >=21 clean closes) vs stats.stock_basic_stats frontier (1-day slack)."
+  "notes": "strategy.forecast_next_day max(anchor_date) per WATCHED stock (strategy.watch_list rows of sec_type stock with >=21 clean closes — no importance-rank admission: a watched stock outside the ranks is exactly what the reader chose to follow) vs stats.stock_basic_stats frontier (1-day slack) — both daily writers stopped for a lagging code: the important-stocks singleton run's tail hook (strategy_daily step 4, the primary writer, narrowed to the watch list) and the safety-net forecast pass (step 5, --codes watch). DAILY SCOPE IS THE WATCH LIST (2026-12-16, user-directed \"do selected run only from watch list\"): the full important universe re-forecasts in the Saturday strategy_weekend tier (--codes important step — audited by the tier job itself, not this daily check), so a non-watched stock's anchor legitimately lags up to a week and must not alarm here. An EMPTY watch list checks nothing (zero rows = pass)."
 }

@@ -73,6 +73,18 @@ Usage:
   python -m builds.stock.dividends --code 600008      # single SSE stock
   python -m builds.stock.dividends --code 000651      # single SZSE stock
   python -m builds.stock.dividends --force            # truncate first
+  python -m builds.stock.dividends --archive          # repair mode
+
+With --archive (user-directed 2026-12-16, _common.archive_compare): the
+merged dividend source (the report fold + the latest CSVs — exactly the
+rows the run would upsert) is compared against stats.stock_dividends
+over the FULL history on the (code, ex_dividend_date) event key; every
+event missing from the DB plus every shared event whose staged numeric
+dividend fields diverged (6-dp tolerance) is upserted. DB-only rows are
+reported, never deleted — in archive mode the implemented-plan purge is
+skipped too (archive never purges; the next plain run folds the plans).
+Outstanding plans (ex_dividend_date NULL) are outside the comparison's
+dated key. Mutually exclusive with --force (validated centrally).
 """
 from __future__ import annotations
 
@@ -605,6 +617,9 @@ class StockDividendsBuild(StockBuild):
             "--force", action="store_true",
             help="Truncate stats.stock_dividends before loading (full reload).",
         )
+        # --archive (user-directed 2026-12-16): the repair run mode — its
+        # --force conflict is validated centrally in DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
 
     def header_fields(self) -> dict:
         return {
@@ -612,8 +627,11 @@ class StockDividendsBuild(StockBuild):
                              "(kind=implementation) → source='REPORT'",
             "SSE dir":   SSE_ARCHIVE_DIR,
             "SZSE dir":  SZSE_ARCHIVE_DIR,
-            "Mode":      f"single-stock ({self.args.code})" if self.args.code
-                         else "all SSE + SZSE stocks",
+            "Mode":      "archive (full source-vs-DB comparison)"
+                         if self.args.archive
+                         else (f"single-stock ({self.args.code})"
+                               if self.args.code
+                               else "all SSE + SZSE stocks"),
             "Force":     str(self.args.force),
         }
 
@@ -804,6 +822,71 @@ class StockDividendsBuild(StockBuild):
                 logger.info("    [DB] Force mode: truncating stats.stock_dividends")
                 await truncate_table_async(conn, "stats.stock_dividends")
 
+            if args.archive:
+                # --archive (user-directed 2026-12-16): the FULL source-vs-DB
+                # comparison decides WHAT is upserted — the merged dividend
+                # source (exactly the rows this run would have written) is
+                # compared against the table's implemented-event keys over
+                # the whole history; only the missing ∪ divergent events are
+                # loaded. DB-only rows are reported by the plan, never
+                # deleted. Value columns are the staged numeric dividend
+                # fields only (name/announcement/record dates and `source`
+                # are not judged — the non-numeric fields the CSV corpus
+                # leaves per-provider inconsistent).
+                import pandas as pd
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+
+                logger.info("\n    [ARCHIVE] comparing the merged dividend "
+                      "source vs stats.stock_dividends over the FULL "
+                      "history …")
+                src_frame = pd.DataFrame(merged_rows)
+                # implemented events only — an outstanding plan's NULL
+                # ex-date is outside the comparison's dated key (the plan
+                # face is the normal path's own fold, below).
+                src_frame = src_frame[
+                    src_frame["ex_dividend_date"].notna()]
+                comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda: src_frame,
+                        key_cols=("ex_dividend_date", "code"),
+                        date_col="ex_dividend_date",
+                        value_cols=(
+                            "dividend_per_share_pre_tax",
+                            "dividend_per_share_post_tax",
+                            "total_dividend",
+                            "pre_close_price",
+                            "open_price",
+                            "total_shares",
+                        ),
+                        label="merged dividend source (report fold + latest CSVs)",
+                    ),
+                    target_table="stats.stock_dividends",
+                    conn=conn,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                recompute_pairs = {
+                    (code, d)
+                    for code, dates
+                    in comparison.missing_dates_by_scope().items()
+                    for d in dates
+                }
+                merged_rows = [
+                    r for r in merged_rows
+                    if (r["code"], r["ex_dividend_date"]) in recompute_pairs
+                ]
+                logger.info(f"    [ARCHIVE] plan → {len(merged_rows):,} "
+                      "event row(s) to restate")
+                if not merged_rows:
+                    logger.info("    [ARCHIVE] stats.stock_dividends matches "
+                          "its source — nothing to compute")
+                    await progress.chunk_done("run")
+                    success = True
+                    return
+
             inserted = await bulk_upsert_async(
                 conn, "stats.stock_dividends", merged_rows,
                 key_columns=["code", "ex_dividend_date"],
@@ -811,31 +894,39 @@ class StockDividendsBuild(StockBuild):
             logger.info(f"    [DB] Upserted {inserted:,} rows into stats.stock_dividends "
                   f"(unique (code, ex_dividend_date) — conflicts overwrite)")
 
-            # --- the OUTSTANDING PLANS (the truth table's ex-date-NULL
-            # face): the report corpus' announced distributions, folded
-            # per (code, dividend_year), an implemented event superseding
-            # its plan — which the purge then also removes from the table
-            # when a previous run wrote it and the event has since
-            # landed. Plans are few (the corpus' outstanding years) — a
-            # small executemany behind the events' bulk upsert.
-            plans = report.plans_outstanding(merged_rows)
-            purge_tag = await conn.execute(
-                render_sql_write(
-                    _ACTIONS + "purge_implemented_plans").sql)
-            n_purged = int(str(purge_tag).split()[-1]) if "DELETE" in str(purge_tag) else 0
-            logger.info(f"    [DB] Purged {n_purged} implemented plan row(s)")
-            plan_upserts = [
-                (p["code"], p["announcement_date"], p["dividend_year"],
-                 p["dividend_per_share_pre_tax"], p["total_dividend"])
-                for p in plans
-            ]
-            if plan_upserts:
-                await conn.executemany(
-                    load_sql_write(
-                        _ACTIONS + "upsert_outstanding_plans"),
-                    plan_upserts)
-            logger.info(f"    [DB] Upserted {len(plan_upserts)} outstanding "
-                        "plan row(s) (ex_dividend_date NULL, source REPORT)")
+            if args.archive:
+                # Archive never purges (the plan's db-only rows are
+                # report-only) and the outstanding-plan fold is the normal
+                # path's own truth-judgment the comparison did not cover —
+                # both stay to the next plain run.
+                logger.info("    [ARCHIVE] plan purge/upsert skipped (archive "
+                      "restates compared event rows only, never purges)")
+            else:
+                # --- the OUTSTANDING PLANS (the truth table's ex-date-NULL
+                # face): the report corpus' announced distributions, folded
+                # per (code, dividend_year), an implemented event superseding
+                # its plan — which the purge then also removes from the table
+                # when a previous run wrote it and the event has since
+                # landed. Plans are few (the corpus' outstanding years) — a
+                # small executemany behind the events' bulk upsert.
+                plans = report.plans_outstanding(merged_rows)
+                purge_tag = await conn.execute(
+                    render_sql_write(
+                        _ACTIONS + "purge_implemented_plans").sql)
+                n_purged = int(str(purge_tag).split()[-1]) if "DELETE" in str(purge_tag) else 0
+                logger.info(f"    [DB] Purged {n_purged} implemented plan row(s)")
+                plan_upserts = [
+                    (p["code"], p["announcement_date"], p["dividend_year"],
+                     p["dividend_per_share_pre_tax"], p["total_dividend"])
+                    for p in plans
+                ]
+                if plan_upserts:
+                    await conn.executemany(
+                        load_sql_write(
+                            _ACTIONS + "upsert_outstanding_plans"),
+                        plan_upserts)
+                logger.info(f"    [DB] Upserted {len(plan_upserts)} outstanding "
+                            "plan row(s) (ex_dividend_date NULL, source REPORT)")
             await progress.chunk_done("run")
             success = True
         except Exception as exc:

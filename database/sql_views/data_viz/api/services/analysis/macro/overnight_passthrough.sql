@@ -34,20 +34,25 @@
            p.corr_intraday_60,
            p.corr_intraday_120,
            p.corr_intraday_250,
-           p.exp_corr_gap,
-           p.exp_beta_gap,
-           p.exp_corr_close,
-           p.exp_corr_intraday,
-           p.exp_corr_close_ixic,
-           p.exp_corr_close_dxy,
-           p.exp_corr_close_us10,
-           p.exp_corr_close_gc,
-           p.exp_corr_close_btc,
+           p.corr_gap_1260,
+           p.beta_gap_1260,
+           p.corr_close_1260,
+           p.corr_intraday_1260,
+           p.corr_close_ixic_1260,
+           p.corr_close_dxy_1260,
+           p.corr_close_us10_1260,
+           p.corr_close_gc_1260,
+           p.corr_close_btc_1260,
            p.ytd_corr_gap,
            p.ytd_corr_close,
            p.d2s10s_20d_bp,
            p.lead_corr_250,
-           p.exp_lead_corr
+           p.lead_corr_1260
     FROM analysis.macro_overnight_passthrough p
     WHERE p.code = {{code}}::text
+      -- the 5y lookback cap (2026-12-15): the served history is the
+      -- trailing 5y of the index's own latest row
+      AND p.date >= (SELECT max(p2.date) - interval '5 years'
+                     FROM analysis.macro_overnight_passthrough p2
+                     WHERE p2.code = p.code)
     ORDER BY p.date ASC

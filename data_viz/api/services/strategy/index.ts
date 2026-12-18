@@ -69,6 +69,9 @@ export {
 export {
   fetchPortfolioNav,
   fetchPortfolioPerformance,
+  addPortfolioWatchItem,
+  removePortfolioWatchItem,
+  requireValidWatchCode,
   type PortfolioNavResponse,
   type PortfolioPerformanceResponse,
   type PortfolioPerformanceRow,

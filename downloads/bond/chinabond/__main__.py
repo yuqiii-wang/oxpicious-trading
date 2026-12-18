@@ -7,7 +7,7 @@ import time
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import requests
 
@@ -15,7 +15,6 @@ from downloads._common import (
     MIN_VALID_BYTES,
     EMPTY_HTML_MAX_BYTES,
     COMMON_BASE_HEADERS,
-    DEFAULT_START_DATE,
     DownloadJob,
     AntiBotProxy,
     antibot_config_for,
@@ -35,6 +34,7 @@ from downloads._common import (
     RunStats,
     business_days,
     convert_xlsx_to_csv,
+    load_archive_range,
 )
 
 
@@ -266,6 +266,31 @@ def download_day_bzqx(
     )
 
 
+def _year_workbook_window(content: bytes) -> Optional[Tuple[date, date]]:
+    """The [min, max] date window a served year workbook's 日期 column
+    covers, or None when the workbook cannot be read — the input of
+    :func:`download_year_bzqx`'s year-overlap gate. ISO strings with
+    either separator, the same normalization the build's reader applies.
+    """
+    try:
+        import io
+
+        import pandas as pd
+
+        df = pd.read_excel(io.BytesIO(content))
+        if df is None or len(df) == 0 or "日期" not in df.columns:
+            return None
+        col = df["日期"].astype(str).str.strip().str.replace("/", "-", regex=False)
+        col = col[col.str.match(r"^\d{4}-\d{2}-\d{2}$", na=False)]
+        if col.empty:
+            return None
+        lo = datetime.strptime(col.min(), "%Y-%m-%d").date()
+        hi = datetime.strptime(col.max(), "%Y-%m-%d").date()
+        return (lo, hi) if lo <= hi else (hi, lo)
+    except Exception:  # noqa: BLE001 — unreadable = no window; caller marks empty
+        return None
+
+
 def download_year_bzqx(
     session: requests.Session,
     yc_defid: str,
@@ -275,7 +300,7 @@ def download_year_bzqx(
 ) -> bool:
     if proxy is None:
         proxy = AntiBotProxy(service=SERVICE)
-    
+
     params = (
         f"year={year}&&wrjxCBFlag=0&&zblx=txy&&"
         f"ycDefId={yc_defid}&&locale=zh_CN"
@@ -298,6 +323,33 @@ def download_year_bzqx(
         logger.warning(
             "  [year-empty] %d (html error page, len=%d), writing empty marker",
             year, len(resp.content),
+        )
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_bytes(b"")
+        return False
+
+    # The site answers OUT-OF-RANGE years with the CURRENT year's
+    # workbook (2026-12-15: year=2018 and year=2019 each came back
+    # carrying 2026/01/04..2026/12/15 rows — saved blindly, three yearly
+    # files duplicated every current-year key and the credit build
+    # crashed on pk_debt_credit_curve). A year file is only valid when
+    # its served window OVERLAPS the requested year; anything else is
+    # the site's "no data for that year" answer — the empty-marker
+    # contract, never a wrong-year file on disk.
+    served = _year_workbook_window(resp.content)
+    if served is None:
+        logger.warning(
+            "  [year-window] %d: workbook unreadable (no 日期 rows), "
+            "writing empty marker", year,
+        )
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_bytes(b"")
+        return False
+    lo, hi = served
+    if not (lo.year <= year <= hi.year):
+        logger.warning(
+            "  [year-window] %d: served workbook covers %s..%s — outside "
+            "the year, writing empty marker", year, lo.isoformat(), hi.isoformat(),
         )
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_bytes(b"")
@@ -334,15 +386,27 @@ class ChinabondDownload(DownloadJob):
         *,
         out_root: Optional[str] = None,
         mode: str = "year",
-        start_date: Optional[str] = DEFAULT_START_DATE,
+        start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         lookback_years: int = 3,
         curve_keys: Optional[List[str]] = None,
         sleep_sec: Optional[float] = None,
         db_table: str = "stats.debt_calendar",
+        retry_empty: bool = False,
     ) -> dict:
         """Former module-level orchestrator — moved verbatim into the job
-        class; ``run()`` calls it and logs the returned summary dict."""
+        class; ``run()`` calls it and logs the returned summary dict.
+
+        TREND half (trend/archive split 2026-12-15): the default window is
+        the trend window ``(today - ARCHIVE_RECENT_YEARS, today]`` — the
+        latest missing dates (resolved from the ``static.download_range``
+        'archive' row); the deep history is the once archive's
+        (``downloads.bond.chinabond.archive``).
+
+        ``retry_empty`` (user-directed 2026-12-17, the archive walk's
+        ``--archive`` mode): the year loop re-fetches years whose local
+        file is a 0-byte empty marker instead of treating them as
+        confirmed no-data — never combined with a purge."""
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "chinabond", out_root)
 
         if mode not in ("year", "day"):
@@ -357,6 +421,10 @@ class ChinabondDownload(DownloadJob):
                 )
 
         today = date.today()
+
+        if start_date is None:
+            start_date = load_archive_range().recent_start().isoformat()
+
         _start, _end = parse_date_window(
             end_date=end_date,
             start_date=start_date,
@@ -434,8 +502,16 @@ class ChinabondDownload(DownloadJob):
 
                         fpath = out_dir / _year_filename(ck, yitem.year)
                         # Skip years previously confirmed to have no data (empty marker),
-                        # unless this is an always-refresh (current) year
-                        if yitem.year not in always_refresh and fpath.exists() and not is_valid_file(fpath, min_bytes=MIN_VALID_BYTES):
+                        # unless this is an always-refresh (current) year — or the
+                        # caller is the --archive forward walk (user-directed
+                        # 2026-12-17: the walk re-tries empty markers; a deep
+                        # window year within the global range is expected to
+                        # have data, an empty answer is the site's wrong-year
+                        # workbook, not a confirmed no-data year)
+                        if (not retry_empty
+                                and yitem.year not in always_refresh
+                                and fpath.exists()
+                                and not is_valid_file(fpath, min_bytes=MIN_VALID_BYTES)):
                             stats.empty += 1
                             continue
                         ok = download_year_bzqx(session, yc_defid, yitem.year, fpath, proxy)
@@ -480,7 +556,11 @@ class ChinabondDownload(DownloadJob):
 
                         fpath = out_dir / _day_filename(ck, ditem.day)
                         # Skip dates previously confirmed to have no data (empty marker)
-                        if fpath.exists() and not is_valid_file(fpath, min_bytes=MIN_VALID_BYTES):
+                        # — unless the archive walk is re-trying them
+                        # (retry_empty, user-directed 2026-12-17)
+                        if (not retry_empty
+                                and fpath.exists()
+                                and not is_valid_file(fpath, min_bytes=MIN_VALID_BYTES)):
                             stats.empty += 1
                             continue
                         ok = download_day_bzqx(session, yc_defid, ditem.day, fpath, proxy)

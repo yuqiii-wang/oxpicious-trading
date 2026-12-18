@@ -29,6 +29,16 @@ Usage:
   python -m builds.market_regimes --sec-type index  incremental, one sec_type
   python -m builds.market_regimes --code 159673.SZ  wholesale rebuild one security
   python -m builds.market_regimes --force           truncate + full recompute
+  python -m builds.market_regimes --archive         full source-vs-DB repair
+
+With --archive (user-directed 2026-12-16, _common.archive_compare): per
+sec_type, the regime source view's (date, code) keys are compared
+against stats.market_regimes over the FULL history and the plan's
+affected codes are rebuilt WHOLE from their full history (the drift
+audit's mismatch set is replaced by the plan's set; the affected codes'
+rows in BOTH tables are replaced, everything else — including db-only
+rows — is untouched, never purged). Mutually exclusive with --force
+(validated centrally) and --code.
 
 Prerequisite: stats.{etf,index,stock}_{identity,basic_stats} +
 {etf,stock}_liquidity_margin (+ stats.etf_adjustment) and the industry
@@ -63,6 +73,9 @@ class MarketRegimesBuild(DataBuild):
 
         self.sec_types = tuple(SEC_TYPES)
         self.add_force_arg(parser)
+        # --archive (user-directed 2026-12-16): the repair run mode — its
+        # --force conflict is validated centrally in DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
         parser.add_argument(
             "--sec-type", choices=SEC_TYPES, default=None,
             help="Rebuild only this sec_type (for testing). Default: all.",
@@ -79,6 +92,10 @@ class MarketRegimesBuild(DataBuild):
         if self.args.code and self.args.force:
             print("ERROR: --code and --force are mutually exclusive.")
             sys.exit(2)
+        if self.args.code and self.args.archive:
+            print("ERROR: --code and --archive are mutually exclusive "
+                  "(--code is already a targeted rebuild).")
+            sys.exit(2)
         self.max_concurrent = max(1, self.args.max_concurrent)
 
     def header_fields(self) -> dict:
@@ -93,6 +110,7 @@ class MarketRegimesBuild(DataBuild):
                 f"SINGLE-CODE {self.args.code} (wholesale rebuild of this security)"
                 if self.args.code else
                 "FORCE (truncate + full recompute)" if self.args.force
+                else "ARCHIVE (full source-vs-DB comparison)" if self.args.archive
                 else "incremental (warm-start + per-code drift audit)"
             ),
         }
@@ -110,6 +128,7 @@ class MarketRegimesBuild(DataBuild):
                 code_filter=self.args.code,
                 max_concurrent=self.max_concurrent,
                 pool=pool,
+                archive=self.args.archive,
             )
         finally:
             await self.close_conn(conn)

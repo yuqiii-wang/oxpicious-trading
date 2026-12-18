@@ -22,6 +22,7 @@ def filter_missing_rows(
     pe_null_hit: np.ndarray,
     forced_mask: np.ndarray | None = None,
     margin_stale_mask: np.ndarray | None = None,
+    archive_mask: np.ndarray | None = None,
 ) -> tuple[pd.DataFrame, int]:
     """Keep = missing ∪ corp-resync ∪ PE-backfill ∪ margin-stale rows (∩ date range).
 
@@ -33,6 +34,11 @@ def filter_missing_rows(
     while the day's margin CSV carries data — those rows are re-upserted so
     late-arriving margin files repair the stored values (they used to stay
     baked as zeros forever because OHLCV-existence gated the write).
+
+    ``archive_mask`` (--archive mode, user-directed 2026-12-16) marks the
+    source-vs-DB comparison's restated rows — every planned code from its
+    earliest affected date onward — as write candidates (upsert only, no
+    deletes; db-only rows stay untouched).
 
     PE-null rows are kept only when the incremental PE computation actually
     produced a value.  Dates stay datetime64 here — Python dates are
@@ -67,6 +73,10 @@ def filter_missing_rows(
         keep |= forced_mask & in_range
     if margin_stale_mask is not None:
         keep |= margin_stale_mask & in_range
+    if archive_mask is not None:
+        # --archive mode: the comparison's restated rows are always write
+        # candidates (upsert only — the plan never purges).
+        keep |= archive_mask & in_range
     # host unwrap once (proxy-subclass .to_numpy() dispatches every numpy op)
     keep |= pe_null_hit & host_array(merged["pe"].notna()) & in_range
 

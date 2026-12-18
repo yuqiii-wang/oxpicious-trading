@@ -50,15 +50,18 @@ export const SEC_SOURCES: Record<PeSecType, SecSource> = {
       "FROM stats.stock_basic_stats b",
     closeExpr: "b.close",
   },
-  // Industry (code = industry_id): the composite pool-'all' slice — a
-  // rename subquery (industry_id -> code, mean_close -> close) so the
-  // generic chart SQL's b.code / b.close bindings hold.
+  // Industry (code = industry_id): the composite pool-'all' +
+  // aggregation_src-'all' slice — a rename subquery (industry_id -> code,
+  // mean_close -> close) so the generic chart SQL's b.code / b.close
+  // bindings hold; the src pin skips the per-source margin rows
+  // (aggregation_src 1/2 — NULL mean_close) so the PK seek stays exact.
   industry: {
     identityTable: "stats.industry_identity",
     chartFromClause:
       "FROM (SELECT industry_id AS code, date, mean_close AS close\n" +
       "      FROM stats.industry_basic_stats\n" +
-      "      WHERE pool_size = 3 AND mean_close IS NOT NULL) b",
+      "      WHERE pool_size = 3 AND aggregation_src = 3\n" +
+      "        AND mean_close IS NOT NULL) b",
     closeExpr: "b.close",
   },
 };

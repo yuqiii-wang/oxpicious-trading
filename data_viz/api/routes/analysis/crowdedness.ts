@@ -11,6 +11,7 @@ import {
   listMarketCrowdednessHotYears,
   listMarketCrowdednessThemes,
   listMarketCrowdednessStrategyThemes,
+  getMarketCrowdednessSmallCap,
 } from "../../services/analysis/index.js";
 import { parseSecType, parseCode, parseExchange } from "./_shared.js";
 import { wrapAsync, HttpError } from "../../lib/http.js";
@@ -57,6 +58,20 @@ const router = Router();
 //     technical profile from analysis.market_crowdedness_hot_tech over
 //     the day's rolling hot set; metric fields NULL on dates with no
 //     hot-tech row (rolling only — no hot_year param).
+//   GET /api/analysis/market-crowdedness/small-cap[&industry=BROAD_CSI300]
+//     Returns SmallCapRotationResponse: the full rotation study series
+//     (theme, benchmark, rows, shock) from
+//     analysis.smallcap_rotation — the 中小盘 theme composite vs the
+//     broad benchmark beside the large-cap crowd gauge, the page's
+//     中小盘 mode panel data. Optional `industry` names the pair's
+//     broad leg — a 宽基/BROAD classification industry_id whose
+//     equal-weight member-return composite rides back as leg_ret
+//     (2026-12-17 pair selection; default BROAD_CSI300 沪深300, the
+//     stored benchmark's own family). Each row carries the ROLLING
+//     two-curve spread (the trailing 120-row rebase gap), rot20 and
+//     the broad day's shock z; `shock` carries the CROWD x SHOCK study
+//     cells (significant broad rise/fall x crowd ON/OFF → the 中小盘
+//     composite's forward performance, 5y pooled).
 router.get("/market-crowdedness/codes", wrapAsync(async (req: Request, res: Response) => {
   res.json(await listMarketCrowdednessCodes(
     parseSecType(req),
@@ -103,6 +118,19 @@ router.get("/market-crowdedness/hot-tech", wrapAsync(async (req: Request, res: R
   res.json(await getMarketCrowdednessHotTech(
     code, parseSecType(req),
   ));
+}));
+
+router.get("/market-crowdedness/small-cap", wrapAsync(async (req: Request, res: Response) => {
+  const industry = typeof req.query.industry === "string"
+    ? req.query.industry
+    : undefined;
+  const subjectCode = typeof req.query.subject_code === "string"
+    ? req.query.subject_code
+    : undefined;
+  const benchmarkCode = typeof req.query.benchmark_code === "string"
+    ? req.query.benchmark_code
+    : undefined;
+  res.json(await getMarketCrowdednessSmallCap(industry, subjectCode, benchmarkCode));
 }));
 
 export default router;

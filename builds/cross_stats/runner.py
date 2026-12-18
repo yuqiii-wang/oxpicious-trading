@@ -343,12 +343,20 @@ class CrossStatsRunner:
     # ---------------------------------------------------------------------------
     #  Main pipeline
     # ---------------------------------------------------------------------------
-    async def run(self, *, force: bool = False) -> None:
+    async def run(self, *, force: bool = False,
+                  archive: bool = False) -> None:
         """Run the cross_stats pipeline on a caller-supplied connection.
 
         Args:
           force: truncate + full recompute when True; missing dates only
             otherwise (early-return when up to date).
+          archive: --archive repair mode (user-directed 2026-12-16) — the
+            stats.index_identity dates are compared against the
+            stats.cross_stats_dates ledger over the FULL history
+            (_common.archive_compare, date grain — the ledger's only key)
+            and the plan's missing dates drive the SAME gated path below
+            (a plan date must still pass the completeness gate or be held
+            back / skipped exactly as an incremental target would).
         """
         t0 = time.time()
         logger.info("\n" + "=" * 78)
@@ -357,6 +365,8 @@ class CrossStatsRunner:
         print_declared_blockers()
         if force:
             logger.info("    mode: FORCE (full recompute)")
+        elif archive:
+            logger.info("    mode: ARCHIVE (full source-vs-ledger comparison)")
 
         # ---- Step 0: composition preflight gate ---------------------------
         logger.info("\n[0/5] Composition preflight gate...")
@@ -376,18 +386,48 @@ class CrossStatsRunner:
             logger.info("    -> truncated (+ dates map); dropped secondary index; "
                   "will recompute all rows")
         else:
-            logger.info("\n[1/5] Detecting missing dates "
-                  "(source: index_identity vs dates map)...")
-            await self._backfill_dates_map_if_stale()
-            source_rows = await self.conn.fetch(
-                "SELECT DISTINCT date FROM stats.index_identity ORDER BY date"
-            )
-            source_dates = {r["date"] for r in source_rows}
-            existing = await self._fetch_map_dates()
-            target_dates = source_dates - existing
-            logger.info(f"    -> {len(target_dates)} dates missing from {TABLE} "
-                        f"(map has {len(existing)} of {len(source_dates)} source "
-                        f"dates)")
+            if archive:
+                # --archive (user-directed 2026-12-16): the FULL comparison
+                # decides the plan — stats.index_identity's dates vs the
+                # stats.cross_stats_dates ledger (DATE grain: the ledger's
+                # only key column). Ledger dates with no source date are
+                # reported db-only by the plan, never deleted. The stale-map
+                # backfill is SKIPPED here: it would mask exactly the map
+                # holes the comparison exists to find.
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    DbSourceAdapter,
+                )
+
+                logger.info("\n[1/5] ARCHIVE: comparing stats.index_identity "
+                        f"vs {DATES_MAP_TABLE} over the FULL history...")
+                comparison = ArchiveComparison(
+                    source=DbSourceAdapter(
+                        "stats.index_identity", ("date",),
+                        read_conn=self.conn,
+                        label="stats.index_identity dates",
+                    ),
+                    target_table=DATES_MAP_TABLE,
+                    conn=self.conn,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                target_dates = set(plan.recompute_dates)
+                logger.info(f"    -> archive plan: {len(target_dates)} dates "
+                            f"missing from the ledger")
+            else:
+                logger.info("\n[1/5] Detecting missing dates "
+                      "(source: index_identity vs dates map)...")
+                await self._backfill_dates_map_if_stale()
+                source_rows = await self.conn.fetch(
+                    "SELECT DISTINCT date FROM stats.index_identity ORDER BY date"
+                )
+                source_dates = {r["date"] for r in source_rows}
+                existing = await self._fetch_map_dates()
+                target_dates = source_dates - existing
+                logger.info(f"    -> {len(target_dates)} dates missing from {TABLE} "
+                            f"(map has {len(existing)} of {len(source_dates)} source "
+                            f"dates)")
             # Drop dates that cannot yield pair rows yet, and hold back the
             # ones whose closes are still incomplete (the gate), so the run
             # does not pay the full close fetch + per-subject loop for them.

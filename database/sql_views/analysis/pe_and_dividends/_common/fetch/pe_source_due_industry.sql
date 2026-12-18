@@ -13,6 +13,7 @@ SELECT EXISTS (
     SELECT 1
     FROM stats.industry_basic_stats ib
     WHERE ib.pool_size = 3
+      AND ib.aggregation_src = 3
       AND ib.mean_pe IS NOT NULL
       AND ib.date > COALESCE(
           (SELECT MAX(date) FROM analysis.pe WHERE sec_type = 3),

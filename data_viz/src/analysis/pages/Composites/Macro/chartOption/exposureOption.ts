@@ -1,6 +1,6 @@
 /**
  * Cross-index exposure option (外盘暴露面) — WHO carries the US night: every
- * index of the table at its latest expanding pass-through, the corr of the
+ * index of the table at its latest 5y-window pass-through, the corr of the
  * overnight S&P 500 move with its OPEN gap (x) against the corr with its
  * close-to-close return (y). The broad-market indices sit apart from the
  * rest; the picked index is ringed and labelled. Both axes keep zero
@@ -57,11 +57,11 @@ export function buildExposureOption(
 ): EChartsOption {
   const c = axisColors(mode);
   const usable = rows.filter((r) =>
-    Number.isFinite(r.exp_corr_gap) && Number.isFinite(r.exp_corr_close));
-  const [xLo, xHi] = corrSpan(usable.map((r) => r.exp_corr_gap));
-  const [yLo, yHi] = corrSpan(usable.map((r) => r.exp_corr_close));
+    Number.isFinite(r.corr_gap_1260) && Number.isFinite(r.corr_close_1260));
+  const [xLo, xHi] = corrSpan(usable.map((r) => r.corr_gap_1260));
+  const [yLo, yHi] = corrSpan(usable.map((r) => r.corr_close_1260));
   const item = (r: MacroCrossSectionRow): ExposureItem => ({
-    value: [r.exp_corr_gap, r.exp_corr_close],
+    value: [r.corr_gap_1260, r.corr_close_1260],
     row: r,
   });
   const picked = usable.find((r) => r.code === pickedCode) ?? null;
@@ -105,9 +105,9 @@ export function buildExposureOption(
         return [
           `<b>${r.name ?? r.code} (${r.code})</b>${p.seriesName === EXPOSURE_PICKED_SERIES ? " · picked" : ""}`,
           r.sector_label ?? "",
-          `corr with the open gap: ${fmtCorr(r.exp_corr_gap)} (slope ${fmtSigned(r.exp_beta_gap, 3)})`,
-          `corr with the close: ${fmtCorr(r.exp_corr_close)} · open→close ${fmtCorr(r.exp_corr_intraday)}`,
-          `expanding through ${r.date}`,
+          `corr with the open gap: ${fmtCorr(r.corr_gap_1260)} (slope ${fmtSigned(r.beta_gap_1260, 3)})`,
+          `corr with the close: ${fmtCorr(r.corr_close_1260)} · open→close ${fmtCorr(r.corr_intraday_1260)}`,
+          `5y window through ${r.date}`,
         ].filter((line) => line !== "").join("<br/>");
       },
     }),

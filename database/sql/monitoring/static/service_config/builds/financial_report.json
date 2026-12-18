@@ -6,12 +6,10 @@
   "is_resident": false,
   "freq": "daily",
   "start_time": "21:00",
-  "dependent_prev_task": [
-    "downloads_daily"
-  ],
+  "dependent_prev_task": [],
   "priority": 70,
-  "schedule": "nightly builds_daily step 14, right after downloads_daily (since 2026-12-04 only the daily downloads gate the builds; the report-archive md corpus it walks is a non-daily downloads_once backfill that converts continuously, and whatever it produced before the build's run is walked that night); incremental corpus walk",
+  "schedule": "nightly builds_daily step 14 in the 21:00 nightly chain — no daily dependency (the report-archive md corpus it walks is a non-daily downloads_once backfill that converts continuously, and whatever it produced before the build's run is walked that night); incremental corpus walk",
   "notes": "holders + stock-report dividend facts from the downloaded report markdown; --no-llm in the tier keeps the chain LLM-free",
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.462965+00:00"
+  "updated_at": "2026-12-14T10:49:35.222061+00:00"
 }

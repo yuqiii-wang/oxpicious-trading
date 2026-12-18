@@ -10,9 +10,10 @@
 --                              so crashed runs stay visible.
 --    strategy.training_trials  one row per EVALUATED KERNEL (trial_no =
 --                              the trial's number): the kernel, its
---                              in-sample (search) Calmar grade. The
---                              out-of-sample grade rides the run header
---                              (only the winner is graded OOS).
+--                              training (search) Calmar grade. The
+--                              test grade rides the run header
+--                              (only the winner is graded on the test
+--                              span).
 --
 --  The trainer optimizes the CONVOLUTION KERNELS of a mixed signal-family
 --  portfolio (2026-12-12, user-directed — the weight-matrix / Optuna /
@@ -21,7 +22,7 @@
 --  (kernel weights 0 / 0.5 / 1 / 2; the neutral kernel — naive gate,
 --  history off — is the production default), searched by the
 --  HIERARCHICAL staged coordinate sweep (Stage A gate → Stage B history
---  → Stage C amplify) and shipped only on a strict OOS win over the
+--  → Stage C amplify) and shipped only on a strict test win over the
 --  gate-only baseline. Since 2026-12-13 three TODAY KERNELS (valuation
 --  / risk / position — confidence scalers that read today only, inert
 --  at weight 0) sweep last as Stage D on the frozen decision structure.
@@ -86,7 +87,7 @@ CREATE TABLE IF NOT EXISTS strategy.training_runs (
     -- Study inputs (CLI args snapshot)
     trials          INTEGER       NOT NULL,
     seed            INTEGER,
-    oos_frac        REAL          NOT NULL DEFAULT 0.2,
+    test_frac       REAL          NOT NULL DEFAULT 0.2,
     statics         JSONB         NOT NULL DEFAULT '{}'::jsonb,
     gpu_mode        TEXT          NOT NULL DEFAULT 'auto',
     -- Lifecycle
@@ -100,8 +101,8 @@ CREATE TABLE IF NOT EXISTS strategy.training_runs (
     space_size      NUMERIC,      -- combinatorics (7^~83 for a 14-family free arrangement) — int4 overflows; exact unbounded
     best_params     JSONB,   -- the winner's kernel cell ∪ the fixed keys (what gets upserted)
     winner_kernel   JSONB,   -- the winning kernel payload {gate, history, amplify, valuation, risk, position}
-    search_metrics  JSONB,   -- the winner's in-sample Calmar bundle
-    oos_metrics     JSONB,   -- the winner's out-of-sample Calmar bundle (+ risk score)
+    search_metrics  JSONB,   -- the winner's training (search) Calmar bundle
+    test_metrics    JSONB,   -- the winner's test Calmar bundle (+ risk score)
     report          JSONB,   -- {full_series, gate (+ gate.uncertainty), stages, diagnostics} report bundle
     log_text        TEXT     -- captured human-readable training log lines
 );
@@ -110,7 +111,7 @@ CREATE INDEX IF NOT EXISTS idx_training_runs_key
     ON strategy.training_runs (sec_type, sec_code, strategy_name, started_at DESC);
 
 COMMENT ON TABLE  strategy.training_runs IS
-    'One row per "Train Model" run (the kernel trainer: baselines → coordinate sweeps → out-of-sample grade → train gate). Written by training_store.py.';
+    'One row per "Train Model" run (the kernel trainer: baselines → coordinate sweeps → test grade → train gate). Written by training_store.py.';
 COMMENT ON COLUMN strategy.training_runs.trials IS
     'The evaluation budget (max_evals) — how many kernel candidates the run may backtest (the trial rows'' count).';
 COMMENT ON COLUMN strategy.training_runs.space_size IS
@@ -120,11 +121,11 @@ COMMENT ON COLUMN strategy.training_runs.best_params IS
 COMMENT ON COLUMN strategy.training_runs.winner_kernel IS
     'The winning kernel payload in its FULL shape {gate: {family: weight}, history: [{lag, weights}], amplify, valuation / risk / position: {weight, …}} — the gate kernel at t, the five history 1-D kernels at t-1..t-5, the amplification factor and the three today kernels (confidence scalers reading today only since 2026-12-13; the ledger shows every block, inert or not — best_params carries only the ones with weight).';
 COMMENT ON COLUMN strategy.training_runs.search_metrics IS
-    'The winner''s in-sample (search) grade: Calmar of the coordinate-sweep span, max DD, trades.';
-COMMENT ON COLUMN strategy.training_runs.oos_metrics IS
-    'The winner''s out-of-sample grade: Calmar (return ÷ max drawdown), max DD, total return, official risk score.';
+    'The winner''s training (search) grade: Calmar of the coordinate-sweep span, max DD, trades.';
+COMMENT ON COLUMN strategy.training_runs.test_metrics IS
+    'The winner''s test grade: Calmar (return ÷ max drawdown), max DD, total return, official risk score.';
 COMMENT ON COLUMN strategy.training_runs.report IS
-    'Run report bundle: {full_series: {winner, baseline}, stages: {gate, history, amplify, today: {stage, title, seed, n_coordinates, n_evals, n_committed, winner_trial_no, search_loss, kernel | skipped}} (the hierarchical stages'' blocks — today = Stage D, the valuation / risk / position weights, 2026-12-13), gate: {passed, winner, baseline (the gate-only naive kernel on the untouched OOS span), uncertainty: {reps, block, level, seed, days, stationary/moving_block: {delta_cum_return/delta_annualized/delta_drawdown/delta_calmar: {point, ci_low, ci_high, p_better, valid_frac}}, sensitivity, seconds, skipped_reason?}}, diagnostics: {pbo: {value, n_trials, n_combos, s_blocks | skipped}, dsr: {dsr, sr_winner_daily/annualized, sr_benchmark_daily, n_trials, skew, kurtosis, days | skipped}, bonferroni?: {p_raw, p_adj, n_trials}, note}} — the uncertainty block is the train gate''s block-bootstrap CI layer (candidate-vs-baseline differential; the gate ships only when the stationary Δ annualized return''s 95% CI lower bound is above 0), pbo/dsr are report-only diagnostics over the sweep''s trial family (2026-12-12).';
+    'Run report bundle: {full_series: {winner, baseline}, stages: {gate, history, scaling: {stage, title, seed, n_coordinates, n_evals, n_committed, grid: {amplify_levels, today_kernels, today_points, blocks}, today: {n_points, n_live, inert: {trial_no, loss, calmar}, best: {trial_no, weights, loss, calmar} | skipped}, winner_trial_no, search_loss, kernel}} (the hierarchical stages'' blocks — scaling = Stage C since 2026-12-14, the amplification + today-kernel exhaustive grid; `today` inside it is the today-kernel verdict the Model Configs dialog shows. amplify / today = the two blocks of runs recorded 2026-12-12..14, before the scalers merged), gate: {passed, winner, baseline (the gate-only naive kernel on the untouched test span), uncertainty: {reps, block, level, seed, days, stationary/moving_block: {delta_cum_return/delta_annualized/delta_drawdown/delta_calmar: {point, ci_low, ci_high, p_better, valid_frac}}, sensitivity, seconds, skipped_reason?}}, diagnostics: {pbo: {value, n_trials, n_combos, s_blocks | skipped}, dsr: {dsr, sr_winner_daily/annualized, sr_benchmark_daily, n_trials, skew, kurtosis, days | skipped}, bonferroni?: {p_raw, p_adj, n_trials}, note}} — the uncertainty block is the train gate''s block-bootstrap CI layer (candidate-vs-baseline differential; the gate ships only when the stationary Δ annualized return''s 95% CI lower bound is above 0), pbo/dsr are report-only diagnostics over the sweep''s trial family (2026-12-12).';
 COMMENT ON COLUMN strategy.training_runs.status IS
     'running → completed | failed (a crashed run stays running/failed so it is visible in the UI).';
 COMMENT ON COLUMN strategy.training_runs.log_text IS

@@ -58,6 +58,7 @@ class PortfolioSyncStrategy(StrategyPipeline):
             help="portfolio mode (singleton only today; pairs/multi reserved)")
         parser.add_argument("--force", action="store_true",
                             help="re-classify even when already current today")
+        self.add_archive_arg(parser)
         CodeScope.add_arg(parser)
 
     def apply_args(self) -> None:
@@ -77,6 +78,24 @@ class PortfolioSyncStrategy(StrategyPipeline):
     async def run(self) -> None:
         t0 = time.time()
         sec_types = tuple(self.args.sec_type)
+        if self.args.archive:
+            # --archive is a DECLARED NO-OP here (user-directed
+            # 2026-12-16: declare on every task; no-op with the reason
+            # where the compare cannot decide anything). The sync has no
+            # comparable history ledger: portfolio_classification is ONE
+            # row per (mode, sec_type, code) — the CURRENT state, its
+            # once-per-day guard is same-day bookkeeping — and
+            # portfolio_performance is one row per (mode, sec_type,
+            # code, strategy_name) refreshed from strategy_identity /
+            # strategy_results, which ARE the target's own substrate,
+            # not an upstream dataset. There is no dated source-of-record
+            # to compare keys against (the full refresh below already
+            # rebuilds every target row from that substrate each run).
+            logger.info(
+                "[archive] not applicable: the portfolio targets are "
+                "current-state snapshots keyed (mode, sec_type, code) "
+                "over same-day bookkeeping — no dated history ledger to "
+                "compare; running the plain sync")
         logger.info("=" * 78)
         logger.info("  PORTFOLIO SYNC  (%s)  sec_types=%s  scope=%s",
                     "FORCE" if self.args.force else "guarded",

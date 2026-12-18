@@ -24,8 +24,9 @@ import { DOWN_COLOR, UP_COLOR } from "@/theme/chart-palette";
 import { fmtInt, fmtPct, sideRatioWord } from "./format";
 import type { CoFire, FamilyAuditRow, SubSplit } from "./familyRows";
 
-/** The buy ⇄ sell fire split as a proportional bar with both counts. */
-function SideSplitBar({ buy, sell }: { buy: number; sell: number }) {
+/** The buy ⇄ sell fire split as a proportional bar with both counts.
+ *  (Shared with the page's compounding + continuous panels.) */
+export function SideSplitBar({ buy, sell }: { buy: number; sell: number }) {
   const total = buy + sell;
   const buyPct = total > 0 ? (100 * buy) / total : 50;
   return (
@@ -56,8 +57,9 @@ function SideSplitBar({ buy, sell }: { buy: number; sell: number }) {
   );
 }
 
-/** The buy/sell ratio word as a tinted tag (buy-tilted / sell-tilted / even). */
-function RatioTag({ buy, sell }: { buy: number; sell: number }) {
+/** The buy/sell ratio word as a tinted tag (buy-tilted / sell-tilted / even).
+ *  (Shared with the page's continuous panel.) */
+export function RatioTag({ buy, sell }: { buy: number; sell: number }) {
   const word = sideRatioWord(buy, sell);
   const ratio = sell > 0 ? buy / sell : null;
   const tint =

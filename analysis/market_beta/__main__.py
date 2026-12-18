@@ -74,6 +74,21 @@ Default (incremental, no-corr) mode:
   own step once its warm-up is staged. Then all downstream rows are
   recomputed (the baseline stats.industry_basic_stats is NOT truncated
   — it is rebuilt by ``python -m builds.industry --force``).
+
+With --archive (user-directed 2026-12-16): the archive repair mode —
+the plan IS the attribution-date compare the missing-attribution
+planner already runs (find_missing_attribution_dates: the FULL-HISTORY
+(date, industry) unit-completeness anti-join of the source-of-record
+stats.cross_stats — itself built from stats.industry_basic_stats /
+sec_composition / index_exts — vs analysis.industry_attributions'
+three row classes). Nothing truncates (the --force path is excluded
+with --archive); the etf_contribution / hypes_and_drains /
+hypes_seasonal / stock_change_dist satellites ride the same dates as
+they always do. Rows stored on dates the source calendar no longer
+holds are REPORTED (db-only), never deleted. The rendered engine
+views are not substituted: the plan's grain — per-row-class unit
+completeness — is finer than any key compare they can express.
+Mutually exclusive with --force / --date.
 """
 from __future__ import annotations
 
@@ -125,6 +140,26 @@ logger = setup_logging("market_beta")
 # The industry BASELINE table (owned by builds.industry). This module only
 # READS from it — the correlations step consumes its mean_close series.
 BASELINE_TABLE = "stats.industry_basic_stats"
+
+
+async def _report_attribution_db_only(conn, read_conn) -> None:
+    """--archive db-only report (user-directed 2026-12-16): dates
+    analysis.industry_attributions holds that its source-of-record
+    calendar (stats.cross_stats — the attribution source the
+    missing-attribution plan diffs against) does not. REPORT ONLY —
+    never deleted."""
+    source_dates = {
+        r["date"] for r in await read_conn.fetch(
+            "SELECT DISTINCT date FROM stats.cross_stats")
+    }
+    rows = await conn.fetch(
+        "SELECT DISTINCT date FROM analysis.industry_attributions")
+    db_only = sorted({r["date"] for r in rows} - source_dates)
+    if db_only:
+        logger.info(
+            "    -> [archive] industry_attributions: %d date(s) stored "
+            "but not in stats.cross_stats (db-only, report-only): "
+            "%s .. %s", len(db_only), db_only[0], db_only[-1])
 
 
 async def _up_to_date_checks(analysis: DataAnalysis, conn) -> None:
@@ -183,6 +218,7 @@ class MarketBetaAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         parser.add_argument(
             "--with-corr", action="store_true",
             help="ALSO run the correlations step (analysis."
@@ -215,6 +251,8 @@ class MarketBetaAnalysis(DataAnalysis):
             "mode": "etf-only (truncate + full recompute of "
                     "industry_etf_contribution)" if self.args.etf_only
                     else "FORCE (full downstream recompute)" if self.args.force
+                    else "archive (full source-vs-DB comparison)"
+                    if self.args.archive
                     else "incremental (missing dates only)",
         }
 
@@ -288,6 +326,14 @@ class MarketBetaAnalysis(DataAnalysis):
             target_dates = await find_missing_attribution_dates(conn)
             logger.info(f"    -> {len(target_dates)} date(s) with missing "
                   f"rows in {ATTRIBUTIONS_TABLE}")
+            if self.args.archive:
+                # --archive (user-directed 2026-12-16): the plan above IS
+                # the FULL-HISTORY source-vs-DB attribution-date compare
+                # (the unit-completeness anti-join the planner
+                # implements); nothing truncates (--force is excluded
+                # with --archive) and db-only dates are reported, never
+                # deleted.
+                await _report_attribution_db_only(conn, read_conn)
             if not target_dates:
                 # Attributions are up to date, but the stock-attribution
                 # step follows the stock daily build's OWN calendar —

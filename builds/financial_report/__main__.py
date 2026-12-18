@@ -7,6 +7,19 @@
     python -m builds.financial_report --date 2026-09-30          # one period end only
     python -m builds.financial_report --no-llm        # keyword pass only
     python -m builds.financial_report --reclassify    # re-derive every stored holder type
+    python -m builds.financial_report --archive       # full inventory-vs-DB repair
+
+With --archive (user-directed 2026-12-16, _common.archive_compare): the
+discovered report inventory is key-compared against BOTH targets over
+the FULL history — a report is re-parsed when its (code, report_date)
+pair is missing from stats.sec_holder_positions (holder-capable kinds)
+or from stats.stock_report_dividends (the stock H1/FY kinds that carry
+the dividend section). The compare is KEY-GRAIN on purpose: the rows
+are pdf-extracted and registry-resolved, so a value comparison has no
+stable staged numeric to judge — the report re-parses whole instead.
+DB-only pairs are reported by the plans, never deleted. --codes /
+--date scope the inventory as in any other run; --date/--force stay
+mutually exclusive with --archive (validated centrally).
 
 Loads stats.sec_holder_positions (+ the stats.sec_holders entity
 registry) and stats.stock_report_dividends (the stock reports' 分红
@@ -132,6 +145,10 @@ class FinancialReportBuild(DataBuild):
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
         self.add_date_arg(parser)
+        # --archive (user-directed 2026-12-16): the repair run mode — its
+        # --force/--date conflicts are validated centrally in
+        # DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
         parser.add_argument("--codes", nargs="+", default=None,
                             help="Process only these codes (bare or suffixed). "
                                  "Default: every downloaded report in scope.")
@@ -164,6 +181,8 @@ class FinancialReportBuild(DataBuild):
         mode = ("RECLASSIFY (holder types from the JSON rule, no parse)"
                 if self.args.reclassify else
                 "FORCE (purge + re-parse)" if self.args.force else
+                "ARCHIVE (full inventory-vs-DB comparison)"
+                if self.args.archive else
                 f"DATE MODE ({self.forced_date})" if self.forced_date else
                 "incremental (missing reports)")
         return {
@@ -358,7 +377,76 @@ class FinancialReportBuild(DataBuild):
             logger.info(f"[known] {len(known_names)} holder names vouch "
                         "for wrapped name lines")
             existing_pairs: set = set()
-            if not self.args.force:
+            archive_missing: set = set()
+            if self.args.archive:
+                # --archive (user-directed 2026-12-16): the discovered report
+                # inventory is key-compared against BOTH targets over the
+                # FULL history — a report re-parses when its (code,
+                # report_date) pair is missing from sec_holder_positions
+                # (holder-capable kinds) OR from stock_report_dividends
+                # (the stock H1/FY kinds). KEY-GRAIN by design: the rows are
+                # pdf-extracted + registry-resolved — no staged numeric
+                # survives to value-compare, so a gap re-parses the report
+                # whole through the normal upsert path. DB-only pairs are
+                # reported by the plans, never deleted. --codes already
+                # narrowed the inventory at discovery (the corpus is the
+                # universe — nothing else to bind).
+                import pandas as pd
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+
+                holder_items: List[Tuple[Any, str]] = []
+                dividend_items: List[Tuple[Any, str]] = []
+                for d in reports:
+                    rd = self._report_date_of(d)
+                    if rd is None:
+                        continue  # JSON payload — its date lives inside
+                    if self._carries_holder_table(d["source"], d["tag"]):
+                        holder_items.append((rd, d["code"]))
+                    if (d["source"] in DIVIDEND_SOURCE_BY_SOURCE
+                            and self._carries_dividend_section(d["tag"])):
+                        dividend_items.append((rd, d["code"]))
+                logger.info("[archive] comparing the report inventory vs "
+                            "sec_holder_positions / stock_report_dividends "
+                            "over the FULL history "
+                            f"({len(holder_items)} holder-capable, "
+                            f"{len(dividend_items)} dividend-capable "
+                            "reports)…")
+                for label, items, target in (
+                    ("holder inventory", holder_items,
+                     "stats.sec_holder_positions"),
+                    ("dividend inventory", dividend_items,
+                     "stats.stock_report_dividends"),
+                ):
+                    frame = pd.DataFrame(
+                        {"report_date": [i[0] for i in items],
+                         "code": [i[1] for i in items]})
+                    comparison = ArchiveComparison(
+                        source=CallableSourceAdapter(
+                            loader=lambda f=frame: f,
+                            key_cols=("report_date", "code"),
+                            # the inventory frame keys on report_date, not
+                            # the adapter's "date" default (2026-12-17:
+                            # KeyError 'date' at _normalize_source_frame;
+                            # both targets' date column is report_date too)
+                            date_col="report_date",
+                            value_cols=(),
+                            label=label,
+                        ),
+                        target_table=target,
+                        conn=conn,
+                        logger=logger,
+                    )
+                    await comparison.run()
+                    archive_missing |= {
+                        (code, d)
+                        for code, dates
+                        in comparison.missing_dates_by_scope().items()
+                        for d in dates
+                    }
+            elif not self.args.force:
                 existing_pairs = await upsert.existing_report_dates()
                 n = len(existing_pairs)
                 logger.info(f"[DB] {n} (code, report_date) pairs already loaded")
@@ -379,7 +467,17 @@ class FinancialReportBuild(DataBuild):
                             f"{n_div_purged} dividend rows")
 
             todo: List[Dict[str, Any]] = []
-            if self.forced_date is not None:
+            if self.args.archive:
+                for d in reports:
+                    rd = self._report_date_of(d)
+                    # JSON payloads carry their date inside — always in
+                    # scope (cheap; the rows upsert).
+                    if rd is None or (d["code"], rd) in archive_missing:
+                        todo.append(d)
+                logger.info(f"[archive] plan → {len(todo)} reports to "
+                            f"re-parse ({len(reports) - len(todo)} pairs "
+                            "present in both targets)")
+            elif self.forced_date is not None:
                 todo = [d for d in reports]
             else:
                 for d in reports:

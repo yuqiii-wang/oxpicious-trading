@@ -10,7 +10,7 @@
   "eod_hour": 12,
   "priority": 170,
   "schedule": "every A-share trading date, in the 21:00 nightly chain after downloads_daily, before builds_daily",
-  "notes": null,
+  "notes": "TREND half (trend/archive split 2026-12-15): the nightly walk now covers only the recent window (today−recent_years, today]; the deep history is the once downloads.bond.shibor.archive.",
   "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-12-13T03:30:07.691117+00:00"
+  "updated_at": "2026-12-15T00:00:00.000000+00:00"
 }

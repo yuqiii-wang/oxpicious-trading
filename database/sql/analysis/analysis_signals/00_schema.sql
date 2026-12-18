@@ -12,8 +12,12 @@
 --      entry class that runs the rule; rule_params carry the constant
 --      rule definition (the breach bar def, episode merge, reentry
 --      flags, gate bar constants, confidence scale); is_in_portfolio
---      (2026-10-20) flags the cells a portfolio group claims — the
---      MEASURED items live in history_signal_performance (04).
+--      (2026-10-20) flags the cells a portfolio group claims;
+--      is_compounding (2026-12-15, a PK member) is the COMPOUNDING
+--      axis — TRUE = the CO-FIRE TWIN of a valid standalone cell (the
+--      same rule restricted to the day-sides where another family
+--      fires the same side; the co-fire study's compounding finding)
+--      — the MEASURED items live in history_signal_performance (04).
 --    - history_signals (02): one row per qualifying trigger day, the
 --      event record (value, bar, scaled confidence) emitted by
 --      replaying the rules over history.
@@ -33,7 +37,10 @@
 --      portfolio tier). date = the prepared frame's data horizon at
 --      measurement; never purged — a cell's evidence evolution,
 --      graduation and death are preserved across the rules tier's
---      per-run wipes.
+--      per-run wipes. is_compounding (2026-12-15, a PK member)
+--      mirrors the rule row's axis: FALSE = the plain cell's
+--      snapshot, TRUE = its co-fire twin's — the twin has no event
+--      rows, so its snapshots are its only dated record.
 --    - history_portfolio_signal_performance (05, renamed from
 --      portfolio_signal_performance 2026-10-20): one row per
 --      (portfolio x as-of date) — the PORTFOLIO-LEVEL AUDIT over the
@@ -102,6 +109,16 @@
 --      Populated by python -m analysis.analysis_signals.custom (the
 --      valuation/risks tier shape — NOT a SIGNAL_FAMILY_ENTRIES entry;
 --      the shared signal_rules / history_signals write path untouched).
+--    - trend_regimes_rules (2026-12-14, renamed from metadata_rules
+--      2026-12-16): the Trends & Regimes tier's RULE DOCUMENTS — the
+--      page describes the DAY SIGNAL META (the price trend, the market
+--      regime, the MA-chain alignment). The data is IMPORTED from the
+--      owning pipelines' existing tables (analysis.trend_days,
+--      stats.market_regimes, analysis.mov_ave_spreads_detail) through
+--      the API's sql views — this schema holds NO substrate of its own
+--      and computes nothing; per-(trend_regime_type,
+--      trend_regime_sub_type) general rule documents only. Populated by
+--      python -m analysis.analysis_signals.trend_regimes.
 --
 --  Population convention:
 --    - `python -m analysis.analysis_signals` runs incrementally at

@@ -35,6 +35,20 @@ spread AS (
       AND h.confidence >= 0
       AND h.action IN (0, 1)
     GROUP BY h.signal_type
+    UNION ALL
+    -- the CUSTOM family rides its own arm (signal_type 20; the -150bp
+    -- no-action marks stay out — 2026-12-16 audit widening)
+    SELECT 20::smallint AS signal_type,
+           count(DISTINCT c.code)::int   AS n_codes,
+           count(DISTINCT c.date)::int   AS n_days,
+           min(c.date)                   AS first_date,
+           max(c.date)                   AS last_date,
+           avg(c.confidence) FILTER (WHERE c.action = 0)::float8 AS conf_buy_bp,
+           avg(c.confidence) FILTER (WHERE c.action = 1)::float8 AS conf_sell_bp
+    FROM analysis_signals.custom_signals c
+    WHERE c.sec_type = {{sec_type}}::smallint
+      AND c.confidence >= 0
+      AND c.action IN (0, 1)
 )
 SELECT p.period_start,
        p.period_end,

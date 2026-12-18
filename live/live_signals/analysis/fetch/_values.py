@@ -18,7 +18,7 @@ HOW a config's value / bar resolve in that space:
   resolve_threshold  — one rule cell's bar for THIS check, from its
                        OWN bar_def (rule_params.bar_def): bollinger's
                        FIXED ±kσ constant; mov_rsi's per-code ADAPTIVE
-                       percentile tail (the trailing-2520d quantile the
+                       percentile tail (the trailing-5y quantile the
                        fetch layer computes). None when not derivable
                        (never invented).
 
@@ -84,7 +84,7 @@ _MF_ROW_KINDS = {"mf"}
 class LiveValues(BaseModel):
     """The code's CURRENT values, one source kind each (fetched once
     per code and shared by every active config), plus the ADAPTIVE
-    bars (the trailing-2520d percentile tails keyed (window, tail_pct,
+    bars (the trailing-5y percentile tails keyed (window, tail_pct,
     side) — fetched once per code, shared by every tail cell):
     rsi_bars over the RSI series (mov_rsi), mf_bars over the stored
     MFI series (mfi)."""
@@ -138,7 +138,7 @@ def resolve_threshold(sig: dict, values: LiveValues) -> float | None:
                        top level — the same ±k convention as
                        fixed_sigma; 2026-12-08)
       rolling_quantile the per-code ADAPTIVE percentile tail — the
-                       trailing-2520d quantile computed at fetch time;
+                       trailing-5y quantile computed at fetch time;
                        the FAMILY picks the bar series (mov_rsi →
                        values.rsi_bars over the RSI history, mfi →
                        values.mf_bars over the stored MFI history)

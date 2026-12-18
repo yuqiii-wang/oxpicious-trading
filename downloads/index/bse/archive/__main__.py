@@ -1,13 +1,18 @@
-"""Entry point: ``python -m downloads.index.bse.archive``.
+"""Entry point: ``python -m downloads.index.bse.archive`` — the ONCE
+archive process (freq ``once`` in service_config).
 
-Refreshes the BSE index daily archive CSVs (temps/bse_index_archive) from
-www.bse.cn — each index page's own kline endpoint (北证50 bse_bz50.html,
-北证专精特新 bse_zjtx.html; see the per-index urls roles). Serves BOTH the
-historical archive and the daily trend: each endpoint always returns the
-full daily series (899050 base date 2022-04-29, 899601 base date 2024-06-28
-→ now), the run appends missing dates, and the 19:00 daily schedule lands
-each session's final row — the same one-CSV-per-code convention as
-``downloads.index.cnindex.archive``.
+One-time history seed for the BSE index daily CSVs (temps/bse_index_archive)
+from www.bse.cn — each index page's own kline endpoint (北证50 bse_bz50.html,
+北证专精特新 bse_zjtx.html; see the per-index urls roles). Each endpoint
+always returns the full daily series (899050 base date 2022-04-29, 899601
+base date 2024-06-28 → now), so seed and refresh are the same fetch: this
+seed's once window closes on its first normal exit, and the DAILY trend
+process ``downloads.index.bse`` (``downloads/index/bse/__main__.py``,
+trend/archive split 2026-12-17) keeps each session's final row landing
+afterwards — the same one-CSV-per-code convention as
+``downloads.index.cnindex.archive``. A re-run is the on-demand repair path
+(``--force`` rewrites the CSVs entirely from the API, the temps-backfill
+contract).
 
 The entry point is the :class:`BseArchiveDownload` DownloadJob — the
 former ``__main__`` body is ``run()`` and the argparse setup moved into

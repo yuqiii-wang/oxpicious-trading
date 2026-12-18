@@ -33,6 +33,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import requests
 
 from downloads._common import (
+    DEFAULT_START_DATE,
     EMPTY_HTML_MAX_BYTES,
     MIN_VALID_BYTES,
     AntiBotProxy,
@@ -61,7 +62,10 @@ ARCHIVE_DIRNAME = "cffex_archive"
 SOURCE_CSV_ENCODING = "gbk"
 OUTPUT_CSV_ENCODING = "utf-8-sig"
 
-START_DATE = date(2020, 1, 1)
+# The archive window's start — the global download backfill horizon (the
+# static.download_range 'archive' row's start; code fallback
+# downloads._common.DEFAULT_START_DATE, 2018-01-01 since 2026-12-15).
+START_DATE = date.fromisoformat(DEFAULT_START_DATE)
 
 logger = setup_logger("cffex_archive")
 
@@ -325,7 +329,8 @@ class CffexArchiveDownloader:
     ) -> dict:
         """Download CFFEX monthly archive ZIPs and extract CSV files.
 
-        Downloads from ``start_date`` (default 2020-01-01) to
+        Downloads from ``start_date`` (default: the global backfill
+        horizon — the static.download_range 'archive' start) to
         ``end_date`` (default last completed month). Each month's ZIP is
         downloaded once and all contained CSVs are extracted into a
         month-named subdirectory. Months already downloaded are skipped
@@ -551,8 +556,9 @@ class CffexArchiveDownload(DownloadJob):
         parser.description = "Download CFFEX historical archive data"
         parser.add_argument(
             "--start",
-            default="2020-01",
-            help="Start month (YYYY-MM, default: 2020-01)",
+            default=START_DATE.strftime("%Y-%m"),
+            help="Start month (YYYY-MM, default: the global backfill "
+                 "horizon — the static.download_range 'archive' start)",
         )
         parser.add_argument(
             "--end",

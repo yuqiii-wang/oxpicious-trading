@@ -171,7 +171,8 @@ export const SEC_SOURCES: Record<MaSpreadSecType, SecSource> = {
             NULL::double precision AS macd_signal,
             NULL::double precision AS macd_hist
           FROM stats.industry_basic_stats
-          WHERE pool_size = 3 AND mean_close IS NOT NULL
+          WHERE pool_size = 3 AND aggregation_src = 3
+            AND mean_close IS NOT NULL
         )`,
         withSecType: false,
         inner: true,

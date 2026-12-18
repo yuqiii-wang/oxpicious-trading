@@ -74,6 +74,11 @@ _STREAM_TIMEOUT_S = 600.0
 _NOUL_LABELS = ("yes", "no")
 _CHOICE_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
+# The allocator's UNUSED cache (reserved - allocated) a single-path read
+# may leave on the device before it hands the blocks back to the driver —
+# see ``JevBackend._logits_after_prompt``.
+_UNUSED_CACHE_RELEASE_BYTES = 2 * 1024 ** 3
+
 
 class StreamDone(Dict[str, Any]):
     """The terminal stream event: finish_reason + usage."""
@@ -558,13 +563,38 @@ class JevBackend(ModelBackend):
         """ONE forward of the templated prompt → (the last-position
         logits, the prompt's token count — the usage block's input for
         that read). ``images`` ride the same forward (vision-conditioned
-        read). Lock held by caller."""
+        read). Lock held by caller.
+
+        The lm_head runs over EVERY position — the full-sequence logits
+        — because that keeps the read bit-identical to the pre-scheduler
+        path. ``logits_to_keep=1`` (the batched path's form) does not:
+        the last-position row moved by one bf16 ulp on some vocabulary
+        entries of every probed prompt (2026-12-14, private copy, real
+        digestion prompts and screenshots: max |Δlogit| 1.6e-02; the
+        yes/no and letter entries happened to be equal, and text reads
+        were no faster). Those logits are the read's price in device
+        memory — 248,320 vocabulary entries per prompt token: 0.3 GiB
+        for a 700-token digestion prompt, 2.3 GiB for a 5,000-token
+        media read, more for a long article — and the allocator keeps
+        every freed block while the model stays busy. The host sat on
+        32 GB after the 2026-12-14 image stage and on 27.6 GB ten
+        minutes into a digestion stage with only jev and OCR loaded,
+        under every other pipeline's 8 GiB pre-check. So a read that
+        leaves more than ``_UNUSED_CACHE_RELEASE_BYTES`` unused hands
+        the cache back — 18-31 ms, no measurable re-warm on the next
+        forward."""
         import torch
 
         prompt, input_len = self._prepare_inputs(messages, images)
         with torch.inference_mode():
             out = self._model(**prompt)
-        return out.logits[0, -1, :].tolist(), int(input_len)
+        row = out.logits[0, -1, :].tolist()
+        del out, prompt
+        if self._resolved_device.startswith("cuda") and (
+                torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+                >= _UNUSED_CACHE_RELEASE_BYTES):
+            torch.cuda.empty_cache()
+        return row, int(input_len)
 
     def systemone(self, state: Optional[Dict[str, Any]],
                   media: Optional[List[Dict[str, Any]]],
@@ -630,7 +660,18 @@ class JevBackend(ModelBackend):
         showed the label-text read measures a distribution the model
         never intends (uniform conservatism where the letter read
         discriminates). Answer KEYS stay the labels — the wire contract
-        is unchanged."""
+        is unchanged.
+
+        The state is re-prefilled on EVERY question's forward on
+        purpose. Sharing it — prefill the questions' common prefix
+        once, read each question's tail against the cached state — is
+        1.3x serial and 3.3x with the tails in one batch (2026-12-14,
+        private copy, 32 real digestion requests / 169 reads), but not
+        bit-identical: 50 / 72 of the 169 reads equal, |Δp| mean 0.002
+        and up to 0.016, the rounded sentiment level moving on 12 / 7
+        of 16 articles. The same trade as the lane's batch
+        (``answer_many_locked``): a read that gates thresholds stays on
+        the plain forward until it is re-validated on the other path."""
         answers: Dict[str, Dict[str, Any]] = {}
         prompt_tokens = 0
         for key, q in questions.items():

@@ -1,5 +1,5 @@
 -- kg entity (ns0 db_semantics_tables reads the payload below):
--- description: Each RSI reading's rank within the security's own full RSI history — where today's momentum sits historically.
+-- description: Each RSI reading's rank within the security's own trailing-1260-row (5y lookback cap) window — where today's momentum sits within the last five years.
 -- tags: rsi, rank, 排名, momentum, 动量, history percentile, 历史分位
 
 
@@ -9,22 +9,22 @@
 --  Table: analysis.mov_ave_rsi_ranks  (per-code RSI history ranks)
 --    One row per (sec_type, code, date) — mirrors analysis.mov_ave_rsi 1:1.
 --    For each RSI window, stores the ordinal rank of that date's RSI WITHIN
---    THE CODE'S OWN FULL RSI HISTORY (every date whose rsi_{W}days is
---    non-null): rank 1 = the code's highest RSI reading for the window,
---    N = the lowest. Ties break by earlier date (order of appearance in the
---    date-sorted build frame). Ranks are dense 1..N, so MAX(rank) per
---    (sec_type, code, window) equals the count of ranked days and a
---    "top X%" cutoff is rank <= ceil(X% * MAX(rank)).
+--    THE CODE'S OWN TRAILING 1260-ROW (5y lookback cap, 2026-12-15; was the
+--    FULL RSI HISTORY) window ending at it: rank 1 = the trailing window's
+--    highest RSI reading for the window, N = the lowest. Ties break by
+--    earlier date (order of appearance in the date-sorted build frame).
+--    Ranks are dense 1..N, so MAX(rank) per (sec_type, code, window) equals
+--    the trailing window's ranked-day count and a "top X%" cutoff is
+--    rank <= ceil(X% * MAX(rank)).
 --
 --  rank_rsi_{W}days is NULL wherever the window's RSI is NULL (the first
 --  W-1 rows of a code's history — min_periods=W — plus fully-flat
 --  gain/loss windows), hence the columns are nullable.
 --
---  WHY WHOLESALE REBUILDS: every stored rank can shift whenever ANY new
---  day's RSI lands anywhere in the code's history (a new reading re-ranks
---  the whole distribution and moves every percentile denominator), so
---  incremental per-date upserts would update nearly every row on every
---  run. Populated by analysis.mov_ave_spread (steps/rsi_ranks.py) on every
+--  WHY WHOLESALE REBUILDS (the convention): the trailing rank itself is
+--  causal (a new day never re-ranks an earlier row), but the table keeps
+--  its established wholesale per-sec_type rebuild — DELETE the run's
+--  scope, recompute from the same in-memory RSI frame, CSV-COPY insert. Populated by analysis.mov_ave_spread (steps/rsi_ranks.py) on every
 --  run that recomputes RSI: DELETE the run's sec_type/code scope,
 --  recompute from the same in-memory RSI frame (no extra DB round-trip),
 --  CSV-COPY insert. Per-code semantics also keep the rebuild valid in
@@ -75,13 +75,13 @@ CREATE INDEX IF NOT EXISTS idx_mov_ave_rsi_ranks_sec_type_date
 CREATE INDEX IF NOT EXISTS idx_mov_ave_rsi_ranks_sec_type_code_date
     ON analysis.mov_ave_rsi_ranks (sec_type, code, date);
 
-COMMENT ON TABLE  analysis.mov_ave_rsi_ranks             IS 'Per-code RSI history ranks (3/6/10/14/20/60 days): the ordinal rank of each date''s RSI within the code''s own full RSI history — 1 = highest RSI reading, N = lowest, earlier date wins ties, dense 1..N so MAX(rank) per (code, window) is the count of ranked days. Mirrors analysis.mov_ave_rsi row-for-row; rank columns are NULL where that window''s RSI is NULL. Rebuilt wholesale per sec_type by analysis.mov_ave_spread (steps/rsi_ranks.py) on every run that recomputes RSI.';
+COMMENT ON TABLE  analysis.mov_ave_rsi_ranks             IS 'Per-code RSI history ranks (3/6/10/14/20/60 days): the ordinal rank of each date''s RSI within the code''s own trailing-1260-row (5y lookback cap) window — 1 = highest RSI reading, N = lowest, earlier date wins ties, dense 1..N so MAX(rank) per (code, window) is the trailing window''s ranked-day count. Mirrors analysis.mov_ave_rsi row-for-row; rank columns are NULL where that window''s RSI is NULL. Rebuilt wholesale per sec_type by analysis.mov_ave_spread (steps/rsi_ranks.py) on every run that recomputes RSI.';
 COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.sec_type    IS 'Security type as its static.label_dim (''sec_type'' domain) SMALLINT code: 0 = etf (ETF), 1 = index (CSI-style index), 2 = stock (individual equity), 3 = industry (composite industry).';
 COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.code        IS 'Ticker. ETFs bare 6-digit (e.g. "510050"); indices bare code (e.g. "000300"); stocks keep their exchange suffix (e.g. "600008.SS").';
 COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.date        IS 'Business date (trading day) — matches the mov_ave_rsi row being ranked.';
-COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_3days  IS 'Rank of rsi_3days within the code''s own non-null rsi_3days history: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_3days is NULL. Dense 1..N.';
-COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_6days  IS 'Rank of rsi_6days within the code''s own non-null rsi_6days history: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_6days is NULL. Dense 1..N.';
-COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_10days IS 'Rank of rsi_10days within the code''s own non-null rsi_10days history: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_10days is NULL. Dense 1..N.';
-COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_14days IS 'Rank of rsi_14days within the code''s own non-null rsi_14days history: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_14days is NULL. Dense 1..N.';
-COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_20days IS 'Rank of rsi_20days within the code''s own non-null rsi_20days history: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_20days is NULL. Dense 1..N.';
-COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_60days IS 'Rank of rsi_60days within the code''s own non-null rsi_60days history: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_60days is NULL. Dense 1..N. Computed by analysis.mov_ave_spread (steps/rsi_ranks.py) from the RSI step''s in-memory full-history frame — one whole-frame grouped rank per window (groupby(sec_type, code).rank(method="first", ascending=False)) on the cudf.pandas proxy.';
+COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_3days  IS 'Rank of rsi_3days within the code''s own trailing-1260-row (5y lookback cap) rsi_3days window: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_3days is NULL. Dense 1..N.';
+COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_6days  IS 'Rank of rsi_6days within the code''s own trailing-1260-row (5y lookback cap) rsi_6days window: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_6days is NULL. Dense 1..N.';
+COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_10days IS 'Rank of rsi_10days within the code''s own trailing-1260-row (5y lookback cap) rsi_10days window: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_10days is NULL. Dense 1..N.';
+COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_14days IS 'Rank of rsi_14days within the code''s own trailing-1260-row (5y lookback cap) rsi_14days window: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_14days is NULL. Dense 1..N.';
+COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_20days IS 'Rank of rsi_20days within the code''s own trailing-1260-row (5y lookback cap) rsi_20days window: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_20days is NULL. Dense 1..N.';
+COMMENT ON COLUMN analysis.mov_ave_rsi_ranks.rank_rsi_60days IS 'Rank of rsi_60days within the code''s own trailing-1260-row (5y lookback cap) rsi_60days window: 1 = highest, N = lowest, earlier date wins ties. NULL where rsi_60days is NULL. Dense 1..N. Computed by analysis.mov_ave_spread (steps/rsi_ranks.py) from the RSI step''s in-memory full-history frame — _common.df_utils.trailing_ordinal_rank (the sliding dense rank has no cuDF form; one sanctioned host boundary, brute-force probed).';

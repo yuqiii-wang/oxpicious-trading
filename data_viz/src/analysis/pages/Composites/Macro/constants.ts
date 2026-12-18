@@ -46,12 +46,12 @@ export function passthroughRollingColumn(
   return `corr_${response}_${window}` as PassthroughValueCol;
 }
 
-/** The expanding (since the index's first row) column of one response. */
+/** The 5y cap window's (trailing 1260 rows) column of one response. */
 export function passthroughExpandingColumn(
   response: PassthroughResponse,
 ): PassthroughValueCol {
-  if (response === "lead") return "exp_lead_corr";
-  return `exp_corr_${response}` as PassthroughValueCol;
+  if (response === "lead") return "lead_corr_1260";
+  return `corr_${response}_1260` as PassthroughValueCol;
 }
 
 /** The calendar-year-to-date column of one response — null for the

@@ -7,11 +7,15 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "downloads_daily"
+    "builds.stock",
+    "downloads.etf.sse.trend",
+    "downloads.etf.szse.trend",
+    "downloads.margin.sse",
+    "downloads.margin.szse"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 21:00 nightly chain (builds_daily loop order)",
+  "schedule": "every A-share trading date, after builds.stock (PE aggregation over stock_basic_stats) + its own daily downloads (etf trend sse/szse, margin sse/szse) in the 21:00 nightly chain (builds_daily loop order)",
   "notes": "--force truncates etf_identity CASCADE — builds.etf.feeder_nav must reload the feeder rows right after; refreshes the ETF board-tag mixes.",
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.437039+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

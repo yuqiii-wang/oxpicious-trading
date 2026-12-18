@@ -36,7 +36,7 @@
   "9": {
     "script": "downloads.macro.us_index.archive",
     "can_be_parallel": false,
-    "note": "one-time full-history (2020+) US equity index archive (SPX/IXIC/DJI via sina -> tencent -> eastmoney); daily incremental runs in downloads_daily"
+    "note": "trend/archive split 2026-12-17 (formerly the daily's embedded --full mode): the US equity index deep-history archive [range.start, today - recent_years] per the static.download_range 'archive' row (currently 2018-01-01 -> today-1y; SPX/IXIC/DJI via sina -> tencent -> eastmoney); one instrument chunk per index, the present-data span probe stops covered instruments at zero requests; the daily downloads.macro.us_index keeps the trend tail (tencent_daily -> sina_quote -> sina_tail)"
   },
   "10": {
     "script": "downloads.macro.usd_index.archive",
@@ -72,5 +72,65 @@
     "script": "downloads.macro.us_short_rate.archive",
     "can_be_parallel": false,
     "note": "one-time full-history (2018+) US overnight-rates archive (NY Fed SOFR per-year search spans -> FRED SOFR/IORB per-year CSVs into temps/us_short_rate/); daily incremental runs in downloads_daily"
+  },
+  "17": {
+    "script": "downloads.margin.sse.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the SSE margin deep-history archive [range.start, today - recent_years] per the static.download_range 'archive' row (currently 2018-01-01 -> today-1y); one date chunk per business day in the monitor.non_daily_progress ledger, oldest-first; the daily downloads.margin.sse keeps the recent window"
+  },
+  "18": {
+    "script": "downloads.margin.szse.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the SZSE margin deep-history archive [range.start, today - recent_years]; one year chunk per calendar year; the daily downloads.margin.szse keeps the recent window"
+  },
+  "19": {
+    "script": "downloads.options.sse.risk.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the SSE options risk deep-history archive [range.start, today - recent_years] (listing-CSV bound inherited); one year chunk per calendar year; the daily downloads.options.sse.risk keeps the recent window"
+  },
+  "20": {
+    "script": "downloads.bond.shibor.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the SHIBOR/LPR/repo-fixings deep-history archive [range.start, today - recent_years]; one year chunk per calendar year, closed years cost ~1 request per data type; the daily downloads.bond.shibor keeps the recent window"
+  },
+  "21": {
+    "script": "downloads.bond.chinabond.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the ChinaBond yield-curve deep-history archive [range.start, today - recent_years]; one year chunk per calendar year, closed years cost ~1 request per curve; the daily downloads.bond.chinabond keeps the recent window"
+  },
+  "22": {
+    "script": "downloads.bond.chinamoney.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the ChinaMoney repo-fixing deep-history archive [range.start, today - recent_years]; one year chunk per calendar year, closed years cost ~1 request; the daily downloads.bond.chinamoney keeps the recent window"
+  },
+  "23": {
+    "script": "downloads.index.csindex.price.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the CSIndex price deep-history archive [range.start, today - recent_years]; one code chunk per index (~500) — one ranged export per code into {code}_from2020.xlsx + the {code}_history.csv merge; paced at the configured 20s/export so it grinds over many chain passes; the daily downloads.index.csindex.price keeps the 1m trend sweep"
+  },
+  "24": {
+    "script": "downloads.macro.gold_silver.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the macro daily-bars deep-history seed (the full-series sources serve inception-to-date per request, so the seed pass is one ~14-request walk); one instrument chunk per series; the daily downloads.macro.gold_silver keeps the nightly refresh"
+  },
+  "25": {
+    "script": "downloads.macro.pboc.stats.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-15: the PBoC monthly-statistics deep-history archive [range.start, today - recent_years]; one year chunk per calendar year via the URL-keyed year-archive scraping; the monthly downloads.macro.pboc.stats keeps the trend window's years"
+  },
+  "26": {
+    "script": "downloads.index.bse.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-17 (user-directed 'let split archive vs trend as two processes', formerly the daily fetcher): the one-time BSE index history seed (temps/bse_index_archive, 899050 / 899601) — the endpoints always return the full daily series, so the seed is the same 2-request walk and its once window closed on the first normal exit; the daily downloads.index.bse (downloads_daily step 23) keeps each session's final row landing"
+  },
+  "27": {
+    "script": "downloads.index.cnindex.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-17 (user-directed 'let split archive vs trend as two processes', formerly the daily fetcher): the one-time CNI index history seed (temps/cnindex_archive, 399303 / 399310 / 399311 — the only source covering them) — the hq.cnindex.com.cn API always returns the full series, so the seed is the same 3-request walk and its once window closed on the first normal exit; the daily downloads.index.cnindex (downloads_daily step 22) keeps each session's final row landing"
+  },
+  "28": {
+    "script": "downloads.macro.pboc.repo_news.archive",
+    "can_be_parallel": false,
+    "note": "trend/archive split 2026-12-17 (user-directed 'let split archive vs trend as two processes'): the PBoC repo-news deep-history archive [range.start, today - recent_years] per the static.download_range 'archive' row (currently 2018-01-01 → today-1y); one source chunk per category corpus (omo_transaction / outright_repo) — the daily's list walk forward from the archive start until meeting present data (the announcement cache keeps covered days request-free); the daily downloads.macro.pboc.repo_news keeps the trend window's latest missing dates"
   }
 }

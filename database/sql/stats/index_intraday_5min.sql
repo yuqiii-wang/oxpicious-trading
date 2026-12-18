@@ -35,3 +35,10 @@ COMMENT ON COLUMN stats.index_intraday_5min.change             IS 'Absolute chan
 COMMENT ON COLUMN stats.index_intraday_5min.change_pct         IS 'Percentage change from the bar''s open (%).';
 CREATE INDEX IF NOT EXISTS idx_index_intraday_5min_date
     ON stats.index_intraday_5min (date);
+
+-- The stream-progress read path: date-first with time next keeps the
+-- per-date MAX(time) tail probe a per-partition backward Limit-1
+-- index-only probe instead of a day-wide scan (no exchange column on
+-- this table; the slow-SQL audit 2026-12-14).
+CREATE INDEX IF NOT EXISTS idx_index_intraday_5min_date_time
+    ON stats.index_intraday_5min (date, "time", code);

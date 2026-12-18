@@ -52,6 +52,42 @@ export const TREND_ACCENTS: Record<TrendType, string> = {
 /** The trend-spans record as the API returns it (label -> spans). */
 export type TrendSpansRecord = Record<string, TrendSpan[]>;
 
+/**
+ * The Trend section's SECOND row — which spans of a picked phase shade,
+ * by the span's CONTINUATION PERIOD rank within the code's own
+ * same-phase spans of the window (the API's rank_pct, cume_dist over
+ * span_days; ties ride together):
+ *   all     — every span shades (the default);
+ *   top     — the top 20% longest continuation periods only
+ *             (rank_pct >= TREND_TOP_PCT_CUTOFF) — the extreme spells;
+ *   regular — the remaining 80% (rank_pct below the cutoff).
+ */
+export type TrendSpanFilter = "all" | "top" | "regular";
+
+/** The canonical 2nd-row buttons (label reads "pct shown"). */
+export const TREND_SPAN_FILTERS: readonly { key: TrendSpanFilter; label: string }[] = [
+  { key: "all", label: "100% all" },
+  { key: "top", label: "20% top" },
+  { key: "regular", label: "80% regular" },
+];
+
+/** The top-quintile cutoff on rank_pct (top 20% longest periods). */
+export const TREND_TOP_PCT_CUTOFF = 0.8;
+
+/** The spans of one phase that shade under the filter (all → verbatim). */
+export function filterTrendSpans(
+  spans: TrendSpan[] | undefined,
+  filter: TrendSpanFilter,
+): TrendSpan[] {
+  if (!spans) return [];
+  if (filter === "all") return spans;
+  return spans.filter((s) =>
+    filter === "top"
+      ? s.rank_pct >= TREND_TOP_PCT_CUTOFF
+      : s.rank_pct < TREND_TOP_PCT_CUTOFF,
+  );
+}
+
 /** Translucent shade fill per trend (the shared graded palette). */
 export const TREND_SHADES: Record<TrendType, string> = {
   top: TREND_SHADE_COLORS.top,

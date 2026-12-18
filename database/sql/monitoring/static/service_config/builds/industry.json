@@ -7,11 +7,13 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "downloads_daily"
+    "builds.index",
+    "builds.stock",
+    "builds.etf"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 21:00 nightly chain (builds_daily loop order)",
-  "notes": "Aggregates index baseline OHLC across member indices per industry — must run AFTER builds.index.",
+  "schedule": "every A-share trading date, after builds.index (index basics/valuation/identity/composition) + builds.stock (stock_liquidity_margin) + builds.etf (etf_liquidity_margin — the aggregation_src=1 ETF turnover arm since 2026-12-18) in the 21:00 nightly chain (builds_daily loop order)",
+  "notes": "Aggregates index baseline OHLC across member indices per industry — must run AFTER builds.index; since 2026-12-18 also writes per-aggregation_src margin rows (stock/etf/all), so builds.etf gates it too.",
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.496964+00:00"
+  "updated_at": "2026-12-18T00:00:00.000000+00:00"
 }

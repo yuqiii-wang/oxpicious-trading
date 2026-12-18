@@ -14,6 +14,17 @@ line) on the ETF page's Linked Feeder ETFs row-click expansion.
 Usage:
   python -m builds.fund            # incremental (per-code max-date append)
   python -m builds.fund --force    # truncate stats.fund_nav + full reload
+  python -m builds.fund --archive  # full source-vs-DB comparison repair
+
+With --archive (user-directed 2026-12-16, _common.archive_compare): the
+staged NAV csvs are compared against stats.fund_nav over the FULL
+history — every (date, code) pair missing from the table anywhere in
+history plus every shared pair whose staged nav/cum_nav/day_pct diverged
+from the stored row (6-dp tolerance) is loaded through the normal
+upsert path. DB-only rows are reported, never deleted. Rows the write
+contract drops (null nav — the column is NOT NULL) stay outside the
+comparison so the plan converges. Mutually exclusive with --force
+(validated centrally).
 """
 from __future__ import annotations
 
@@ -85,6 +96,9 @@ class FundBuild(DataBuild):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        # --archive (user-directed 2026-12-16): the repair run mode — its
+        # --force conflict is validated centrally in DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
 
     async def run(self) -> None:
         all_df = load_nav_frames()
@@ -102,6 +116,54 @@ class FundBuild(DataBuild):
                 await conn.execute("TRUNCATE TABLE stats.fund_nav")
                 write_df = all_df
                 logger.info("    [DB] truncated stats.fund_nav (force)")
+            elif self.args.archive:
+                # --archive (user-directed 2026-12-16): the staged NAV csvs
+                # are compared against stats.fund_nav over the FULL history
+                # and exactly the missing ∪ divergent (date, code) pairs are
+                # loaded — the per-code max-date cutoff append is replaced
+                # by the plan. DB-only rows are reported by the plan, never
+                # deleted.
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+                from _common.df_utils import to_dt64
+
+                logger.info("\n    [ARCHIVE] comparing temps/fund_nav csvs vs "
+                            "stats.fund_nav over the FULL history …")
+                # The comparison's date key as datetime64 (the staged reads
+                # are dtype=str; to_dt64 = the engine's own normalization).
+                # ARRAY form: to_dt64's Series return mis-aligns on a
+                # non-default index under cudf.pandas (see the note in
+                # archive_compare._normalize_source_frame) — assign the
+                # ndarray positionally.
+                all_df["date"] = to_dt64(all_df["date"].to_numpy(),
+                                         unit="ns")
+                # Rows the write contract drops (null nav — the column is
+                # NOT NULL, _to_write_rows drops them) stay outside the
+                # source so a nav-less staged pair can never re-flag.
+                all_df = all_df[pd.to_numeric(
+                    all_df["nav"], errors="coerce").notna()].reset_index(
+                    drop=True)
+                comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda: all_df,
+                        key_cols=("date", "code"),
+                        value_cols=("nav", "cum_nav", "day_pct"),
+                        label="temps/fund_nav csvs",
+                    ),
+                    target_table="stats.fund_nav",
+                    conn=conn,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                if plan.is_noop:
+                    logger.info("    [ARCHIVE] stats.fund_nav matches its "
+                                "source — nothing to compute")
+                    return
+                write_df = comparison.filter_recompute(all_df)
+                logger.info(f"    [ARCHIVE] plan → {len(write_df):,} row(s) "
+                            "to restate")
             else:
                 max_rows = await conn.fetch(
                     "SELECT code, max(date) AS max_date FROM stats.fund_nav GROUP BY code")

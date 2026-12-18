@@ -48,12 +48,24 @@ With --date YYYY-MM-DD: single-date forced rebuild — the date is processed
 even when already in the DB (existing rows refreshed via the normal upsert
 write paths; no truncation, no deletes). Mutually exclusive with --force.
 
+With --archive (user-directed 2026-12-16): the archive repair mode
+(_common.archive_compare) — ALL source CSVs are read (no missing-date
+gate, no purge) and compared against the target tables over the FULL
+history: stats.etf_basic_stats (staged OHLCV), stats.etf_liquidity_margin
+(staged volume + margin columns), and stats.sec_composition (per-
+constituent weights). Every missing/divergent record anywhere in history
+is recomputed through the normal upsert write path, each planned code
+from its earliest affected date onward (MAs / corp-action adjustment are
+path-dependent); db-only rows are reported, never deleted. Mutually
+exclusive with --force / --date.
+
 Usage:
   python -m builds.etf
   python -m builds.etf --start-date 2024-01-01 --end-date 2025-06-30
   python -m builds.etf --force
   python -m builds.etf --date 2025-06-27          (force-rebuild this one date)
   python -m builds.etf --code 159919              (single-ETF test filter, bare code)
+  python -m builds.etf --archive                  (full source-vs-DB repair)
 """
 
 from _common.data_build import DataBuild
@@ -71,6 +83,11 @@ class EtfBuild(DataBuild):
     def add_arguments(self, parser) -> None:
         self.add_date_range_args(parser)
         self.add_code_arg(parser)
+        # --archive (the source-vs-DB repair run mode; user-directed
+        # 2026-12-16) — the flag's usage contract (--force/--date
+        # exclusion) is validated centrally in DataPipeline.parse_argv;
+        # EtfPipeline consumes args.archive like the other run modes.
+        self.add_archive_arg(parser)
         parser.add_argument("--analyze", action="store_true",
                             help="ANALYZE the ETF tables after the write passes — "
                                  "refreshes planner statistics that bulk writes leave "

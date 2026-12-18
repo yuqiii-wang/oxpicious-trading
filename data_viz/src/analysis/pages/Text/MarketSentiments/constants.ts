@@ -7,9 +7,8 @@ import {
   fetchMarketBetaThemes,
   fetchMovAveSpreadStrategyThemes,
   fetchMovAveSpreadThemes,
-  fetchNewsStrategyThemes,
-  fetchNewsThemes,
 } from "@/lib/api-client";
+import { NEWS_NAV_SOURCE } from "@/shared/components/sec-nav";
 
 /** Nav trees endpoints per sec_type — the classification pick scopes chart
  *  shades AND the feed:
@@ -36,10 +35,7 @@ export const THEMES_SOURCES = {
     themes: (exchange: string | null) => fetchMovAveSpreadThemes("industry", exchange),
     strategyThemes: (exchange: string | null) => fetchMovAveSpreadStrategyThemes("industry", exchange),
   },
-  text: {
-    themes: () => fetchNewsThemes(),
-    strategyThemes: () => fetchNewsStrategyThemes(),
-  },
+  text: NEWS_NAV_SOURCE,
 };
 
 /** Market mode: the feed-scope hypes & drains fetch uses the SAME defaults

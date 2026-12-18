@@ -16,7 +16,6 @@ import requests
 from downloads._common import (
     MIN_VALID_BYTES,
     COMMON_BASE_HEADERS,
-    DEFAULT_START_DATE,
     ChunkCoverage,
     DownloadJob,
     AntiBotProxy,
@@ -33,6 +32,7 @@ from downloads._common import (
     stabilize_open_chunk,
     ChunkDownloadPlanItem,
     RunStats,
+    load_archive_range,
 )
 
 from _common.service_heartbeat import eod_hour_for
@@ -226,8 +226,11 @@ class ChinamoneyDownload(DownloadJob):
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
-            "--start-date", default=DEFAULT_START_DATE,
-            help="window start (default: the family's 2020-01-01 anchor)")
+            "--start-date", default=None,
+            help="window start (default: the TREND window start — today − "
+                 "ARCHIVE_RECENT_YEARS + 1 day, from the static.download_range "
+                 "'archive' row; the deep history is the once archive's, "
+                 "downloads.bond.chinamoney.archive)")
         parser.add_argument(
             "--end-date", default=None,
             help="window end (default: today)")
@@ -239,20 +242,30 @@ class ChinamoneyDownload(DownloadJob):
         self,
         *,
         out_root: Optional[str] = None,
-        start_date: Optional[str] = DEFAULT_START_DATE,
+        start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         lookback_years: int = 3,
         chunk_months: int = MAX_CHUNK_MONTHS,
         sleep_sec: Optional[float] = None,
         db_table: Optional[str] = "stats.debt_calendar",
     ) -> dict:
-        """One fetch cycle, incremental by CONTENT (ChunkCoverage): a
+        """One fetch cycle — the TREND half (trend/archive split
+        2026-12-15): the default window is the trend window
+        ``(today - ARCHIVE_RECENT_YEARS, today]`` — the latest missing
+        dates (resolved from the ``static.download_range`` 'archive' row);
+        the deep history is the once archive's
+        (``downloads.bond.chinamoney.archive``).
+
+        Incremental by CONTENT (ChunkCoverage): a
         request goes out only for a chunk that still owes a date — a
         session of ``db_table`` (the debt family's own calendar) no chunk
         holds, or the newest session the source may have published. The
         current year keeps ONE chunk file across runs
         (stabilize_open_chunk), so a refresh overwrites it."""
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "chinamoney", out_root)
+
+        if start_date is None:
+            start_date = load_archive_range().recent_start().isoformat()
 
         _start, _end = parse_date_window(
             end_date=end_date,
@@ -418,7 +431,7 @@ class ChinamoneyDownload(DownloadJob):
     def run(self) -> None:
         args = self.args
         logger.info(self.download_frr(
-            start_date=args.start_date if args else DEFAULT_START_DATE,
+            start_date=args.start_date if args else None,
             end_date=args.end_date if args else None,
             lookback_years=args.lookback_years if args else 3,
         ))

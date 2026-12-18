@@ -19,9 +19,9 @@ from typing import Dict, List, Optional
 import requests
 
 from downloads._common import (
-    DEFAULT_START_DATE,
     DownloadJob,
     last_business_day,
+    load_archive_range,
     service_urls,
 )
 from downloads._common.exchanges.szse import (
@@ -90,14 +90,14 @@ class SzseMarginDownload(DownloadJob):
         self,
         out_root: Optional[str] = None,
         end_date: Optional[str] = None,
-        start_date: str = DEFAULT_START_DATE,
+        start_date: Optional[str] = None,
         report_types: Optional[List[str]] = None,
         sleep_sec: Optional[float] = None,
         session: Optional[requests.Session] = None,
     ) -> dict:
         """
-        Download SZSE margin (融资融券) data day by day, covering both the
-        market-wide summary and per-security detail report.
+        Download SZSE margin (融资融券) data day by day — the TREND half,
+        covering both the market-wide summary and per-security detail report.
 
         Pacing (sleep/jitter/timeouts/anti-bot toggles) resolves from the
         ``downloads.margin.szse`` external_request_config JSON row; an explicit
@@ -106,8 +106,11 @@ class SzseMarginDownload(DownloadJob):
         Uses CATALOGID=1837_xxpl from
         https://www.szse.cn/disclosure/margin/margin/index.html with ``txtDate``
         set to the target business date per request, walking backwards from
-        *end_date* until *start_date* (default: DEFAULT_START_DATE in
-        _download_commons, currently 2020-01-01).
+        *end_date* until *start_date* (default: the TREND window start —
+        today − ARCHIVE_RECENT_YEARS + 1 day, resolved from the
+        ``static.download_range`` 'archive' row; the deep history
+        ``[range.start, today - ARCHIVE_RECENT_YEARS]`` is the once archive's,
+        ``downloads.margin.szse.archive``).
 
         ``report_types`` defaults to ``["summary", "detail"]``:
 
@@ -129,6 +132,9 @@ class SzseMarginDownload(DownloadJob):
             effective_end_date = last_business_day(date.today()).isoformat()
         else:
             effective_end_date = end_date
+
+        if start_date is None:
+            start_date = load_archive_range().recent_start().isoformat()
 
         if report_types is None:
             security_types = None

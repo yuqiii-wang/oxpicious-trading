@@ -1,4 +1,6 @@
-"""download.macro.pboc.stats — Download PBoC statistical xls files (2020 → latest).
+"""download.macro.pboc.stats — Download PBoC statistical xls files
+(the TREND window's years → latest; the deep history is the once archive
+``downloads.macro.pboc.stats.archive``).
 
 Source: https://www.pbc.gov.cn/diaochatongjisi/116219/116319/index.html
         (调查统计司 → 统计数据 → 社会融资规模 / 货币统计概览)
@@ -41,12 +43,16 @@ the 2026-08-15 download). Settled years (older than the living window) are
 still skipped by presence.
 
 Usage:
-    python -m downloads.macro.pboc.stats                    # full backfill 2020→latest
+    python -m downloads.macro.pboc.stats                    # trend window (recent years) → latest
     python -m downloads.macro.pboc.stats --latest-only      # current year only
     python -m downloads.macro.pboc.stats --start-year 2024  # 2024→latest
     python -m downloads.macro.pboc.stats --sleep-sec 30     # faster (less safe)
     python -m downloads.macro.pboc.stats --force            # re-download even if cached
     python -m downloads.macro.pboc.stats --no-convert-csv   # skip xls→csv conversion
+
+(The deep-history backfill — the range start → today − ARCHIVE_RECENT_YEARS
+— is the once archive ``downloads.macro.pboc.stats.archive``; the range
+resolves from the ``static.download_range`` 'archive' row.)
 
 The entry point is the :class:`PbocStatsDownload` DownloadJob — the former
 ``main()`` body is its ``run()`` (argparse moved to ``add_arguments``, the
@@ -72,6 +78,7 @@ from downloads._common import (
     setup_logger,
     resolve_out_dir,
     sleep_sec_for,
+    load_archive_range,
 )
 
 from _common.non_daily_progress import ChunkPlan, ChunkProgressSync
@@ -153,7 +160,7 @@ class PbocStatsDownload(DownloadJob):
     unchanged bodies; the scraping pipeline is the PbocStatsScraper held in
     ``__init__``."""
 
-    description = "Download PBoC statistical xls files (2020 → latest)"
+    description = "Download PBoC statistical xls files (trend window → latest)"
     component = "pboc_stats"
 
     def __init__(self) -> None:
@@ -184,8 +191,12 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
-            "--start-year", type=int, default=2020,
-            help="First year to download (inclusive). Default: 2020",
+            "--start-year", type=int, default=None,
+            help="First year to download (inclusive). Default: the TREND "
+                 "window start year (today − ARCHIVE_RECENT_YEARS + 1 day, "
+                 "from the static.download_range 'archive' row); the deep "
+                 "history is the once archive's "
+                 "(downloads.macro.pboc.stats.archive)",
         )
         parser.add_argument(
             "--end-year", type=int, default=None,
@@ -527,14 +538,20 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
         self,
         *,
         out_root: Optional[str] = None,
-        start_year: int = 2020,
+        start_year: Optional[int] = None,
         end_year: Optional[int] = None,
         latest_only: bool = False,
         sleep_sec: Optional[float] = None,
         force: bool = False,
         convert_csv: bool = True,
     ) -> dict:
-        """Download PBoC statistical xls files.
+        """Download PBoC statistical xls files — the TREND half (trend/
+        archive split 2026-12-15): the default window is the trend
+        window's years (today − ARCHIVE_RECENT_YEARS + 1 day → today,
+        resolved from the ``static.download_range`` 'archive' row); the
+        deep history is the once archive's
+        (``downloads.macro.pboc.stats.archive``). The living years
+        (current + prior) re-scrape for newer publications either way.
 
         Args:
             out_root: Override output directory root.
@@ -563,6 +580,9 @@ for downloads.macro.pboc.stats (request_type curl_cffi).
 
         if end_year is None:
             end_year = date.today().year
+
+        if start_year is None:
+            start_year = load_archive_range().recent_start().year
 
         if latest_only:
             start_year = end_year

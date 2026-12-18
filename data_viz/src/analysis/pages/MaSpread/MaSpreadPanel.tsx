@@ -68,6 +68,7 @@ import { syncTipTo } from "@/shared/charts/tooltipSync";
 import {
   shortLabel,
   type MomentumTerm,
+  type TrendSpanFilter,
 } from "./chartOption";
 import { useMaSpreadData } from "./hooks/useMaSpreadData";
 import { useTrendSpans } from "./hooks/useTrendSpans";
@@ -223,7 +224,7 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   >(null);
 
   // Market Regimes spans fetch (once per code, on the first regime pick).
-  const { regimeSpans, regimesLoading, ensureSpans } = useRegimeSpans(code, secType);
+  const { regimeSpans, regimesLoading, ensureSpans, waitAudit } = useRegimeSpans(code, secType);
 
   // The six shade families — state + toggles + fetch-through handlers and
   // the single-slot exclusivity (hooks/useShadeFamilies; the destructured
@@ -262,6 +263,22 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   // Trend-phase spans (analysis.trend_days) — the picked phases' shade
   // source and the tooltip's per-date trend readout.
   const trendSpans = useTrendSpans(code, secType);
+  // The Trend 2nd row's data readiness: spans landed AND at least one
+  // phase carries spans (a fetched-but-empty record is "not available"
+  // — the row shows its buttons disabled, user-directed).
+  const trendSpanDataReady =
+    trendSpans != null &&
+    Object.values(trendSpans).some((l) => (l?.length ?? 0) > 0);
+
+  // The Trend section's 2nd row — which spans of a picked phase shade:
+  // "all" (default) / "top" (the 20% longest continuation periods) /
+  // "regular" (the remaining 80%). Filters the shades only — the
+  // tooltip's per-date readout keeps the full spans.
+  const [trendSpanFilter, setTrendSpanFilter] = useState<TrendSpanFilter>("all");
+  // The Market Regimes section's 2nd row — the same span-length filter
+  // grammar over the regime spans (a scalar: clicking a button
+  // auto-unticks the others).
+  const [regimeSpanFilter, setRegimeSpanFilter] = useState<TrendSpanFilter>("all");
 
   // Momentum section state (the row beneath RSI Trends): multi-pick of
   // the fixed anchors + volatility-adaptive terms; the group auto-loads
@@ -466,8 +483,8 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   );
 
   const regimeShades = useMemo(
-    () => buildRegimeShades(regimePicks, regimeSpans),
-    [regimePicks, regimeSpans],
+    () => buildRegimeShades(regimePicks, regimeSpans, regimeSpanFilter),
+    [regimePicks, regimeSpans, regimeSpanFilter],
   );
 
   const derivTrend = useMemo(
@@ -521,8 +538,8 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
   }, [extras.rsiPeriods, rsiTopPct, rsiDays]);
 
   const trendShades = useMemo(
-    () => buildTrendShades(trendPicks, trendSpans),
-    [trendPicks, trendSpans],
+    () => buildTrendShades(trendPicks, trendSpans, trendSpanFilter),
+    [trendPicks, trendSpans, trendSpanFilter],
   );
 
   // ---- Chart option ----------------------------------------------------------
@@ -1058,9 +1075,18 @@ export function MaSpreadPanel({ code, name, secType }: PanelProps) {
             disabled={extrasLoading || regimesLoading}
             loading={regimesLoading}
             regimeSpans={regimeSpans}
+            waitAudit={waitAudit}
+            spanFilter={regimeSpanFilter}
+            onSpanFilter={setRegimeSpanFilter}
           />
 
-          <TrendSection trendPicks={trendPicks} onToggle={toggleTrendPick} />
+          <TrendSection
+            trendPicks={trendPicks}
+            onToggle={toggleTrendPick}
+            spanFilter={trendSpanFilter}
+            onSpanFilter={setTrendSpanFilter}
+            spansReady={trendSpanDataReady}
+          />
 
           {(pxVolSpeed != null || pxVolVol != null) && (
             <PxVolCaption

@@ -24,8 +24,10 @@
  *   unscoped. The tree's Unclassified bucket (NEWS_UNCLASSIFIED_ID as the
  *   sector_id or industry_id) scopes to the articles whose industry tag is
  *   missing or outside the industry catalog.
- *   keyword search — per term: the GIN-indexed search_tsv (Chinese,
- *   StructBERT-segmented on both sides) OR a raw title/content substring;
+ *   keyword search — per term: the GIN-indexed search_tsv (title A +
+ *   content C, StructBERT-segmented on both sides) via to_tsquery for CJK
+ *   terms and plainto_tsquery for ASCII terms; raw title/content ILIKE only
+ *   when a term has no letters/digits or query segmentation fails.
  *   ALL terms must hit (AND) unless searchAny ORs them.
  *   default exclusions — articles whose digestion flagged is_fake_news and
  *   rows whose ORIGIN (source, author-coalesced) is blocklisted in
@@ -296,32 +298,36 @@ async function buildFilterSql(
   // Default exclusions (fake verdicts + blocked origins) — see
   // defaultExclusionSql; includeFake / includeBlocked opt out.
   clauses.push(...defaultExclusionSql("n", filters));
-  // Keyword search: every term must hit the GIN-indexed search_tsv (the
-  // StructBERT-segmented full-text vector — the recall path for Chinese,
-  // which raw ILIKE tokens can't segment) OR title/content as a raw
-  // substring (the pre-GIN path, kept for substrings inside segmented
-  // words and for the segmentation-degraded fallback). AND across terms,
-  // or — with searchAny — a single clause matching ANY term (OR across
-  // terms). Query segmentation comes from the shared CLI via
-  // search-query.service (cached per search string).
+  // Keyword search: per term, the GIN-indexed search_tsv (StructBERT-segmented
+  // title weight A + content weight C). Pure-ASCII/alnum terms (which
+  // segmentSearchTerms skips because PG's 'simple' config indexes them
+  // natively) use plainto_tsquery('simple', term) on the same GIN index. Raw
+  // title/content ILIKE is used ONLY as the fallback when CJK segmentation
+  // fails or a term carries no letters/digits: an OR ILIKE arm beside
+  // search_tsv defeats ix_news_search_tsv_gin and forces a full sequential
+  // scan (~150–800ms vs ~5–25ms via GIN). AND across terms, or — with
+  // searchAny — OR across terms.
+  const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
   const terms = splitSearchTerms(filters.search);
   if (terms.length > 0) {
     const segmented = await segmentSearchTerms(terms.join(" "));
     const termClauses = terms.map((term, i) => {
-      params.push(`%${term}%`);
-      const p = `$${params.length}`;
       const tokens = segmented?.[i];
-      if (!tokens) {
-        return `(n.title ILIKE ${p} OR n.content ILIKE ${p})`;
-      }
-      params.push(tokens);
-      const q = `$${params.length}`;
-      return (
+      if (tokens) {
+        params.push(tokens);
+        const q = `$${params.length}`;
         // tokens = the per-term to_tsquery predicate (search-query.service —
         // the join-aware compound clause)
-        `(n.search_tsv @@ to_tsquery('simple', ${q})` +
-        ` OR n.title ILIKE ${p} OR n.content ILIKE ${p})`
-      );
+        return `n.search_tsv @@ to_tsquery('simple', ${q})`;
+      }
+      if (!CJK_RE.test(term) && /[A-Za-z0-9]/.test(term)) {
+        params.push(term);
+        const q = `$${params.length}`;
+        return `n.search_tsv @@ plainto_tsquery('simple', ${q})`;
+      }
+      params.push(`%${term}%`);
+      const p = `$${params.length}`;
+      return `(n.title ILIKE ${p} OR n.content ILIKE ${p})`;
     });
     clauses.push(
       filters.searchAny && termClauses.length > 1

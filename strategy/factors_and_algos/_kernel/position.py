@@ -1,9 +1,7 @@
-"""PositionTrack — the POSITION today kernel's rolling position state.
+"""PositionTrack — the POSITION dim's rolling position state.
 
 The strategy's own HELD POSITION, stored bar by bar as the engine's book
-would hold it (2026-12-13, user-directed "one position kernel (store a
-rolling position that on low position to encourage buy, otherwise
-discourage buy but more sell)"):
+would hold it:
 
   - the POSITION is the book entering the bar — the lots held after the
     previous bar's trade (one lot = one full-confidence BUY = 100 qty
@@ -13,10 +11,33 @@ discourage buy but more sell)"):
     one full lot (:data:`FULL_LOT`) and the largest position the
     strategy held over the trailing ``window`` bars (the standard year).
     The position level is ``2 × lots / reference − 1`` clipped to
-    [-1, 1]: empty reads -1, the reference reads +1;
-  - the level is the kernel's tilt: ``tilt = -weight × level`` — a LOW
-    position tilts towards buying (and away from selling), a HIGH one
-    towards selling (and away from buying).
+    [-1, 1]: empty reads -1, the reference reads +1.
+
+THE RULE — THE LIGHT SIDE ONLY (2026-12-15, user-directed "Correct
+position kernel" on the Part 35 record of the singleton-strategy-tuning
+skill). The level is the kernel's tilt where the book is LIGHT only:
+``tilt = weight × min(level, 0)`` — a book BELOW the middle of its
+rolling range (the strategy has been net selling) scales a BUY DOWN
+(``1 + tilt``) and a SELL UP (``1 − tilt``); a book at or above the
+middle (``level ≥ 0``, a heavy book) adds nothing. It was
+``tilt = -weight × level`` on both sides (2026-12-13, "on low position
+to encourage buy, otherwise discourage buy but more sell"): a light
+book AMPLIFIED a BUY (×3 at weight 2 on an empty book) and a heavy one
+clamped BUYs to the dust threshold. On 493 indices and in both eras
+that is the wrong way round — a light book is the state with NEGATIVE
+forward returns and a heavy book the best state to hold — so the
+trainer's Stage C lost in-sample monotonically in the weight and never
+shipped the dim (0 trained rows). The corrected rule is the one form
+that reads positive in both eras (Part 35).
+
+THE REFERENCE BOOK IS THE UN-SCALED WALK (two passes). The level at bar
+t is read off the book the engine would hold if this dim were INERT:
+the walk keeps its book with each decision after the CURVE dims' tilt
+only, never with this kernel's own scaling. Read self-consistently (the
+former rule) the smaller re-entry BUYs keep the book light, which keeps
+the BUYs small — a lock-in whose era halves read 185/294 · 220/269
+in-sample against the un-scaled walk's 327/152 · 386/103. Both passes
+run in ONE loop: the scaled confidence at bar t feeds no book.
 
 GATE-CONTROL / AMPLIFICATION-ONLY INVARIANT (2026-12-14):
   The gate kernel has ultimate control over whether a signal triggers.
@@ -29,11 +50,10 @@ GATE-CONTROL / AMPLIFICATION-ONLY INVARIANT (2026-12-14):
       below the dust threshold into a veto.
 
 THE BOOK MIRRORS THE ENGINE (``strategy/_trading/engine.py``,
-``backtest_single_code``) rule for rule, so the state the kernel reads
-is the position the engine itself holds when it replays the scaled
-signals — no second pass, no approximation:
+``backtest_single_code``) rule for rule, so the reference book is the
+position the engine itself would hold if this dim were inert:
 
-  - a bar trades only when its scaled confidence clears the blend's
+  - a bar trades only when its un-scaled confidence clears the blend's
     dust threshold (``tune_signals`` zeroes the rest before the engine);
   - a bar with a missing / non-positive high, low or close never trades,
     and neither does each code's LAST bar (reserved for the final
@@ -42,9 +62,11 @@ signals — no second pass, no approximation:
     only after ``min_holding_period`` bars since that stamp, only into
     a non-empty book, and never as dust (under 0.01 qty units).
 
-The state is SELF-CONSISTENT: the book is updated with the confidence
-AFTER this kernel's own scaling, so the position read at bar t is the
-position the engine holds entering t.
+The walk returns, one entry per frame row, the TOTAL today tilt (the
+curve dims' plus this dim's own light-side term; 0 where nothing fires),
+the REFERENCE book's level at each fired tradable bar (NaN elsewhere)
+and the scaled confidence (0 on a non-tradable bar). The scaled
+confidence at bar t feeds no book — the two passes run in one loop.
 
 THE ROLLING REFERENCE is the sliding-window maximum of a step function
 (the position only changes on trade bars). Past values are kept in a
@@ -140,7 +162,11 @@ def _position_walk_kernel(
 
         decision = base_h[i]
         side = 1.0 if decision > 0.0 else -1.0
-        total = tilt_h[i] - weight * level
+        # THE LIGHT SIDE ONLY: the level counts where the book is below
+        # the middle of its rolling range (tilt = weight × min(level, 0)
+        # — the compiled twin's exact chain); a heavy book adds nothing.
+        light = level if level < 0.0 else 0.0
+        total = tilt_h[i] + weight * light
         mag = abs(decision) * (1.0 + side * total)
         # Gate-control / amplification-only clamp: a today kernel scales
         # a gate-fired decision within [conf_floor, 100.0] on its own
@@ -155,19 +181,27 @@ def _position_walk_kernel(
         level_out[i] = level
         confidence[i] = value
 
-        # ---- the book: the engine's rules on the scaled confidence
+        # ---- the REFERENCE book: the engine's rules on the UN-SCALED
+        # decision — the curve dims' tilt only, never this kernel's own
+        # term (the level is read off the book this dim leaves behind).
+        book_mag = abs(decision) * (1.0 + side * tilt_h[i])
+        if book_mag < conf_floor:
+            book_mag = conf_floor
+        elif book_mag > 100.0:
+            book_mag = 100.0
+        book_value = side * book_mag
         new_lots = lots
-        if mag >= threshold and mag > 0.0:
-            if value > 0.0:
-                new_lots = lots + value / 100.0
+        if book_mag >= threshold and book_mag > 0.0:
+            if book_value > 0.0:
+                new_lots = lots + book_value / 100.0
                 last_buy = i
             elif (
                 last_buy >= 0
                 and (i - last_buy) >= min_hp
                 and lots > 0.0
-                and mag * lots >= _DUST_QTY
+                and book_mag * lots >= _DUST_QTY
             ):
-                new_lots = lots * (1.0 - mag / 100.0)
+                new_lots = lots * (1.0 - book_mag / 100.0)
                 if new_lots < 0.0:
                     new_lots = 0.0
         if new_lots != lots:
@@ -194,10 +228,12 @@ def _encode_code_ids(codes: np.ndarray) -> np.ndarray:
 
 
 class PositionTrack:
-    """Tracks the rolling position and applies the today kernels' tilt.
+    """Keeps the reference book (the un-scaled walk) and scales the fired
+    decisions by the curve dims' tilt plus the position dim's LIGHT-side
+    term.
 
     One instance per blend call (stateless between calls). ``weight`` is
-    the position kernel's weight, ``window`` its rolling reference's
+    the position dim's weight, ``window`` its rolling reference's
     length in bars."""
 
     def __init__(self, weight: float, window: int) -> None:
@@ -283,9 +319,10 @@ class PositionTrack:
         row, ``(tilt, level, confidence)``:
 
           - ``tilt``   — the TOTAL today tilt (the valuation / risk tilt
-            ``tilt`` plus this kernel's own), 0 where no signal fires;
-          - ``level``  — the position level read at the bar [-1, 1],
-            NaN where no signal fires;
+            ``tilt`` plus this dim's own light-side term), 0 where no
+            signal fires;
+          - ``level``  — the REFERENCE book's level read at the bar
+            [-1, 1], NaN where no signal fires;
           - ``confidence`` — the scaled consolidated confidence: the
             gate/history decision ``base`` × (1 + tilt) for a BUY and ×
             (1 − tilt) for a SELL, clamped to ``[conf_threshold, 100]``

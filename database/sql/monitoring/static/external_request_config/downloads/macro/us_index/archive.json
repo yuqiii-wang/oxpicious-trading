@@ -1,0 +1,31 @@
+[
+  {
+    "service": "downloads.macro.us_index.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 300,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 60,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": 600,
+    "settle_sleep_sec": null,
+    "urls": {
+      "sina_us_kline": "https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/var%20t=/US_MinKService.getDailyK",
+      "sina_us_page": "https://finance.sina.com.cn/stock/usstock/",
+      "sina_hq_url": "https://hq.sinajs.cn/list={symbols}",
+      "tencent_kline": "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+      "tencent_quote_page": "https://gu.qq.com/",
+      "eastmoney_kline": "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+      "eastmoney_quote_page": "https://quote.eastmoney.com/globalindex/"
+    },
+    "notes": "US equity index trend/archive split (2026-12-17): the once archive's own pacing row — mirrors downloads.macro.us_index (same sina/tencent/eastmoney kline hosts, same 300s base sleep); the archive source fetches resolve their urls from THIS row (the archive passes its identity into src.fetch), and the deep-history window [range.start, today - recent_years] seeds at the same politeness while the daily keeps the trend tail.",
+    "source_ref": "downloads/macro/us_index/archive.py",
+    "updated_at": "2026-12-17T00:00:00.000000+00:00"
+  }
+]

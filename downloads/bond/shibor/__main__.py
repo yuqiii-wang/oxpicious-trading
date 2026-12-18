@@ -14,7 +14,6 @@ from downloads._common import (
     MIN_VALID_BYTES,
     EMPTY_HTML_MAX_BYTES,
     COMMON_BASE_HEADERS,
-    DEFAULT_START_DATE,
     ChunkCoverage,
     DownloadJob,
     AntiBotProxy,
@@ -35,6 +34,7 @@ from downloads._common import (
     RunStats,
     business_days,
     convert_xlsx_to_csv,
+    load_archive_range,
 )
 
 from _common._holidays_and_weekdays import next_business_day
@@ -454,7 +454,7 @@ class ShiborDownload(DownloadJob):
         self,
         *,
         out_root: Optional[str] = None,
-        start_date: Optional[str] = DEFAULT_START_DATE,
+        start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         lookback_years: int = 3,
         data_types: Optional[List[str]] = None,
@@ -466,6 +466,12 @@ class ShiborDownload(DownloadJob):
         """Former module-level orchestrator — moved verbatim into the job
         class; ``run()`` calls it and logs the returned summary dict.
 
+        TREND half (trend/archive split 2026-12-15): the default window is
+        the trend window ``(today - ARCHIVE_RECENT_YEARS, today]`` — the
+        latest missing dates (resolved from the ``static.download_range``
+        'archive' row); the deep history is the once archive's
+        (``downloads.bond.shibor.archive``).
+
         Incremental by CONTENT (ChunkCoverage): a data type makes a
         request only for a chunk that still owes a date — a session of
         ``db_table`` (the debt family's own calendar) no chunk holds, or
@@ -473,6 +479,9 @@ class ShiborDownload(DownloadJob):
         request. The current year keeps ONE chunk file across runs
         (stabilize_open_chunk), so a refresh overwrites it."""
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "shibor", out_root)
+
+        if start_date is None:
+            start_date = load_archive_range().recent_start().isoformat()
 
         _start, _end = parse_date_window(
             end_date=end_date,

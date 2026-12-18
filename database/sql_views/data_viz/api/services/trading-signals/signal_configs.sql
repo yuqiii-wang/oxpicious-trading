@@ -19,5 +19,8 @@ SELECT {{signal_type_decode}} AS signal_type,
        -- cells trade at a reduced confidence): the menu contract stays
        -- "at least one GATE-PASSING cell"
        AND t.action <> {{wait_code}}
+       -- PLAIN cells only (2026-12-15): a co-fire twin (is_compounding
+       -- TRUE) is an evidence variant of a cell, not another config
+       AND NOT t.is_compounding
      GROUP BY t.signal_type, t.signal_sub_type
      ORDER BY t.signal_type, t.signal_sub_type

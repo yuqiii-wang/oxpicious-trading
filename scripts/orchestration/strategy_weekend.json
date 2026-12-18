@@ -3,6 +3,24 @@
     "script": "strategy.singleton_trading",
     "args": ["--algo", "ad,bollinger,cmf,crowdedness,custom,ma_cross,macd,mfi,momentum,mov_rsi,rebound,rf_break,seesaw,volatility,vwap", "--sec-type", "index"],
     "can_be_parallel": false,
-    "note": "SATURDAY-NIGHT incremental strategy run — the weekend catch-up (separate from on-demand Train Model strategy.factors_and_algos._kernel.train): plain INCREMENTAL missing-date run over the index universe using the IDENTICAL 15-family --algo list (all recorded index signals incl. custom + money-flow + seesaw, with per-code resolved convolution kernels: gate + history + amplify + today kernels) as strategy_daily step 1 (change both together). Catches up Friday's late-arriving bars over the weekend so Monday's nightly starts current. Driven every Saturday night by server_cluster.maintainer.strategy_weekend (20:00 Asia/Shanghai weekend fire group, handed over from weekend_downloads)."
+    "note": "SATURDAY-NIGHT incremental strategy run — the weekend catch-up (separate from on-demand Train Model strategy.factors_and_algos._kernel.train): plain INCREMENTAL missing-date run over the index universe using the IDENTICAL 15-family --algo list (all recorded index signals incl. custom + money-flow + seesaw, with per-code resolved convolution kernels: gate + history + amplify + today kernels) as strategy_daily step 1 (change both together). Catches up Friday's late-arriving bars over the weekend so Monday's nightly starts current. Its tail hook narrows to the WATCH LIST like the nightly (the daily forecast's scope). Driven every Saturday night by server_cluster.maintainer.strategy_weekend (20:00 Asia/Shanghai weekend fire group, handed over from weekend_downloads)."
+  },
+  "2": {
+    "script": "strategy.forecast_next_day",
+    "args": ["--sec-type", "index"],
+    "can_be_parallel": false,
+    "note": "SATURDAY FULL-UNIVERSE next-day ±kσ SCENARIO DECISION register (2026-12-16, user-directed \"set up a weekly task to run full other codes on weekend\"): the WEEKLY FULL pass of the forecast — the daily writers (the singleton tail hook + strategy_daily step 2) cover only the watch list (strategy.watch_list, --codes watch), so the non-watched codes' anchors lag up to a week and THIS step re-forecasts the whole index universe (no --codes = the sec_type's FULL universe resolved at run time) right after the weekend catch-up run. Plain incremental (anchor-current codes skipped; a tier run's force flag only bypasses the not-due skip — the step never purges: forecast history anchors are kept). Measured 2026-12-15: ~2 min for 494 codes (~4 codes/s), all-current no-op ~3s. Same service as strategy_daily steps 2/5/8 (one arrangement verdict covers the tiers; the step tag carries the step number)."
+  },
+  "3": {
+    "script": "strategy.forecast_next_day",
+    "args": ["--sec-type", "stock", "--codes", "important"],
+    "can_be_parallel": false,
+    "note": "SATURDAY FULL IMPORTANT-STOCK next-day ±kσ SCENARIO DECISION register (2026-12-16, user-directed weekly full pass): the daily stock forecast is watch-list scoped (--codes watch), so this step re-forecasts the curated important universe (--codes important -> importance_rank <= 1 in stats.sec_importance_ranks) — the stock universe is never implicit-full (the module refuses it). Plain incremental (no purge). Measured 2026-12-15: 1m53s–3m59s for 355 codes."
+  },
+  "4": {
+    "script": "strategy.forecast_next_day",
+    "args": ["--sec-type", "debt"],
+    "can_be_parallel": false,
+    "note": "SATURDAY FULL DEBT next-day ±kσ YIELD SCENARIO DECISION register (2026-12-16, user-directed weekly full pass): the daily debt forecast is watch-list scoped (--codes watch), so this step re-forecasts the whole standard ChinaBond curve×tenor universe (no --codes). Plain incremental (no purge). Measured 2026-12-15: ~27s for 79 codes."
   }
 }

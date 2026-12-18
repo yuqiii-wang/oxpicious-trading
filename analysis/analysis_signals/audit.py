@@ -56,6 +56,7 @@ import json
 import logging
 
 from _common.labels import (
+    ACTION_CODE,
     ACTION_LABEL,
     REGIME_LABEL,
     SEC_TYPE_CODE,
@@ -129,9 +130,18 @@ def audit_family_rows(label: str, rules_rows: list[dict],
         # reject_eval, whose cells are exactly the is_valid FALSE ones;
         # the no-action marks under their OWN 7000+ sub types ride the
         # same sign convention — both register is_valid FALSE cells),
-        # so the sign reconstructs the rule row's is_valid for the match
-        is_valid = not (h.get("confidence") is not None
-                        and h["confidence"] < 0)
+        # so the sign reconstructs the rule row's is_valid for the match.
+        # A WAIT row is the third is_valid FALSE cell — the UNGATED
+        # observational twin (rule_base's ``ungated``: options_wall's
+        # breach flags) — whose confidence is the cell's unscaled base,
+        # never negative (a wait declines the trigger; it is not advice
+        # against an action, which is what a negative bp says): the
+        # action itself reconstructs its cell's verdict (2026-12-15 — the
+        # sign-only rule flagged every options_wall row at the family's
+        # first run).
+        is_valid = (False if h.get("action") == ACTION_CODE["wait"]
+                    else not (h.get("confidence") is not None
+                              and h["confidence"] < 0))
         key = (h.get("code"), h.get("signal_type"),
                h.get("signal_sub_type"), h.get("action"),
                h.get("is_in_portfolio"), is_valid)

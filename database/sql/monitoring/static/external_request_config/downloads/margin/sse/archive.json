@@ -1,0 +1,26 @@
+[
+  {
+    "service": "downloads.margin.sse.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 5,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 60,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "sse_query_url": "https://query.sse.com.cn/commonSoaQuery.do",
+      "sse_referer": "https://www.sse.com.cn/market/othersdata/margin/sum/"
+    },
+    "notes": "SSE margin trend/archive split (2026-12-15): the once archive's own pacing row — mirrors downloads.margin.sse (same query.sse.com.cn endpoint, same anti-bot toggles); the deep-history grind [range.start, today - recent_years] walks the same 5s base sleep while the daily keeps the recent window.",
+    "source_ref": "downloads/margin/sse/archive.py",
+    "updated_at": "2026-12-15T00:00:00.000000+00:00"
+  }
+]

@@ -6,6 +6,7 @@
 
 -- tables (FK order)
 \ir debt_classification/debt_classification.sql
+\ir download_range/download_range.sql
 \ir docs/docs.sql
 \ir keyword_maps/keyword_maps.sql
 \ir label_dim/label_dim.sql
@@ -23,6 +24,7 @@
 \ir docs/static/40_ui_baselines_live_strategy.sql
 \ir docs/static/50_ui_column_docs.sql
 \ir debt_classification/10_chinabond_curves.sql
+\ir download_range/01_seed_archive.sql
 \ir keyword_maps/05_seed_skip.sql
 \ir keyword_maps/06_seed_components.sql
 \ir keyword_maps/statics/02_seed_industry.sql

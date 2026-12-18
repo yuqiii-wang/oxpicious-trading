@@ -65,6 +65,15 @@ ALL_SOURCES = [
     ai_daily.SOURCE,
 ]
 
+# Direct single-source file loaders (every emitted row's `source` equals its
+# loader name). Excluded by external-news keyword/search_tsv sync queries so
+# Q&A / web-reference rows stored outside these 8 loaders are addressed as
+# one external slice.
+FILE_LOADER_SOURCES = [
+    gov.SOURCE, gov_policy.SOURCE, gov_yaowen.SOURCE, ndrc.SOURCE,
+    pboc.SOURCE_LPR, pboc.SOURCE_OMO, pboc.SOURCE_OMA, zhihu.SOURCE,
+]
+
 # Per-source loader registry (order matters only for log readability).
 LOADERS = {
     gov.SOURCE: gov.load_gov_news,

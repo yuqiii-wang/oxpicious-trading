@@ -6,22 +6,47 @@ from pydantic import BaseModel, Field
 TYPE_AUDIT_TABLE = "analysis_signals.signal_type_audit"
 OVERLAP_AUDIT_TABLE = "analysis_signals.signal_overlap_audit"
 BALANCE_TABLE = "analysis_signals.signal_side_balance"
+COMPOUNDING_AUDIT_TABLE = "analysis_signals.signal_compounding_audit"
+COMPOUNDING_PAIRS_AUDIT_TABLE = "analysis_signals.signal_compounding_pairs_audit"
+VALUATION_AUDIT_TABLE = "analysis_signals.valuation_audit"
+RISK_AUDIT_TABLE = "analysis_signals.risk_audit"
+
+# Every table the run owns (the --force scope delete + the post-run
+# ANALYZE): the three year-grain audits, the two current-state
+# compounding tables and the two continuous per-year audits.
+ALL_AUDIT_TABLES = (
+    TYPE_AUDIT_TABLE,
+    OVERLAP_AUDIT_TABLE,
+    BALANCE_TABLE,
+    COMPOUNDING_AUDIT_TABLE,
+    COMPOUNDING_PAIRS_AUDIT_TABLE,
+    VALUATION_AUDIT_TABLE,
+    RISK_AUDIT_TABLE,
+)
 
 ANALYSIS_NAME = "signal_rules_audit"
 
 DESCRIPTION = (
-    "Signal rules audit over the standalone signal families' history "
-    "(analysis_signals.history_signals standalone trading tier): per "
-    "YEAR per family — trigger-day counts, buy/sell split, code/day "
-    "spread and the share of the period's signal universe "
-    "(signal_type_audit); per YEAR per ORDERED family pair — the "
-    "overlap (of A's trigger days, the fraction B also fired on), the "
-    "chance expectation, the lift, Jaccard and the same/opposite-action "
-    "splits (signal_overlap_audit); with --balance the buy/sell "
-    "side-balance LADDER per series and bar step — cells, gate pass "
-    "rate, fires, the in-sample / ungated / walk-forward edges, the "
-    "even bar and the stance comparison (signal_side_balance). Read by "
-    "the Analysis → Signals → Signal Rules Audit page."
+    "Signal rules audit over ALL the signal rules' history: per YEAR "
+    "per family — trigger-day counts, buy/sell split, code/day spread "
+    "and the share of the period's signal universe (signal_type_audit); "
+    "per YEAR per ORDERED family pair — the overlap (of A's trigger "
+    "days, the fraction B also fired on), the chance expectation, the "
+    "lift, Jaccard and the same/opposite-action splits "
+    "(signal_overlap_audit); per family the COMPOUNDING axis's "
+    "current-state census — co-fire twins beside their plain bearers, "
+    "the twins' latest snapshots and the pair-rule aggregates "
+    "(signal_compounding_audit + signal_compounding_pairs_audit); per "
+    "YEAR the CONTINUOUS valuation / risk rules' month-end forecast "
+    "runs audited for side balance and side separation (valuation_audit "
+    "+ risk_audit); with --balance the buy/sell side-balance LADDER per "
+    "series and bar step — cells, gate pass rate, fires, the "
+    "in-sample / ungated / walk-forward edges, the even bar and the "
+    "stance comparison (signal_side_balance). The census/overlap "
+    "population is history_signals' standalone trading tier UNION the "
+    "custom tier's positive fires (2026-12-16, user-directed: the audit "
+    "covers all the signal rules). Read by the Analysis → Signals → "
+    "Signal Rules Audit page."
 )
 
 # Population contract (standalone trading signals only) lives in the
@@ -106,3 +131,59 @@ BALANCE_SPECS: dict[str, BalanceSpec] = {
         entry_class="MfiEntry", grid_attr="MFI_TAIL_PCTS",
         shipped=(1, 2, 3, 5), extended=_TAIL_EXT, loosen="up"),
 }
+
+
+# ---------------------------------------------------------------------------
+# The CONTINUOUS valuation / risk audits (per-year side balance +
+# separation) — one ContinuousAuditStep per kind
+# ---------------------------------------------------------------------------
+class ContinuousKindSpec(BaseModel):
+    """One continuous tier's audit shape: which kind stamp the shared
+    continuous_runs fetch view stamps its rows with, which audit table
+    the step writes, the rule type/sub column names of that table and
+    the side vocabulary its census/separation columns carry.
+
+    Sides are the tier's positional pair — the POS side is the rule's
+    primary reading (valuation: cheap = valuation_side 0; risk: high =
+    risk_side 0), the NEG side its opposite. sep_pos_share = the share
+    of separable codes where the POS side's mean fwd_high beats the NEG
+    side's; sep_neg_share = the share where the NEG side's mean fwd_low
+    sits below the POS side's. The mean_* columns are the pooled
+    complete-window means per side (fwd_high / fwd_low × pos / neg)."""
+
+    kind: int
+    table: str
+    type_col: str
+    sub_col: str
+    side_pos: int
+    side_neg: int
+    n_pos: str
+    n_neg: str
+    sep_pos_share: str
+    sep_neg_share: str
+    mean_high_pos: str
+    mean_high_neg: str
+    mean_low_pos: str
+    mean_low_neg: str
+
+
+CONTINUOUS_KIND_SPECS: tuple[ContinuousKindSpec, ...] = (
+    ContinuousKindSpec(
+        kind=0, table=VALUATION_AUDIT_TABLE,
+        type_col="valuation_type", sub_col="valuation_sub_type",
+        side_pos=0, side_neg=1,
+        n_pos="n_cheap", n_neg="n_expensive",
+        sep_pos_share="sep_high_share", sep_neg_share="sep_low_share",
+        mean_high_pos="mean_high_cheap", mean_high_neg="mean_high_expensive",
+        mean_low_pos="mean_low_cheap", mean_low_neg="mean_low_expensive",
+    ),
+    ContinuousKindSpec(
+        kind=1, table=RISK_AUDIT_TABLE,
+        type_col="risk_type", sub_col="risk_sub_type",
+        side_pos=0, side_neg=1,
+        n_pos="n_high", n_neg="n_low",
+        sep_pos_share="sep_high_share", sep_neg_share="sep_low_share",
+        mean_high_pos="mean_high_high", mean_high_neg="mean_high_low",
+        mean_low_pos="mean_low_high", mean_low_neg="mean_low_low",
+    ),
+)

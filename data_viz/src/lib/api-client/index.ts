@@ -162,7 +162,7 @@ export {
 } from "./analysis-ma-spread";
 
 
-export { fetchMarketRegimeSpans } from "./analysis-market-regimes";
+export { fetchMarketRegimeSpans, fetchMarketRegimeWaitAudit } from "./analysis-market-regimes";
 
 export {
   fetchPeChart,
@@ -196,6 +196,11 @@ export {
   fetchRiskCurves,
   fetchRiskPerformance,
 } from "./analysis-signals-risks";
+
+export {
+  fetchTrendRegimesRules,
+  fetchTrendRegimesSeries,
+} from "./analysis-signals-trend-regimes";
 
 export {
   fetchMarketCrowdednessCodes,
@@ -311,7 +316,20 @@ export {
 } from "./analysis-corr-offsets";
 
 export {
+  fetchRiseFallDaily,
+  fetchRiseFallLegs,
+  fetchRiseFallReliefs,
+  fetchRiseFallClose,
+  fetchRiseFallCodes,
+  runRiseFallRefresh,
+  RISE_FALL_RUN_TAG,
+} from "./analysis-rise-fall";
+
+export {
   fetchSignalAuditMeta,
+  fetchSignalCompoundingAudit,
+  fetchSignalCompoundingPairs,
+  fetchSignalContinuousAudit,
   fetchSignalTypeSummary,
   fetchSignalOverlap,
   fetchSignalSideBalance,
@@ -399,6 +417,9 @@ export {
   type TradingSignalHistoryResponse,
   type SignalRule,
   type SignalRuleParams,
+  type SignalCompounding,
+  type SignalCompoundingPair,
+  type SignalCompoundingPopulation,
   type SignalRuleDocument,
   type SignalRulesResponse,
   type SignalPortfolio,
@@ -434,6 +455,9 @@ export type {
   TrainTrialRow,
   TrainInfoResponse,
   KernelPayload,
+  ContinuousDimRow,
+  ContinuousDimsVerdict,
+  HistoryDescriptorName,
   CalmarBundle,
   GateBlock,
   GateUncertainty,
@@ -441,6 +465,8 @@ export type {
   TrainDiagnostics,
   TrainReport,
   TrainStageBlock,
+  WalkForwardBlock,
+  WalkForwardFold,
   RunHistoryItem,
   RunHistoryResponse,
   ForecastNextDayResponse,
@@ -451,6 +477,10 @@ export {
   DEFAULT_STRATEGY_SELECTION,
   DEFAULT_FAULT_TOLERANCE,
   KERNEL_WEIGHT_LEVELS,
+  SIGNAL_WEIGHT_LEVELS,
+  HISTORY_DESCRIPTOR_NAMES,
+  SEARCHED_HISTORY_DESCRIPTOR_NAMES,
+  DEFAULT_HISTORY_DESCRIPTOR,
   ftSuffix,
   selectionToStrategyName,
   serializeSelection,
@@ -479,12 +509,21 @@ export {
 export {
   fetchPortfolioNav,
   fetchPortfolioPerformance,
+  addPortfolioWatchItem,
+  removePortfolioWatchItem,
   PORTFOLIO_CATEGORY_CODES,
+  PORTFOLIO_CATEGORY_LABELS,
+  PORTFOLIO_CATEGORIES,
+  PORTFOLIO_CATEGORY_SCOPES,
+  DEBT_PORTFOLIO_CATEGORIES,
 } from "./strategy-portfolio";
 export type {
   PortfolioSecType,
   PortfolioCategory,
+  PortfolioCategoryScope,
   PortfolioNavResponse,
   PortfolioPerformanceResponse,
   PortfolioPerformanceRow,
+  PortfolioWatchSecType,
+  PortfolioWatchToggleResponse,
 } from "./strategy-portfolio";

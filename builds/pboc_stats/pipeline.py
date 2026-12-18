@@ -62,10 +62,24 @@ its calendar month-END and bypasses the DB missing-date skip (the month
 is (re)built even if already present; existing rows refresh through the
 normal upsert path). Mutually exclusive with --force.
 
+With --archive: the archive repair mode (_common.archive_compare) — every
+satellite's FULL source-vs-DB comparison decides its month-ends instead of
+the missing-key diff + REFRESH_MONTHS refresh: every month-end missing
+anywhere in history plus every shared month-end whose source indicator
+columns diverged from the stored row (beyond the 6-dp tolerance) is
+recomputed and upserted; db-only rows are reported, never deleted. Value
+columns are the sources' own indicator columns (table_specs' source_cols)
+— never the derived growth/total columns. The REFRESH_MONTHS revision
+window is SUBSUMED: a later release's revised months show up as divergence
+and are recomputed with the plan. The identity is a value-less month
+table — its archive plan IS the missing-month diff. Mutually exclusive
+with --force / --date.
+
 Usage:
   python -m builds.pboc_stats
   python -m builds.pboc_stats --date 2026-10-31     # any day of the month
   python -m builds.pboc_stats --force
+  python -m builds.pboc_stats --archive
 
 Prerequisites:
   the stats DDL applied (database/sql/stats/pboc_*.sql) and
@@ -145,7 +159,17 @@ class PbocStatsPipeline:
         if args is None:
             ap = argparse.ArgumentParser()
             add_common_build_args(ap)
+            # --archive (the repair run mode) lives on the INNER parser —
+            # the PbocStatsBuild delegate parses leniently
+            # (allow_unknown_args); its usage contract is validated here,
+            # right after the parse.
+            from _common.archive_compare import add_archive_arg
+
+            add_archive_arg(ap)
             args = ap.parse_args()
+            from _common.archive_compare import validate_archive_mode
+
+            validate_archive_mode(args)
         self.args: argparse.Namespace = args
 
     async def insert_rows(self, conn, table: str, rows: list) -> None:
@@ -160,11 +184,12 @@ class PbocStatsPipeline:
     # ------------------------------------------------------------------
     # Frame building
     # ------------------------------------------------------------------
-    def load_rows(self) -> Dict[str, list]:
-        """DB rows per table over the full history (ONE host unwrap at the
-        emission boundary) — a table with no parsable source is absent."""
+    def load_frames(self) -> Dict[str, tuple]:
+        """(spec, frame) per table over the full history (ONE parse of
+        every source — the --archive comparisons compare these frames
+        against the tables); a table with no parsable source is absent."""
         sources = discover_source_files()
-        rows: Dict[str, list] = {}
+        frames: Dict[str, tuple] = {}
         for spec in TABLE_SPECS:
             mine = [source for (slug, _), source in sources.items() if slug == spec.slug]
             if not mine:
@@ -174,8 +199,15 @@ class PbocStatsPipeline:
             frame = PbocTableParser(spec).load_frame(mine)
             if frame is None:
                 continue
-            rows[spec.slug] = records_from_frame(_host(frame), frame_cols(spec))
-        return rows
+            frames[spec.slug] = (spec, frame)
+        return frames
+
+    @staticmethod
+    def _rows_of(frames: Dict[str, tuple]) -> Dict[str, list]:
+        """DB rows per (spec, frame) — ONE host unwrap at the emission
+        boundary (records_from_frame: datetime.date dates, NaN→None)."""
+        return {slug: records_from_frame(_host(frame), frame_cols(spec))
+                for slug, (spec, frame) in frames.items()}
 
     @staticmethod
     async def _existing_dates(conn) -> Dict[str, Set[datetime.date]]:
@@ -222,7 +254,8 @@ class PbocStatsPipeline:
         # (1) Read the source CSVs + compute the derived columns
         # ------------------------------------------------------------------
         logger.info("\n[1/4] Reading source CSVs (full history per table) …")
-        rows = self.load_rows()
+        frames = self.load_frames()
+        rows = self._rows_of(frames)
         if not rows:
             logger.error("    [FATAL] no parsable PBoC statistics source under %s", PBOC_STATS_DIR)
             raise SystemExit(1)
@@ -256,6 +289,42 @@ class PbocStatsPipeline:
             await truncate_table_async(conn, IDENTITY_TABLE)
             missing_identity = available_identity
             missing = {slug: set(dates) for slug, dates in available.items()}
+        elif self.args.archive:
+            # --archive: every satellite's FULL source-vs-DB comparison
+            # decides its month-ends (the _common.archive_compare
+            # contract) — every month-end missing anywhere in history
+            # plus every shared month-end whose source indicator columns
+            # diverged from the stored row; db-only rows are reported by
+            # each plan, never deleted. Value columns are the source's
+            # own indicator columns (table_specs' source_cols — never the
+            # derived growth/total columns). The REFRESH_MONTHS revision
+            # window is SUBSUMED: a later release's revised months show
+            # up as divergence and are recomputed with the plan (the
+            # wiring contract's stated choice for this task). The
+            # identity is a value-less month table — its archive plan is
+            # the plain missing-month diff.
+            from _common.archive_compare import (
+                ArchiveComparison,
+                CallableSourceAdapter,
+            )
+
+            existing = await self._existing_dates(conn)
+            missing_identity = available_identity - existing.get("identity", set())
+            missing = {}
+            for slug, (spec, frame) in frames.items():
+                comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda f=_host(frame): f,
+                        key_cols=("date",),
+                        value_cols=list(spec.source_cols),
+                        label=f"temps/pboc_stats/{spec.slug}_*.csv",
+                    ),
+                    target_table=spec.table,
+                    conn=conn,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                missing[slug] = set(plan.recompute_dates)
         else:
             existing = await self._existing_dates(conn)
             missing = {slug: dates - existing.get(slug, set())

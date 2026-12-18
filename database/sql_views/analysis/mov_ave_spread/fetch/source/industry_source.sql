@@ -22,5 +22,6 @@
               ON b.date = i.date AND b.industry_id = i.code
             WHERE i.code = ANY({{codes}}::text[])
               AND b.pool_size = 3
+              AND b.aggregation_src = 3
               AND b.mean_close IS NOT NULL
             ORDER BY i.code, i.date ASC

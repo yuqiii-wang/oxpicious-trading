@@ -51,14 +51,29 @@ With --force: truncate all four tables first (children before the
 identity parent — FK), so all source rows are treated as missing.
 
 With --date YYYY-MM-DD: build ONLY that single date and bypass the DB
-missing-date skip — the date is (re)built even if already present
-(existing rows refresh through the normal upsert path). Mutually
-exclusive with --force.
+missing-date skip — the date is (re)built even if already present (existing
+rows refresh through the normal upsert path). Mutually exclusive with
+--force.
+
+With --archive: the archive repair mode (_common.archive_compare) — the
+three satellites' FULL source-vs-DB comparisons decide the plan instead of
+the missing-key diff: every key missing from a table anywhere in history
+plus every shared key whose source value columns diverged from the stored
+row (beyond the 6-dp tolerance — e.g. a settled-over intraday freeze) is
+recomputed and upserted; db-only rows are reported, never deleted. Value
+columns are the sources' own (the treasury tenor yields, the index OHLCV,
+the SOFR/IORB series) — never a derived column (the term spreads, the
+per-code change fields, the SOFR−IORB spread — a recompute regenerates
+those). The newest-row refresh is subsumed (a settled-over freeze shows up
+as divergence once the CSVs carry the settled values). The identity is a
+value-less date table — its archive plan IS the missing-date diff.
+Mutually exclusive with --force / --date.
 
 Usage:
   python -m builds.us_macro
   python -m builds.us_macro --date 2026-11-27
   python -m builds.us_macro --force
+  python -m builds.us_macro --archive
 
 Prerequisites:
   Run `python -m downloads.macro.ustreasury`,
@@ -140,7 +155,17 @@ class UsMacroPipeline:
         if args is None:
             ap = argparse.ArgumentParser()
             add_common_build_args(ap)
+            # --archive (the repair run mode) lives on the INNER parser —
+            # the UsMacroBuild delegate parses leniently
+            # (allow_unknown_args); its usage contract is validated here,
+            # right after the parse.
+            from _common.archive_compare import add_archive_arg
+
+            add_archive_arg(ap)
             args = ap.parse_args()
+            from _common.archive_compare import validate_archive_mode
+
+            validate_archive_mode(args)
         self.args: argparse.Namespace = args
 
     async def insert_rows(self, conn, table: str, rows, pk_cols: list) -> None:
@@ -187,6 +212,34 @@ class UsMacroPipeline:
                 "stats.us_short_rate skipped this run", US_SHORT_RATE_DIR)
             return None
         return ShortRateCsvConverter().load_and_merge(src_files)
+
+    # ------------------------------------------------------------------
+    # --archive comparisons (user-directed 2026-12-16)
+    # ------------------------------------------------------------------
+    @staticmethod
+    async def _archive_comparison(conn, frame, table: str, key_cols: tuple,
+                                  value_cols: tuple, label: str):
+        """One satellite's archive comparison — the converter's merged
+        frame vs the table over the FULL history (the CallableSourceAdapter
+        contract: the priority-merge semantics ride along). A None frame
+        yields an empty plan. The comparison logs its own plan summary;
+        the caller reads the recompute set off the returned comparison."""
+        from _common.archive_compare import ArchiveComparison, CallableSourceAdapter
+
+        src = _host(frame) if frame is not None else None
+        comparison = ArchiveComparison(
+            source=CallableSourceAdapter(
+                loader=lambda f=src: f,
+                key_cols=key_cols,
+                value_cols=value_cols,
+                label=label,
+            ),
+            target_table=table,
+            conn=conn,
+            logger=logger,
+        )
+        await comparison.run()
+        return comparison
 
     # ------------------------------------------------------------------
     # Main flow
@@ -276,6 +329,38 @@ class UsMacroPipeline:
             missing_treasury_dates = available_treasury_dates
             missing_index_pairs = available_index_pairs
             missing_short_rate_dates = available_short_rate_dates
+        elif self.args.archive:
+            # --archive: the satellites' FULL source-vs-DB comparisons
+            # decide the plan (the _common.archive_compare contract) —
+            # every key missing anywhere in history plus every shared key
+            # whose source value columns diverged; db-only rows are
+            # reported by each plan, never deleted. The refresh windows
+            # are subsumed (a settled-over freeze shows up as divergence
+            # once the CSVs carry the settled values — see the module
+            # docstring); the identity is a value-less date table, so its
+            # archive plan is the plain missing-date diff.
+            existing_identity_dates = {
+                r["date"] for r in await conn.fetch(
+                    "SELECT date FROM stats.us_macro_identity")
+            }
+            missing_identity_dates = available_dates - existing_identity_dates
+            treasury_cmp = await self._archive_comparison(
+                conn, treasury, "stats.us_treasury", ("date",), TENOR_COLS,
+                "temps/us_treasury CSVs")
+            missing_treasury_dates = set(treasury_cmp.plan.recompute_dates)
+            index_cmp = await self._archive_comparison(
+                conn, index_df, "stats.us_index", ("date", "code"),
+                ("open", "high", "low", "close", "volume"),
+                "temps/us_index CSVs")
+            missing_index_pairs = {
+                (code, d)
+                for code, dates in index_cmp.missing_dates_by_scope().items()
+                for d in dates
+            }
+            short_rate_cmp = await self._archive_comparison(
+                conn, short_rate, "stats.us_short_rate", ("date",),
+                SHORT_RATE_COLS, "temps/us_short_rate CSVs")
+            missing_short_rate_dates = set(short_rate_cmp.plan.recompute_dates)
         else:
             existing_identity_dates = {
                 r["date"] for r in await conn.fetch("SELECT date FROM stats.us_macro_identity")

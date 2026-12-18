@@ -9,7 +9,7 @@
   "dependent_prev_task": [],
   "priority": 170,
   "schedule": "every A-share trading date, in the 21:00 nightly chain (downloads_daily step 31, src_host sge)",
-  "notes": "~14 full-history requests per run (SGE Au99.99/Ag99.99 spot OHLC + sina COMEX/NYMEX GC/SI/NG/CL main-continuous klines + Binance-mirror BTC/ETH paginated 1d klines) at the 30 s anti-bot base sleep → overwrites temps/gold_silver/*.csv; builds.macro loads them into stats.macro_identity/basic_stats.",
+  "notes": "~14 full-history requests per run (SGE Au99.99/Ag99.99 spot OHLC + sina COMEX/NYMEX GC/SI/NG/CL main-continuous klines + Binance-mirror BTC/ETH paginated 1d klines) at the 30 s anti-bot base sleep → overwrites temps/gold_silver/*.csv; builds.macro loads them into stats.macro_identity/basic_stats. | TREND half (trend/archive split 2026-12-15): the nightly refresh stays the full-series fetch (the SGE/sina/Binance sources serve inception-to-date per request — no ranged form); the once downloads.macro.gold_silver.archive is the deep-history seed whose chunk ledger retries only failed instruments.",
   "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-12-13T03:30:07.987863+00:00"
+  "updated_at": "2026-12-15T00:00:00.000000+00:00"
 }

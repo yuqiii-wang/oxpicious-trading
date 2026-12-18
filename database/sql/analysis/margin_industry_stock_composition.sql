@@ -11,7 +11,8 @@
 --  COMPOSITIONS (the industry_basic_stats membership pattern — NOT the
 --  per-stock primary-industry mapping of analysis.margin_industry_stats).
 --
---  MEMBER SET (mirrors builds.industry's total_trading_amount union)
+--  MEMBER SET (mirrors builds.industry's total_trading_amount stock union —
+--  stats.industry_basic_stats aggregation_src = 2 since 2026-12-18)
 --    An industry's members are the UNION of the stock compositions of its
 --    ASSIGNED member indices (stats.sec_classification type='index',
 --    is_active, industry_id <> '' — broad-market and strategy industries

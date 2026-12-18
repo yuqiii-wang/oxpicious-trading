@@ -66,10 +66,10 @@ cell loop this base owns):
                   thin cell's confidence is scaled by its sample
                   completeness min(n / floor, 1) (the starvation wait
                   logic retired; the extreme-event record is now a
-                  REDUCED-CONFIDENCE trading row, never a wait row —
-                  the ungated observational `_rej` twins went with the
-                  options families' 2026-12-09 retirement, so no family
-                  writes new wait rows)
+                  REDUCED-CONFIDENCE trading row, never a wait row;
+                  the only wait rows are the UNGATED OBSERVATIONAL
+                  records — since 2026-12-15 the options_wall family's
+                  strike-wall breach flags, never a trading row)
 
 The rule_params therefore DIFFER per PK by construction: the same sub
 signal type measures asymmetric populations in different trends (and
@@ -83,9 +83,9 @@ per-run wipes).
 Cell axes per family shape:
   trend split + regime split   mov_rsi, bollinger
   trend split, regime pooled   ma_cross (regime_state 4)
-  both pooled                  the RETIRED options families (trend 4 +
-                               regime 4 — sparse event populations pooled
-                               at the gate; per-code stats rode the row)
+  both pooled                  options_wall (trend 4 + regime 4 — the
+                               sparse OBSERVATIONAL breach flags, one
+                               row per code; per-code stats ride the row)
 
 cudf layout: whole-frame grouped ops only (grouped_shift /
 groupby.agg); python loops run ONLY over the structural iterables

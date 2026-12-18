@@ -31,6 +31,10 @@ import { fmtNum } from "@/lib/series";
 import type { ThemeMode } from "@/store/filters";
 import type { WallGexStatsRow } from "@shared/types";
 import type { EChartsOption } from "echarts";
+import {
+  signalEventScatterSeries,
+  type SignalEventPoint,
+} from "@/shared/charts/signalMarker";
 
 export const SPOT_NAME = "Spot";
 export const CALL_WALL_NAME = "Call wall";
@@ -133,6 +137,19 @@ export function gexPerOnePctYi(
   return (gex * (spotRaw / priceScale) * 0.01) / 1e8;
 }
 
+/** The SIGNAL context the Short-Term Movs options_wall family's chart
+ *  adds (2026-12-15 — this page's main plot imported as the family's
+ *  trigger-source chart): the family's signal events as the shared
+ *  buy ▲ / sell ▼ / no-action markers anchored ON THE SPOT CLOSE
+ *  CURVE (the actions read on the traded curve; the wall lines stay
+ *  the trigger evidence beside them), plus the in-chart title the
+ *  signal card names. Absent (the Options page) = the plain plot. */
+export interface WallGexSignalOpts {
+  signalEvents?: readonly SignalEventPoint[];
+  selectedDate?: string | null;
+  title?: string;
+}
+
 /**
  * Main plot — the wall strikes against the spot close. A wall line that
  * sits away from spot is a level price has not reached; one that touches
@@ -142,6 +159,9 @@ export function buildWallGexMainOption(
   rows: WallGexStatsRow[],
   themeMode: ThemeMode,
   priceScale: number,
+  /** Optional signal context (the Short-Term Movs options_wall chart):
+   *  the event markers on the spot curve + the title override. */
+  signal?: WallGexSignalOpts,
 ): EChartsOption {
   const c = axisColors(themeMode);
   const dates = rows.map((r) => r.date);
@@ -150,10 +170,28 @@ export function buildWallGexMainOption(
       const v = pick(r);
       return v != null ? v / priceScale : null;
     });
+  // The signal markers ride the spot close curve (display scale); an
+  // event on a date with no spot that day skips (the shared layer's
+  // honest gap).
+  const events = signal?.signalEvents ?? [];
+  const markerSeries =
+    events.length > 0
+      ? signalEventScatterSeries(
+          events,
+          new Map<string, number | null | undefined>(
+            rows.map((r) => [
+              r.date,
+              r.spot != null ? r.spot / priceScale : null,
+            ]),
+          ),
+          { selectedDate: signal?.selectedDate ?? null, z: 12 },
+        )
+      : [];
 
   return baseChartOption(themeMode, {
     title: {
-      text: "Option walls & gamma pin vs spot — near-term (≤ 45 DTE) max-OI strikes",
+      text: signal?.title
+        ?? "Option walls & gamma pin vs spot — near-term (≤ 45 DTE) max-OI strikes",
       left: 4,
       top: 0,
       textStyle: { color: c.textColor, fontSize: 11, fontWeight: 600 },
@@ -180,7 +218,13 @@ export function buildWallGexMainOption(
       },
     }),
     legend: commonLegend(themeMode, {
-      data: [SPOT_NAME, CALL_WALL_NAME, PUT_WALL_NAME, GAMMA_WALL_NAME],
+      data: [
+        SPOT_NAME,
+        CALL_WALL_NAME,
+        PUT_WALL_NAME,
+        GAMMA_WALL_NAME,
+        ...markerSeries.map((s) => String(s.name)),
+      ],
     }),
     dataZoom: commonDataZoom(),
     grid: { left: 64, right: 24, top: 48, bottom: 44 },
@@ -193,6 +237,8 @@ export function buildWallGexMainOption(
       line(GAMMA_WALL_NAME, MA60_COLOR, scaled((r) => r.gamma_wall_strike), {
         lineStyle: { color: MA60_COLOR, width: 1.1, type: "dashed" },
       }),
+      // The signal events ON the spot curve (the signal context only)
+      ...markerSeries,
     ],
   });
 }

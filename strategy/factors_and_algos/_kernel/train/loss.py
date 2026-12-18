@@ -28,8 +28,18 @@ WHY CALMAR (and not a raw max-return loss): the kernels act through
 sign flips, so the loss is piecewise constant in the weights — a raw
 return objective in-sample degenerates to the loudest bull segment
 (the 2026-11 study's measured failure). Calmar forces capital
-preservation into every comparison; the OOS gate (``__main__``) keeps
-the in-sample winner honest.
+    preservation into every comparison; the OOS gate (``__main__``) keeps
+    the in-sample winner honest.
+
+MEASURED (2026-12-15 — the training-objective study, the production
+staged sweep on each of the 10 test indices): an annualized-RETURN
+objective — the CAGR on peak capital deployed, or the page's notional
+base under a stacking guard — reaches the SAME in-sample page-ann
+(median 30.6–30.9% under all three objectives) and does WORSE out of
+sample (median OOS page-ann −8.0% / −15.3% against Calmar's −0.4%) and
+ships less (1 / 0 of 10 codes against Calmar's 2). The objective stays
+Calmar; the annualized faces ride every grade report-only
+(:func:`annualized_faces`).
 """
 from __future__ import annotations
 
@@ -140,6 +150,99 @@ def equity_max_drawdown(
 
 
 # ---------------------------------------------------------------------------
+# The annualized faces (report-only — no search reads them)
+# ---------------------------------------------------------------------------
+#: Trading days per year — the annualization base the strategy page's
+#: backtest uses (``data_viz/api/services/strategy/backtest.ts``).
+TRADING_DAYS_PER_YEAR: int = 252
+
+#: The page's normalization base: one full first BUY deploys exactly 100
+#: normalized money, whatever the book stacks behind it.
+ONE_LOT_NOTIONAL: float = 100.0
+
+
+def annualized_return(pnl: float, base: float, n_days: int) -> float:
+    """``(1 + pnl / base)^(252 / n_days) − 1`` — the page's compounding
+    (``annualized = (equity_level / 100)^(252 / n_trading_days) − 1``)
+    taken on ``base``: 0.0 when nothing was deployed or no daily row
+    exists, −1.0 when the base is lost."""
+    if base <= 0.0 or n_days <= 0:
+        return 0.0
+    ratio = 1.0 + pnl / base
+    if ratio <= 0.0:
+        return -1.0
+    return ratio ** (TRADING_DAYS_PER_YEAR / float(n_days)) - 1.0
+
+
+def annualized_faces(total_pnl: float, total_capital: float,
+                     n_days: int) -> Dict[str, Any]:
+    """The annualized-return faces of one grade, both report-only:
+
+    ``ann_return``          the PAGE metric — the return on the one-lot
+                            notional (base 100). The engine has no capital
+                            budget (a BUY's qty is its confidence and every
+                            BUY restarts the holding clock), so the book
+                            stacks without limit behind that base: this
+                            face grows with the stacking and is NOT a
+                            return on capital.
+    ``ann_return_capital``  the same PnL compounded on the PEAK CAPITAL
+                            DEPLOYED — what the ship gate's bootstrap
+                            tests (``bootstrap.py`` scales each path by
+                            its own peak capital), the scale-aware face.
+
+    ``n_days`` is the pooled span with a daily row (the first BUY to the
+    last close). A no-trade grade carries zeros."""
+    days = int(n_days)
+    return {
+        "n_days": days,
+        "ann_return": round(annualized_return(total_pnl, ONE_LOT_NOTIONAL,
+                                              days), 6),
+        "ann_return_capital": round(
+            annualized_return(total_pnl, total_capital, days), 6),
+    }
+
+
+def excess_faces(alpha_pnl: float, beta_pnl: float, total_capital: float,
+                 n_days: int) -> Dict[str, Any]:
+    """The ALPHA/BETA faces of one grade (2026-12-16, user-directed
+    "refactor the grading to alpha vs beta ... alpha means extra profit
+    from the fluctuation") — report beside the raw faces:
+
+    ``beta_pnl``             the MARKET BASELINE's own PnL — the
+                             buy-and-hold chord of the underlying over
+                             the graded span (per 60-row block in the
+                             walk-forward), what any holder gets for
+                             free.
+    ``alpha_pnl``            the strategy's PnL less that baseline — the
+                             extra profit from trading the fluctuation.
+                             In a continuously falling block a flat book
+                             sits at the alpha ceiling (+|gap|, pure
+                             avoidance); a fully-invested book earns
+                             alpha 0 — it merely matched holding.
+    ``*_return``             each on the PEAK CAPITAL DEPLOYED (the
+                             same base ``ann_return_capital`` uses).
+    ``*_ann_return_capital`` the annualized forms (the compounding
+                             convention of :func:`annualized_return`).
+
+    All report-only — the search reads the bundle's ``loss`` / ``calmar``
+    (the α Calmar the walk-forward's grades carry)."""
+    cap = float(total_capital)
+    days = int(n_days)
+    alpha_return = (round(alpha_pnl / cap, 6) if cap > 0.0 else 0.0)
+    beta_return = (round(beta_pnl / cap, 6) if cap > 0.0 else 0.0)
+    return {
+        "alpha_pnl": round(alpha_pnl, 4),
+        "beta_pnl": round(beta_pnl, 4),
+        "alpha_return": alpha_return,
+        "beta_return": beta_return,
+        "alpha_ann_return_capital": round(
+            annualized_return(alpha_pnl, cap, days), 6),
+        "beta_ann_return_capital": round(
+            annualized_return(beta_pnl, cap, days), 6),
+    }
+
+
+# ---------------------------------------------------------------------------
 # The loss
 # ---------------------------------------------------------------------------
 class CalmarLoss:
@@ -240,4 +343,5 @@ CALMAR_LOSS = CalmarLoss()
 
 
 __all__ = ["CALMAR_LOSS", "CalmarLoss", "LossEvaluation",
+           "annualized_faces", "annualized_return", "excess_faces",
            "equity_max_drawdown", "trade_returns"]

@@ -95,6 +95,27 @@ never a constant here (_common.code_scope.CodeScope):
   --sec-type is accepted solely because the UI's shared run route
   addresses every analysis main as ``--sec-type <st> --code <code>``
   (both tables are index-grain).
+
+--archive mode (user-directed 2026-12-16, _common.archive_compare):
+  The per-table primary source-vs-DB key compare over the FULL history,
+  run as a REPORT before the compute: each analysis.debt_* target is
+  compared at its own key grain against the primary source records the
+  pipeline already fetches for it (key-grain only — the targets are
+  derived metrics). The comparisons do NOT narrow the compute and a
+  no-op plan does NOT skip the run: this pipeline's incremental mode
+  already converges every missing key ANYWHERE in history (the frames
+  are always built over the full history and the writer diffs them
+  against the target keys, restating forward from an interior
+  backfill), and the always-rewritten parts (the REPLACE_TABLES
+  wholesale rebuilds, the NCD table's lookback horizon) respond to
+  VALUE changes a key-grain compare cannot see. What the archive plans
+  add is the missing/db-only report per table (db-only rows are
+  reported, never deleted). debt_yield_streaks and debt_rsi_ranks are
+  REPLACE_TABLES — deleted + COPY-rebuilt on every run — so no
+  comparison can decide anything for them and none is run. Mutually
+  exclusive with --force / --date (central validation) and --code (the
+  single-index run already upserts the code's every row); --codes
+  narrows the code-grain comparisons' scope.
 """
 from _common.data_pipeline import bootstrap_runtime
 
@@ -102,6 +123,8 @@ bootstrap_runtime()
 
 import sys
 import time
+
+import pandas as pd
 
 from _common.code_scope import CodeScope
 from _common.log_setup import setup_logging
@@ -124,9 +147,36 @@ from analysis.debt_analytics.steps.roof_floor import RoofFloorStep
 from analysis.debt_analytics.steps.seesaw_signal import SeesawSignalStep
 from analysis.debt_analytics.steps.stock_bond_seesaw import StockBondSeesawStep
 from analysis.debt_analytics.steps.yield_streaks import YieldStreaksStep
+from analysis.debt_analytics.steps.roof_floor import (
+    build_yield_observation_frame,
+)
 from analysis.debt_analytics.writer import DebtTableWriter
 
 logger = setup_logging("debt_analytics")
+
+
+def _yield_registry_long_frame(cfg: "config.DebtAnalyticsConfig",
+                               curve: pd.DataFrame,
+                               credit_all: pd.DataFrame) -> pd.DataFrame:
+    """The (curve, tenor, date) long key frame of the yield series
+    registry — exactly the series build_yield_observation_frame
+    assembles (the treasury legs as curve 'cgb' + every credit curve),
+    keyed back from the int16 series stand-in to the (curve, tenor)
+    pair. The source-of-record of the (curve, tenor, date)-grain debt
+    targets (roof/floor lines + estimates, policy bound, see-saw
+    signal) for the --archive comparison."""
+    obs, keys = build_yield_observation_frame(cfg, curve, credit_all)
+    empty = pd.DataFrame(columns=["curve", "tenor", "date"])
+    if obs.empty or not keys:
+        return empty
+    keys_df = pd.DataFrame(
+        [(idx, str(c), int(t)) for idx, (c, t) in enumerate(keys)],
+        columns=["series_code", "curve", "tenor"],
+    )
+    long_df = obs.merge(keys_df, on="series_code", how="inner")
+    if long_df.empty:
+        return empty
+    return long_df[["curve", "tenor", "date"]]
 
 
 ANALYSIS_NAME = "debt_analytics"
@@ -209,6 +259,7 @@ class DebtAnalytics(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         # --sec-type is accepted only so the UI's shared run route can
         # address the module (see the module docstring) — no scoping.
         self.add_sec_type_arg(parser, choices=["index"])
@@ -227,6 +278,15 @@ class DebtAnalytics(DataAnalysis):
         self.scope = CodeScope.parse(self.args.codes)
         if self.args.code and self.args.force:
             logger.error("ERROR: --code and --force are mutually exclusive.")
+            sys.exit(2)
+        if self.args.code and self.args.archive:
+            # --archive vs --code is not centrally validated (only
+            # --force / --date are): the single-index run already upserts
+            # the code's EVERY row, so the archive plan would decide
+            # nothing extra.
+            logger.error("ERROR: --code and --archive are mutually "
+                         "exclusive (--code already upserts the index's "
+                         "every row).")
             sys.exit(2)
         if self.args.code and self.scope.is_narrowed:
             logger.error("ERROR: --code and --codes are mutually exclusive "
@@ -252,6 +312,8 @@ class DebtAnalytics(DataAnalysis):
                 if code
                 else "FORCE (truncate + full recompute)"
                 if self.args.force
+                else "ARCHIVE (per-table source-vs-DB key compare)"
+                if self.args.archive
                 else "incremental (missing keys only)"),
         }
 
@@ -307,6 +369,18 @@ class DebtAnalytics(DataAnalysis):
                     f"{len(credit_all):,}", f"{len(fixing):,}",
                     f"{len(ncd):,}", f"{len(mlf_tenders):,}",
                     f"{len(omo_7d):,}", f"{len(us):,}")
+
+        # ---- [archive] the per-table primary source-vs-DB comparisons ---
+        # A REPORT before the compute (the module docstring's --archive
+        # section): the compute below is NOT narrowed by the plans — this
+        # pipeline's writer diff already computes exactly the missing keys
+        # over the full history, and the REPLACE_TABLES rebuilds + the NCD
+        # lookback horizon respond to value changes a key-grain compare
+        # cannot see. The plans add the missing / db-only report.
+        if self.args.archive:
+            await self._run_archive_plans(
+                cfg, codes, pe=pe, bars=bars, curve=curve,
+                credit_all=credit_all, fixing=fixing, ncd=ncd, us=us)
 
         # ---- [da2/4] compute (point-in-time over the full history) -----
         pca_scores = CurvePcaStep(cfg, curve).build()
@@ -434,6 +508,88 @@ class DebtAnalytics(DataAnalysis):
                             f"{summary['n_rows']:,}", summary["first_date"],
                             summary["last_date"])
         logger.info("        -> done in %.1fs", time.time() - t0)
+
+    async def _run_archive_plans(
+        self, cfg: "config.DebtAnalyticsConfig", codes: set, *, pe, bars,
+        curve, credit_all, fixing, ncd, us,
+    ) -> None:
+        """--archive (user-directed 2026-12-16): the per-table PRIMARY
+        source-vs-DB key compare at each target's own grain, over the
+        FULL history. Key-grain only (the targets are derived metrics —
+        no value compare); the source per table is the primary source
+        records the pipeline already fetched for it ([da1/4]), narrowed
+        to the join admission each step applies (a source key the step
+        cannot compute a row from — e.g. a curve date with no DR007
+        fixing — is not a missing target row). db-only rows are
+        reported by each plan, never deleted."""
+        from _common.archive_compare import (
+            ArchiveComparison,
+            CallableSourceAdapter,
+        )
+
+        def _source(frame, key_cols: tuple[str, ...], label: str):
+            return CallableSourceAdapter(
+                (lambda f=frame: f), key_cols, label=label)
+
+        # The registry's (curve, tenor, date) source records — shared by
+        # the four (curve, tenor, date)-grain targets; those targets'
+        # wider PK dimensions (period / method) make the compare the
+        # COARSER side: a (curve, tenor, date) missing from a target
+        # means all its period / method rows are missing (stated grain).
+        registry = _yield_registry_long_frame(cfg, curve, credit_all)
+        registry_label = ("debt yield registry (stats.debt_treasury "
+                          "'cgb' legs + stats.debt_credit_curve)")
+        # cb_10y join admission for the two per-index tables (the steps
+        # need a same-date treasury yield to compute a row).
+        curve_10y = curve[["date", "cb_10y"]].dropna(subset=["cb_10y"])
+
+        comparisons = (
+            (config.EQUITY_PREMIUM_TABLE,
+             _source(pe[["code", "date"]].merge(
+                 curve_10y[["date"]], on="date"),
+                 ("code", "date"), "analysis.pe + stats.debt_treasury cb_10y")),
+            (config.STOCK_BOND_SEESAW_TABLE,
+             _source(bars[["code", "date"]].merge(
+                 curve_10y[["date"]], on="date"),
+                 ("code", "date"),
+                 "stats.index_basic_stats + stats.debt_treasury cb_10y")),
+            (config.CURVE_PCA_TABLE,
+             # The PCA step's own admission: a date with ANY curve tenor
+             # missing has no curve and drops out.
+             _source(curve.dropna(subset=list(cfg.curve_columns))[["date"]],
+                     ("date",), "stats.debt_treasury (all tenors)")),
+            (config.CARRY_TABLE,
+             _source(curve[["date"]].merge(fixing[["date"]], on="date"),
+                     ("date",),
+                     "stats.debt_treasury + stats.debt_repo_fixing")),
+            (config.NCD_POLICY_SPREAD_TABLE,
+             _source(ncd.dropna(subset=["ncd_aaa_1y"])[["date"]],
+                     ("date",), "stats.debt_credit_curve (1Y NCD curves)")),
+            (config.CN_US_SPREAD_TABLE,
+             _source(curve[["date"]].merge(us[["date"]], on="date"),
+                     ("date",),
+                     "stats.debt_treasury + stats.us_treasury (matched)")),
+            (config.DEBT_ROOF_FLOOR_LINES_TABLE,
+             _source(registry, ("curve", "tenor", "date"), registry_label)),
+            (config.DEBT_ROOF_FLOOR_ESTIMATES_TABLE,
+             _source(registry, ("curve", "tenor", "date"), registry_label)),
+            (config.POLICY_BOUND_TABLE,
+             _source(registry, ("curve", "tenor", "date"), registry_label)),
+            (config.SEESAW_SIGNAL_TABLE,
+             _source(registry, ("curve", "tenor", "date"), registry_label)),
+        )
+        for target_table, source in comparisons:
+            comparison = ArchiveComparison(
+                source=source, target_table=target_table, conn=self.conn,
+                scope_values=codes if source.key_cols[0] == "code" else None,
+                logger=logger,
+            )
+            await comparison.run()
+        # debt_yield_streaks + debt_rsi_ranks: REPLACE_TABLES — deleted +
+        # COPY-rebuilt on EVERY run (incremental included), so no source
+        # comparison can decide anything for them; no plan is run.
+        logger.info("[archive] per-table plans done (streaks + rsi ranks "
+                    "are REPLACE_TABLES — wholesale every run, no plan)")
 
 
 def main() -> None:

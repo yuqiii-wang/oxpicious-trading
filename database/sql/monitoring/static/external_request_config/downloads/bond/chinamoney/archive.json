@@ -1,0 +1,27 @@
+[
+  {
+    "service": "downloads.bond.chinamoney.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 8,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 120,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "site": "https://www.chinamoney.com.cn",
+      "frr_his": "https://www.chinamoney.com.cn/ags/ms/cm-u-bk-currency/FrrHis",
+      "referer_bkfrr": "https://www.chinamoney.com.cn/chinese/bkfrr/"
+    },
+    "notes": "ChinaMoney trend/archive split (2026-12-15): the once archive's own pacing row — mirrors downloads.bond.chinamoney (same FrrHis endpoint, 8s base sleep); closed-year chunks cost ~1 request.",
+    "source_ref": "downloads/bond/chinamoney/archive.py",
+    "updated_at": "2026-12-15T00:00:00.000000+00:00"
+  }
+]

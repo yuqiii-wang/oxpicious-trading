@@ -18,7 +18,9 @@ and this runner handles the rest:
 No fixed capital: all metrics in normalized units (base=100 at first BUY).
 Money uses shares = total_qty / 100; cash = cumulative (qty/100) × norm_price;
 total_buy_cost = peak capital deployed = (max(total_qty_after)/100) ×
-normalized_mean_buy_price. Total Return = final_cash / total_buy_cost.
+normalized_mean_buy_price — the risk score's loss_fraction denominator and
+the Portfolio list's return_pct basis (the UI's return metric is the
+annualized return on an assumed start cash of 100, computed by the API).
 
 INCREMENTAL MISSING-DATE RUN (2026-11-28) — one live run per (strategy,
 sec_type, code, config), extended in place. ``run_one_sec_type`` first
@@ -82,8 +84,9 @@ def _compute_total_buy_cost(decisions: List[Dict[str, Any]]) -> float:
     normalized_mean_buy_price at that decision.
 
     Money uses shares = total_qty / 100 (normalized share count). All metrics
-    are in normalized units (base=100 at first BUY).
-    Total Return = final_cash / total_buy_cost.
+    are in normalized units (base=100 at first BUY). Stored on
+    strategy_results as the risk score's loss_fraction denominator and the
+    Portfolio list's return_pct basis.
     """
     if not decisions:
         return 0.0
@@ -168,12 +171,21 @@ class StrategyRunner:
         seq_no: Optional[int],
         dry_run: bool,
         t0: float,
+        archive: bool = False,
+        archive_families: tuple = (),
     ) -> None:
         self.conn = conn
         self.force = force
         self.seq_no = seq_no
         self.dry_run = dry_run
         self.t0 = t0
+        # The --archive run mode (user-directed 2026-12-16): the run's
+        # source-of-record (analysis_signals.history_signals for the
+        # given families) vs its stored strategy_daily coverage, over the
+        # FULL history — the flagged codes get EXTEND verdicts instead of
+        # UP_TO_DATE. Excludes --force (validate_archive_mode).
+        self.archive = archive
+        self.archive_families = tuple(archive_families)
 
     async def run_one_sec_type(
         self,
@@ -218,6 +230,7 @@ class StrategyRunner:
                 "buy_notional": f"{params.get('buy_notional', 0):,.0f}",
                 "mode": "DRY-RUN" if self.dry_run
                         else f"seq_no={'auto' if self.seq_no is None else self.seq_no}"
+                             f"{' (archive)' if self.archive else ''}"
                              f"{' (force)' if self.force else ' (incremental)'}",
             }
         )
@@ -243,10 +256,36 @@ class StrategyRunner:
         if horizon is not None:
             logger.info(f"    -> analysis horizon cap: {horizon}")
 
+        # ---- 0a. --archive: the source-vs-DB coverage plan -------------
+        # (user-directed 2026-12-16) The run's source-of-record — the
+        # families' event keys in analysis_signals.history_signals with
+        # the collector's own predicates — vs the stored strategy_daily
+        # keys of the run's live runs, over the FULL history (see
+        # strategy._common.archive). Codes the plan flags get EXTEND
+        # verdicts instead of UP_TO_DATE below; the extend pass's whole
+        # recompute + HeadDiff escalates them to an in-place rebuild when
+        # the stored head diverges. The plan never purges (db-only keys
+        # are reported, never deleted). No-op vs --force: the central
+        # validation already rejects that combination (exit 2).
+        archive_repair: set = set()
+        if self.archive:
+            from strategy._common.archive import RunSourceCoverageCompare
+
+            repair = await RunSourceCoverageCompare(
+                self.conn, strategy_name=strategy_name, sec_type=sec_type,
+                families=self.archive_families, codes=all_codes,
+            ).run()
+            archive_repair = set(repair)
+            if not repair:
+                logger.info(
+                    "    -> archive plan: nothing flagged; the stored "
+                    "coverage reproduces the source")
+
         # ---- 0. Incremental plan --------------------------------------
         plan = await IncrementalPlanner(
             self.conn, strategy_name=strategy_name, sec_type=sec_type,
             params=params, horizon=horizon, force=self.force,
+            archive_repair=archive_repair,
         ).plan(all_codes)
         outcome.n_codes = len(all_codes)
         outcome.n_up_to_date = plan.counts().get(Verdict.UP_TO_DATE, 0)
@@ -313,12 +352,17 @@ class StrategyRunner:
                       f"(running codes: {len(decisions_by_code)})")
 
         # A live run whose recompute decides NOTHING (the strategy's
-        # signals no longer fire for that code upstream) is deactivated —
-        # kept in the history, never deleted — whatever the other codes
-        # did. Judged per code, right where the run was scheduled.
+        # signals no longer fire for that code upstream — including a run
+        # superseded by a config change whose new replay fires nothing,
+        # verdict NEW with a live run) is deactivated — kept in the
+        # history, never deleted — whatever the other codes did. Judged
+        # per code, right where the run was scheduled. Without the NEW
+        # arm a fingerprint-changed silent code keeps its stale ACTIVE
+        # run frozen forever (H11014's oracle run, stuck at its old
+        # config's end_date since 2026-12-03 while the check nagged).
         silenced = [
             c for c in codes
-            if plan.plans[c].verdict in (Verdict.EXTEND, Verdict.REBUILD)
+            if plan.plans[c].live is not None
             and c not in decisions_by_code
         ]
         if silenced:

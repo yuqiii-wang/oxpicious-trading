@@ -10,7 +10,12 @@
 -- x = c OR EXISTS (...), a shape Postgres cannot flatten (it sweep-reads
 -- every row and probes a correlated subplan per row). Set-based
 -- month_ends hash aggregates and a pooled hash fold for the stray-date
--- arm (never an anti-join).
+-- arm (never an anti-join). EVERY CTE is AS MATERIALIZED (2026-12-17):
+-- inlined, each multi-reference recomputed the whole aggregate and the
+-- composed view exceeded even the 15-min statement budget while every
+-- arm standalone read seconds (the valuation check's own whole-view
+-- plan trap); materialized, the parts run once — the trend arm ~27 s,
+-- the month_ends fold ~10 s, the whole view a few minutes.
 --
 -- SCOPE MIRRORS THE PIPELINE'S: --codes important — for index / etf /
 -- stock the curated importance_rank <= 1 codes of stats.sec_importance_ranks
@@ -49,20 +54,31 @@
 -- analysis.exchange_margin_summary, usable on non-null curve days
 -- only (the venue totals carry no contributing-membership — no
 -- member-change arm; the Margin Trends exchange EMA6 walk's
--- admission). The EQUITY scopes left the margin type (user-directed
+-- admission) — and the SAME exchange scope carries the margin type's
+-- MARKET-WIDE MEAN curve (sub_type 1 exchange_mean, code 'MEAN';
+-- 2026-12-17, user-directed "add mean value of two exchanges' margin
+-- curve in every industry 2nd plot"): its frontier is the dates BOTH
+-- venues publish a usable rz_balance, the mean's own admission (a
+-- one-venue date states no market reading; a substrate curve, no rule
+-- row, never plotted — its consumer is the continuous kernel's
+-- market-wide risk dim). The EQUITY scopes left the margin type (user-directed
 -- 2026-12-12 "add for all etf/index/stock the Roof/Floor Gaps as a
 -- new risk rule") — their stale built rows are not findings. A
 -- computed row is ABSENT where the level is undefined (a flat window,
 -- max = min — every roof/floor sub type drops it); the retired
 -- 2026-12-12 roof_floor_gap_risk verdict experiment's rows were
 -- purged with its revert, so only codes the pipeline NEVER filled
--- report.
+-- report. The TREND type (2, 2026-12-16) rides the EQUITY scopes
+-- (sub_type 10 leg_monotone): its frontier is the last TREND-LEG day
+-- (age >= 3 of a consecutive same-state rise/fall run of
+-- analysis.trend_days WITH a close — the pipeline's admission) per
+-- IMPORTANT code; trend holds no industry rows.
 --
 -- Serves analysis.analysis_signals.risks (DailyDataCheckJob,
 -- server_cluster/maintainer/daily_check.py — zero rows = loaded; one
 -- row per stale code / risk type).
 -- args: none
-WITH important AS (
+WITH important AS MATERIALIZED (
     SELECT r.sec_type, r.code
     FROM stats.sec_importance_ranks r
     WHERE r.importance_rank <= 1
@@ -79,7 +95,7 @@ WITH important AS (
                 WHERE b.code = r.code AND b.close IS NOT NULL))
           )
 ),
-candidates AS (
+candidates AS MATERIALIZED (
     -- THE CHECK-TIME SCOPE, built FIRST and joined by every scope arm
     -- below (materialized once): the important codes above + the WHOLE
     -- industry (sec_type 3) universe the substrate and the runs carry —
@@ -102,7 +118,7 @@ candidates AS (
     WHERE p.sec_type IN (3, 6)
     GROUP BY p.sec_type, p.code
 ),
-source AS (
+source AS MATERIALIZED (
     -- risk_type 1 (roof_floor_gap): the ma-spread roof/floor lines'
     -- frontier per code, at EACH RULE'S OWN period — sub_types 6..9
     -- the range-position day ranges at 60 / 120 / 252 / 504
@@ -194,8 +210,119 @@ source AS (
     FROM analysis.exchange_margin_summary e
     WHERE e.rz_balance IS NOT NULL
     GROUP BY e.exchange
+    UNION ALL
+    -- risk_type 0 (margin) / sub_type 1 (exchange_mean) — 2026-12-17,
+    -- user-directed "add mean value of two exchanges' margin curve in
+    -- every industry 2nd plot": the MARKET-WIDE MEAN curve's frontier —
+    -- the dates BOTH venues publish a usable rz_balance (a one-venue
+    -- date states no market reading), ONE series at the exchange
+    -- scope's 'MEAN' code (the venues are its DERIVERS; a substrate
+    -- curve, no rule row, never plotted — its consumer is the
+    -- continuous kernel's market-wide risk dim). Checked whole, like
+    -- its venue arms.
+    SELECT 6::smallint AS sec_type, 'MEAN'::text AS code,
+           0::smallint AS risk_type, 1::smallint AS risk_sub_type,
+           MAX(j.date) AS frontier_date
+    FROM (
+        SELECT s.date
+        FROM analysis.exchange_margin_summary s
+        WHERE s.exchange = 'SS' AND s.rz_balance IS NOT NULL
+        INTERSECT
+        SELECT z.date
+        FROM analysis.exchange_margin_summary z
+        WHERE z.exchange = 'SZ' AND z.rz_balance IS NOT NULL
+    ) j
+    UNION ALL
+    -- risk_type 2 (trend) / sub_type 10 (leg_monotone) — 2026-12-16:
+    -- the IMPORTANT equity codes' trend-leg frontier — the last day
+    -- sitting at age >= 3 within a consecutive same-state rise/fall
+    -- run of analysis.trend_days WITH a close in the sec_type's base
+    -- stats table (the leg-day admission the pipeline writes rows on;
+    -- the run id is the rn_all − rn_state ordinal trick, so a weekend
+    -- gap does not break a run; one arm per sec_type — each scope's
+    -- own close table, never a CASE). Trend holds no industry rows.
+    SELECT i.sec_type, g.code, 2::smallint AS risk_type,
+           10::smallint AS risk_sub_type, MAX(g.date) AS frontier_date
+    FROM important i
+    JOIN (
+        -- window functions are not allowed in WHERE — the age is
+        -- computed in the middle SELECT off the inner layer's run id
+        -- (rn_all − rn_state), the missing-keys view's arm shape
+        SELECT t.sec_type, t.code, t.date, t.trend,
+               row_number() OVER (PARTITION BY t.code, t.trend,
+                                  t.rn_all - t.rn_state
+                                  ORDER BY t.date) AS age,
+               t.has_close
+        FROM (
+            SELECT t.sec_type, t.code, t.date, t.trend,
+                   row_number() OVER (PARTITION BY t.code
+                                      ORDER BY t.date) AS rn_all,
+                   row_number() OVER (PARTITION BY t.code, t.trend
+                                      ORDER BY t.date) AS rn_state,
+                   (b.code IS NOT NULL) AS has_close
+            FROM analysis.trend_days t
+            LEFT JOIN stats.etf_basic_stats b
+                   ON b.code = t.code AND b.date = t.date
+            WHERE t.sec_type = 0 AND t.trend IN (2, 3)
+        ) t
+    ) g
+      ON g.sec_type = i.sec_type AND g.code = i.code
+    WHERE g.age >= 3 AND g.has_close
+    GROUP BY i.sec_type, g.code
+    UNION ALL
+    SELECT i.sec_type, g.code, 2::smallint AS risk_type,
+           10::smallint AS risk_sub_type, MAX(g.date) AS frontier_date
+    FROM important i
+    JOIN (
+        SELECT t.sec_type, t.code, t.date, t.trend,
+               row_number() OVER (PARTITION BY t.code, t.trend,
+                                  t.rn_all - t.rn_state
+                                  ORDER BY t.date) AS age,
+               t.has_close
+        FROM (
+            SELECT t.sec_type, t.code, t.date, t.trend,
+                   row_number() OVER (PARTITION BY t.code
+                                      ORDER BY t.date) AS rn_all,
+                   row_number() OVER (PARTITION BY t.code, t.trend
+                                      ORDER BY t.date) AS rn_state,
+                   (b.code IS NOT NULL) AS has_close
+            FROM analysis.trend_days t
+            LEFT JOIN stats.index_basic_stats b
+                   ON b.code = t.code AND b.date = t.date
+            WHERE t.sec_type = 1 AND t.trend IN (2, 3)
+        ) t
+    ) g
+      ON g.sec_type = i.sec_type AND g.code = i.code
+    WHERE g.age >= 3 AND g.has_close
+    GROUP BY i.sec_type, g.code
+    UNION ALL
+    SELECT i.sec_type, g.code, 2::smallint AS risk_type,
+           10::smallint AS risk_sub_type, MAX(g.date) AS frontier_date
+    FROM important i
+    JOIN (
+        SELECT t.sec_type, t.code, t.date, t.trend,
+               row_number() OVER (PARTITION BY t.code, t.trend,
+                                  t.rn_all - t.rn_state
+                                  ORDER BY t.date) AS age,
+               t.has_close
+        FROM (
+            SELECT t.sec_type, t.code, t.date, t.trend,
+                   row_number() OVER (PARTITION BY t.code
+                                      ORDER BY t.date) AS rn_all,
+                   row_number() OVER (PARTITION BY t.code, t.trend
+                                      ORDER BY t.date) AS rn_state,
+                   (b.code IS NOT NULL) AS has_close
+            FROM analysis.trend_days t
+            LEFT JOIN stats.stock_basic_stats b
+                   ON b.code = t.code AND b.date = t.date
+            WHERE t.sec_type = 2 AND t.trend IN (2, 3)
+        ) t
+    ) g
+      ON g.sec_type = i.sec_type AND g.code = i.code
+    WHERE g.age >= 3 AND g.has_close
+    GROUP BY i.sec_type, g.code
 ),
-built AS (
+built AS MATERIALIZED (
     -- scope-driven via the candidates join (only keys the scope arms
     -- can match are kept — source ⊆ candidates — so the findings are
     -- unchanged); at the RULE grain (risk_type + risk_sub_type)
@@ -206,7 +333,7 @@ built AS (
       ON s.sec_type = v.sec_type AND s.code = v.code
     GROUP BY v.sec_type, v.code, v.risk_type, v.risk_sub_type
 ),
-newest_month AS (
+newest_month AS MATERIALIZED (
     -- scope via the candidates join — the industry codes are admitted
     -- whole, exactly as the former OR-EXISTS admission did
     SELECT v.sec_type, v.risk_type, v.risk_sub_type, v.code,
@@ -216,7 +343,7 @@ newest_month AS (
       ON n.sec_type = v.sec_type AND n.code = v.code
     GROUP BY v.sec_type, v.risk_type, v.risk_sub_type, v.code
 ),
-month_ends AS (
+month_ends AS MATERIALIZED (
     SELECT m.sec_type, m.risk_type, m.risk_sub_type, m.code, m.month_end
     FROM (
         SELECT v.sec_type, v.risk_type, v.risk_sub_type, v.code,

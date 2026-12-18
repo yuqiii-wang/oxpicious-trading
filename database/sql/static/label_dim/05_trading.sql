@@ -4,7 +4,7 @@
 --  Order/trade intent at the strategy layer. Owning tables:
 --  strategy.trade_decision (trade_side) — PENDING: vocabulary
 --  registered, the column is STILL TEXT until table + writers convert;
---  strategy.forecast_next_day (forecast_direction);
+--  strategy.forecast_next_day (forecast_direction, kernel_state);
 --  strategy.portfolio_classification / strategy.portfolio_performance
 --  (portfolio_mode, portfolio_category); strategy.training_trials
 --  (training_stage); the market-closure taxonomy of the holiday / weekend
@@ -22,6 +22,18 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- next-day scenario's side of the move)
     ('forecast_direction', 0, 'down', 0),
     ('forecast_direction', 1, 'up',   1);
+
+INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
+    -- kernel_state: strategy.forecast_next_day.kernel_state — the kernel
+    -- blend's decision state at a forecast bar (the strategy's own
+    -- _kernel.data_definitions STATE_* codes, registered here for the
+    -- forecast register): the gate did not fire, fired alone, was
+    -- AMPLIFIED by an agreeing day-potential history, or NULLIFIED a
+    -- disagreeing one.
+    ('kernel_state', 0, 'inactive', 0),
+    ('kernel_state', 1, 'gate',      1),
+    ('kernel_state', 2, 'amplify',   2),
+    ('kernel_state', 3, 'nullify',   3);
 
 INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- portfolio_mode: strategy.portfolio_classification /
@@ -48,17 +60,20 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- the kernel trainer's HIERARCHICAL search evaluated a trial
     -- (strategy/factors_and_algos/_kernel/train/search.py). The gate
     -- establishes signal quality first (history off), the history
-    -- demonstrates additional value at the frozen gate, the
-    -- amplification is calibrated next, and the today kernels — the
-    -- valuation / risk / position confidence scalers that read today
-    -- only (2026-12-13) — sweep last on the frozen decision structure.
+    -- demonstrates additional value at the frozen gate, and the
+    -- confidence scalers — the amplification factor and the today
+    -- kernels (the valuation / risk / position scalers that read today
+    -- only, 2026-12-13) — are set last by ONE exhaustive grid (scaling,
+    -- 2026-12-14). Codes 3 amplify / 4 today are the two separate stages
+    -- of runs recorded 2026-12-12..14, before the merge.
     -- NULL = a pre-staged row (the former flat sweep over all
     -- coordinates together).
     ('training_stage', 0, 'baseline', 0),
     ('training_stage', 1, 'gate', 1),
     ('training_stage', 2, 'history', 2),
     ('training_stage', 3, 'amplify', 3),
-    ('training_stage', 4, 'today', 4);
+    ('training_stage', 4, 'today', 4),
+    ('training_stage', 5, 'scaling', 5);
 
 INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- holiday_kind: analysis.holiday_events.kind + analysis.holiday_days

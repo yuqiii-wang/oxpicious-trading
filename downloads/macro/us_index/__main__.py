@@ -1,9 +1,13 @@
-"""Download the US equity index daily bars (SPX / IXIC / DJI) — daily
-incremental mode by default (lightweight 1-day / recent-tail fetch with
-automatic multi-source failover; full 2020+ archive lives in
-``downloads.macro.us_index.archive`` under ``downloads_once``).
+"""Download the US equity index daily bars (SPX / IXIC / DJI) — the TREND
+half: the lightweight 1-day / recent-tail incremental fetch with automatic
+multi-source failover. The deep-history archive
+``[range.start, today - recent_years]`` (the ``static.download_range``
+'archive' row, currently 2018-01-01) is the once main's
+(``downloads.macro.us_index.archive``, ``downloads_once`` tier) — the
+trend/archive split (2026-12-17) moved the former embedded ``--full``
+mode there.
 
-Daily incremental source chain (distinct from the Sina archive):
+Daily incremental source chain (distinct from the archive sources):
   1. ``tencent_daily`` (primary)  — Tencent 10-day settled tail (~1.8 KB)
      → cumulative merge into ``temps/us_index/tencent_daily_<code>.csv``
   2. ``sina_quote`` (fallback #1) — Sina 1-day batch quote (1 GET, 800 B)
@@ -11,20 +15,14 @@ Daily incremental source chain (distinct from the Sina archive):
   3. ``sina_tail`` (fallback #2)  — last N bars of Sina daily kline
      → cumulative merge into ``temps/us_index/sina_daily_<code>.csv``
 
-Pass ``--full`` (or run ``python -m downloads.macro.us_index.archive``)
-to fetch full 2020+ history across ``sina → tencent → eastmoney``.
-
 Usage:
   python -m downloads.macro.us_index
   python -m downloads.macro.us_index --source sina_quote --sleep-sec 2
-  python -m downloads.macro.us_index --full
 """
 from __future__ import annotations
 
 import argparse
 from typing import Dict, List, Optional, Set
-
-import pandas as pd
 
 from downloads._common import (
     DownloadJob,
@@ -39,7 +37,6 @@ from downloads.macro.us_index._endpoints import (
     DEFAULT_DAILY_DAYS,
     DEFAULT_START_YEAR,
     INDEX_CODES,
-    SOURCE_BY_NAME,
     UsIndexEndpoints,
     UsIndexSource,
     merge_rows_into_csv,
@@ -53,12 +50,13 @@ CSV_ENCODING = "utf-8-sig"
 
 
 class UsIndexKlinesDownload(DownloadJob):
-    """DownloadJob for the US equity index daily incremental fetch (with
-    ``--full`` archive mode and automatic multi-source failover)."""
+    """DownloadJob for the US equity index daily incremental fetch (the
+    TREND half — automatic multi-source failover over the daily tail
+    sources; the archive mode lives in ``downloads.macro.us_index.archive``)."""
 
-    description = ("Download US equity index daily bars (incremental "
-                   "tencent_daily → sina_quote → sina_tail; --full for "
-                   "2020+ archive).")
+    description = ("Download US equity index daily bars (trend half: "
+                   "incremental tencent_daily → sina_quote → sina_tail; "
+                   "the deep-history archive is downloads.macro.us_index.archive).")
     component = "macro_us_index"
     service = SERVICE
 
@@ -73,11 +71,9 @@ class UsIndexKlinesDownload(DownloadJob):
                             help=f"First year to keep (default: {DEFAULT_START_YEAR})")
         parser.add_argument("--days", type=int, default=DEFAULT_DAILY_DAYS,
                             help=f"Recent daily-bar tail for incremental mode (default: {DEFAULT_DAILY_DAYS})")
-        parser.add_argument("--full", action="store_true",
-                            help="Run full-history archive mode instead of daily incremental")
         parser.add_argument("--source", type=str, default=None,
-                            choices=sorted(set(DAILY_SOURCE_NAMES) | set(SOURCE_BY_NAME)),
-                            help="Pin a single source instead of automatic failover")
+                            choices=sorted(DAILY_SOURCE_NAMES),
+                            help="Pin a single daily source instead of automatic failover")
 
     @staticmethod
     def _ordered_candidates(
@@ -96,19 +92,15 @@ class UsIndexKlinesDownload(DownloadJob):
         sleep_sec: Optional[float] = None,
         start_year: int = DEFAULT_START_YEAR,
         source: Optional[str] = None,
-        full: bool = False,
         days: int = DEFAULT_DAILY_DAYS,
     ) -> Dict[str, object]:
+        """One TREND cycle: for each index merge the newest settled bars
+        into the cumulative daily CSV (the latest missing dates; the deep
+        history is the once archive's)."""
         out_dir = resolve_out_dir("", "us_index", out_root)
         session = build_default_session()
         endpoints = UsIndexEndpoints()
-        # Infer archive mode if caller pinned an archive-only source name.
-        use_full = full or (source in SOURCE_BY_NAME)
-        sources = (
-            endpoints.resolve_sources(source)
-            if use_full
-            else endpoints.resolve_daily_sources(source, days=days)
-        )
+        sources = endpoints.resolve_daily_sources(source, days=days)
         proxy = endpoints.build_proxy(SERVICE, sleep_sec)
         stats = RunStats()
         failed_sources: Set[str] = set()
@@ -133,13 +125,8 @@ class UsIndexKlinesDownload(DownloadJob):
                 if rows:
                     stem = src.csv_stem(code)
                     out_path = out_dir / f"{stem}.csv"
-                    if use_full:
-                        frame = pd.DataFrame(rows, columns=CSV_COLUMNS)
-                        frame.to_csv(out_path, index=False, encoding=CSV_ENCODING)
-                        final_rows = rows
-                    else:
-                        final_rows = merge_rows_into_csv(
-                            out_path, rows, CSV_COLUMNS, encoding=CSV_ENCODING)
+                    final_rows = merge_rows_into_csv(
+                        out_path, rows, CSV_COLUMNS, encoding=CSV_ENCODING)
                     stats.downloaded += 1
                     stats.files.append(str(out_path))
                     used_sources[code] = src.name
@@ -172,7 +159,7 @@ class UsIndexKlinesDownload(DownloadJob):
                            stats.empty)
         return stats.to_dict(
             out_dir=str(out_dir),
-            mode="full" if use_full else "daily",
+            mode="daily",
             instruments=len(INDEX_CODES) - stats.empty,
             sources=used_sources,
         )
@@ -183,7 +170,6 @@ class UsIndexKlinesDownload(DownloadJob):
             sleep_sec=self.args.sleep_sec,
             start_year=self.args.start_year,
             source=self.args.source,
-            full=self.args.full,
             days=self.args.days,
         )
 

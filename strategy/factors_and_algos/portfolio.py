@@ -145,6 +145,7 @@ class PortfolioRunner:
         force: bool,
         seq_no: Optional[int],
         t0: float,
+        archive: bool = False,
     ) -> None:
         self.conn = conn              # Phase 2 (build_algo_portfolio)
         self.pool = pool              # Phase 1 (run_sub_algos)
@@ -157,6 +158,11 @@ class PortfolioRunner:
         #: precedence itself lives in _kernel.config.resolve_kernel).
         self.kernel_overrides = kernel_overrides
         self.force = force
+        # The --archive run mode (user-directed 2026-12-16): every runner
+        # pass of this orchestrator (sub-algos + portfolio) compares its
+        # families' history_signals event keys against its stored daily
+        # coverage first — mutually exclusive with --force.
+        self.archive = archive
         self.seq_no = seq_no
         self.t0 = t0
         #: Every run_one_sec_type outcome of this orchestrator (Phase 1
@@ -225,6 +231,7 @@ class PortfolioRunner:
             return await StrategyRunner(
                 conn, force=self.force, seq_no=self.seq_no,
                 dry_run=dry_run, t0=self.t0,
+                archive=self.archive, archive_families=(algo_name,),
             ).run_one_sec_type(
                 strategy_name=strategy_name,
                 sec_type=sec_type,
@@ -312,19 +319,27 @@ class PortfolioRunner:
         pf_config_name: str,
         db_params: Optional[dict],
         config_source: Any,
+        *,
+        sec_type: str,
     ) -> tuple[Dict[str, Any], Any]:
         """Build the resolved params dict + KernelParams from one
         ``algo_configs`` row (or None for code defaults). Shared by
         :meth:`portfolio_params` and :meth:`build_algo_portfolio`'s
-        per-code grouping so both resolve identically."""
+        per-code grouping so both resolve identically. ``sec_type`` is
+        the scope's: a stored v8–v10 kernel block that names no curve
+        code projects onto that scope's default dim."""
         from strategy.factors_and_algos._kernel import resolve_kernel
 
         params = dict(self.trading_layer)
-        kernel = resolve_kernel(db_params, self.kernel_overrides)
-        # The persisted shape + the version it stamps: a kernel whose
-        # today kernels are all inert serializes to the unchanged v7
-        # payload (same config fingerprint — the live run extends in
-        # place); one that carries a today-kernel block stamps v8.
+        kernel = resolve_kernel(db_params, self.kernel_overrides,
+                                sec_type=sec_type)
+        # The persisted shape + the version it stamps (v11 for a kernel
+        # of ``total`` history rows, v12 once a row names another
+        # descriptor): a TRAINED kernel lists every continuous dim
+        # explicitly and its live history cells; the neutral kernel
+        # serializes as it did before (no fingerprint move for an
+        # untrained portfolio) and carries the normalize block while the
+        # stage is on (the default).
         params["kernel"] = kernel.params_dump()
         params["params_version"] = kernel.params_version
         if db_params:
@@ -336,24 +351,37 @@ class PortfolioRunner:
             if trained_keys:
                 logger.info(f"    [algo_configs] applied trained keys from "
                       f"'{pf_config_name}' row: {trained_keys}")
+        # The no-action consumption state (2026-12-16, user-directed
+        # "integrate no action to singleton strategy in Model config"):
+        # carried VERBATIM from the row — the trainer preserves the
+        # block unsearched (the custom family's admitted-marks
+        # suppression reads it, ALGO_PARAM_KEYS) — default ON where a
+        # row predates the block.
+        params["no_action"] = dict(
+            (db_params or {}).get("no_action") or {"enabled": True})
         if config_source is not None:
             params["config_source"] = config_source.model_dump(mode="json")
         return params, kernel
 
     def _log_resolved_kernel(self, kernel, has_override: bool, group_note: str = "") -> None:
         gate_on = any(w != 0.0 for w in kernel.gate.values()) or not kernel.gate
-        n_active_lags = sum(
-            1 for k in kernel.history if any(v != 0.0 for v in k.weights.values()))
-        today = kernel.today_weights()
-        today_on = [name for name, w in today.items() if w > 0.0]
+        cells = kernel.history_cells()
+        continuous = kernel.live_dim_weights()
+        continuous_on = list(continuous)
         logger.info(f"    [kernel] {portfolio_name(self.selection, fault_tolerance=self.fault_tolerance)}"
               f"{group_note}: "
               f"enabled={kernel.enabled} "
               f"gate={'naive' if not kernel.gate else 'trained'}(active={gate_on}) "
-              f"history={n_active_lags} active lag kernel(s) "
-              f"amplify={kernel.amplify:g}"
-              + (" today{" + ", ".join(f"{name}:{today[name]:g}" for name in today_on) + "}"
-                 if today_on else " today=off")
+              f"history={len(cells)} cell(s)"
+              + ("".join(f" t-{lag}:{desc}[buy {buy:g} · sell {sell:g}]"
+                         for lag, desc, buy, sell in cells) if cells else "")
+              + f" amplify={kernel.amplify:g}"
+              + (" continuous{"
+                 + ", ".join(f"{name}:{continuous[name]:g}" for name in continuous_on)
+                 + "}" if continuous_on else " continuous=off")
+              # The input stage: the band the families' events are
+              # sized on before the kernels read them.
+              + f" normalize={kernel.normalize.describe()}"
               + (" (CLI/DB override)" if has_override else ""))
 
     async def portfolio_params(
@@ -382,8 +410,7 @@ class PortfolioRunner:
                 self.conn, sec_type, codes[0], pf_config_name,
             )
         params, kernel = self._resolve_portfolio_params(
-            pf_config_name, db_params, config_source,
-        )
+            pf_config_name, db_params, config_source, sec_type=sec_type)
         if self.collector is not None:
             # The collector fetches the valuation / risk curves the
             # kernel's today kernels read — it must know them BEFORE
@@ -391,6 +418,43 @@ class PortfolioRunner:
             self.collector.set_kernel_sources_cfg(kernel)
         self._log_resolved_kernel(kernel, bool(db_params or self.kernel_overrides))
         return params
+
+    async def resolve_kernel_groups(
+        self,
+        *,
+        sec_type: str,
+        codes: List[str],
+    ) -> List[tuple[Dict[str, Any], Any, bool, List[str]]]:
+        """The Phase-2 grouping: each code's resolved ``(params, kernel)``
+        from its OWN ``strategy.algo_configs`` row, the codes sharing the
+        identical resolved params kept together in code order as
+        ``(params, kernel, has_override, codes)``.
+
+        Shared by :meth:`build_algo_portfolio` and the forecast's
+        strategy-frame reader (``strategy.forecast_next_day.
+        strategy_frames.StrategyFrameReader``): a σ scenario is blended
+        under exactly the config the run would resolve for its code."""
+        import json as _json
+        from strategy.factors_and_algos.loader import load_algo_configs_batch
+
+        pf_config_name = portfolio_name(self.selection)
+        # Batch-fetch active algo_configs per code and group codes whose
+        # resolved params JSON is identical (preserves code order).
+        rows_by_code = await load_algo_configs_batch(
+            self.conn, sec_type, codes, pf_config_name,
+        )
+        groups: Dict[str, tuple[Dict[str, Any], Any, bool, List[str]]] = {}
+        for code in codes:
+            db_params, config_source = rows_by_code.get(code, (None, None))
+            params, kernel = self._resolve_portfolio_params(
+                pf_config_name, db_params, config_source, sec_type=sec_type)
+            key = _json.dumps(params, sort_keys=True, default=str)
+            if key not in groups:
+                groups[key] = (
+                    params, kernel, bool(db_params or self.kernel_overrides), [],
+                )
+            groups[key][3].append(code)
+        return list(groups.values())
 
     async def build_algo_portfolio(
         self,
@@ -409,37 +473,20 @@ class PortfolioRunner:
         params (typically every untrained code on the neutral kernel) run
         together in ONE batched ``StrategyRunner`` pass.
         """
-        import json as _json
         from strategy._common.runner import StrategyRunner
-        from strategy.factors_and_algos.loader import load_algo_configs_batch
 
         pf_name = portfolio_name(self.selection, fault_tolerance=self.fault_tolerance)
-        pf_config_name = portfolio_name(self.selection)
         logger.info(f"\n[Phase 2] Building portfolio '{pf_name}' "
               f"(blended backtest over {len(codes)} code(s))...")
 
-        # Batch-fetch active algo_configs per code and group codes whose
-        # resolved params JSON is identical (preserves code order).
-        rows_by_code = await load_algo_configs_batch(
-            self.conn, sec_type, codes, pf_config_name,
-        )
-        groups: Dict[str, tuple[Dict[str, Any], Any, bool, List[str]]] = {}
-        for code in codes:
-            db_params, config_source = rows_by_code.get(code, (None, None))
-            params, kernel = self._resolve_portfolio_params(
-                pf_config_name, db_params, config_source,
-            )
-            key = _json.dumps(params, sort_keys=True, default=str)
-            if key not in groups:
-                groups[key] = (
-                    params, kernel, bool(db_params or self.kernel_overrides), [],
-                )
-            groups[key][3].append(code)
+        # the run's Phase-2 grouping: each code's resolved config
+        grouped = await self.resolve_kernel_groups(
+            sec_type=sec_type, codes=codes)
 
         combined = RunOutcome(strategy_name=pf_name, sec_types=[sec_type])
-        n_groups = len(groups)
+        n_groups = len(grouped)
         for idx, (params, kernel, has_override, group_codes) in enumerate(
-            groups.values(), start=1,
+            grouped, start=1,
         ):
             if self.collector is not None:
                 self.collector.set_kernel_sources_cfg(kernel)
@@ -451,6 +498,9 @@ class PortfolioRunner:
             outcome = await StrategyRunner(
                 self.conn, force=self.force, seq_no=self.seq_no,
                 dry_run=dry_run, t0=self.t0,
+                archive=self.archive,
+                archive_families=tuple(
+                    name for name, w in self.selection.items() if w != 0),
             ).run_one_sec_type(
                 strategy_name=pf_name,
                 sec_type=sec_type,

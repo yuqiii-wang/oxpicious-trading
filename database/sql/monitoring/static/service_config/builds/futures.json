@@ -7,11 +7,11 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "downloads_daily"
+    "downloads.futures.cffex.trend"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 21:00 nightly chain (builds_daily loop order)",
+  "schedule": "every A-share trading date, after downloads.futures.cffex.trend (sgx_a50 / hkex msci_a50 write their own families directly) in the 21:00 nightly chain (builds_daily loop order)",
   "notes": null,
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.473977+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

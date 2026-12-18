@@ -38,6 +38,25 @@ recomputing the kernel. The rule columns are
 PERIOD-INVARIANT (one value per series per session, repeated across the
 six window rows exactly like ``yield_pct``).
 
+2026-12-16 — the debt-window study
+(temp_scripts/debt_stm_stats_study_2026-12-16.py, user-directed "study
+ma spread stats audit such as rsi and trend etc, re-adjust the time such
+as for debt ma20 can be more useful than ma5 for debt is less volatile,
+study a few stats which can be also used in debt, self run to estimate
+what periods or percentile to adjust"): the RSI windows gain the LONG
+60 + 90 (the recent-high entries on credit >=1Y measure +13.3/+15.6 bp
+above the carry baseline there — hit 73-75% — vs the equity grid's
++7.6-8.4; tail 5% the debt-optimal cut), and the rule panel gains the
+MA TREND BLOCK: the yield's SMA at the debt-sized windows 20/60/120
+(``yma_{w}``), its above/below state and cross edges, and the
+DEBT-SIZED ALIGNMENT CHAIN y>ma20>ma60>ma120 — the 0..3 leg score
+(``ma_align_score``, NULL until warm; 0 IS a meaningful score) and the
+full-stack edges (``ma_stack_ent`` / ``ma_stack_exit`` — the studied
+timing stat, the stack BREAK on credit >=1Y +24.1 bp hit 86% t 27.7
+7/7y; ``ma_bear_stack_*`` the score-0 mirror, a definitional gauge).
+The plain yield-vs-SMA trend STATE never beats buy&hold on the CGB legs
+— the state columns are context, never a shipped rule.
+
 =======================================================================
   FINANCIAL SEMANTICS
 =======================================================================
@@ -149,7 +168,9 @@ from _common.df_utils import (
     grouped_shift,
     host_array,
     safe_columns,
+    trailing_ordinal_rank,
 )
+from _common.lookback import MAX_LOOKBACK
 from analysis.debt_analytics import config
 from analysis.debt_analytics.data_definitions import (
     ROOF_FLOOR_ESTIMATES_OUT_COLUMNS,
@@ -295,7 +316,10 @@ class RoofFloorStep:
         entry edges — the vocabulary the hedge_pairs debt rules read
         from this table (2026-12-02, user-directed "debt signal should
         check from analysis debt data rather than ad-hoc computation
-        from somewhere else")."""
+        from somewhere else") — plus the MA TREND block (2026-12-16,
+        CURVE_RULE_MA_WINDOWS): the yield's SMA per window, its
+        above/below state and cross edges, and the debt-sized alignment
+        chain's score + full-stack edges."""
         cols = ["range_pos_252", "dist_high_252_bp", "dist_low_252_bp"]
         for w in self.cfg.curve_rule_rsi_windows:
             cols += [f"yrsi_{w}", f"yrsi_bar_{w}", f"recent_high_{w}"]
@@ -305,6 +329,16 @@ class RoofFloorStep:
                     f"recent_high{p}_{w}", f"recent_low{p}_{w}",
                     f"recent_high_ent{p}_{w}", f"recent_low_ent{p}_{w}",
                 ]
+        for w in self.cfg.curve_rule_ma_windows:
+            cols += [
+                f"yma_{w}", f"yma_state_{w}",
+                f"yma_cross_up_{w}", f"yma_cross_dn_{w}",
+            ]
+        cols += [
+            "ma_align_score",
+            "ma_stack_ent", "ma_stack_exit",
+            "ma_bear_stack_ent", "ma_bear_stack_exit",
+        ]
         return cols
 
     def _rule_panel(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -320,9 +354,15 @@ class RoofFloorStep:
         (see the module docstring — BUY the bond while the recent-high
         state reads 1; the entries are the anchor-signal classes the
         debt rules read) — plus the legacy per-window triple (the
-        primary top-2% bar's high side, the UI overlay's contract).
+        primary top-2% bar's high side, the UI overlay's contract) —
+        plus the MA TREND block (2026-12-16): the yield's SMA per
+        CURVE_RULE_MA_WINDOWS window with its above/below state and
+        cross edges, and the debt-sized alignment chain's 0..3 score +
+        full-stack entry/exit edges (the 2026-12-16 debt-window study's
+        measured timing stat).
         Rows before a window's warm-up carry NULL / 0 (the stored
-        contract: a NaN bar keeps the state off)."""
+        contract: a NaN bar keeps the state off; the alignment score
+        is the one NULL-not-0 column — 0 is a meaningful score)."""
         win = self.cfg.curve_rule_range_window
 
         # ---- Trailing-range legs over the last `win` published
@@ -400,6 +440,75 @@ class RoofFloorStep:
             # overlay's contract; aliases of the lattice's columns).
             df[f"yrsi_bar_{w}"] = df[f"yrsi_bar_h{primary_tail}_{w}"]
             df[f"recent_high_{w}"] = df[f"recent_high{primary_tail}_{w}"]
+
+        # ---- MA TREND block (2026-12-16, the debt-window study): per
+        # window the yield's SMA (min_periods = the window), the
+        # above/below STATE (1 = the yield AT/ABOVE its SMA — the
+        # rising-yield arrangement; 0 = below — the yield downtrend the
+        # bond rides), the cross EDGES both sides (the prior session
+        # on the other side), then the DEBT-SIZED ALIGNMENT CHAIN
+        # y>ma20>ma60>ma120 (the study's winning chain): score = the
+        # positive legs 0..3, NULL before every leg's window warms up
+        # (0 is a MEANINGFUL score — the full bear-yield arrangement —
+        # so unknown must stay NULL, unlike the 0-off states), and the
+        # full-stack edges — ma_stack_ent/exit = the score's entry
+        # into / exit from 3 (the studied timing stat: the stack BREAK
+        # on credit >=1Y +24.1 bp hit 86% 7/7y), ma_bear_stack_*/exit
+        # = the score-0 mirror (the full falling-yield arrangement —
+        # the bond bull's own stack; a definitional gauge, unmeasured).
+        ma_cols = {}
+        for w in self.cfg.curve_rule_ma_windows:
+            ma_col = f"yma_{w}"
+            df[ma_col] = grouped_rolling_agg(
+                df, "code", "price", window=w, min_periods=w, agg="mean")
+            prev_y = grouped_shift(
+                df.assign(**{"_py": df["price"]}),
+                "code", ["_py"], out_names=["_pyo"], periods=1,
+            )["_pyo"]
+            prev_ma = grouped_shift(
+                df.assign(**{f"_pm{w}": df[ma_col]}),
+                "code", [f"_pm{w}"], out_names=[f"_pmo{w}"], periods=1,
+            )[f"_pmo{w}"]
+            known = df[ma_col].notna() & prev_ma.notna() & prev_y.notna()
+            above = (df["price"] >= df[ma_col]).fillna(False)
+            ma_cols[f"yma_state_{w}"] = (
+                known.astype("int64") * above.astype("int64"))
+            up = known & (df["price"] > df[ma_col]).fillna(False) \
+                & (prev_y <= prev_ma).fillna(False)
+            dn = known & (df["price"] < df[ma_col]).fillna(False) \
+                & (prev_y >= prev_ma).fillna(False)
+            ki = known.astype("int64")
+            ma_cols[f"yma_cross_up_{w}"] = ki * up.astype("int64")
+            ma_cols[f"yma_cross_dn_{w}"] = ki * dn.astype("int64")
+        w1, w2, w3 = self.cfg.curve_rule_ma_windows[:3]
+        legs_known = (df[f"yma_{w1}"].notna() & df[f"yma_{w2}"].notna()
+                      & df[f"yma_{w3}"].notna())
+        score = (
+            (df["price"] > df[f"yma_{w1}"]).fillna(False).astype("int64")
+            + (df[f"yma_{w1}"] > df[f"yma_{w2}"]).fillna(False).astype("int64")
+            + (df[f"yma_{w2}"] > df[f"yma_{w3}"]).fillna(False).astype("int64")
+        )
+        ma_cols["ma_align_score"] = score.where(legs_known, np.nan)
+        prev_score = grouped_shift(
+            df.assign(**{"_psc": ma_cols["ma_align_score"]}),
+            "code", ["_psc"], out_names=["_psco"], periods=1,
+        )["_psco"]
+        known_s = legs_known & prev_score.notna()
+        ki_s = known_s.astype("int64")
+        ma_cols["ma_stack_ent"] = ki_s * (
+            (known_s & (score == 3) & (prev_score < 3).fillna(False))
+            .astype("int64"))
+        ma_cols["ma_stack_exit"] = ki_s * (
+            (known_s & (score < 3) & (prev_score == 3))
+            .astype("int64"))
+        ma_cols["ma_bear_stack_ent"] = ki_s * (
+            (known_s & (score == 0) & (prev_score > 0).fillna(False))
+            .astype("int64"))
+        ma_cols["ma_bear_stack_exit"] = ki_s * (
+            (known_s & (score > 0) & (prev_score == 0))
+            .astype("int64"))
+        for col, values in ma_cols.items():
+            df[col] = values
         df.drop(columns=["_roll_high", "_roll_low"], inplace=True)
         return df
 
@@ -409,36 +518,34 @@ class RoofFloorStep:
                          keys: list[tuple[str, int]]) -> pd.DataFrame:
         """The yield-RSI HISTORY RANKS frame (analysis.debt_rsi_ranks):
         per series per session, the ordinal rank of each config RSI
-        window's yield-RSI within the series' own full non-null history —
-        rank 1 = highest, N = lowest, earlier session breaks ties, dense
-        1..N (the analysis.mov_ave_rsi_ranks semantics on the yield
-        registry; the UI's top/bottom pct split cuts at
-        ceil(pct/2 * MAX(rank)) per window).
+        window's yield-RSI within the series' own TRAILING 1260-row (5y
+        lookback cap, 2026-12-15; was the full non-null history) window
+        ending at it — rank 1 = highest, N = lowest, earlier session
+        breaks ties, dense 1..N (the analysis.mov_ave_rsi_ranks
+        semantics on the yield registry; the UI's top/bottom pct split
+        cuts at ceil(pct/2 * MAX(rank)) per window).
 
-        Formulated as sort + cumcount (the rsi_ranks step's GPU layout:
-        cuDF's groupby.rank rejects NaN-bearing columns) — one frame
-        sort per window (groups contiguous, values descending, date
-        ascending among ties, NaN last) + one GPU-native cumcount + a
-        where(notna) mask. Ranks stay float64 in the compute frame (NaN
-        = unranked); the integer/NULL split happens at the write
-        boundary via the emit frame below (host-pure object arrays)."""
+        HOST-NUMPY BOUNDARY: the sliding ordinal rank has no cuDF
+        form — ``_common.df_utils.trailing_ordinal_rank`` over the
+        (code, date)-sorted frame (the rsi_ranks step's helper; the
+        probe brute-force-verified it). Ranks stay float64 in the
+        compute frame (NaN = unranked); the integer/NULL split happens
+        at the write boundary via the emit frame below (host-pure
+        object arrays)."""
         real_pd = getattr(pd, "_fsproxy_slow", pd)
         rsi_cols = [f"yrsi_{w}" for w in self.cfg.curve_rule_rsi_windows]
         base = df[["code", "date", *rsi_cols]].copy()
+        base = base.sort_values(["code", "date"]).reset_index(drop=True)
+        codes = host_array(base["code"].astype(str))
+        starts = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]])
         rank_cols: list[str] = []
         for w, rsi in zip(self.cfg.curve_rule_rsi_windows, rsi_cols):
             out_col = f"rank_yrsi_{w}"
             rank_cols.append(out_col)
-            ordered = base.sort_values(
-                ["code", rsi, "date"],
-                ascending=[True, False, True],
-                na_position="last",
-            )
-            rk = ordered.groupby("code", sort=False).cumcount() + 1
-            # float64 BEFORE the where (the rsi_ranks step's rule: an
-            # int64-with-NULLs column logs a cast fallback on every
-            # later to_numpy).
-            base[out_col] = rk.astype("float64").where(ordered[rsi].notna())
+            values = host_array(
+                base[rsi].to_numpy(dtype="float64", na_value=np.nan))
+            base[out_col] = trailing_ordinal_rank(
+                values, starts, MAX_LOOKBACK.rows)
 
         # ---- emit boundary: identity join + COPY-safe object columns --
         # Both `base` and `lookup` use the proxied pd.DataFrame ctor (no
@@ -591,10 +698,12 @@ class RoofFloorStep:
                     out[col] = out[col].round(
                         2 if col.endswith("_bp") else float_round)
             for col in names:
-                if col.startswith(("yrsi_", "recent_high_")):
-                    out[col] = (
-                        out[col].round(float_round)
-                        if col.startswith("yrsi_") else out[col])
+                if col.startswith("yrsi_"):
+                    out[col] = out[col].round(float_round)
+                elif col.startswith("yma_") and col[4:].isdigit():
+                    # The SMA levels only — the state / cross columns
+                    # are 0/1 ints and stay untouched.
+                    out[col] = out[col].round(float_round)
         cols = (ROOF_FLOOR_ESTIMATES_OUT_COLUMNS if estimates
                 else ROOF_FLOOR_LINES_OUT_COLUMNS)
         return out[cols]

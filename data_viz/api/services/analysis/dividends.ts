@@ -4,7 +4,8 @@
  * Serves the Dividends page's "Dividend Deliveries" table: the rolling
  * 5-year (1-year stride) dividend delivery audit (analysis.
  * dividend_deliveries — one row per annual window anchor, etf + stock),
- * built by analysis.pe_and_dividends --metrics deliveries. Per-event
+ * built by analysis.pe_and_dividends.dividends (--metrics deliveries).
+ * Per-event
  * yield (D/close at the ex-date), eps (close/pe) and the stability flag
  * (delivered within ±20 days of the same date one year earlier)
  * aggregated over each window.

@@ -40,11 +40,16 @@
  * the day's turnover against the code's own normal, the ETF universe's
  * jump breadth) and record ONE row, the action they advise against;
  * no_panic_sell reads a NON-jump day's distance below its EMA6. No Jump
- * keeps the direction-neutral remainder. The six `no_*` sub types ride
- * the ONE No Action pick (prefix-keyed, like the EMA6 Slope family);
- * `isNoActionParams` selects the family's words, `isOneSidedNoActionParams`
- * the one-sided rows' own (the measured-harm validity reading, the
- * line's bars and the study record in the expansion).
+ * keeps the direction-neutral remainder. THE CONFLICT RULES (sub types
+ * 6610/6611, 2026-12-16, user-directed "study more to populate more no
+ * action; ok to add compounding to study signal combination"): the
+ * compounding CANCEL lens as a mark — a day a POSITIVE custom rule
+ * fired whose OPPOSITE-side REGULAR-family signal fired the SAME day;
+ * the same one-sided words ride them (the measured-harm validity
+ * reading, the line's bars, the study record). The `no_*` sub types
+ * ride the ONE No Action pick (prefix-keyed, like the EMA6 Slope
+ * family); `isNoActionParams` selects the family's words,
+ * `isOneSidedNoActionParams` the one-sided rows' own.
  */
 import type {
   CustomConfidenceTier,
@@ -124,6 +129,8 @@ export const CUSTOM_SUB_TYPE_LABELS: Record<string, string> = {
   no_climax_buy: "No Climax Buy",
   no_lone_jump_buy: "No Lone Jump Buy",
   no_panic_sell: "No Panic Sell",
+  no_conflict_buy: "No Conflict Buy",
+  no_conflict_sell: "No Conflict Sell",
 };
 
 /** The rules table's row key — the CELL identity (sub · trend ·
@@ -144,15 +151,25 @@ export const isNoJumpParams = (
   p: CustomRuleParams | null | undefined,
 ): boolean => p?.kind === "no_jump";
 
-/** The ONE-SIDED no-action kinds (sub types 6605..6609): each rule
- *  blocks the ONE action its measured days say loses. */
+/** The ONE-SIDED no-action kinds (sub types 6605..6609 + the conflict
+ *  rules 6610/6611): each rule blocks the ONE action its measured days
+ *  say loses. */
 export const CUSTOM_ONE_SIDED_KINDS: readonly string[] = [
   "no_capitulation_sell",
   "no_breakout_sell",
   "no_climax_buy",
   "no_lone_jump_buy",
   "no_panic_sell",
+  "no_conflict_buy",
+  "no_conflict_sell",
 ];
+
+/** TRUE for a CONFLICT no-action rule's payload (6610/6611) — the
+ *  compounding-cancel words branch. */
+export const isConflictNoActionParams = (
+  p: CustomRuleParams | null | undefined,
+): boolean =>
+  p?.kind === "no_conflict_buy" || p?.kind === "no_conflict_sell";
 
 /** TRUE for a ONE-SIDED no-action rule's payload (6605..6609). */
 export const isOneSidedNoActionParams = (
@@ -208,9 +225,8 @@ const nearWord = (leg: CustomNoJumpNearLeg | null): string =>
  *  applies: a move the board's daily limit cannot produce is no
  *  reading). */
 const jumpGaugeWord = (p: CustomRuleParams): string =>
-  `day's close-to-close gap |close − prev close| (in its own trailing ` +
-  `${p.gap_std_window ?? 510}-row σ, min ${p.gap_std_min_periods ?? 60}, ` +
-  `shifted 1) > ${p.gap_bar ?? 4.5}σ`;
+  `cc gap > ${p.gap_bar ?? 4.5}σ (σ ${p.gap_std_window ?? 510}r · ` +
+  `min ${p.gap_std_min_periods ?? 60} · shift 1)`;
 
 /** The bar word — what the trigger day reads against: the day's gap
  *  (the larger of its two gauge readings) under its rule's reading —
@@ -224,29 +240,24 @@ const jumpGaugeWord = (p: CustomRuleParams): string =>
  *  branch.) */
 export const customBarWord = (p: CustomRuleParams): string =>
   isNoJumpParams(p)
-    ? `${jumpGaugeWord(p)} — the JUMP day (fires BEYOND the bar: NO BUY ` +
-      `+ NO SELL, direction-neutral — only the jump days no one-sided No ` +
-      `Action rule resolves); a move the board's daily limit cannot ` +
-      `produce (an ex-rights break in the unadjusted stock series) is no ` +
-      `reading`
+    ? `${jumpGaugeWord(p)} · jump day → fires beyond · NO BUY + NO SELL ` +
+      `(ex-rights break = no reading)`
+    : isConflictNoActionParams(p)
+    ? `a custom ${p.declined === "buy" ? "BUY" : "SELL"} fire × an ` +
+      `opposite-side regular-family ${p.declined === "buy" ? "SELL" : "BUY"} ` +
+      `signal the SAME day · fires beyond 0σ (the day's gap reading)`
     : isOneSidedNoActionParams(p)
     ? p.kind === "no_panic_sell"
-      ? `no jump bar — a NON-jump day (one with a close-to-close reading ` +
-        `within ${p.gap_bar ?? 4.5}σ) whose close sits ` +
-        `${-(p.factors?.below_ema_pct ?? -3)}% or more BELOW its EMA6: the ` +
-        `panic-sell state (fires BEYOND the bar)`
-      : `${jumpGaugeWord(p)} — the JUMP day, resolved ONE-SIDED by what ` +
-        `the earlier days already showed: fires NO ${customDeclinedWord(p)} ` +
-        `only (first match wins over the other one-sided rules; No Jump ` +
-        `takes the remainder)`
+      ? `non-jump day (|cc gap| ≤ ${p.gap_bar ?? 4.5}σ) · close ≤ ` +
+        `${-(p.factors?.below_ema_pct ?? -3)}% vs EMA6 · fires beyond`
+      : `${jumpGaugeWord(p)} · jump day → NO ${customDeclinedWord(p)} ` +
+        `(first match wins; No Jump takes the rest)`
     : p.kind === "ema6_slope_deacceleration" || p.kind === "ema6_slope_drop"
-    ? `day's gap (the larger of open-to-close and close-to-close, each in ` +
-      `its own trailing ${p.gap_std_window ?? 255}-row σ, min ` +
-      `${p.gap_std_min_periods ?? 60}, shifted 1) > ${p.gap_bar ?? 1.0}σ — ` +
-      `the BIG-gap day (fires BEYOND the bar, direction-neutral)`
-    : `day's gap (the larger of open-to-close and close-to-close, each in ` +
-      `its own trailing ${p.gap_std_window ?? 255}-row σ, min ` +
-      `${p.gap_std_min_periods ?? 60}, shifted 1) < ${p.gap_bar}σ — both gauges quiet`;
+    ? `gap > ${p.gap_bar ?? 1.0}σ (larger of oc/cc · σ ` +
+      `${p.gap_std_window ?? 255}r·min ${p.gap_std_min_periods ?? 60}·shift 1) · ` +
+      `fires beyond`
+    : `gap < ${p.gap_bar}σ (larger of oc/cc · σ ${p.gap_std_window ?? 255}r·` +
+      `min ${p.gap_std_min_periods ?? 60}·shift 1) · both quiet · fires under`;
 
 /** The two gap rules' TRIGGER-DAY condition (the 2026-12-13 rule study,
  *  user-directed "study improvements ... by adding more conditions ..."):
@@ -256,12 +267,8 @@ export const customBarWord = (p: CustomRuleParams): string =>
 const gapTriggerDayWord = (p: CustomRuleParams): string =>
   p.close_pos_max == null || p.turnover_max == null
     ? ""
-    : `; the episode's FIRST day decides — a failing one emits nothing: ` +
-      `BUY only when the day closes below ` +
-      `${Math.round(p.close_pos_max * 100)}% of its range ((close − low) ` +
-      `/ (high − low)), SELL only when its turnover stays under ` +
-      `${p.turnover_max}× its own trailing ` +
-      `${p.turnover_mean_window ?? 20}-row mean (the day itself included)`;
+    : ` · 1st day decides: BUY close ≤ ${Math.round(p.close_pos_max * 100)}% ` +
+      `range · SELL turnover < ${p.turnover_max}×/${p.turnover_mean_window ?? 20}r`;
 
 /** The deacceleration rule's clauses from the same study (empty on a
  *  row written before it): the SELL's close-to-close bar, the BUY's
@@ -272,19 +279,15 @@ const deaccStudyWord = (p: CustomRuleParams): string =>
   p.skip_days == null
     ? ""
     : (p.sell_cc_bar != null && p.sell_cc_bar > 0
-        ? `; the SELL's big day must ALSO move > ${p.sell_cc_bar}σ ` +
-          `close-to-close`
+        ? ` · sell cc > ${p.sell_cc_bar}σ`
         : "") +
       (p.buy_turn_lag != null && p.buy_turn_lag > 0
-        ? `; the BUY's turn may instead sit on the day BEFORE the big ` +
-          `day, over an UNBROKEN stretch`
+        ? ` · buy turn may sit t−1 (unbroken stretch)`
         : "") +
       (p.buy_drop10_min_pct != null
-        ? `; the BUY also needs the 10-day EMA move ≤ ` +
-          `−${p.buy_drop10_min_pct}%` +
+        ? ` · buy drop10 ≤ −${p.buy_drop10_min_pct}%` +
           (p.buy_close_pos_max != null
-            ? ` and a close below ` +
-              `${Math.round(p.buy_close_pos_max * 100)}% of the day's range`
+            ? ` & close ≤ ${Math.round(p.buy_close_pos_max * 100)}% range`
             : "")
         : "");
 
@@ -303,67 +306,41 @@ const deaccStudyWord = (p: CustomRuleParams): string =>
  *  panic state). */
 export const customStretchWord = (p: CustomRuleParams): string =>
   isNoJumpParams(p)
-    ? `no qualifying stretch — every jump day no one-sided No Action rule ` +
-      `resolves fires (the direction-neutral remainder); the row's cutoff ` +
-      `date is the code's PREVIOUS jump day (itself at the first jump), ` +
-      `stretch_days the traded rows since it and side_share the jump-day ` +
-      `density of that spacing (2 / rows since)`
+    ? `none — every unresolved jump day fires · cutoff = prev jump day · ` +
+      `stretch_days = rows since · side_share = density 2/rows`
+    : isConflictNoActionParams(p)
+    ? `none — every conflicted day fires · cutoff = the previous ` +
+      `conflict day · rows since · density 2/rows`
     : isOneSidedNoActionParams(p)
     ? p.kind === "no_panic_sell"
-      ? `no qualifying stretch — every day in the panic state fires NO ` +
-        `SELL; the row's cutoff date is the code's PREVIOUS day in the ` +
-        `state (itself at the first), stretch_days the traded rows since ` +
-        `it and side_share the state-day density of that spacing (2 / ` +
-        `rows since)`
-      : `no qualifying stretch — every jump day the line resolves fires ` +
-        `NO ${customDeclinedWord(p)}; the row's cutoff date is the code's ` +
-        `PREVIOUS jump day (itself at the first jump), stretch_days the ` +
-        `traded rows since it and side_share the jump-day density of that ` +
-        `spacing (2 / rows since)`
+      ? `none — panic-state days fire NO SELL · cutoff = prev state day · ` +
+        `rows since · density 2/rows`
+      : `none — resolved jump days fire NO ${customDeclinedWord(p)} · ` +
+        `cutoff = prev jump day · rows since · density 2/rows`
     : p.kind === "ema6_slope_deacceleration" || p.kind === "ema6_slope_drop"
-    ? `prev stretch ≥${p.slope_avg_stretch_days ?? 2}d of EMA` +
-      `${p.ema_span ?? 6} slope on ONE side of its own trailing ` +
-      `${p.slope_avg_window ?? 255}-row average (min ` +
-      `${p.slope_avg_min_periods ?? 60}, shifted 1 — the day's own ` +
-      `slope never enters its average; EMA${p.ema_span ?? 6} = the ` +
-      `precomputed tech_stats EMA of close, vs its prior day): all ` +
-      `ABOVE → the sell side, all BELOW → the buy side, ending the ` +
-      `day BEFORE the trigger` +
+    ? `prev ≥${p.slope_avg_stretch_days ?? 2}d EMA${p.ema_span ?? 6} slope vs ` +
+      `own ${p.slope_avg_window ?? 255}r avg (min ${p.slope_avg_min_periods ?? 60}, ` +
+      `shift 1) · above → sell / below → buy · ends t−1` +
       (p.skip_days != null && p.skip_days > 0
-        ? ` (tolerating ${p.skip_days} skipped day inside it — a pause ` +
-          `in the run; its cutoff / length count that day, side_share ` +
-          `< 1)`
+        ? ` · tolerates ${p.skip_days} skip`
         : "") +
-      `; the trigger is the day's gap > ` +
-      `${p.gap_bar ?? 1.0}σ with the curve's curvature (the slope's ` +
-      `own one-row change) turned AGAINST the stretch beyond ` +
-      `${p.min_curv_pct ?? 0.002}% of close — SELL the climb's ` +
-      `rollover (negative curvature), BUY the decline's ` +
-      `deacceleration (positive curvature); an accelerating ` +
-      `(curvature still with the stretch) or almost-unchanged ` +
-      `(within-noise) day never fires; the 2026-12-12 trigger ` +
-      `adjustments — the BUY fires only after a real recent decline ` +
-      `(the 5-day EMA move ≤ −${p.buy_drop_min_pct ?? 2}%), the SELL ` +
-      `skips the rollover of an extended rally (the 10-day EMA move ≥ ` +
-      `${p.sell_ext_bar_pct ?? 4}%) unless the climb is a vertical ` +
-      `spike (its stretch's mean slope ≥ ${p.spike_slope_z ?? 2}σ of ` +
-      `the slope's own trailing sigma)` +
+      ` · trigger gap > ${p.gap_bar ?? 1.0}σ + curvature against the stretch ` +
+      `≤ −${p.min_curv_pct ?? 0.002}%` +
+      (p.buy_drop_min_pct != null ? ` · buy drop5 ≤ −${p.buy_drop_min_pct}%` : "") +
+      (p.sell_ext_bar_pct != null
+        ? ` · sell skips rally10 ≥ ${p.sell_ext_bar_pct}% unless spike ≥ ` +
+          `${p.spike_slope_z ?? 2}σ`
+        : "") +
       deaccStudyWord(p) +
-      `; every qualifying day fires`
+      ` · every qualifying day fires`
     : p.kind === "ema6_slope_gap"
-    ? `prev stretch ≥${p.slope_stretch_days ?? 5}d of consistent EMA` +
-      `${p.ema_span ?? 6} slope (EMA${p.ema_span ?? 6} = the ` +
-      `precomputed tech_stats EMA of close, recent days ` +
-      `weighted heavier, vs its prior day — every daily ` +
-      `slope the same sign: all >0 → the sell side, all <0 → the buy ` +
-      `side), ending the day BEFORE the trigger` + gapTriggerDayWord(p)
+    ? `prev ≥${p.slope_stretch_days ?? 5}d EMA${p.ema_span ?? 6} slope ` +
+      `same-sign (>0 → sell / <0 → buy) · ends t−1` + gapTriggerDayWord(p)
     : `stretch ≥${p.stretch_min_days ?? 5}d ≥` +
-      `${Math.round((p.stretch_majority ?? 0.6) * 100)}% ` +
-      `down/up-gap days (a directional move >${p.gap_bar}σ on either gauge) ` +
-      `incl. displacement (≥1 day >${p.displacement_bar ?? 1.25}σ or ≥` +
-      `${p.displacement_alt_days ?? 2} days >` +
-      `${p.displacement_alt_bar ?? 1.0}σ)` +
-      ` (cap ${p.stretch_max_days ?? 60}d)` + gapTriggerDayWord(p);
+      `${Math.round((p.stretch_majority ?? 0.6) * 100)}% gap days ` +
+      `(>${p.gap_bar}σ) · displacement ≥${p.displacement_bar ?? 1.25}σ ×1 ` +
+      `or ≥${p.displacement_alt_bar ?? 1.0}σ ×${p.displacement_alt_days ?? 2} · ` +
+      `cap ${p.stretch_max_days ?? 60}d` + gapTriggerDayWord(p);
 
 /** The evidence digest word — informational (no gate): n · dir_ave ·
  *  hit, the newest measured fire's date. The no_jump rule's: its jump
@@ -405,14 +382,12 @@ export const customEvidenceWord = (p: CustomRuleParams): string => {
 export const customNoActionValidWord = (p: CustomRuleParams): string => {
   const g = p.gate;
   const tooFew = (g?.n ?? 0) < (g?.min_fires ?? 0);
-  return `the no-action tier's OWN reading (informational — never a ` +
-    `suppressor): a ${customDeclinedWord(p)} on this code's ${p.kind} days ` +
-    `measured ${blendWord(g?.dir_ave_pct)} (the sign-aligned forward blend) ` +
-    `over ${g?.n ?? 0} measured days — the bar < ${g?.bar_pct ?? 0}% over ≥ ` +
-    `${g?.min_fires ?? "?"} days · ${g?.passed ? "passed"
+  return `no-action reading · declined ${customDeclinedWord(p)} blend ` +
+    `${blendWord(g?.dir_ave_pct)} · n ${g?.n ?? 0}/≥${g?.min_fires ?? "?"} · ` +
+    `bar < ${g?.bar_pct ?? 0}% · ${g?.passed
+      ? "passed"
       : tooFew
-      ? "not passed — too few marked days on this code for a reading (the " +
-        "pooled record is in the study rows below)"
+      ? "too few days"
       : "not passed"}`;
 };
 
@@ -422,13 +397,10 @@ export const customNoActionValidWord = (p: CustomRuleParams): string => {
 export const customNoActionActingWord = (p: CustomRuleParams): string => {
   const perf = p.performance;
   return perf == null || perf.n === 0
-    ? `what a ${customDeclinedWord(p)} on this code's ${p.kind} days ` +
-      `measured (the tier's forward blend, sign-aligned): no measured day yet`
-    : `what a ${customDeclinedWord(p)} on this code's ${perf.n} ` +
-      `${p.kind} days measured (the tier's forward blend, sign-aligned): ` +
-      `${blendWord(perf.dir_ave_pct)} — hit ${hitWord(perf.hit_rate)}` +
-      ` — a negative figure = acting on that side LOST, the advice the ` +
-      `rule gives`;
+    ? `declined ${customDeclinedWord(p)} · no measured day yet`
+    : `declined ${customDeclinedWord(p)} · n ${perf.n} · blend ` +
+      `${blendWord(perf.dir_ave_pct)} · hit ${hitWord(perf.hit_rate)} ` +
+      `(negative = acting lost)`;
 };
 
 /** The one-sided lines' FACTOR words — what each recorded bar reads
@@ -446,6 +418,9 @@ const FACTOR_WORDS: Record<string, (v: number) => string> = {
   prior_rise_under_pct: (v) => `no large rise = the prior EMA6 move < +${v}%`,
   prior_days: (v) => `the prior move reads ${v} traded rows (the day excluded)`,
   below_ema_pct: (v) => `close ≤ ${v}% vs its EMA6`,
+  window_rows: (v) =>
+    `the conflict reads the SAME day (${v} rows — the opposite-side ` +
+    `regular signal fired that day)`,
 };
 
 /** The line's own bars — one [label, value] per recorded factor of a
@@ -509,11 +484,9 @@ export const customNoActionStudyRows = (
  *  only (the rule fires as defined). */
 export const customNoJumpValidWord = (p: CustomRuleParams): string => {
   const g = p.gate;
-  return `the rule's OWN premise (informational — never a suppressor): ` +
-    `the next jump day within ${g?.near_days ?? p.near_days ?? "?"} traded ` +
-    `rows on ${nearWord(noJumpLeg(p, p.near_days))} of this code's ` +
-    `${g?.n ?? 0} measured jump days, the bar ×${g?.lift_min ?? "?"} over ` +
-    `≥ ${g?.min_fires ?? "?"} jump days · ` +
+  return `premise · next ≤${g?.near_days ?? p.near_days ?? "?"}r ` +
+    `${nearWord(noJumpLeg(p, p.near_days))} vs other days · n ${g?.n ?? 0} ` +
+    `(bar ×${g?.lift_min ?? "?"} over ≥ ${g?.min_fires ?? "?"}) · ` +
     `${g?.passed ? "passed" : "not passed"}`;
 };
 
@@ -533,10 +506,8 @@ export const customNoJumpActingWord = (
   p: CustomRuleParams,
   action: "buy" | "sell",
 ): string =>
-  `what a ${action.toUpperCase()} on this code's jump days measured ` +
-  `(the tier's forward blend, sign-aligned): up jump — ` +
-  `${actingLeg(p.performance?.up)}; down jump — ` +
-  `${actingLeg(p.performance?.down)}`;
+  `${action.toUpperCase()} on jump days · up ${actingLeg(p.performance?.up)} ` +
+  `· down ${actingLeg(p.performance?.down)} (a positive blend = acting paid)`;
 
 /** The 2-YEAR AUDIT that set the bar — the measured record's expansion
  *  rows on every no_jump rule row: the window and the selection rule,
@@ -548,12 +519,9 @@ export const customNoJumpAuditRows = (
 ): Array<[string, string]> => [
   [
     "audit (2 years)",
-    `${a.window_start}..${a.window_end} over the three nightly scopes ` +
-    `(index all, etf all, stock important) — the bar is the SMALLEST ` +
-    `whose jump days stay within ${pct0(a.rarity_max)} of the measurable ` +
-    `days in every scope AND whose next jump day comes within ` +
-    `${a.near_days} traded rows at least ${liftWord(a.lift_min)} as often ` +
-    `as on the other days`,
+    `${a.window_start}..${a.window_end} · 3 scopes · bar = the smallest ` +
+    `with share ≤ ${pct0(a.rarity_max)} AND next-${a.near_days}r lift ≥ ` +
+    `${liftWord(a.lift_min)} in every scope`,
   ],
   [
     "sweep · share",
@@ -605,23 +573,18 @@ export const customNoJumpAuditRows = (
  *  of its strength tier; the signed blend edge rides the tier's
  *  edge_bp as the measured record. */
 export const customConfidenceWord = (): string =>
-  `each fire's confidence = the MEASURED MFE20 (bp) of its strength ` +
-  `tier — the tier's mean max favorable excursion within 20 traded ` +
-  `rows (the best move in the signal's direction the trade offered) ` +
-  `on this security type; every tier measures ≥ 192bp so every ` +
-  `trigger reads above 1.0% by measurement (never a floor); each ` +
-  `tier's signed forward-blend edge rides edge_bp as the measured ` +
-  `record (negative = the tier measured against the action)`;
+  `fire confidence = its tier's MFE20 (best move within 20 rows, bp; ` +
+  `tiers ≥ 192bp) · edge_bp = the tier's signed blend record ` +
+  `(negative = measured against the action)`;
 
 /** One ladder tier's word: its name, what places a fire in it, the
  *  MEASURED MFE20 (what its fires record) and the SIGNED blend edge
  *  (the measured record — whether acting on it paid). */
 export const customTierWord = (t: CustomConfidenceTier): string => {
-  const mfe = `${t.bp}bp (${(t.bp / 100).toFixed(2)}%)`;
   const edge = t.edge_bp < 0
-    ? `${t.edge_bp}bp — measured against the action`
+    ? `${t.edge_bp}bp (against)`
     : `${t.edge_bp > 0 ? "+" : ""}${t.edge_bp}bp`;
-  return `${t.name} — ${t.condition}. MFE20 ${mfe} → records ` +
+  return `${t.name} · ${t.condition} · MFE20 ${t.bp}bp → conf ` +
     `${t.confidence}bp · edge ${edge}`;
 };
 

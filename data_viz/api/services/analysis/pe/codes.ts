@@ -32,7 +32,7 @@ export interface DbCodeRow extends QueryResultRow {
 //  listValuationCodes — one row per code with first/last date, n_dates,
 //  and the latest snapshot's pe + dividend_yield (for sparkline / sort).
 //  Reads the PRECOMPUTED per-code summary analysis.pe_codes (maintained by
-//  analysis.pe_and_dividends' refresh_pe_codes_summary after every detail
+//  the pe_and_dividends processes' refresh_pe_codes_summary after every detail
 //  write pass). The former live aggregate — UNION + sort + GROUP BY over
 //  analysis.pe ∪ analysis.dividends (1.3M rows index / 7.1M stock) plus
 //  DISTINCT-ON latest-row and identity-name lookups — took 4.7s index /

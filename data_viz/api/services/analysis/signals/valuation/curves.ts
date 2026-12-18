@@ -6,11 +6,9 @@
  * `value` = the level rule's curve, `pct_rank` = a rank rule's) — the
  * service reads the security's substrate rows of the type once and cuts
  * one curve per rule, so the page only maps and renders (the client
- * computes nothing). Every point carries BOTH reads — the level and
- * its own-history trailing percentile (analysis_signals.valuation.pct_rank) —
- * which the page's shared Absolute / % toggle switches between (the %
- * read is the default, user-directed 2026-12-06). NUMERIC columns arrive as strings and are converted
- * here (toNum); a NULL (the rank inside the warm-up head) is skipped.
+ * computes nothing). The family configuration of the shared forecast
+ * serving core (`../_forecast.js`, 2026-12-14 user-directed "refactor
+ * and simplify analysis signals risks to reference valuation rules").
  *
  * The response also carries the FRESHNESS pair the page's ad-hoc run
  * button reads (the AnalysisRunButton convention): `last_date` (the
@@ -27,14 +25,19 @@
  * Views: sql_views/data_viz/api/services/analysis/signals/valuation/curves/
  * {history, source_frontier_equity, source_frontier_debt}.
  */
-import { formatDate, toNum } from "@api/lib/db";
+import { formatDate } from "@api/lib/db";
 import { querySqlView, sqlFrag } from "@api/lib/sql-views";
-import type { QueryResultRow } from "pg";
 import type {
   ValuationCurve,
   ValuationCurveSpec,
   ValuationCurvesResponse,
 } from "@shared/types";
+import {
+  curvePoints,
+  curveSpecOf,
+  type ForecastCurveDbRow,
+  type ForecastFrontierDbRow,
+} from "../_forecast.js";
 import {
   normalizeValuationSecKey,
   valuationTypeCode,
@@ -49,32 +52,6 @@ const VIEW_ROOT = "data_viz/api/services/analysis/signals/valuation/curves/";
  *  there from the debt-analytics erp_benchmark; keep the two in step,
  *  like the policy-bound band constants the debt panel mirrors). */
 const ERP_TREASURY_COL = "cb_10y";
-
-interface DbCurveRow extends QueryResultRow {
-  date: string;
-  value: string | number | null;
-  pct_rank: string | number | null;
-}
-
-interface DbFrontierRow extends QueryResultRow {
-  source_last_date: string | Date | null;
-}
-
-/** The rule document's curve spec, shape-checked (a malformed document
- *  yields no curve rather than a guessed one). */
-function curveSpecOf(rule: {
-  document: { curve?: unknown } | null;
-  valuation_sub_type: string;
-}): ValuationCurveSpec {
-  const c = rule.document?.curve as Partial<ValuationCurveSpec> | undefined;
-  return {
-    source: c?.source === "pct_rank" ? "pct_rank" : "value",
-    unit:
-      c?.unit === "bp" || c?.unit === "percentile" ? c.unit : "ratio",
-    axis: c?.axis === "right" ? "right" : "left",
-    label: typeof c?.label === "string" && c.label !== "" ? c.label : rule.valuation_sub_type,
-  };
-}
 
 /** The debt code's CURVE label — the '<curve>_<tenor>' series key minus
  *  its last underscore token ('ncd_aaa_1y' -> 'ncd_aaa', 'cgb_10y' ->
@@ -96,17 +73,17 @@ export async function getValuationCurves(
   const { valuationType, typeCode } = valuationTypeCode(rawValuationType);
   const [rules, rows, frontier] = await Promise.all([
     loadValuationRules(key),
-    querySqlView<DbCurveRow>(`${VIEW_ROOT}history`, {
+    querySqlView<ForecastCurveDbRow>(`${VIEW_ROOT}history`, {
       sec_type: key.secTypeCode,
       codes: key.codes,
       valuation_type: typeCode,
     }),
     key.secType === "debt"
-      ? querySqlView<DbFrontierRow>(`${VIEW_ROOT}source_frontier_debt`, {
+      ? querySqlView<ForecastFrontierDbRow>(`${VIEW_ROOT}source_frontier_debt`, {
           curve: debtCurveOf(key.code),
           valuation_type: typeCode,
         })
-      : querySqlView<DbFrontierRow>(`${VIEW_ROOT}source_frontier_equity`, {
+      : querySqlView<ForecastFrontierDbRow>(`${VIEW_ROOT}source_frontier_equity`, {
           sec_type: key.secTypeCode,
           codes: key.codes,
           // the frontier is PER TYPE even on equity: pe reads
@@ -118,31 +95,21 @@ export async function getValuationCurves(
           benchmark: sqlFrag(ERP_TREASURY_COL),
         }),
   ]);
-  const byDate = rows.map((r) => ({
-    date: formatDate(r.date),
-    value: toNum(r.value),
-    pct_rank: toNum(r.pct_rank),
-  }));
   const curves: ValuationCurve[] = rules
     .filter((rule) => rule.valuation_type === valuationType)
     .map((rule) => {
-      const spec = curveSpecOf(rule);
+      const spec = curveSpecOf<ValuationCurveSpec>(
+        rule.document?.curve,
+        rule.valuation_sub_type,
+        "ratio",
+      );
       return {
         valuation_sub_type: rule.valuation_sub_type,
         label: spec.label,
         source: spec.source,
         unit: spec.unit,
         axis: spec.axis,
-        // a point exists wherever the curve's own source is defined; it
-        // carries BOTH reads — the level and the own-history trailing
-        // percentile (null inside the rank window's warm-up head), so the
-        // page's Absolute / % toggle never refetches
-        points: byDate.flatMap((p) => {
-          const v = p[spec.source];
-          return v == null
-            ? []
-            : [{ date: p.date, value: p.value ?? v, pct_rank: p.pct_rank }];
-        }),
+        points: curvePoints(rows, spec),
       };
     });
   const sourceDate = frontier[0]?.source_last_date;
@@ -151,7 +118,12 @@ export async function getValuationCurves(
     code: key.code,
     valuation_type: valuationType,
     curves,
-    last_date: byDate.length > 0 ? byDate[byDate.length - 1].date : null,
+    // the freshness read covers every history row (the substrate rows
+    // exist wherever the LEVEL is defined — a level-null tail would be
+    // a substrate bug, and last_date must not silently move because of
+    // the points cut skipping one)
+    last_date:
+      rows.length > 0 ? formatDate(rows[rows.length - 1].date) : null,
     source_last_date: sourceDate == null ? null : formatDate(sourceDate),
   };
 }

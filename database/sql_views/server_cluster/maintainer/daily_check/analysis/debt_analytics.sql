@@ -45,9 +45,14 @@
 --                      last ~30 days of sessions.
 -- A lagging row means the nightly debt-analytics pass stopped writing.
 -- STRICT (0-day) except yield_streaks (the 30-day lag above): the pass
--- runs after builds_daily (the debt family) and pe_and_dividends
--- (analysis.pe) in the same nightly chain, compared at 07:00 the
--- morning after.
+-- runs after builds_daily (the debt family) in the same nightly chain,
+-- compared at 07:00 the morning after. The equity_premium frontier is
+-- the analysis.pe (index) x treasury date — analysis.pe is produced
+-- WEEKLY since the 2026-12-17 process split (the weekly
+-- analysis.pe_and_dividends.pe process, analysis_weekly tier), so that
+-- frontier advances weekly; the STRICT comparison still measures the
+-- NIGHTLY pass's own convergence (the premium table must have caught
+-- up to whatever pe dates exist).
 -- Serves analysis.debt_analytics (DailyDataCheckJob,
 -- server_cluster/maintainer/daily_check.py — zero rows = loaded; one
 -- row per lagging table).

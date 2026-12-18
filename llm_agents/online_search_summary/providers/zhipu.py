@@ -1,7 +1,8 @@
 """llm_agents.online_search_summary.providers.zhipu — ZhiPu BigModel provider.
 
 Studied reference (docs.bigmodel.cn/cn/guide/tools/web-search +
-/api-reference/工具-api/网络搜索):
+/api-reference/工具-api/网络搜索; RE-STUDIED 2026-12-14 — the request/
+response contract below is unchanged, the new part is ENGINE ROUTING):
 
   * Standalone Web Search API — ``POST
     https://open.bigmodel.cn/api/paas/v4/web_search`` (Bearer auth).
@@ -14,7 +15,9 @@ Studied reference (docs.bigmodel.cn/cn/guide/tools/web-search +
     Response: ``{id, created, request_id, search_intent[],
     search_result[]}`` where each ``search_intent`` item is ``{query,
     intent, keywords}`` and each ``search_result`` item is ``{title,
-    content, link, media, icon, refer, publish_date}``.
+    content, link, media, icon, refer, publish_date}``. NOTE: the
+    response does NOT echo ``search_engine`` — the dispatched engine is
+    recorded from our own walk (see ``SearchResponse.engine``).
   * Search-in-chat summary — ``POST .../v4/chat/completions`` with
     ``tools=[{"type": "web_search", "web_search": {...}}]``:
     ``enable=true`` activates the search, ``search_result=true`` echoes
@@ -22,8 +25,19 @@ Studied reference (docs.bigmodel.cn/cn/guide/tools/web-search +
     and ``search_prompt`` is an instruction template whose literal
     ``{search_result}`` placeholder receives the formatted results. The
     generated answer cites sources inline as ``[来源：ref_N]``.
+  * Billing (the 搜索引擎说明 table): each engine bills ITS OWN resource
+    pack (资源包) first, then the pay-as-you-go balance — search_std
+    0.01 CNY/call, search_pro 0.03, search_pro_sogou / search_pro_quark
+    0.05. A call whose engine has no pack left AND no balance fails
+    with error 1113 余额不足或无可用资源包. The account's packs are
+    consumed ONLY by requesting exactly those engines — hence the
+    pack-first rotation + engine walk below (user-directed 2026-12-14:
+    the Search-Std 500次 and Search-Pro-Quark/Sogou 250次 packs sat
+    unused because every call went out search_pro, which has no pack).
 
-``search``    — the standalone Web Search API above.
+``search``    — the standalone Web Search API above, dispatched down the
+pack-first engine walk (``ENGINE_POOL`` round-robin, ``ENGINE_CHAIN``
+fallback; an explicit ``opts.engine`` pins the head of the walk).
 ``summarize`` — compose two-step (search, then a plain LLM call over the
 formatted references) BY DEFAULT — the search and the LLM answer stay
 separated and the citation tags are under our control, so refs cannot go
@@ -36,8 +50,9 @@ from __future__ import annotations
 import datetime
 import logging
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Tuple
 
+from llm_agents._core.errors import LlmProviderError, is_balance_exhausted
 from llm_agents.online_search_summary.core.citations import (
     extract_cited_refs, normalize_refer, parse_publish_date,
 )
@@ -74,12 +89,28 @@ class ZhipuSearchProvider(BaseOnlineSearchProvider):
     # ext_http_source for web_search rows).
     SECRET_TYPE = "web_search"
     ENGINES = {
-        "search_std": "self-developed basic engine",
-        "search_pro": "multi-engine, lowest empty-result rate",
-        "search_pro_sogou": "Tencent ecosystem + Zhihu",
-        "search_pro_quark": "vertical content",
+        "search_std": "basic, zhipu self-developed (0.01 CNY/call)",
+        "search_pro": "multi-engine, lowest empty-result rate (0.03)",
+        "search_pro_sogou": "Tencent ecosystem + Zhihu (0.05)",
+        "search_pro_quark": "vertical content (0.05)",
     }
-    DEFAULT_ENGINE = "search_pro"
+    # Pack-first engine routing (2026-12-14, user-directed re-study: the
+    # Search-Std 500次 and Search-Pro-Quark/Sogou 250次 resource packs sat
+    # unused because every call went out the former search_pro default —
+    # which has NO pack, and the run crashed 1113 余额不足或无可用资源包 on
+    # 2026-12-04 when the balance ran dry). The default dispatch ROTATES
+    # round-robin across ENGINE_POOL (the engines the account holds packs
+    # for) and, on a 1113, walks down ENGINE_CHAIN — pay-per-call
+    # search_pro LAST, after every pack engine. An explicit engine
+    # (``--engine`` / ``opts.engine``) pins the head of the walk instead.
+    ENGINE_POOL: ClassVar[Tuple[str, ...]] = (
+        "search_std", "search_pro_quark", "search_pro_sogou")
+    ENGINE_CHAIN: ClassVar[Tuple[str, ...]] = ENGINE_POOL + ("search_pro",)
+    DEFAULT_ENGINE = "search_std"
+    # Per-process memo: engines this process saw 1113 on (no pack AND no
+    # balance for THAT engine) — the walk skips them without re-probing.
+    ENGINE_BALANCE_EXHAUSTED: ClassVar[set] = set()
+    _engine_cursor: int = 0
 
     SEARCH_URL = "https://open.bigmodel.cn/api/paas/v4/web_search"
     CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
@@ -126,10 +157,11 @@ class ZhipuSearchProvider(BaseOnlineSearchProvider):
             keywords=(it or {}).get("keywords"),
         ) for it in items if isinstance(it, dict)]
 
-    def _search_payload(self, query: str, opts: SearchOptions) -> Dict[str, Any]:
+    def _search_payload(self, query: str, opts: SearchOptions,
+                        engine: str) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "search_query": query,
-            "search_engine": self.resolve_engine(opts.engine),
+            "search_engine": engine,
             "search_intent": bool(opts.intent),
             "count": opts.count,
             "search_recency_filter": opts.recency,
@@ -139,6 +171,80 @@ class ZhipuSearchProvider(BaseOnlineSearchProvider):
         if opts.domain:
             payload["search_domain_filter"] = opts.domain
         return payload
+
+    # ------------------------------------------------------------------
+    # Engine routing — the pack-first walk (module docstring, billing)
+    # ------------------------------------------------------------------
+    def _engine_candidates(self, engine: Optional[str]) -> List[str]:
+        """The engine walk ONE search dispatch takes, exhausted dropped.
+
+        An explicit *engine* pins the head (the operator's ``--engine``);
+        None rotates round-robin across :data:`ENGINE_POOL` — the cursor
+        advances per dispatch so the pack usage spreads evenly — and the
+        remaining :data:`ENGINE_CHAIN` engines follow. Engines this
+        process already saw 1113 on are skipped.
+        """
+        exhausted = self.ENGINE_BALANCE_EXHAUSTED
+        if engine:
+            pinned = self.resolve_engine(engine)
+            ordered = [pinned] + [e for e in self.ENGINE_CHAIN
+                                  if e != pinned]
+        else:
+            pool = [e for e in self.ENGINE_POOL if e not in exhausted]
+            if pool:
+                type(self)._engine_cursor += 1
+                i = (type(self)._engine_cursor - 1) % len(pool)
+                ordered = (pool[i:] + pool[:i]
+                           + [e for e in self.ENGINE_CHAIN
+                              if e not in self.ENGINE_POOL])
+            else:
+                ordered = list(self.ENGINE_CHAIN)
+        return [e for e in ordered if e not in exhausted]
+
+    def _next_engine(self, engine: Optional[str]) -> str:
+        """The ONE engine a coupled/native dispatch goes out on (the head
+        of the walk); raises when every engine is exhausted."""
+        candidates = self._engine_candidates(engine)
+        if not candidates:
+            raise OnlineSearchError(
+                f"{self.name}: every search engine is balance-exhausted")
+        return candidates[0]
+
+    async def _search_with_chain(
+        self, query: str, opts: SearchOptions,
+    ) -> Tuple[str, Dict[str, Any]]:
+        """POST the standalone search down the engine walk.
+
+        A balance-exhaustion failure (1113 — the just-tried engine has no
+        pack left AND the balance is dry) marks the engine in the memo
+        and tries the next; every other error keeps its transport retry
+        semantics and raises. When the walk empties the LAST 1113
+        re-raises — the base ``search`` template reads it and routes the
+        whole search op to its zhihu fallback.
+        """
+        last_error: Optional[LlmProviderError] = None
+        for engine in self._engine_candidates(opts.engine):
+            try:
+                data = await self._post_json_async(
+                    self.SEARCH_URL, self._search_payload(query, opts,
+                                                          engine),
+                    timeout=self.search_timeout)
+                return engine, data
+            except LlmProviderError as e:
+                if not is_balance_exhausted(e):
+                    raise
+                self.ENGINE_BALANCE_EXHAUSTED.add(engine)
+                logger.warning("    [%s] engine %s has no pack/balance left "
+                               "(1113) — walking to the next engine",
+                               self.name, engine)
+                last_error = e
+        if last_error is not None:
+            raise last_error
+        # No candidate at all: synthesize the exhaustion signal so the
+        # base search template routes this op to its zhihu fallback.
+        raise LlmProviderError(
+            f"{self.name}: every search engine is balance-exhausted",
+            code="1113", provider=self.name)
 
     @staticmethod
     def _message(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -166,18 +272,18 @@ class ZhipuSearchProvider(BaseOnlineSearchProvider):
             logger.warning("    [%s] search_query longer than the recommended "
                            "70 chars (%d) — provider may truncate",
                            self.name, len(query))
-        data = await self._post_json_async(
-            self.SEARCH_URL, self._search_payload(query, opts),
-            timeout=self.search_timeout)
+        engine, data = await self._search_with_chain(query, opts)
         hits = self._parse_hits(data.get("search_result"))
         logger.info("    [%s] engine=%s hits=%d request_id=%s", self.name,
-                    data.get("search_engine") or opts.engine, len(hits),
+                    data.get("search_engine") or engine, len(hits),
                     data.get("request_id"))
         return SearchResponse(
             hits=hits,
             intents=self._parse_intents(data.get("search_intent")),
             provider=self.name,
-            engine=data.get("search_engine") or opts.engine,
+            # The API does not echo search_engine — record the engine our
+            # walk actually dispatched (the artifacts' per-ask audit).
+            engine=data.get("search_engine") or engine,
             request_id=data.get("request_id"),
             created=self._created(data))
 
@@ -223,7 +329,7 @@ class ZhipuSearchProvider(BaseOnlineSearchProvider):
         search_prompt = native_search_prompt(lang)
         web_search_cfg: Dict[str, Any] = {
             "enable": True,
-            "search_engine": self.resolve_engine(opts.engine),
+            "search_engine": self._next_engine(opts.engine),
             "search_result": True,          # echo message.web_search refs
             "search_prompt": search_prompt,
             "count": opts.count,

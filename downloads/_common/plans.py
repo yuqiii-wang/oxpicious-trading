@@ -2,15 +2,24 @@
 
 Scan-or-query-DB plan construction for per-day / per-year / per-chunk
 download loops, plus the generic RunStats + run_plan_with_sleep executor.
+
+Also the py home of the download backfill horizon (DEFAULT_START_DATE /
+ARCHIVE_RECENT_YEARS / ArchiveRange): the SQL static config
+``static.download_range`` row ``'archive'`` is the source of record
+(database/sql/static/download_range/), these constants are the code-side
+fallback used when no DB connection is open or the row is missing.
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+
+from pydantic import BaseModel
 
 from _common._holidays_and_weekdays import (
     business_days,
@@ -47,9 +56,121 @@ logger = logging.getLogger(__name__)
 # those markers permanent holes the builds then baked in as zero margin.
 EMPTY_MARKER_RETRY_DAYS: int = 10
 
-# Shared default start date for all downloaders. Centralized here so the
-# project's historical backfill horizon can be changed in one place.
-DEFAULT_START_DATE = "2020-01-01"
+# ---------------------------------------------------------------------------
+# The project's download backfill horizon — ONE py home. The SQL static
+# config ``static.download_range`` row ``'archive'`` is the source of
+# record; these constants are the code-side mirror used when no DB
+# connection is open or the row is missing. Archive tasks resolve their
+# window through :class:`ArchiveRange` / :func:`load_archive_range`;
+# changing the horizon = edit the seed file
+# database/sql/static/download_range/01_seed_archive.sql and re-apply it.
+# ---------------------------------------------------------------------------
+
+# Archive backfill range start (was 2020-01-01; user-directed 2026-12-15:
+# "update the range start to 2018-01-01").
+DEFAULT_START_DATE = "2018-01-01"
+
+# How many years short of today the archive window stops: the archive
+# halves cover [start, today - recent_years], the daily trend halves cover
+# (today - recent_years, today] — together they tile [start, today] with
+# no blind zone.
+ARCHIVE_RECENT_YEARS: int = 1
+
+
+def _shift_years(d: date, years: int) -> date:
+    """*d* moved *years* calendar years back, Feb-29-safe (29 Feb → 28 Feb)."""
+    try:
+        return d.replace(year=d.year - years)
+    except ValueError:  # Feb 29 landing on a non-leap target year
+        return d.replace(year=d.year - years, day=28)
+
+
+class ArchiveRange(BaseModel):
+    """The download archive backfill range, resolved from
+    ``static.download_range`` (row ``'archive'``) with the module
+    constants as the code-side fallback.
+
+    The window contract for EVERY download archive task:
+    archive = ``[start, end(today)]``, trend = ``(end(today), today]``.
+    """
+
+    start: date
+    recent_years: int = ARCHIVE_RECENT_YEARS
+
+    def end(self, today: Optional[date] = None) -> date:
+        """The archive window's upper bound: today minus recent_years."""
+        return _shift_years(today or date.today(), self.recent_years)
+
+    def recent_start(self, today: Optional[date] = None) -> date:
+        """The trend window's lower bound: the day after :meth:`end`."""
+        return self.end(today) + timedelta(days=1)
+
+    def archive_window(
+        self, today: Optional[date] = None,
+    ) -> Tuple[date, date]:
+        """The archive window as a ``(start, end)`` pair."""
+        return (self.start, self.end(today))
+
+    @classmethod
+    def fallback(cls) -> "ArchiveRange":
+        """The code-constant range (used when the static row is missing)."""
+        return cls(start=date.fromisoformat(DEFAULT_START_DATE),
+                   recent_years=ARCHIVE_RECENT_YEARS)
+
+    @classmethod
+    def load(cls, conn: Any) -> "ArchiveRange":
+        """Read the ``'archive'`` row of ``static.download_range``.
+
+        *conn* is a sync psycopg connection (the download tree's planner
+        style). JSONB arrives as a ``str`` under the asyncpg codec-less
+        read path — ``json.loads`` it (the
+        ``strategy.factors_and_algos.loader._coerce_params`` gotcha).
+        Falls back to the module constants when the row, the schema or
+        the DB is unavailable, so a run never blocks on the config read.
+        """
+        fallback = cls.fallback()
+        try:
+            row = conn.execute(
+                "SELECT document FROM static.download_range "
+                "WHERE range_key = 'archive'"
+            ).fetchone()
+        except Exception as exc:  # noqa: BLE001 — config reads never block a run
+            logger.warning("[archive-range] static.download_range unreadable "
+                           "(%s) — code fallback start=%s recent_years=%s",
+                           exc, fallback.start, fallback.recent_years)
+            return fallback
+        if row is None:
+            logger.warning("[archive-range] static.download_range has no "
+                           "'archive' row — code fallback start=%s "
+                           "recent_years=%s", fallback.start,
+                           fallback.recent_years)
+            return fallback
+        document = row[0]
+        if isinstance(document, str):
+            document = json.loads(document)
+        rng = cls.model_validate(document)
+        logger.info("[archive-range] resolved from static.download_range: "
+                    "start=%s recent_years=%s → archive [%s, end(today)], "
+                    "trend (%s, today]", rng.start, rng.recent_years,
+                    rng.start, rng.recent_start())
+        return rng
+
+
+def load_archive_range(conn: Optional[Any] = None) -> ArchiveRange:
+    """Convenience resolver: :meth:`ArchiveRange.load` with a held
+    connection, or a short-lived one when the caller has none open yet."""
+    if conn is not None:
+        return ArchiveRange.load(conn)
+    from _common.db_commons import get_db_connection
+    try:
+        with get_db_connection() as conn:
+            return ArchiveRange.load(conn)
+    except Exception as exc:  # noqa: BLE001 — config reads never block a run
+        fallback = ArchiveRange.fallback()
+        logger.warning("[archive-range] DB unavailable (%s) — code fallback "
+                       "start=%s recent_years=%s", exc, fallback.start,
+                       fallback.recent_years)
+        return fallback
 
 
 

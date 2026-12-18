@@ -4,6 +4,12 @@ Code motion only (2026-11-07): the former ``fetch_daily_data`` function is
 now the method of the same name on :class:`CnindexApi` (body verbatim);
 the pure ``ms_to_date``/``to_float`` helpers and the COL_* daily-bar
 column indices stay module-level.
+
+TREND/ARCHIVE SPLIT (2026-12-17): the endpoint URL / request headers are
+resolved per service identity at construction — the daily trend process
+(``downloads.index.cnindex``) and the once archive seed
+(``downloads.index.cnindex.archive``) each read their own
+external_request_config JSON row.
 """
 from __future__ import annotations
 
@@ -11,14 +17,12 @@ from datetime import date, datetime
 from typing import Any, Dict, Optional, Tuple
 
 from downloads._common import (
+    COMMON_BASE_HEADERS,
     AntiBotProxy,
+    service_urls,
 )
 
-from ._config import (
-    SERVICE,
-    CNINDEX_DAILY_API,
-    CNINDEX_HEADERS,
-)
+from ._config import SERVICE
 
 # Daily-bar array column indices:
 #   [timestamp, current, high, open, low, close, chg, percent, amount,
@@ -64,8 +68,22 @@ def to_float(val: Any) -> Optional[float]:
 class CnindexApi:
     """CNINDEX daily-history API scope — the former ``fetch_daily_data``
     function is the method of the same name (same signature and body
-    verbatim); the class holds no state, the pacing proxy stays a
-    per-call argument / lazily built exactly as before."""
+    verbatim); the endpoint URL / request headers resolve from the
+    service's external_request_config JSON row at construction, the
+    pacing proxy stays a per-call argument / lazily built exactly as
+    before."""
+
+    def __init__(self, service: str = SERVICE) -> None:
+        self.service = service
+        # Endpoint URLs — the service's external_request_config JSON row
+        # (urls object) is the single source; a missing role raises at the
+        # point of use.
+        urls = service_urls(service)
+        self.daily_api = urls["cnindex_daily_api"]
+        headers: Dict[str, str] = dict(COMMON_BASE_HEADERS)
+        headers["Accept"] = "application/json, text/plain, */*"
+        headers["Referer"] = urls["referer"]
+        self.headers = headers
 
     def fetch_daily_data(
         self,
@@ -82,13 +100,13 @@ class CnindexApi:
         if proxy is None:
             # Pacing (sleep/jitter/timeouts/toggles) from the service's
             # external_request_config JSON row.
-            proxy = AntiBotProxy(service=SERVICE)
+            proxy = AntiBotProxy(service=self.service)
 
         resp = proxy.get(
             session,
-            CNINDEX_DAILY_API,
+            self.daily_api,
             params={"indexCode": code},
-            headers=CNINDEX_HEADERS,
+            headers=self.headers,
         )
         if resp is None:
             return None

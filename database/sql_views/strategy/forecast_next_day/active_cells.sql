@@ -11,8 +11,12 @@
 -- ActiveSignalStore.fetch_active_signals contract, widened to the
 -- forecast families). wait rows excluded (observational, never picked
 -- up by a strategy); is_in_portfolio tier rows excluded (portfolio
--- source layers never fire standalone). $1 binds the as-of date FIRST
--- (it appears inside the LATERAL join, before the WHERE clause).
+-- source layers never fire standalone); the COMPOUNDING twins excluded
+-- (is_compounding TRUE, 2026-12-15 — an evidence variant of a cell,
+-- never a second fire of the same trigger; the LATERAL equi-joins the
+-- flag too so a plain cell never reads its twin's snapshot). $1 binds
+-- the as-of date FIRST (it appears inside the LATERAL join, before the
+-- WHERE clause).
 -- args:
 --   signals_table: fragment — analysis_signals.signal_rules
 --   perf_table: fragment — analysis_signals.history_signal_performance
@@ -40,6 +44,7 @@ LEFT JOIN LATERAL (
       AND p.signal_sub_type = s.signal_sub_type
       AND p.trend = s.trend AND p.regime_state = s.regime_state
       AND p.action = s.action
+      AND NOT p.is_compounding
       AND ({{as_of}}::date IS NULL OR p.date <= {{as_of}}::date)
     ORDER BY p.date DESC LIMIT 1
 ) perf ON TRUE
@@ -48,6 +53,7 @@ WHERE s.sec_type = {{sec_type}}
   AND s.signal_type = ANY({{signal_type_codes}})
   AND s.action <> {{wait_code}}
   AND NOT s.is_in_portfolio
+  AND NOT s.is_compounding
   AND s.is_valid
 ORDER BY s.code, s.signal_type, s.signal_sub_type, s.trend,
          s.regime_state, s.action

@@ -278,6 +278,15 @@ class RefResolver:
         }
         await bulk_upsert_async(self._conn, NEWS_TABLE, [row],
                                 ["title_hash", "source", "date"])
+        try:
+            from _common.tokenization import SearchIndexer
+            await SearchIndexer.get().set_search_tsv_async(
+                self._conn, NEWS_TABLE, [row], only_missing=False)
+        except Exception as exc:  # noqa: BLE001 — never fail ref resolution on segmenter hiccup
+            logger.warning(
+                "    [DB] %s: search_tsv index skipped for %r (%s: %s) — "
+                "builds.text heals missing vectors",
+                type(self).__name__, hit.title[:60], type(exc).__name__, exc)
         view = render_sql_view(
             "llm_agents/online_search_summary/storage/resolve/news/id_by_natural_key",
             title_hash=row["title_hash"], source=row["source"],

@@ -13,6 +13,12 @@
  * Lives in shared/charts since MaSpread (main plot ↔ MA-Chain Alignment)
  * uses the same mechanism alongside an echarts.connect group: connect
  * keeps the shared dataZoom window, this helper keeps the hover crosshair.
+ *
+ * The optional `mapIndex` generalizes the same-index forwarding to
+ * category axes that measure DIFFERENT things (an offset column against a
+ * date — the Trending Topics paths ↔ close-trend pair): the caller
+ * translates the resolved source index into the sibling's index; NULL
+ * mapping hides the sibling (no counterpart at that position).
  */
 import type { MutableRefObject } from "react";
 import type * as echarts from "echarts";
@@ -57,6 +63,7 @@ export function syncTipTo(
   params: unknown,
   syncingRef: MutableRefObject<boolean>,
   from?: echarts.ECharts | null,
+  mapIndex?: (index: number) => number | null,
 ): void {
   if (!to || syncingRef.current) return;
   const p = params as {
@@ -88,6 +95,19 @@ export function syncTipTo(
   if (dataIndex == null || !Number.isFinite(dataIndex) || dataIndex < 0) {
     hideTipAndPointer(to);
     return;
+  }
+  // MAPPED sync (the source and the sibling measure different things —
+  // e.g. an offset column against a date): the caller translates the
+  // resolved source category index into the sibling's category index.
+  // Reached only after the leave guards above (a real hover), so a NULL
+  // mapping means "this source position has no sibling counterpart" —
+  // hide, don't show a stale or wrong crosshair.
+  if (mapIndex != null) {
+    dataIndex = mapIndex(dataIndex);
+    if (dataIndex == null || !Number.isFinite(dataIndex) || dataIndex < 0) {
+      hideTipAndPointer(to);
+      return;
+    }
   }
   const x = to.convertToPixel({ xAxisIndex: 0 }, dataIndex);
   if (!Number.isFinite(x)) return;

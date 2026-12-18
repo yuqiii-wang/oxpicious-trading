@@ -33,7 +33,7 @@
  *   getMacroStateDependence       the pass-through per CN-side state known
  *                                 at the open (trend, 20-session run,
  *                                 turnover, volatility)
- *   getMacroCrossSection          every index's latest expanding
+ *   getMacroCrossSection          every index's latest 5y-window
  *                                 pass-through (who carries the US night)
  *   getMacroMarketBreadth         per size band, the share of the index
  *                                 universe opening / closing with the night
@@ -85,11 +85,11 @@ const PASSTHROUGH_COLUMNS = [
   "beta_gap_60", "beta_gap_120", "beta_gap_250",
   "corr_close_60", "corr_close_120", "corr_close_250",
   "corr_intraday_60", "corr_intraday_120", "corr_intraday_250",
-  "exp_corr_gap", "exp_beta_gap", "exp_corr_close", "exp_corr_intraday",
-  "exp_corr_close_ixic", "exp_corr_close_dxy", "exp_corr_close_us10",
-  "exp_corr_close_gc", "exp_corr_close_btc",
+  "corr_gap_1260", "beta_gap_1260", "corr_close_1260", "corr_intraday_1260",
+  "corr_close_ixic_1260", "corr_close_dxy_1260", "corr_close_us10_1260",
+  "corr_close_gc_1260", "corr_close_btc_1260",
   "ytd_corr_gap", "ytd_corr_close",
-  "d2s10s_20d_bp", "lead_corr_250", "exp_lead_corr",
+  "d2s10s_20d_bp", "lead_corr_250", "lead_corr_1260",
 ] as const;
 const BUCKET_COLUMNS = [
   "lower_pct", "upper_pct", "n_sessions",
@@ -119,7 +119,7 @@ const STATE_NUMERIC_COLUMNS = [
   "gap_corr", "gap_beta", "close_corr", "close_beta",
 ] as const;
 const CROSS_SECTION_NUMERIC_COLUMNS = [
-  "exp_corr_gap", "exp_beta_gap", "exp_corr_close", "exp_corr_intraday",
+  "corr_gap_1260", "beta_gap_1260", "corr_close_1260", "corr_intraday_1260",
 ] as const;
 const BREADTH_NUMERIC_COLUMNS = [
   "lower_pct", "upper_pct", "mean_indices",

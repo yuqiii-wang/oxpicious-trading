@@ -25,12 +25,27 @@ missing-date skip — the date is (re)built even if already present (existing
 rows are refreshed through the normal upsert path; no truncation, no
 deletes). Mutually exclusive with --force.
 
+With --archive: the archive repair mode (_common.archive_compare) — the
+FULL source-vs-DB comparison decides the recompute set instead of the
+missing-date scan: every (date, contract) pair missing from
+stats.futures_basic_stats anywhere in history plus every shared pair whose
+source OHLCV columns diverged from the stored row (beyond the 6-dp
+tolerance) is recomputed and upserted; db-only rows are reported, never
+deleted. The comparison's source is the loader's own merged output over
+ALL files in the window (its filename dates + code normalization ride
+along; a second file read is avoided by filtering the built frames to the
+plan's pairs). The identity rides the same pairs (FK parent, refreshed
+alongside). The CFFEX code scope is preserved (the loader parses only the
+registered products); --code narrows the comparison's scope. Mutually
+exclusive with --force / --date.
+
 Usage:
   python -m builds.futures
   python -m builds.futures --start-date 2024-01-01 --end-date 2026-07-23
   python -m builds.futures --date 2026-07-23           (force single-date rebuild)
   python -m builds.futures --force
   python -m builds.futures --code IF2609              (single-contract test filter)
+  python -m builds.futures --archive                   (archive repair — source-vs-DB comparison)
 
 The :class:`FuturesBuild` entry class (a :class:`DataBuild` subclass)
 owns the runtime lifecycle + common argparse. Bootstrap-first layout:
@@ -83,6 +98,15 @@ from _common.data_build import DataBuild
 
 logger = setup_logging("futures")
 
+# The staged CFFEX csv's own numeric columns (config.COL_MAP's targets —
+# the build computes none of them): the --archive value comparison runs
+# over these only (user-directed 2026-12-16 — never a derived column).
+SOURCE_VALUE_COLS: tuple[str, ...] = (
+    "open", "high", "low", "close", "settlement_price", "prev_settlement",
+    "change", "change_pct", "trading_shares", "trading_amount",
+    "open_interest", "open_interest_change", "delta",
+)
+
 class FuturesBuild(DataBuild):
     """``python -m builds.futures`` — CFFEX futures baseline build."""
 
@@ -92,6 +116,7 @@ class FuturesBuild(DataBuild):
     def add_arguments(self, parser) -> None:
         self.add_date_range_args(parser)
         self.add_code_arg(parser)
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         # --date / --force are mutually exclusive; parse the forced date early.
@@ -104,7 +129,12 @@ class FuturesBuild(DataBuild):
         self.code_filter = self.resolve_code_filter(strip_suffix=True)
 
     def header_fields(self) -> dict:
+        mode = ("FORCE (purge CFFEX rows + full rebuild)" if self.args.force
+                else "archive (full source-vs-DB comparison)"
+                if self.args.archive
+                else "incremental (missing dates only)")
         return {
+            "Mode":             mode,
             "Source dirs": f"{CFFEX_ARCHIVE_DIR} + {CFFEX_TREND_DIR}",
             "Date range":       f"{self.args.start_date or '(all)'} → {self.args.end_date or '(all)'}",
             "Code filter":      self.code_filter or "(none — all contracts)",
@@ -199,6 +229,66 @@ class FuturesBuild(DataBuild):
                         )
                         logger.info(f"    [DB] purged {deleted} rows from {table}")
                 missing_dates = available_dates
+            elif self.args.archive:
+                # --archive: the FULL source-vs-DB comparison decides the
+                # recompute pairs (the _common.archive_compare contract) —
+                # the loader's merged output over ALL files in the window
+                # vs stats.futures_basic_stats keyed (date, code), value
+                # columns = the staged csv's own numerics (SOURCE_VALUE_COLS
+                # — the build computes none of them); db-only rows are
+                # reported by the plan, never deleted. The identity rides
+                # the same pairs (FK parent, refreshed alongside). --code
+                # narrows the comparison's scope (scope_values); the CFFEX
+                # code scope is preserved by the loader's own parse gate
+                # (only registered products survive parse_contract_code).
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+
+                logger.info(
+                    "\n    [ARCHIVE] reading the FULL source for the "
+                    "source-vs-DB comparison …",
+                )
+                # The window narrows the comparison like any scope: read
+                # every file of the windowed + session-capped date set
+                # (the --start/--end range applied above), never all_files.
+                archive_files = filter_files_by_dates(all_files, available_dates)
+                identity_df, basic_df = build_futures_df(archive_files, verbose=True)
+                if basic_df.empty:
+                    logger.info("    [INFO] No futures rows parsed from the source — nothing to compare")
+                    return
+                comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda f=basic_df: f,
+                        key_cols=("date", "code"),
+                        value_cols=list(SOURCE_VALUE_COLS),
+                        label="temps/cffex_archive + temps/cffex_trend",
+                    ),
+                    target_table="stats.futures_basic_stats",
+                    conn=conn,
+                    scope_values=[code_filter] if code_filter else None,
+                    # NUMERIC(10,4)/4dp storage vs the publisher's finer
+                    # precision (the options children exclude pct_change
+                    # for the same reason) — 4dp tolerance, else every
+                    # finer-precision row is permanently divergent.
+                    atol=1e-4,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                if plan.is_noop:
+                    logger.info("    [INFO] Database matches the archive — no futures rows to compute")
+                    return
+                # The exact recompute set (missing ∪ divergent): both frames
+                # filtered to the plan's pairs — no second file read.
+                basic_df = comparison.filter_recompute(basic_df)
+                identity_df = comparison.filter_recompute(identity_df)
+                logger.info(
+                    f"    [DB] {len(basic_df):,} (date, code) pairs in the archive "
+                    f"recompute set (missing {plan.n_missing:,} + divergent "
+                    f"{plan.n_divergent:,}; db-only {plan.n_db_only:,} reported)",
+                )
+                missing_dates = None  # the frames carry the plan's pairs already
             elif code_filter:
                 # Single-code mode: only check this contract's dates so dates
                 # loaded for OTHER contracts don't mask this code's gaps.
@@ -217,43 +307,49 @@ class FuturesBuild(DataBuild):
                     code_scope=CFFEX_CODE_SCOPE,
                 )
 
-            logger.info(
-                f"    [DB] {len(missing_dates)} dates missing from "
-                f"stats.futures_identity (out of {len(available_dates)} available)",
-            )
-
-            if not missing_dates:
+            if missing_dates is None:
+                # --archive: identity_df/basic_df above ARE the exact
+                # recompute set (the frames filtered to the plan's pairs) —
+                # nothing to re-plan or re-read here.
+                pass
+            else:
                 logger.info(
-                    "    [INFO] Database is up to date — no new futures dates to insert",
+                    f"    [DB] {len(missing_dates)} dates missing from "
+                    f"stats.futures_identity (out of {len(available_dates)} available)",
                 )
-                return
 
-            # ------------------------------------------------------------------
-            # 3. Filter to missing-date files and build rows
-            # ------------------------------------------------------------------
-            logger.info(
-                f"\n[3/3] Reading source CSVs for {len(missing_dates)} missing dates …",
-            )
-            missing_files = filter_files_by_dates(all_files, missing_dates)
-            logger.info(f"    → {len(missing_files)} source CSV files to read")
+                if not missing_dates:
+                    logger.info(
+                        "    [INFO] Database is up to date — no new futures dates to insert",
+                    )
+                    return
 
-            if not missing_files:
-                logger.info("    [INFO] No source files for missing dates")
-                return
+                # --------------------------------------------------------------
+                # 3. Filter to missing-date files and build rows
+                # --------------------------------------------------------------
+                logger.info(
+                    f"\n[3/3] Reading source CSVs for {len(missing_dates)} missing dates …",
+                )
+                missing_files = filter_files_by_dates(all_files, missing_dates)
+                logger.info(f"    → {len(missing_files)} source CSV files to read")
 
-            identity_df, basic_df = build_futures_df(missing_files, verbose=True)
+                if not missing_files:
+                    logger.info("    [INFO] No source files for missing dates")
+                    return
 
-            # Filter to the target contract if --code is set (boolean-mask
-            # results are fresh frames; DB emission is index-blind — no reindex)
-            if code_filter:
-                if len(identity_df) > 0:
-                    n_before = len(identity_df)
-                    identity_df = identity_df[identity_df["code"] == code_filter]
-                    logger.info(f"    [CODE FILTER] Identity rows {n_before:,} → {len(identity_df):,} for code {code_filter}")
-                if len(basic_df) > 0:
-                    n_before = len(basic_df)
-                    basic_df = basic_df[basic_df["code"] == code_filter]
-                    logger.info(f"    [CODE FILTER] Basic-stats rows {n_before:,} → {len(basic_df):,} for code {code_filter}")
+                identity_df, basic_df = build_futures_df(missing_files, verbose=True)
+
+                # Filter to the target contract if --code is set (boolean-mask
+                # results are fresh frames; DB emission is index-blind — no reindex)
+                if code_filter:
+                    if len(identity_df) > 0:
+                        n_before = len(identity_df)
+                        identity_df = identity_df[identity_df["code"] == code_filter]
+                        logger.info(f"    [CODE FILTER] Identity rows {n_before:,} → {len(identity_df):,} for code {code_filter}")
+                    if len(basic_df) > 0:
+                        n_before = len(basic_df)
+                        basic_df = basic_df[basic_df["code"] == code_filter]
+                        logger.info(f"    [CODE FILTER] Basic-stats rows {n_before:,} → {len(basic_df):,} for code {code_filter}")
 
             if identity_df.empty or basic_df.empty:
                 logger.info("    [INFO] No futures rows parsed from missing-date files")

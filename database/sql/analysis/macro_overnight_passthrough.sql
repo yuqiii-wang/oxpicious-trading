@@ -66,10 +66,10 @@
 --                   into the CN close (the tradable part).
 --    corr_intraday_W = corr of (spx_overnight_pct, intraday_pct) — the
 --                   continuation (> 0) or fade (< 0) of the priced-in move.
---    exp_corr_gap / exp_beta_gap / exp_corr_close / exp_corr_intraday
+--    corr_gap_1260 / beta_gap_1260 / corr_close_1260 / corr_intraday_1260
 --                 = the same over the row's whole history so far
 --                   (>= 120 pairs) — the "since 2020" reading.
---    exp_corr_close_<driver> = expanding corr of ret_pct with the other
+--    corr_close_1260_<driver> = the 5y cap window's corr of ret_pct with the other
 --                   overnight drivers (ixic, dxy, us10, gc, btc).
 --    ytd_corr_gap / ytd_corr_close = inside the calendar year through the
 --                   row (>= 20 pairs); a year's LAST row carries its
@@ -78,9 +78,10 @@
 --                   (us_10y − us_2y) as known at the CN open — the latest
 --                   UST session labelled before the date, less the one 20
 --                   rows earlier.
---    lead_corr_250 / exp_lead_corr = Pearson corr of (the 2s10s change 20
+--    lead_corr_250 / lead_corr_1260 = Pearson corr of (the 2s10s change 20
 --                   rows EARLIER, the 20-row return close[t-20] → close[t])
---                   over the trailing 250 rows (>= 125 pairs) / expanding
+--                   over the trailing 250 rows (>= 125 pairs) / the 5y cap
+--                   window (trailing 1260 rows, >= 630 pairs)
 --                   (>= 250 pairs): the curve lead's track record on CLOSED
 --                   windows only (no look-ahead). POSITIVE = a steepening
 --                   US curve led CN indices higher over the next 20 rows.
@@ -121,22 +122,22 @@ CREATE TABLE IF NOT EXISTS analysis.macro_overnight_passthrough (
     corr_intraday_120        NUMERIC(8,6),
     corr_intraday_250        NUMERIC(8,6),   -- > 0 continuation, < 0 fade of the priced-in move
 
-    exp_corr_gap             NUMERIC(8,6),   -- expanding corr(SPX overnight, open gap), >= 120 pairs
-    exp_beta_gap             NUMERIC(12,6),  -- expanding beta of the gap on the overnight SPX
-    exp_corr_close           NUMERIC(8,6),   -- expanding corr(SPX overnight, day return)
-    exp_corr_intraday        NUMERIC(8,6),   -- expanding corr(SPX overnight, open→close)
-    exp_corr_close_ixic      NUMERIC(8,6),   -- expanding corr(day return, IXIC overnight)
-    exp_corr_close_dxy       NUMERIC(8,6),   -- expanding corr(day return, DXY overnight)
-    exp_corr_close_us10      NUMERIC(8,6),   -- expanding corr(day return, US 10Y yield change)
-    exp_corr_close_gc        NUMERIC(8,6),   -- expanding corr(day return, gold overnight)
-    exp_corr_close_btc       NUMERIC(8,6),   -- expanding corr(day return, Bitcoin overnight)
+    corr_gap_1260             NUMERIC(8,6),   -- corr(SPX overnight, open gap) over the trailing 1260 rows, >= 630 pairs
+    beta_gap_1260             NUMERIC(12,6),  -- the 5y cap window's beta of the gap on the overnight SPX
+    corr_close_1260           NUMERIC(8,6),   -- the 5y cap window's corr(SPX overnight, day return)
+    corr_intraday_1260        NUMERIC(8,6),   -- the 5y cap window's corr(SPX overnight, open→close)
+    corr_close_ixic_1260      NUMERIC(8,6),   -- the 5y cap window's corr(day return, IXIC overnight)
+    corr_close_dxy_1260       NUMERIC(8,6),   -- the 5y cap window's corr(day return, DXY overnight)
+    corr_close_us10_1260      NUMERIC(8,6),   -- the 5y cap window's corr(day return, US 10Y yield change)
+    corr_close_gc_1260        NUMERIC(8,6),   -- the 5y cap window's corr(day return, gold overnight)
+    corr_close_btc_1260       NUMERIC(8,6),   -- the 5y cap window's corr(day return, Bitcoin overnight)
 
     ytd_corr_gap             NUMERIC(8,6),   -- calendar-year-to-date corr(SPX overnight, open gap), >= 20 pairs
     ytd_corr_close           NUMERIC(8,6),   -- calendar-year-to-date corr(SPX overnight, day return)
 
     d2s10s_20d_bp            NUMERIC(12,6),  -- trailing 20-row change of the US 2s10s spread known at the CN open, bp
     lead_corr_250            NUMERIC(8,6),   -- corr(2s10s change 20 rows earlier, the 20-row return close[t-20]→close[t]), trailing 250 rows
-    exp_lead_corr            NUMERIC(8,6),   -- the same, expanding (>= 250 pairs)
+    lead_corr_1260            NUMERIC(8,6),   -- the same over the 5y cap window (>= 630 pairs)
 
     CONSTRAINT pk_macro_overnight_passthrough PRIMARY KEY (code, date)
 );
@@ -144,7 +145,7 @@ CREATE TABLE IF NOT EXISTS analysis.macro_overnight_passthrough (
 CREATE INDEX IF NOT EXISTS idx_macro_overnight_passthrough_date
     ON analysis.macro_overnight_passthrough (date);
 
-COMMENT ON TABLE  analysis.macro_overnight_passthrough IS 'The overnight pass-through from US and global sessions into each CN index (隔夜外盘传导), one row per (index, trading day with a REAL open): the US / global drivers change over the sessions labelled in [prev bar date, date) — the information known at the CN open (a same-date join is 7–11 hours of look-ahead) — against the index open gap, day and intraday log returns, with trailing / expanding / year-to-date pass-through correlations and the 2s10s curve lead rolling track record. Built by analysis.macro_analytics; all INSERTs in Python per project rule.';
+COMMENT ON TABLE  analysis.macro_overnight_passthrough IS 'The overnight pass-through from US and global sessions into each CN index (隔夜外盘传导), one row per (index, trading day with a REAL open): the US / global drivers change over the sessions labelled in [prev bar date, date) — the information known at the CN open (a same-date join is 7–11 hours of look-ahead) — against the index open gap, day and intraday log returns, with trailing / 5y-cap-window / year-to-date pass-through correlations and the 2s10s curve lead rolling track record. Built by analysis.macro_analytics; all INSERTs in Python per project rule.';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.code              IS 'Index code (stats.index_basic_stats) — the run scope passed as --codes / --code, never a constant.';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.date              IS 'The index trading day. Every driver column reads only sessions labelled BEFORE this date (the timing rule).';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.close             IS 'The day close (stats.index_basic_stats.close), the base of the log returns.';
@@ -169,17 +170,17 @@ COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_close_250    IS 'The
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_intraday_60   IS 'Pearson corr of (spx_overnight_pct, intraday_pct) over the trailing 60 rows — > 0 the priced-in move continues intraday, < 0 it fades.';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_intraday_120  IS 'The same over the trailing 120 rows.';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_intraday_250  IS 'The same over the trailing 250 rows.';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_corr_gap       IS 'Expanding corr(SPX overnight, open gap) since the index first row, >= 120 pairs — the "since 2020" reading.';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_beta_gap      IS 'Expanding beta of the open gap on the overnight SPX.';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_corr_close    IS 'Expanding corr(SPX overnight, day return).';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_corr_intraday  IS 'Expanding corr(SPX overnight, open→close).';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_corr_close_ixic IS 'Expanding corr(day return, IXIC overnight) — the growth / tech leg of the US session.';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_corr_close_dxy IS 'Expanding corr(day return, DXY overnight).';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_corr_close_us10 IS 'Expanding corr(day return, US 10Y yield change) — the US rates leg.';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_corr_close_gc  IS 'Expanding corr(day return, gold overnight).';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_corr_close_btc IS 'Expanding corr(day return, Bitcoin overnight) — the risk appetite leg.';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_gap_1260       IS 'Corr(SPX overnight, open gap) over the trailing 1260 rows (5y lookback cap, 2026-12-15) ending at the date, >= 630 pairs — the "since 2020" reading.';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.beta_gap_1260      IS 'The 5y cap window''s beta of the open gap on the overnight SPX (trailing 1260 rows).';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_close_1260    IS 'The 5y cap window''s corr(SPX overnight, day return) (trailing 1260 rows).';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_intraday_1260  IS 'The 5y cap window''s corr(SPX overnight, open→close) (trailing 1260 rows).';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_close_ixic_1260 IS 'The 5y cap window''s corr(day return, IXIC overnight) — the growth / tech leg of the US session.';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_close_dxy_1260 IS 'The 5y cap window''s corr(day return, DXY overnight) (trailing 1260 rows).';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_close_us10_1260 IS 'The 5y cap window''s corr(day return, US 10Y yield change) — the US rates leg.';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_close_gc_1260  IS 'The 5y cap window''s corr(day return, gold overnight) (trailing 1260 rows).';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.corr_close_btc_1260 IS 'The 5y cap window''s corr(day return, Bitcoin overnight) — the risk appetite leg.';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.ytd_corr_gap       IS 'Corr(SPX overnight, open gap) inside the calendar year through the row, >= 20 pairs; a year last row carries its full-year value.';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.ytd_corr_close    IS 'Calendar-year-to-date corr(SPX overnight, day return), >= 20 pairs.';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.d2s10s_20d_bp     IS 'Trailing 20-row change of the US 2s10s term spread (us_10y − us_2y) known at the CN open, bp — the latest UST session labelled before the date less the one 20 rows earlier.';
 COMMENT ON COLUMN analysis.macro_overnight_passthrough.lead_corr_250      IS 'Pearson corr of (the 2s10s change 20 rows earlier, the 20-row return close[t-20] → close[t]) over the trailing 250 rows, >= 125 pairs — the curve lead track record on closed windows only; POSITIVE = a steepening US curve led the index higher over the next 20 rows.';
-COMMENT ON COLUMN analysis.macro_overnight_passthrough.exp_lead_corr     IS 'The same expanding since the index first row, >= 250 pairs.';
+COMMENT ON COLUMN analysis.macro_overnight_passthrough.lead_corr_1260     IS 'The lead corr over the 5y cap window (trailing 1260 rows, >= 630 pairs).';

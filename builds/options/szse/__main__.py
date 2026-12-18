@@ -21,6 +21,14 @@ missing-date skip — the date is always (re)processed and rows already in the
 DB are refreshed through the ON CONFLICT upsert write path (no truncation,
 no deletes). Mutually exclusive with --force.
 
+With --archive: the archive repair mode (_common.archive_compare) — the
+staged szse_trend_option_*.csv source-of-record is compared against
+stats.options_settlement over the FULL history (not just the newest
+dates), exchange-scoped, and exactly the recomputed dates are rebuilt
+into all 7 tables through the normal upsert path. Mutually exclusive
+with --force / --date. See the --archive branch in run() for the
+per-table comparison mapping.
+
 Parses key fields from 合约简称 (contract name):
   • 标的名称 (underlying_name) - e.g., "深证100ETF"
   • 期权类型 (option_type) - 购=CALL, 沽=PUT
@@ -109,6 +117,10 @@ class SzseOptionsBuild(OptionsBuild):
     def add_arguments(self, parser) -> None:
         self.add_date_range_args(parser)
         self.add_code_arg(parser)
+        # --archive repair mode (user-directed 2026-12-16) — the usage
+        # contract (--archive ⊕ --force/--date) is validated centrally
+        # in DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         # --date / --force are mutually exclusive; parse the forced single date.
@@ -258,6 +270,73 @@ class SzseOptionsBuild(OptionsBuild):
                 # is ALWAYS (re)processed; rows already in the DB are refreshed
                 # through the ON CONFLICT upsert path in step 4 (no deletes).
                 missing_dates = forced_date_scope(available_dates, forced_date)
+            elif self.args.archive:
+                # --archive (user-directed 2026-12-16): the FULL
+                # source-vs-DB comparison decides the plan over ALL
+                # available dates, not just the newest. Source = the
+                # staged szse_trend_option_*.csv rows (built with the
+                # loader's own parser); primary comparison target =
+                # stats.options_settlement. Per-table mapping of the 7
+                # options_* tables (all PK (contract_code, date), each
+                # carrying the denormalized exchange):
+                #   options_settlement — PRIMARY: keys (date, exchange,
+                #     contract_code) = the PK members + venue (the
+                #     8-digit code spaces of SSE/SZSE are independent;
+                #     the venue key keeps the compare exchange-exact),
+                #     value-compared on the SOURCE-PROVIDED
+                #     prev_settle/close/settle only (pct_change is also
+                #     source-provided but stored NUMERIC(10,4) while the
+                #     exchange publishes finer precision → false
+                #     divergence; *_norm / underlying_close /
+                #     moneyness_ratio are derived);
+                #   options_identity / options_terms / options_strike /
+                #     options_greeks / options_volume_oi /
+                #     options_aggregate — ride the plan's recompute
+                #     dates: the dates below are rebuilt through the
+                #     normal 7-table split + upsert, refreshing every
+                #     table for exactly those dates.
+                # db-only rows (stored, no staged record) are reported
+                # by the plan, never deleted; archive never purges.
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+
+                # scope composition: --start-date/--end-date narrow the
+                # comparison to the in-range staged files (available_dates
+                # is the range-filtered date set)
+                range_ymds = {d.strftime("%Y%m%d") for d in available_dates}
+                archive_option_files = [
+                    f for f in option_files
+                    if ymd_from_filename(f, "szse_trend_option_") in range_ymds
+                ]
+                src_df = build_options_df(archive_option_files, verbose=False)
+                if code_filter and len(src_df) > 0:
+                    n_before = len(src_df)
+                    src_df = src_df[
+                        src_df["underlying_code"] == code_filter
+                    ].reset_index(drop=True)
+                    logger.info(f"    [CODE FILTER] Archive source rows {n_before:,} → {len(src_df):,} for underlying {code_filter}")
+                if len(src_df) == 0:
+                    logger.info("    [INFO] No SZSE option rows parsed from the staged CSVs — nothing to compare")
+                    return
+                src_df["exchange"] = "SZSE"
+                comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda frame=src_df: frame,
+                        key_cols=("date", "exchange", "contract_code"),
+                        value_cols=("prev_settle", "close", "settle"),
+                        label="temps/szse_trend option CSVs",
+                    ),
+                    target_table="stats.options_settlement",
+                    conn=conn,
+                    # 4dp storage vs the publisher's finer precision (see
+                    # the pct_change exclusion note above).
+                    atol=1e-4,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                missing_dates = set(plan.recompute_dates)
             else:
                 # Query DISTINCT dates for SZSE-specific contracts (excluding
                 # CFFEX prefixes). This ensures CFFEX data doesn't mask dates
@@ -346,9 +425,11 @@ class SzseOptionsBuild(OptionsBuild):
             tables = build_split_tables(
                 options_db, underlying_target_type="ETF", exchange="SZSE",
             )
-            if forced_date:
-                # --date refresh: rows may already exist → ON CONFLICT upsert
-                # (plain COPY in insert_split_tables would hit PK conflicts)
+            if forced_date or self.args.archive:
+                # --date refresh / --archive repair: recomputed rows may
+                # already exist → ON CONFLICT upsert (plain COPY in
+                # insert_split_tables would hit PK conflicts); archive
+                # never purges — divergent keys rest through the upsert.
                 await self.upsert_split_tables_date_mode(conn, tables)
             else:
                 await insert_split_tables(conn, tables)

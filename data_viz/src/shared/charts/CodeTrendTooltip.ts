@@ -34,6 +34,11 @@ import {
 } from "@/theme/chart-palette";
 import type { StockDividend } from "@shared/types";
 import { signalRecordName } from "@/shared/components/signal-code-trend/families";
+import { OFF_MARKER_OPACITY } from "@/shared/charts/signalMarker";
+import {
+  TooltipRow,
+  TooltipSectionTitle,
+} from "@/shared/charts/tooltipSections";
 import { fmtDate } from "@/shared/datetime/display";
 import type { OhlcForecastAction, OhlcTradeSignal } from "@/ui/OhlcChart/types";
 
@@ -87,6 +92,13 @@ export interface CodeTrendTooltipContext {
    *  Appended at the very bottom of the tooltip, after every built-in
    *  block. */
   extraRows?: (date: string) => React.ReactNode | null;
+  /** OHLCV-ONLY tooltip (user-directed 2026-12-17, the singleton code
+   *  trend: "remove ma5/20 etc, remove non-ohlcv"): every built-in block
+   *  but the date header, the O/H/L/C rows and the Amount row is
+   *  skipped — no dividends, no trade-signal rows, no forecast/streak
+   *  rows, no MA / Total P&L / PE / margin series rows, no EPS. The
+   *  caller's extraRows (the model-config trigger) still appends. */
+  ohlcVOnly?: boolean;
 }
 
 interface AxisTooltipParam {
@@ -132,6 +144,7 @@ function tickDelta(
 
 export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
   const { ohlcMode, broken } = ctx;
+  const ohlcVOnly = ctx.ohlcVOnly === true;
   return (params: unknown): string => {
     const arr = (Array.isArray(params) ? params : [params]) as AxisTooltipParam[];
     if (arr.length === 0) return "";
@@ -172,7 +185,7 @@ export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
     // renders the UI-wide display format.
     children.push(makeHeader(fmtDate(dateStr)));
 
-    const div = ctx.dividendByDate?.get(dateStr);
+    const div = ohlcVOnly ? undefined : ctx.dividendByDate?.get(dateStr);
     if (div) {
       const dps = div.dividend_per_share_pre_tax;
       const dpsStr = dps != null ? `¥${fmtNum(dps, 4)}/share` : "n/a";
@@ -188,59 +201,103 @@ export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
       ], { marginBottom: 4 }));
     }
 
-    // Trade-signal rows — one per live_signals record of the day. A
-    // REJECTED record (is_rejection — the gate's explicit no-action)
-    // renders the grey ◆ NO ACTION row, never a buy/sell triangle row;
-    // a NEGATIVE-confidence record (the REJECT tier, 2026-11-16)
-    // renders the crossed ✕▲/✕▼ NO BUY / NO SELL row of its OWN
-    // action — do not take this action at this price, never the
-    // inverse action.
-    const daySignals = ctx.signalsByDate?.get(dateStr) ?? [];
-    for (const s of daySignals) {
-      if (s.is_rejection === true) {
-        children.push(makeRow([
-          React.createElement(
-            "span", { style: { color: NEUTRAL_FILL } }, "◆"),
-          " ",
-          React.createElement(
-            tooltipComponents.Bold,
-            { style: { color: NEUTRAL_FILL } },
-            "NO ACTION",
-          ),
-          ` · ${signalRecordName(s.signal_type, s.signal_sub_type)}`,
-          " (rejected by the strategy's gate)",
-        ]));
-        continue;
+    // Trade-signal rows — one per live_signals record of the day, as
+    // the tooltip house's SIGNALS TABLE (user-directed 2026-12-17:
+    // "update for trend signal hover as well" — the section title +
+    // aligned rows of the shared tooltipSections kit, the model-config
+    // trigger's line style). A REJECTED record (is_rejection — the
+    // gate's explicit no-action) renders the grey ◆ NO ACTION row,
+    // never a buy/sell triangle row; a NEGATIVE-confidence record (the
+    // REJECT tier, 2026-11-16) renders the crossed ✕▲/✕▼ NO BUY /
+    // NO SELL row of its OWN action — do not take this action at this
+    // price, never the inverse action. A TURNED-OFF record (turned_off
+    // — the singleton's fired-but-training-switched-it-off layer,
+    // user-directed 2026-12-17) renders the faded ▲/▼ row of its own
+    // action at confidence 0 — the marker matches the plot's light
+    // triangle.
+    const daySignals = ohlcVOnly ? [] : ctx.signalsByDate?.get(dateStr) ?? [];
+    if (daySignals.length > 0) {
+      children.push(React.createElement(TooltipSectionTitle, {
+        key: "sig-title",
+        children: "Signals",
+      }));
+      for (const s of daySignals) {
+        const name = signalRecordName(s.signal_type, s.signal_sub_type);
+        if (s.is_rejection === true) {
+          children.push(React.createElement(TooltipRow, {
+            key: `sig-${name}`,
+            cells: [
+              React.createElement(
+                "span",
+                { key: "m", style: { color: NEUTRAL_FILL, fontWeight: 700 } },
+                "◆ NO ACTION",
+              ),
+              name,
+              "gate declined",
+            ],
+            widths: ["78px", "auto", "auto"],
+          }));
+          continue;
+        }
+        const buy = s.action === "buy";
+        const color = buy ? UP_COLOR : DOWN_COLOR;
+        if (s.turned_off === true) {
+          children.push(React.createElement(TooltipRow, {
+            key: `sig-${name}`,
+            cells: [
+              React.createElement(
+                "span",
+                { key: "m" },
+                React.createElement(
+                  "span",
+                  { style: { color, opacity: OFF_MARKER_OPACITY } },
+                  buy ? "▲" : "▼",
+                ),
+                " ",
+                React.createElement(
+                  "span",
+                  { style: { color, fontWeight: 700 } },
+                  buy ? "BUY" : "SELL",
+                ),
+              ),
+              name,
+              "trained off · conf 0",
+            ],
+            widths: ["78px", "auto", "auto"],
+          }));
+          continue;
+        }
+        const reject = s.confidence < 0 && (buy || s.action === "sell");
+        if (reject) {
+          children.push(React.createElement(TooltipRow, {
+            key: `sig-${name}`,
+            cells: [
+              React.createElement(
+                "span",
+                { key: "m", style: { color, fontWeight: 700 } },
+                buy ? "✕▲ NO BUY" : "✕▼ NO SELL",
+              ),
+              name,
+              `conf ${s.confidence}% — evidence against`,
+            ],
+            widths: ["78px", "auto", "auto"],
+          }));
+          continue;
+        }
+        children.push(React.createElement(TooltipRow, {
+          key: `sig-${name}`,
+          cells: [
+            React.createElement(
+              "span",
+              { key: "m", style: { color, fontWeight: 700 } },
+              `${buy ? "▲" : "▼"} ${buy ? "BUY" : "SELL"}`,
+            ),
+            name,
+            `conf ${s.confidence}%`,
+          ],
+          widths: ["78px", "auto", "auto"],
+        }));
       }
-      const buy = s.action === "buy";
-      const color = buy ? UP_COLOR : DOWN_COLOR;
-      const reject = s.confidence < 0 && (buy || s.action === "sell");
-      if (reject) {
-        children.push(makeRow([
-          React.createElement(
-            "span", { style: { color } }, buy ? "✕▲" : "✕▼"),
-          " ",
-          React.createElement(
-            tooltipComponents.Bold,
-            { style: { color } },
-            buy ? "NO BUY" : "NO SELL",
-          ),
-          ` · ${signalRecordName(s.signal_type, s.signal_sub_type)}`,
-          ` (conf ${s.confidence}% — evidence against the action here)`,
-        ]));
-        continue;
-      }
-      children.push(makeRow([
-        React.createElement("span", { style: { color } }, buy ? "▲" : "▼"),
-        " ",
-        React.createElement(
-          tooltipComponents.Bold,
-          { style: { color } },
-          buy ? "BUY" : "SELL",
-        ),
-        ` · ${signalRecordName(s.signal_type, s.signal_sub_type)}`,
-        ` (conf ${s.confidence}%)`,
-      ]));
     }
 
     // Forecast-action row — the hovered day is one of the trigger
@@ -250,7 +307,9 @@ export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
     // blended move. The map is refreshed by the trigger overlay memo —
     // reading the ref here keeps the option build independent of the
     // highlight state.
-    const forecastAction = ctx.forecastActionByDateRef?.current.get(dateStr);
+    const forecastAction = ohlcVOnly
+      ? undefined
+      : ctx.forecastActionByDateRef?.current.get(dateStr);
     if (forecastAction) {
       const buy = forecastAction.action === "buy";
       const color = buy ? UP_COLOR : DOWN_COLOR;
@@ -276,7 +335,9 @@ export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
     // count (forecast_results streak_days) and the span. The map is
     // refreshed by the trigger overlay memo — reading the ref here
     // keeps the option build independent of the highlight state.
-    const streak = ctx.streakInfoByDateRef?.current.get(dateStr);
+    const streak = ohlcVOnly
+      ? undefined
+      : ctx.streakInfoByDateRef?.current.get(dateStr);
     if (streak) {
       const daysStr = streak.days != null ? ` · ${streak.days}d` : "";
       children.push(makeRow([
@@ -306,6 +367,14 @@ export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
       const cl = broken.close[hoveredIdx];
       const finite = (v: number | null) => v != null && Number.isFinite(v);
       if (finite(o) || finite(h) || finite(l) || finite(cl)) {
+        // The house's OHLCV table title (the OHLCV-ONLY tooltip carries
+        // the O/H/L/C + Amount rows as its first section).
+        if (ohlcVOnly) {
+          children.push(React.createElement(TooltipSectionTitle, {
+            key: "ohlcv-title",
+            children: "OHLCV",
+          }));
+        }
         // Square marker tinted like the day's candle (close >= open = up) —
         // one per row so the OHLC block aligns with the marker-led rows below.
         const marker = React.createElement(
@@ -338,6 +407,11 @@ export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
       // skip the custom-series params should ECharts ever deliver them
       // (it currently does not), so the row never renders twice.
       if (name === "OHLC") continue;
+      // OHLCV-ONLY: the Amount row stays (it is the V of OHLCV); every
+      // other plotted series (the MAs, Total P&L, PE, the margin
+      // balances, …) is skipped — the tooltip carries the day's OHLCV
+      // and the caller's extra block, nothing else.
+      if (ohlcVOnly && name !== "Amount" && name !== "Trading Amt") continue;
       const di = p.dataIndex;
       if (!Array.isArray(p.value)) {
         const v = p.value as number;
@@ -404,7 +478,7 @@ export function makeCodeTrendTooltipFormatter(ctx: CodeTrendTooltipContext) {
       }
     }
 
-    const epsVal = ctx.epsByDate?.get(dateStr);
+    const epsVal = ohlcVOnly ? undefined : ctx.epsByDate?.get(dateStr);
     if (epsVal != null && Number.isFinite(epsVal)) {
       children.push(makeRow([
         React.createElement("span", { style: { color: PE_COLOR } }, "●"),

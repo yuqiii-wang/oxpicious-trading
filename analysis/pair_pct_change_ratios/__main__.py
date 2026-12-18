@@ -29,6 +29,19 @@ Modes:
   --stride N (default 20): materialize an alternative grid. Cannot be
     combined with --force (a truncate would wipe the other strides' rows).
 
+  --archive: the archive repair mode (user-directed 2026-12-16) — the
+    plan REMAINS the stride-grid walk (it is already the FULL-HISTORY
+    key compare at the write grain: every grid date ever on the
+    stats.index_basic_stats calendar vs the stored rows for the
+    stride; the target's grain is (pair, interval, date) on a stride
+    subset, so the rendered comparison views would under-detect and
+    the walk is the finer superset check). Archive computes EXACTLY
+    the missing grid dates — the mutable latest-grid refresh and the
+    off-grid LIVE frontier sample are staleness hedges, not missing
+    keys, and the stale off-grid purge never runs in this mode; stored
+    off-grid dates are REPORTED (db-only), never deleted. Composes
+    with --stride / --code.
+
 The :class:`PairPctChangeRatiosAnalysis` entry class (a
 :class:`DataAnalysis` subclass) owns the runtime lifecycle + DB
 connection lifecycle. Bootstrap-first layout: the runtime setup runs
@@ -67,6 +80,7 @@ class PairPctChangeRatiosAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         parser.add_argument(
             "--stride", type=int, default=INTERVAL_DAYS, metavar="N",
             help=f"Grid stride in trading days on the global index "
@@ -102,6 +116,8 @@ class PairPctChangeRatiosAnalysis(DataAnalysis):
             "mode": "FORCE (full recompute)" if self.args.force
                     else "FILTERED (chosen subjects, recompute + upsert)"
                     if self.code_args
+                    else "archive (full source-vs-DB comparison)"
+                    if self.args.archive
                     else "incremental (missing grid dates only)",
         }
 
@@ -112,6 +128,7 @@ class PairPctChangeRatiosAnalysis(DataAnalysis):
             force=self.args.force,
             stride=self.args.stride,
             codes=self.code_args or None,
+            archive=bool(self.args.archive),
         )
 
 

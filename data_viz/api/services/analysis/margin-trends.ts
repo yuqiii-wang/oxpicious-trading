@@ -40,7 +40,7 @@
 import { formatDate, toNum } from "../../lib/db.js";
 import { querySqlView, sqlFrag } from "@api/lib/sql-views";
 import type { QueryResultRow } from "pg";
-import { labelDecodeSql } from "../infra/label-codes.js";
+import { LABEL_CODE, labelDecodeSql } from "../infra/label-codes.js";
 import type {
   MarginCategory,
   MarginIndustrySeriesResponse,
@@ -744,6 +744,14 @@ export async function getMarginIndustrySeries(
           : "data_viz/api/services/analysis/margin-trends/industry_series",
         {
           industry_id: industryId,
+          // the category's 'aggregation_src' code pins WHICH
+          // stats.industry_basic_stats row the turnover context reads
+          // (2026-12-18: one row per source — all→3 the combined
+          // stock+ETF row, etf→1 the member-ETF row; the stock category
+          // renders industry_stock_series, whose lateral pins src 2)
+          agg_src: LABEL_CODE.aggregation_src[
+            category === "etf" ? "etf" : "all"
+          ],
           regime_decode: sqlFrag(labelDecodeSql("regime", "r.regime")),
         },
       ),

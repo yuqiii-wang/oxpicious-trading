@@ -147,6 +147,7 @@ async def detect_missing_dates(
     is_index_only: bool,
     force: bool,
     run_industry: bool = False,
+    archive: bool = False,
 ) -> tuple[dict, set, set, set, set]:
     """Detect missing dates per table for incremental mode.
 
@@ -157,6 +158,13 @@ async def detect_missing_dates(
     mode. target_dates_industry_tech is an empty set unless
     ``run_industry`` (industry needs BOTH stock+etf histories — a
     partial sec_type run must not populate it).
+
+    ``archive`` (--archive, user-directed 2026-12-16): the same
+    FULL-HISTORY source-vs-target date diffs — the plan's own
+    source→target mappings — but WITHOUT the trailing-rewrite window:
+    the newest-N re-derivation is the incremental staleness hedge for
+    the T+1 CSV repair lag, not a missing key, so an archive run
+    computes exactly the missing dates.
     """
     if force:
         return (
@@ -229,32 +237,34 @@ async def detect_missing_dates(
         logger.info(f"    -> tech_stats[industry]: "
               f"{len(target_dates_industry_tech)} missing dates")
 
-    # ---- Trailing-rewrite window ---------------------------------------
+    # ---- Trailing-rewrite window (incremental runs only) ----------------
     # The margin CSVs land T+1 and repair late: the newest dates were
     # built from incomplete data and their rows EXIST (often all-NULL),
     # so the missing-date probe above never revisits them. Always
     # re-derive the TRAILING_REWRITE_DATES most recent source dates —
     # late-landing source rows replace the interpolated/ffilled
     # estimates within a night or two, and the newest dates re-interpolate
-    # with their healed neighborhoods.
+    # with their healed neighborhoods. --archive skips it (user-directed
+    # 2026-12-16): exactly the missing keys, no staleness hedge.
     rewrite: set = set()
-    for st in sec_types:
-        rewrite |= await fetch_recent_source_dates(
-            conn, SEC_TYPE_SOURCE_TABLES[st],
-        )
-    if run_index:
-        rewrite |= await fetch_recent_source_dates(
-            conn, [SRC_TABLE_ETF, SRC_TABLE_STOCK],
-        )
-    if rewrite:
-        logger.info(f"    -> trailing rewrite window: "
-              f"{len(rewrite)} recent source dates")
-    for st in target_dates_tech:
-        target_dates_tech[st] = target_dates_tech[st] | rewrite
-    target_dates_index_series = target_dates_index_series | rewrite
-    target_dates_index_tech = target_dates_index_tech | rewrite
-    target_dates_industry = target_dates_industry | rewrite
-    target_dates_industry_tech = target_dates_industry_tech | rewrite
+    if not archive:
+        for st in sec_types:
+            rewrite |= await fetch_recent_source_dates(
+                conn, SEC_TYPE_SOURCE_TABLES[st],
+            )
+        if run_index:
+            rewrite |= await fetch_recent_source_dates(
+                conn, [SRC_TABLE_ETF, SRC_TABLE_STOCK],
+            )
+        if rewrite:
+            logger.info(f"    -> trailing rewrite window: "
+                  f"{len(rewrite)} recent source dates")
+        for st in target_dates_tech:
+            target_dates_tech[st] = target_dates_tech[st] | rewrite
+        target_dates_index_series = target_dates_index_series | rewrite
+        target_dates_index_tech = target_dates_index_tech | rewrite
+        target_dates_industry = target_dates_industry | rewrite
+        target_dates_industry_tech = target_dates_industry_tech | rewrite
 
     return (
         target_dates_tech, target_dates_index_series,

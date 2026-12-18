@@ -34,7 +34,7 @@
 --    SELL (event_action 1) blowoff_floor — the DRIVER's blow-off in the
 --         FLOOR ZONE — the equity driver (config seesaw_signal_driver_
 --         code, 000300 沪深300) with its Wilder RSI(10) past its own
---         shifted trailing-10y top-2% bar, episode-first (K=5 memory on
+--         shifted trailing-5y top-2% bar, episode-first (K=5 memory on
 --         the joint condition: -0.180%/event t -9.2 vs the K=1
 --         restarts' -0.058), while yield_pos <= 1/3 (the bottom third =
 --         the bond at its all-year-high price) AND the see-saw gate is
@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS analysis.debt_seesaw_signal (
     yield_pct                 NUMERIC(8,4)  NOT NULL,  -- the series' yield, %
     driver_code               TEXT          NOT NULL,  -- the equity driver (config seesaw_signal_driver_code — 000300 沪深300)
     driver_rsi                NUMERIC(10,6),           -- the driver's Wilder RSI(10) on the date, NULL where it did not trade
-    driver_rsi_bar            NUMERIC(10,6),           -- its shifted trailing-10y top-2% bar
+    driver_rsi_bar            NUMERIC(10,6),           -- its shifted trailing-5y top-2% bar
     driver_blowoff            SMALLINT,                -- 1 = the RSI past its bar on the date, 0/NULL otherwise
     seesaw_c60                NUMERIC(8,6),            -- rolling corr(driver return, Δyield bp) over 60 pair rows, >= 30 pairs
     seesaw_c120               NUMERIC(8,6),            -- the same over 120 pair rows (the regime gate reads > 0.05)
@@ -93,7 +93,7 @@ COMMENT ON COLUMN analysis.debt_seesaw_signal.date         IS 'Trading date (one
 COMMENT ON COLUMN analysis.debt_seesaw_signal.yield_pct    IS 'The series'' yield on the date, % (the registry''s observation).';
 COMMENT ON COLUMN analysis.debt_seesaw_signal.driver_code  IS 'The equity driver index (config seesaw_signal_driver_code — 000300 沪深300): the SELL rule''s blow-off leg and the corr gauges'' equity leg.';
 COMMENT ON COLUMN analysis.debt_seesaw_signal.driver_rsi   IS 'The driver''s Wilder RSI(10) on the date (the shared analysis.trends kernel), NULL where the driver did not trade.';
-COMMENT ON COLUMN analysis.debt_seesaw_signal.driver_rsi_bar IS 'The driver''s shifted trailing-2520-row top-2% RSI bar (the mov_rsi bar convention — no look-ahead).';
+COMMENT ON COLUMN analysis.debt_seesaw_signal.driver_rsi_bar IS 'The driver''s shifted trailing-1260-row top-2% RSI bar (the mov_rsi bar convention — no look-ahead).';
 COMMENT ON COLUMN analysis.debt_seesaw_signal.driver_blowoff IS '1 = the driver''s RSI past its bar on the date (the blow-off state), 0/NULL otherwise.';
 COMMENT ON COLUMN analysis.debt_seesaw_signal.seesaw_c60   IS 'Rolling Pearson corr of (driver daily return %, this series'' yield change bp) over the trailing 60 pair rows (>= 30 pairs) — the see-saw gauge, CONTEXT.';
 COMMENT ON COLUMN analysis.debt_seesaw_signal.seesaw_c120  IS 'The same corr over the trailing 120 pair rows (>= 60 pairs) — the SELL rule''s gate reads > 0.05 (the measured stronger tier).';

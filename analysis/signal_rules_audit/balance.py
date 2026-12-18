@@ -395,6 +395,15 @@ class SeriesLadder:
         if not shipped:
             raise ValueError("series carries no shipped step")
         anchor = min(shipped, key=lambda b: _looseness(spec, b.bar))
+        if anchor.sub_type not in SIGNAL_SUB_TYPE_CODE:
+            # a shipped anchor naming no label_dim code (a grid literal
+            # renamed the registered step — e.g. a float 1.0 naming
+            # "rsi14_1.0pct" over the registered "rsi14_1pct") is no
+            # writable series: raise the caller's skip-and-log ValueError,
+            # never kill the run (and never write a fake -1 identity —
+            # series_sub_type is part of the table's PK)
+            raise ValueError(f"shipped anchor {anchor.sub_type!r} decodes"
+                             f" to no SIGNAL_SUB_TYPE_CODE")
         self.series_sub_type = SIGNAL_SUB_TYPE_CODE[anchor.sub_type]
         self.as_of = None
 

@@ -19,6 +19,10 @@
                p.intraday_pct
         FROM analysis.macro_overnight_passthrough p
         WHERE p.spx_overnight_pct IS NOT NULL
+          -- the 5y lookback cap (2026-12-15): the pooled band counts
+          -- read the trailing 5y of the table's latest row
+          AND p.date >= (SELECT max(p2.date) - interval '5 years'
+                         FROM analysis.macro_overnight_passthrough p2)
           AND p.open_gap_pct IS NOT NULL
           AND p.ret_pct IS NOT NULL
           AND p.intraday_pct IS NOT NULL

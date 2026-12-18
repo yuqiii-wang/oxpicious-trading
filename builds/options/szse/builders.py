@@ -23,6 +23,7 @@ from _common.labels import OPTION_TYPE_CODE
 from _common.build_commons import ymd_from_filename
 from builds._commons.safe_parse import safe_to_numeric, safe_to_datetime
 from builds._commons.row_emission import dates_as_date_list
+from builds._commons.security_names import strip_ex_date_marker
 from _common.log_setup import setup_logging
 
 logger = setup_logging("szse")
@@ -77,7 +78,10 @@ def parse_contract_name(name):
         return None
 
     return {
-        "underlying_name": underlying,
+        # the exchange prefixes the SHORT name with a one-session XD / XR
+        # marker on the ex-dividend / ex-rights day — not part of the
+        # identity (see builds._commons.security_names)
+        "underlying_name": strip_ex_date_marker(underlying),
         "option_type": opt_type,
         "expiry_month": expiry_month,
         "strike_str": strike_str,

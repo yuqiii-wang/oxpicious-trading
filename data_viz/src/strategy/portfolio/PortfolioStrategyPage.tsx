@@ -5,7 +5,14 @@
  * PORTFOLIO IS THE SCOPE (user-directed 2026-12-10 — no sec_type group in
  * parallel: the cascade beneath it is category → category-scope →
  * sector/strategy → industry): the nav shows ONE locked "Portfolio" scope
- * chip, then the CATEGORY row (NO All — always one of the 4 buckets of
+ * chip, then the WATCH LIST row — the page's mode (user-directed
+ * 2026-12-15 "add strategy watch list … 1st in classification nav …
+ * parallel to category, in 2nd col a mode all vs selected"): All renders
+ * the classification cascade (category rows + trees) and the filtered
+ * list with the Watch tick column; Selected renders ONLY the watch list
+ * (strategy.watch_list — the ticked codes ranked as their own peer
+ * group; the nav collapses to the treeless scope shape). Then the
+ * CATEGORY row (NO All — always one of the 4 buckets of
  * strategy.portfolio_classification — debt treasury / debt credit /
  * equity defensive / equity high-vol), then the CATEGORY-SCOPE row
  * (user-directed 2026-12-10: the scope UNDER the category as its parent
@@ -21,18 +28,24 @@
  * opens that run's buy/sell chart BELOW the list, the exact composition
  * the Singleton page renders (SingletonStrategyCodeTrendChart /
  * DebtStrategyChart + RiskPanel) loaded by the row's own sec_type +
- * strategy_name + seq_id.
+ * strategy_name + seq_id. The Watch column ticks a code onto the watch
+ * list (POST/DELETE /api/strategy/portfolio/watch-list) — in All mode it
+ * marks membership; in Selected mode it is the remove control.
  *
  * Substrate: strategy.portfolio_classification /
- * strategy.portfolio_performance, refreshed on EVERY singleton run by
- * strategy.portfolio (the run hook).
+ * strategy.portfolio_performance / strategy.watch_list, the performance
+ * view serving both modes (watched_only=true = Selected) — refreshed on
+ * EVERY singleton run by strategy.portfolio (the run hook).
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
+  Checkbox,
+  Chip,
   CircularProgress,
   Stack,
+  Tooltip,
   Typography,
   useTheme,
 } from "@mui/material";
@@ -42,9 +55,16 @@ import {
   invalidateCacheForPrefix,
   fetchSingletonBacktestByRun,
   fetchSingletonRisksByRun,
+  addPortfolioWatchItem,
+  removePortfolioWatchItem,
+  DEBT_PORTFOLIO_CATEGORIES,
+  PORTFOLIO_CATEGORIES,
+  PORTFOLIO_CATEGORY_LABELS,
+  PORTFOLIO_CATEGORY_SCOPES,
   type PortfolioCategory,
+  type PortfolioCategoryScope,
   type PortfolioPerformanceRow,
-  type PortfolioSecType,
+  type PortfolioWatchSecType,
 } from "@/lib/api-client";
 import {
   SecNavShell,
@@ -53,7 +73,6 @@ import {
 } from "@/shared/components/sec-nav";
 import { ChipRow } from "@/shared/components/sec-classification/ChipRow";
 import { SEC_TYPE_LABELS } from "@/shared/components/sec-classification/navScope";
-import { Chip } from "@mui/material";
 import ExpandedTable, {
   type ExpandedTableColumn,
 } from "@/shared/components/ExpandedTable";
@@ -68,34 +87,21 @@ import {
 
 const CACHE_PREFIX = "/api/strategy/portfolio/";
 
-/** The CATEGORY row's options (All is the default). */
-const CATEGORY_OPTIONS: ReadonlyArray<{
-  value: PortfolioCategory;
-  label: string;
-}> = [
-  { value: "debt_treasury", label: "国债" },
-  { value: "debt_credit", label: "信用债" },
-  { value: "equity_defensive", label: "低波低估值" },
-  { value: "equity_high_vol", label: "高波动" },
-];
+// The Watch List row's mode options (user-directed 2026-12-15): All = the
+// existing classification nav + filtered contents; Selected = only the
+// watch list items (strategy.watch_list).
+const WATCH_MODES = ["all", "selected"] as const;
+type WatchMode = (typeof WATCH_MODES)[number];
+const WATCH_MODE_LABELS: Record<WatchMode, string> = {
+  all: "All",
+  selected: "Selected",
+};
 
-/** The Category-Scope row's options — the sec_type filter UNDER the
- *  category (its parent filter): All | Index | ETF | Stock. The labels
- *  come from the shared SEC_TYPE_LABELS map. */
-type CategoryScope = Exclude<PortfolioSecType, "debt">;
-const CATEGORY_SCOPE_OPTIONS: ReadonlyArray<CategoryScope> = [
-  "all",
-  "index",
-  "etf",
-  "stock",
-];
-
-/** The categories whose members carry NO sec_type (the ChinaBond curves)
- *  — they hide the Category-Scope row and always read the whole category. */
-const DEBT_CATEGORIES: ReadonlyArray<PortfolioCategory> = [
-  "debt_treasury",
-  "debt_credit",
-];
+// The CATEGORY row's options, the Category-Scope row's options and the
+// debt-category list live in the api-client (PORTFOLIO_CATEGORIES /
+// PORTFOLIO_CATEGORY_LABELS / PORTFOLIO_CATEGORY_SCOPES /
+// DEBT_PORTFOLIO_CATEGORIES) — shared with the Forecast page's identical
+// classification nav.
 
 function fmtSigned(v: number | null, suffix = ""): string {
   if (v === null) return "—";
@@ -103,6 +109,11 @@ function fmtSigned(v: number | null, suffix = ""): string {
 }
 
 export default function PortfolioStrategyPage() {
+  // The Watch List row's mode (the nav's FIRST row, parallel to Category):
+  // "all" renders the classification cascade + filtered list; "selected"
+  // renders only the watch list items.
+  const [mode, setMode] = useState<WatchMode>("all");
+
   // The Category row has NO All option (user-directed 2026-12-10): a
   // category is ALWAYS picked — the default is 低波低估值.
   const [category, setCategory] = useState<PortfolioCategory>(
@@ -113,16 +124,16 @@ export default function PortfolioStrategyPage() {
   // filter UNDER the category as its parent filter — All (default) |
   // Index | ETF | Stock. Debt curves carry no sec_type: their categories
   // hide the row and always read the whole category.
-  const [scope, setScope] = useState<CategoryScope>("all");
-  const isEquityCategory = !DEBT_CATEGORIES.includes(category);
-  const effectiveScope: CategoryScope = isEquityCategory ? scope : "all";
+  const [scope, setScope] = useState<PortfolioCategoryScope>("all");
+  const isEquityCategory = !DEBT_PORTFOLIO_CATEGORIES.includes(category);
+  const effectiveScope: PortfolioCategoryScope = isEquityCategory ? scope : "all";
 
   // The themes closures read the CURRENT category + effective scope
   // through refs (the useSecNav tree effect re-runs on sourceKey — the
   // scope|category pair — so the refs are current whenever the fetch
   // fires).
   const categoryRef = useRef<PortfolioCategory | null>(category);
-  const scopeRef = useRef<CategoryScope>("all");
+  const scopeRef = useRef<PortfolioCategoryScope>("all");
   useEffect(() => {
     categoryRef.current = category;
     scopeRef.current = effectiveScope;
@@ -153,15 +164,20 @@ export default function PortfolioStrategyPage() {
   });
 
   // ---- The ordered performance list (the scope's content) ----------------
+  // Selected mode reads the SAME view with watched_only=true — the watch
+  // list is the peer group, so rank / composite re-rank over it.
   const perf = useChartData(
     () =>
-      fetchPortfolioPerformance(effectiveScope, category, {
-        sectorId: nav.sectorId,
-        industrySlug: nav.industrySlug,
-        strategySector: nav.strategyId,
-        themeSlug: nav.themeSlug,
-      }),
+      mode === "selected"
+        ? fetchPortfolioPerformance("all", null, { watchedOnly: true })
+        : fetchPortfolioPerformance(effectiveScope, category, {
+            sectorId: nav.sectorId,
+            industrySlug: nav.industrySlug,
+            strategySector: nav.strategyId,
+            themeSlug: nav.themeSlug,
+          }),
     [
+      mode,
       effectiveScope,
       category,
       nav.sectorId,
@@ -172,11 +188,36 @@ export default function PortfolioStrategyPage() {
     ],
   );
 
+  // ---- The watch list tick (Watch column) ---------------------------------
+  const [watchBusy, setWatchBusy] = useState<string | null>(null);
+  const toggleWatch = useCallback(
+    async (r: PortfolioPerformanceRow) => {
+      const key = `${r.sec_type}|${r.code}`;
+      setWatchBusy(key);
+      try {
+        if (r.watched) {
+          await removePortfolioWatchItem(
+            r.sec_type as PortfolioWatchSecType, r.code);
+        } else {
+          await addPortfolioWatchItem(
+            r.sec_type as PortfolioWatchSecType, r.code);
+        }
+        invalidateCacheForPrefix(CACHE_PREFIX);
+        perf.refresh();
+      } catch (err) {
+        console.error("watch-list toggle failed:", err);
+      } finally {
+        setWatchBusy(null);
+      }
+    },
+    [perf],
+  );
+
   // ---- The picked row's buy/sell chart ------------------------------------
   const [picked, setPicked] = useState<PortfolioPerformanceRow | null>(null);
   useEffect(() => {
     setPicked(null);
-  }, [category, effectiveScope, nav.sectorId, nav.industrySlug, nav.strategyId, nav.themeSlug]);
+  }, [mode, category, effectiveScope, nav.sectorId, nav.industrySlug, nav.strategyId, nav.themeSlug]);
 
   const rowSecType = (picked?.sec_type ?? "index") as CodeTrendSecType;
   const backtest = useChartData(
@@ -209,22 +250,42 @@ export default function PortfolioStrategyPage() {
   const pnlUpColor = theme.palette.success.main;
   const pnlDownColor = theme.palette.error.main;
 
-  const categoryLabel =
-    CATEGORY_OPTIONS.find((o) => o.value === category)?.label ?? category;
+  const categoryLabel = PORTFOLIO_CATEGORY_LABELS[category];
   const scopeLabel = SEC_TYPE_LABELS[effectiveScope];
 
+  // The WATCH LIST row — the classification nav's FIRST row (parallel to
+  // the Category row), its chips column carrying the page's mode. All =
+  // the existing classification nav + filtered contents; Selected = only
+  // the watch list items (the cascade rows below hide — the treeless
+  // scope shape).
+  const watchListRow = (
+    <ChipRow label="Watch List" chipSize="small">
+      {WATCH_MODES.map((m) => (
+        <Chip
+          key={m}
+          size="small"
+          label={WATCH_MODE_LABELS[m]}
+          color={mode === m ? "primary" : "default"}
+          variant={mode === m ? "filled" : "outlined"}
+          onClick={() => setMode(m)}
+        />
+      ))}
+    </ChipRow>
+  );
+
   // The CATEGORY row — its own independent row of the cascade (below the
-  // Scope row, above the Sector/Strategy trees), always one of the 4.
+  // Scope row, above the Sector/Strategy trees), always one of the 4. All
+  // mode only — the Selected mode reads the whole watch list.
   const categoryRow = (
     <ChipRow label="Category" chipSize="small">
-      {CATEGORY_OPTIONS.map((o) => (
+      {PORTFOLIO_CATEGORIES.map((c) => (
         <Chip
-          key={o.value}
+          key={c}
           size="small"
-          label={o.label}
-          color={category === o.value ? "primary" : "default"}
-          variant={category === o.value ? "filled" : "outlined"}
-          onClick={() => setCategory(o.value)}
+          label={PORTFOLIO_CATEGORY_LABELS[c]}
+          color={category === c ? "primary" : "default"}
+          variant={category === c ? "filled" : "outlined"}
+          onClick={() => setCategory(c)}
         />
       ))}
     </ChipRow>
@@ -237,7 +298,7 @@ export default function PortfolioStrategyPage() {
   // sec_type, so their categories hide the row.
   const categoryScopeRow = isEquityCategory ? (
     <ChipRow label="Category-Scope" chipSize="small">
-      {CATEGORY_SCOPE_OPTIONS.map((o) => (
+      {PORTFOLIO_CATEGORY_SCOPES.map((o) => (
         <Chip
           key={o}
           size="small"
@@ -251,6 +312,33 @@ export default function PortfolioStrategyPage() {
   ) : null;
 
   const columns: ExpandedTableColumn<PortfolioPerformanceRow>[] = [
+    {
+      // The watch-list tick (user-directed 2026-12-15 "add in UI a new col
+      // tick to indicate the code is selected or not") — a controlled
+      // checkbox: filled = on strategy.watch_list, click toggles (in
+      // Selected mode it is the remove control). The click must not
+      // select the row.
+      key: "watch", label: "Watch", align: "center", width: 56,
+      render: (r) => {
+        const busy = watchBusy === `${r.sec_type}|${r.code}`;
+        return (
+          <Tooltip
+            title={r.watched
+              ? "on the watch list — click to un-tick"
+              : "tick onto the watch list"}
+          >
+            <Checkbox
+              size="small"
+              checked={r.watched}
+              disabled={busy}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => void toggleWatch(r)}
+              sx={{ p: 0.25 }}
+            />
+          </Tooltip>
+        );
+      },
+    },
     {
       key: "rank", label: "#", align: "right", width: 48,
       render: (r) => r.rank,
@@ -355,9 +443,9 @@ export default function PortfolioStrategyPage() {
       {backtest.data && backtest.data.decisions.length > 0 && (
         <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
           <SummaryChip
-            label="Total Return"
-            value={`${backtest.data.summary.total_return_pct >= 0 ? "+" : ""}${backtest.data.summary.total_return_pct}%`}
-            color={backtest.data.summary.total_return_pct >= 0 ? "success" : "error"}
+            label="Annualized Return"
+            value={`${backtest.data.summary.annualized_return_pct >= 0 ? "+" : ""}${backtest.data.summary.annualized_return_pct}%`}
+            color={backtest.data.summary.annualized_return_pct >= 0 ? "success" : "error"}
           />
           <SummaryChip
             label="Realized P&L"
@@ -409,22 +497,27 @@ export default function PortfolioStrategyPage() {
       title="Portfolio"
       backPath="/strategy/singleton"
       backLabel="back to singleton strategy"
-      subtitle={`Singleton performance across the portfolio scope — category ${categoryLabel}${isEquityCategory ? `, scope ${scopeLabel}` : ""}. The list ranks ½ PnL percentile + ½ negative risk percentile over the filtered peer group; click a row for its buy/sell chart.`}
+      subtitle={
+        mode === "selected"
+          ? "Watch list — the All list's ticked codes, ranked as their own peer group; click a row for its buy/sell chart."
+          : `Singleton performance across the portfolio scope — category ${categoryLabel}${isEquityCategory ? `, scope ${scopeLabel}` : ""}. The list ranks ½ PnL percentile + ½ negative risk percentile over the filtered peer group; click a row for its buy/sell chart.`
+      }
       refreshTooltip="Refresh portfolio classification + performance (bypass cache)"
       errorPrefix="portfolio data"
       searchPlaceholder="Code or industry"
       itemKind={null}
       extraScopeGroups={[
         // THE scope — Portfolio (locked; the page has no other universe).
-        // The CATEGORY row is preRows — its own independent cascade row
-        // BELOW this one, never a parallel scope toggle.
+        // The WATCH LIST row is preRows — its own independent cascade row
+        // ABOVE the Category row; Selected mode collapses the tree body to
+        // the treeless scope shape (the cascade rows hide with it).
         {
           key: "portfolioScope",
           options: [
             {
               value: "portfolio",
               label: "Portfolio",
-              tree: "full",
+              tree: mode === "selected" ? "none" : "full",
               hideExchange: true,
             },
           ],
@@ -434,12 +527,14 @@ export default function PortfolioStrategyPage() {
         },
       ]}
       preRows={
-        // The cascade's page rows: Category, then Category-Scope (its
-        // child filter, equity categories only). The fragment dissolves
-        // into the nav's Stack — each row spaces like the others.
+        // The cascade's page rows: Watch List (the mode), then — All mode
+        // only — Category and Category-Scope (its child filter, equity
+        // categories only). The fragment dissolves into the nav's Stack —
+        // each row spaces like the others.
         <>
-          {categoryRow}
-          {categoryScopeRow}
+          {watchListRow}
+          {mode === "all" && categoryRow}
+          {mode === "all" && categoryScopeRow}
         </>
       }
       hideContentWhileLoading={false}
@@ -456,11 +551,15 @@ export default function PortfolioStrategyPage() {
           </Alert>
         )}
         {!perf.loading && !perf.error && perf.data && perf.data.rows.length === 0 && (
-          <Alert severity="info">
-            No portfolio performance rows in this scope yet — run
-            <b> Run Strategy</b> on the Singleton page; the portfolio sync
-            refreshes on every singleton run.
-          </Alert>
+          mode === "selected" ? (
+            <Alert severity="info">Watch list is empty.</Alert>
+          ) : (
+            <Alert severity="info">
+              No portfolio performance rows in this scope yet — run
+              <b> Run Strategy</b> on the Singleton page; the portfolio sync
+              refreshes on every singleton run.
+            </Alert>
+          )
         )}
         {!perf.loading && perf.data && perf.data.rows.length > 0 && (
           <ExpandedTable<PortfolioPerformanceRow>

@@ -24,7 +24,12 @@ incremental run (the new month's missing keys only; the evaluation
 stage re-measures the month ends either way). Mechanics:
 ``analysis/analysis_signals/valuation_monthly/state.py``.
 
-``--force`` bypasses the gate (the always-full escape hatch). The scope
+``--force`` bypasses the gate (the always-full escape hatch).
+``--archive`` (2026-12-16, user-directed) rides through to the child —
+when the gate did NOT force it, the child valuation run is spawned
+with ``--archive`` (its source-vs-DB full-history comparison decides
+the keys; mutually exclusive with the child's ``--force``, so a
+gate-forced pass drops it). The scope
 is a passed argument, never coded: ``--types`` (required — ONE
 comma-separated label token, validated against static.label_dim
 'valuation_type'; the child runs exactly these types through its own
@@ -111,6 +116,16 @@ class ValuationMonthlyRun:
             help="Bypass the rules-fingerprint gate — always the full "
                  "--force rebuild.",
         )
+        # --archive (user-directed 2026-12-16): declared + validated
+        # HERE (a plain class — no DataPipeline.parse_argv central
+        # check); when set, the spawned child valuation run carries
+        # --archive (its own archive branch does the real work) unless
+        # this pass decided --force for it — the two child flags are
+        # mutually exclusive (the child's validate_archive_mode would
+        # exit 2), and a forced rebuild recomputes everything anyway.
+        from _common.archive_compare import add_archive_arg
+
+        add_archive_arg(parser)
 
     def _parsed_types(self) -> tuple[str, ...]:
         """--types as its validated labels (the child runs exactly
@@ -163,6 +178,12 @@ class ValuationMonthlyRun:
             cmd += ["--codes", *self.args.codes]
         if force:
             cmd.append("--force")
+        elif self.args.archive:
+            # --archive rides the child when the fingerprint gate did
+            # NOT force it (user-directed 2026-12-16) — the child's
+            # archive branch is the real comparison; orthogonal to the
+            # gate, whose --force decision above is left as it is
+            cmd.append("--archive")
         logger.info(f"=== child run: {' '.join(cmd[1:])} ===")
         completed = await asyncio.to_thread(subprocess.run, cmd)
         logger.info(f"=== child run exit code {completed.returncode} ===")
@@ -213,6 +234,12 @@ def main() -> None:
     )
     entry.add_arguments(parser)
     entry.args = parser.parse_args()
+    # --archive usage contract (a plain class — no DataPipeline central
+    # validation): --archive + --force is a contradiction (the forced
+    # child rebuilds everything anyway) — exit 2 before registering.
+    from _common.archive_compare import validate_archive_mode
+
+    validate_archive_mode(entry.args)
     # SELF-REGISTER (after argparse — --help / bad-argv exits are not
     # audited as runs): the arrangement's monthly calendar verdict reads
     # this service's monitor.service_audit row; without it the step

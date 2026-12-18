@@ -1,6 +1,7 @@
 import { fetchJson } from "./_cache";
 import type {
   MarketRegimeSpansResponse,
+  MarketRegimeWaitAuditResponse,
   MaSpreadSecType,
 } from "@shared/types";
 
@@ -28,5 +29,26 @@ export function fetchMarketRegimeSpans(
   const qs = params.toString();
   return fetchJson<MarketRegimeSpansResponse>(
     `/api/analysis/market-regimes${qs ? `?${qs}` : ""}`,
+  );
+}
+
+/**
+ * The WAIT AUDIT of those spans (2026-12-16, user-directed "implement
+ * Market Regimes in ma-spread 100%/20%/80%"): the change-wait cells
+ * fitted on the first 80% of the trailing-5y window and realized on the
+ * last 20% (regime x maturity medians), the per-day transition matrix,
+ * the target-event waits (alarm / de-escalation) and the live span's
+ * own reading. Same endpoint family, read-time fold off the spans —
+ * no storage. */
+export function fetchMarketRegimeWaitAudit(
+  code: string,
+  secType: MaSpreadSecType,
+): Promise<MarketRegimeWaitAuditResponse> {
+  const params = new URLSearchParams();
+  if (code) params.set("code", code);
+  if (secType) params.set("sec_type", secType);
+  const qs = params.toString();
+  return fetchJson<MarketRegimeWaitAuditResponse>(
+    `/api/analysis/market-regimes/wait-audit${qs ? `?${qs}` : ""}`,
   );
 }

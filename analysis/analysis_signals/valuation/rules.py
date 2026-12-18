@@ -318,10 +318,19 @@ class CurveSpec(BaseModel):
     percentile); ``unit`` / ``axis`` place the curve on the chart (a
     level curve on the left axis, a percentile curve on the right one —
     so several rules of different scales read together);
-    ``label`` is the chart series name (the legend)."""
+    ``label`` is the chart series name (the legend).
+
+    THE SHARED CURVE GRAMMAR (2026-12-14, user-directed "refactor and
+    simplify analysis signals risks to reference valuation rules"):
+    this spec is the ONE curve model of the forecast-rule families —
+    the Signals Risks twin (analysis.analysis_signals.risks.rules)
+    imports it, so the unit Literal carries the superset of both
+    vocabularies (the risks curves: ``yuan`` margin balances,
+    ``percent`` roof/floor gauges; no valuation rule declares them).
+    Field names are the stored JSON contract — never renamed."""
 
     source: Literal["value", "pct_rank"]
-    unit: Literal["ratio", "bp", "percentile"]
+    unit: Literal["ratio", "bp", "percentile", "yuan", "percent"]
     axis: Literal["left", "right"]
     label: str
 
@@ -366,7 +375,11 @@ class EvaluationSpec(BaseModel):
     ``"earnings_yield"`` = offset against the SSE Composite's earnings
     yield (the debt-side reverse premium);
     ``change_unit`` is how an extreme is stated vs the date (``pct`` of
-    the level for a ratio curve, ``bp`` for a spread); ``stride`` the
+    the level for a ratio curve, ``bp`` for a spread — and ``pp`` for
+    the risks twin's bounded positional gauges, whose percentage-point
+    moves are the honest unit: a ratio % change would explode off a
+    near-floor base; no valuation rule declares it);
+    ``stride`` the
     run cadence (``month_end``); ``horizons_rows`` the forecast horizons
     in rows keyed by their static.label_dim 'valuation_horizon' label;
     ``zone_frac`` the outer fraction of the own-history trailing rank
@@ -379,7 +392,7 @@ class EvaluationSpec(BaseModel):
     kind: Literal["forward_extremes"] = "forward_extremes"
     target: Literal["curve"] = "curve"
     benchmark: Optional[Literal["treasury", "policy", "earnings_yield"]] = None
-    change_unit: Literal["pct", "bp"]
+    change_unit: Literal["pct", "bp", "pp"]
     stride: Literal["month_end"] = "month_end"
     horizons_rows: dict[str, int] = Field(
         default_factory=lambda: dict(HORIZON_ROWS), min_length=1)
@@ -490,9 +503,9 @@ _LEVEL_RULES: dict[str, ValuationRule] = {
     "pe": ValuationRule(
         valuation_type="pe",
         valuation_sub_type="level",
-        meaning=("The raw price-to-earnings ratio (analysis.pe): what the "
-                 "market pays for one unit of the security's earnings — "
-                 "the typical PE valuation."),
+        meaning=("The raw price-to-earnings ratio (analysis.pe) — "
+                 "what the market pays per unit of earnings; LOW = "
+                 "cheap, HIGH = expensive."),
         curve=CurveSpec(source="value", unit="ratio", axis="left",
                         label="PE"),
         reading=ReadingSpec(
@@ -506,15 +519,9 @@ _LEVEL_RULES: dict[str, ValuationRule] = {
     "pe_ratio": ValuationRule(
         valuation_type="pe_ratio",
         valuation_sub_type="level",
-        meaning=("The PE ratio against the SSE Composite benchmark "
-                 "(analysis.pe_ratio — the security's raw PE over 000001's "
-                 "raw PE on the same date, imported verbatim): relative "
-                 "valuation vs the broad market, scale-free across "
-                 "securities whose raw PE magnitudes differ. Above 1 the "
-                 "market pays more per unit of this security's earnings "
-                 "than for the composite's; below 1 less. The series is "
-                 "weekly-cadenced — a ratio row needs the benchmark leg's "
-                 "PE too."),
+        meaning=("The PE ratio vs the SSE Composite (analysis.pe_ratio) "
+                 "— above 1 = pricier than the market, below 1 = "
+                 "cheaper."),
         curve=CurveSpec(source="value", unit="ratio", axis="left",
                         label="PE ratio"),
         reading=ReadingSpec(
@@ -534,11 +541,9 @@ _LEVEL_RULES: dict[str, ValuationRule] = {
     "spread_treasury": ValuationRule(
         valuation_type="spread_treasury",
         valuation_sub_type="level",
-        meaning=("The credit curve's yield MINUS the same-tenor treasury "
-                 "yield, in basis points (stats.debt_credit_curve."
-                 "spread_pct): how much extra yield the credit bond pays "
-                 "over the risk-free curve of the same tenor. The treasury "
-                 "curve itself has no series (no spread to itself)."),
+        meaning=("The credit yield minus the same-tenor treasury yield, "
+                 "in bp (stats.debt_credit_curve.spread_pct) — wide = "
+                 "the bond cheap, tight = rich."),
         curve=CurveSpec(source="value", unit="bp", axis="left",
                         label="Spread vs treasury"),
         reading=ReadingSpec(
@@ -553,9 +558,8 @@ _LEVEL_RULES: dict[str, ValuationRule] = {
     "spread_policy": ValuationRule(
         valuation_type="spread_policy",
         valuation_sub_type="level",
-        meaning=("The series yield MINUS the OMO policy step rate P, in "
-                 "basis points (the PolicyBoundStep construction): how far "
-                 "the yield sits above the policy rate."),
+        meaning=("The series yield minus the OMO policy rate P, in bp — "
+                 "stretched = the bond cheap, at-policy = rich."),
         curve=CurveSpec(source="value", unit="bp", axis="left",
                         label="Spread vs policy"),
         reading=ReadingSpec(
@@ -570,14 +574,9 @@ _LEVEL_RULES: dict[str, ValuationRule] = {
     "equity_bond_premium": ValuationRule(
         valuation_type="equity_bond_premium",
         valuation_sub_type="level",
-        meaning=("The equity-bond premium (股债性价比): the security's "
-                 "earnings yield (100 / PE) MINUS the 10Y ChinaBond "
-                 "treasury yield (stats.debt_treasury's cb_10y — the "
-                 "debt-analytics equity-premium step's risk-free leg), in "
-                 "basis points. HIGH = equities cheap relative to bonds "
-                 "(the sell-side 股债收益差 reading); LOW / negative = "
-                 "bonds favored. Rows exist where BOTH the PE and the "
-                 "10Y yield publish."),
+        meaning=("The earnings yield (100/PE) minus the 10Y treasury "
+                 "yield, in bp (股债性价比) — HIGH = equities cheap vs "
+                 "bonds, LOW/negative = bonds favored."),
         curve=CurveSpec(source="value", unit="bp", axis="left",
                         label="Equity-bond premium"),
         reading=ReadingSpec(
@@ -598,13 +597,9 @@ _LEVEL_RULES: dict[str, ValuationRule] = {
     "bond_equity_premium": ValuationRule(
         valuation_type="bond_equity_premium",
         valuation_sub_type="level",
-        meaning=("The REVERSE equity-bond premium (债股性价比): the "
-                 "series' raw yield MINUS the SSE Composite's (000001) "
-                 "earnings yield (100 / its PE), in basis points — how "
-                 "much more the bond pays than equities earn. HIGH = the "
-                 "bond cheap relative to equities; LOW / negative = "
-                 "equities favored. Rows exist where BOTH the yield and "
-                 "the benchmark PE publish."),
+        meaning=("The raw yield minus the SSE Composite's earnings "
+                 "yield, in bp (债股性价比) — HIGH = the bond cheap vs "
+                 "equities, LOW/negative = equities favored."),
         curve=CurveSpec(source="value", unit="bp", axis="left",
                         label="Bond-equity premium"),
         reading=ReadingSpec(

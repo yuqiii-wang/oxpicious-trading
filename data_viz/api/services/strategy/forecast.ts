@@ -42,11 +42,14 @@ const IDENTITY_TABLE: Record<string, string> = {
 /**
  * Fetch the forecast register rows for one sec_type — one code's
  * ladder when `code` is given, else every code's latest anchor.
+ * `watchedOnly` = the Watch List Selected mode (only strategy.watch_list
+ * codes come back; the flag rides every row either way).
  */
 export async function fetchForecast(
   secType: StrategySecType,
   code: string | null,
   anchorDate: string | null,
+  watchedOnly: boolean | null = null,
 ): Promise<ForecastNextDayResponse> {
   // the stored vocabularies are SMALLINT label codes — decode SQL-side
   // through static.label_dim (never CASE), the filter carries the code
@@ -58,11 +61,15 @@ export async function fetchForecast(
     sub_type_decode: sqlFrag(
       labelDecodeSql("signal_sub_type", "f.signal_sub_type")),
     action_decode: sqlFrag(labelDecodeSql("action", "f.action")),
+    kernel_state_decode: sqlFrag(
+      labelDecodeSql("kernel_state", "f.kernel_state")),
     trend_decode: sqlFrag(labelDecodeSql("trend", "f.trend_state")),
     regime_decode: sqlFrag(labelDecodeSql("regime", "f.regime_state")),
     sec_type: sqlFrag(String(LABEL_CODE.sec_type[secType])),
     code,
     anchor_date: anchorDate,
+    watch_sec_type: secType,
+    watched_only: watchedOnly,
   };
   const rows = secType === "debt"
     ? await querySqlView<ForecastNextDayRow>(
@@ -87,15 +94,20 @@ export async function fetchForecast(
 /**
  * Run Forecast — submit the forecast pipeline
  * (`python -m strategy.forecast_next_day`) to the cluster strategist.
- * Stock runs are scoped strictly to curated important stocks
- * (`--codes important`).
+ * `scope = "watch"` passes `--codes watch` (the user-curated watch list,
+ * strategy.watch_list — the Forecast page's Selected watch mode);
+ * `scope = "all"` is the full-universe pass (index: every code; stock:
+ * curated important stocks — `--codes important`).
  */
 export async function runForecastScript(
   secType: StrategySecType,
   processIdTag?: string,
+  scope: "all" | "watch" = "all",
 ): Promise<SubmitScriptResult> {
   const args = ["--sec-type", secType];
-  if (secType === "stock") {
+  if (scope === "watch") {
+    args.push("--codes", "watch");
+  } else if (secType === "stock") {
     args.push("--codes", "important");
   }
   return submitPythonModule(

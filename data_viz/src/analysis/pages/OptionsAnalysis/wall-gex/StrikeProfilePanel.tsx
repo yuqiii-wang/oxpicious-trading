@@ -6,11 +6,17 @@
  * and the session's spot / call wall / put wall / gamma pin as reference
  * lines.
  *
- * Driven by the page's selected snapshot date; a date the pipeline has not
- * written (not yet settled, or no near-term contract) shows the empty
- * state. The whole profile sits beside the day's literal max-OI walls — on
- * the ETF venues the heaviest position often sits far out of the money, and
- * the nearby structure is read off this chart, not off the headline wall.
+ * Driven by the page's selected snapshot date. The endpoint serves the
+ * requested date when written, else the NEWEST written session at or
+ * before it — the pipeline writes settled sessions only and SSE's official
+ * settle publishes with a one-day lag, so the venue's newest session is
+ * never the newest analyzable one and a strict per-date read would show
+ * the empty state on every fresh page load. A clamped render says so in
+ * the subtitle. No written session at or before the selected date (or no
+ * near-term contract) shows the empty state. The whole profile sits beside
+ * the day's literal max-OI walls — on the ETF venues the heaviest position
+ * often sits far out of the money, and the nearby structure is read off
+ * this chart, not off the headline wall.
  */
 import { useMemo } from "react";
 import { BaseChart, useChartData, useChartThemeMode } from "@/shared/charts/base-chart";
@@ -54,9 +60,17 @@ export default function StrikeProfilePanel({
   const { data, loading, error } = useChartData(
     async () => {
       const profile = await fetchOptionsStrikeProfile(underlyingCode, date);
-      // the same session's wall / GEX headline (one date-scoped row)
-      const stats = await fetchOptionsWallGexStats(underlyingCode, date, date);
-      return { rows: profile.rows, headline: stats.rows[0] ?? null };
+      // the same session's wall / GEX headline (one date-scoped row) —
+      // keyed on the SERVED session: the endpoint clamps an unwritten
+      // date (not yet settled) to the newest written one
+      const served = profile.date ?? "";
+      const stats = served
+        ? await fetchOptionsWallGexStats(underlyingCode, served, served)
+        : null;
+      return {
+        rows: profile.rows,
+        headline: stats?.rows[0] ?? null,
+      };
     },
     [underlyingCode, date, reloadKey],
   );
@@ -69,13 +83,20 @@ export default function StrikeProfilePanel({
     [data, themeMode, priceScale],
   );
 
+  // The endpoint clamped the request to an older written session — say so.
+  const servedDate = data?.rows[0]?.date ?? data?.headline?.date ?? null;
+  const clamped = !!date && !!servedDate && servedDate < date;
+
   return (
     <BaseChart
       title="Strike Profile · OI Wall & GEX (≤ 45 DTE)"
       subtitle={
         "Per strike: near-term call OI up / put OI down with its previous-session change · " +
         "net GEX per strike on the right axis · reference lines: spot, call wall, put wall, gamma pin" +
-        (venue === "SSE" ? " · SSE: OI is the accumulated-volume estimator" : "")
+        (venue === "SSE" ? " · SSE: OI is the accumulated-volume estimator" : "") +
+        (clamped
+          ? ` · showing ${servedDate}: ${date} is not written yet (it settles with the EOD data)`
+          : "")
       }
       height={400}
       option={option}
@@ -83,7 +104,7 @@ export default function StrikeProfilePanel({
       error={error ? `Failed to load strike profile: ${error}` : null}
       emptyText={
         date
-          ? `No strike profile for ${date} — the session is not written yet (it settles with the EOD data) or has no near-term contract with standing open interest.`
+          ? `No strike profile at or before ${date} — the pipeline has not written a settled session for this underlying yet, or it has no near-term contract with standing open interest.`
           : "Select a snapshot date."
       }
     />

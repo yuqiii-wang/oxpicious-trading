@@ -70,6 +70,7 @@ class MarketCrowdednessAnalysis(DataAnalysis):
     def add_arguments(self, parser) -> None:
         self.add_sec_type_arg(parser)
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         pass
@@ -81,6 +82,8 @@ class MarketCrowdednessAnalysis(DataAnalysis):
             "sec_types": ", ".join(self.resolve_sec_types()),
             "mode": "FORCE (delete scoped sec_types + full recompute)"
                     if self.args.force
+                    else "archive (full source-vs-DB comparison)"
+                    if self.args.archive
                     else "incremental (missing dates only)",
         }
 
@@ -92,7 +95,9 @@ class MarketCrowdednessAnalysis(DataAnalysis):
 
         logger.info("\n" + "=" * 78)
         logger.info("  MARKET CROWDEDNESS v2  (%s mode, sec_types: %s)",
-                    "FORCE" if force else "incremental", ", ".join(scoped))
+                    "FORCE" if force
+                    else "archive" if self.args.archive else "incremental",
+                    ", ".join(scoped))
         logger.info("=" * 78)
 
         # ---- [mc1/5] incremental scope: which dates are missing -------
@@ -123,6 +128,21 @@ class MarketCrowdednessAnalysis(DataAnalysis):
                 target_dates |= await self.find_missing_dates(
                     HOT_TECH_TABLE, ["stats.stock_identity"],
                     sec_type=st_code)
+            if self.args.archive:
+                # --archive (user-directed 2026-12-16): the plan IS the
+                # planner's own FULL-HISTORY date diff (identity calendar
+                # vs the target per sec_type — every missing date
+                # anywhere, clamped only by the unfillable pre-history /
+                # warm-up edges below). The rendered comparison views are
+                # not substituted: the source-of-record's grain is
+                # (date, stock_code) rows of stats.stock_liquidity_margin
+                # while the target's is (pool_code, sec_type, date) —
+                # pools derived from member trading, no matching key the
+                # source carries — and the shared target views cannot
+                # bind sec_type. The db-only report below runs once per
+                # scoped sec_type on the primary table; the year /
+                # hot_sets / hot_tech satellites ride the same dates.
+                await self._report_db_only_dates(scoped)
             if not target_dates:
                 logger.info("[mc1/5] no missing dates — nothing to do.")
                 await self.upsert_identity(
@@ -435,6 +455,33 @@ class MarketCrowdednessAnalysis(DataAnalysis):
     # ------------------------------------------------------------------
     #  Incremental write helper
     # ------------------------------------------------------------------
+
+    async def _report_db_only_dates(self, scoped: list[str]) -> None:
+        """--archive db-only report (user-directed 2026-12-16): dates the
+        primary table holds per scoped sec_type that the amounts calendar
+        (the DISTINCT dates stats.stock_liquidity_margin carries with
+        trading_amount > 0 — the source-of-record every pool row is
+        derived from) does not. REPORT ONLY — never deleted. Operator-
+        triggered mode only, so the full-table DISTINCT read is paid
+        once per run."""
+        source_dates = {
+            r["date"] for r in await self.read_conn.fetch(
+                "SELECT DISTINCT date FROM stats.stock_liquidity_margin "
+                "WHERE trading_amount > 0")
+        }
+        for st in scoped:
+            st_code = SEC_TYPE_CODE[st]
+            rows = await self.conn.fetch(
+                f"SELECT DISTINCT date FROM {TABLE} WHERE sec_type = $1",
+                st_code,
+            )
+            db_only = sorted(
+                {r["date"] for r in rows} - source_dates)
+            if db_only:
+                logger.info(
+                    "[mc1/5] [archive] %s: %d date(s) stored but not in "
+                    "the amounts calendar (db-only, report-only): "
+                    "%s .. %s", st, len(db_only), db_only[0], db_only[-1])
 
     async def _filter_missing_dates(
         self, frame: pd.DataFrame, table: str, sec_type_codes: list,

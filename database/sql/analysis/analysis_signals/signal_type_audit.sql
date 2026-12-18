@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS analysis_signals.signal_type_audit (
     period_start    DATE          NOT NULL,  -- period start (Jan 1 of the year)
     period_end      DATE          NOT NULL,  -- period end (Dec 31 of the year)
     sec_type        SMALLINT      NOT NULL,  -- label code (static.label_dim 'sec_type'): 0=etf 1=index 2=stock
-    signal_type     SMALLINT      NOT NULL,  -- label code (static.label_dim 'signal_type'): the family (0=mov_rsi 1=bollinger 2=ma_cross 5=momentum 6=rf_break 9=rebound 10=macd 11=crowdedness 12=volatility; 3/4 the retired options families)
+    signal_type     SMALLINT      NOT NULL,  -- label code (static.label_dim 'signal_type'): the family (0=mov_rsi 1=bollinger 2=ma_cross 5=momentum 6=rf_break 9=rebound 10=macd 11=crowdedness 12=volatility; 3=options_wall / 4=options_vix — the options → underlying families re-instated 2026-12-15)
     n_events        INTEGER       NOT NULL,  -- DISTINCT (code, date) days the family fired in the period
     n_buy           INTEGER       NOT NULL,  -- of them, days with a buy action (a day can carry both sides: n_buy + n_sell >= n_events)
     n_sell          INTEGER       NOT NULL,  -- of them, days with a sell action

@@ -20,6 +20,40 @@ export const DEFAULT_STRATEGY_NAME = "macd";
 // compatibility.
 export const DEFAULT_FAULT_TOLERANCE = 10;
 
+// The SOLO modes' own trainers — the TS mirror of SOLO_ALGOS in
+// strategy/factors_and_algos/_algo/registry.py (algo name → the Python
+// module that trains it). A solo mode is never blended with a signal
+// family and is never trained by the kernel trainer: Train Model routes
+// a solo selection to its own trainer. Every other selection (the signal
+// families) goes to the kernel trainer.
+export const SOLO_TRAINERS: Readonly<Record<string, string>> = {
+  oracle: "strategy.factors_and_algos._oracle.train",
+};
+
+/** The oracle's own 0-100 confidence on every decision of a run — set
+ *  when the run replays one of the oracle's SWING models, whose engine
+ *  confidence is not a confidence: the compounding account sizes a BUY
+ *  as the whole current wealth (qty = the all-in quantity, above 100 as
+ *  the account grows) and exits fully; the positive fixed lots fire at
+ *  full size. Read off the run's stored config
+ *  (strategy/factors_and_algos/_oracle/config.py — the trained
+ *  `oracle_model` block, else the flat keys). null on every other run:
+ *  a signal family's BUY confidence IS its qty, and so is the oracle's
+ *  fixed-lot grade curve (and every oracle run recorded before
+ *  2026-12-15, which carries no sizing key). */
+export function swingModelConfidence(
+  params: Record<string, unknown> | null,
+): number | null {
+  if (!params) return null;
+  const block = params.oracle_model;
+  const model = block && typeof block === "object"
+    ? (block as Record<string, unknown>)
+    : params;
+  if (model.sizing === "wealth") return 100;
+  if (model.sizing === "units" && model.swings === "positive") return 100;
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 //  DB row types
 // ---------------------------------------------------------------------------
@@ -52,10 +86,13 @@ export interface SeqRow {
   fault_tolerance: string | number | null;
   /** JSON string (no pg codec) — the run's stored config. */
   params: unknown;
+  /** The run's own identity name (binary algo or "portfolio:a+b[_ftN]") —
+   *  the signal-marks derivation parses the DISPLAYED run's families off
+   *  it, not the request's default name. */
+  strategy_name: string;
 }
 
 export interface InfoRow {
-  total_buy_cost: string | number | null;
   first_buy_date: string | null;
   first_buy_fill_price: string | number | null;
   total_realized_pnl: string | number;
@@ -92,12 +129,21 @@ export interface DailyRow {
 // ---------------------------------------------------------------------------
 //  Mappers
 // ---------------------------------------------------------------------------
-export function mapDecision(r: TradeDecisionRow): import("./backtest.js").StrategyDecision {
+export function mapDecision(
+  r: TradeDecisionRow,
+  /** The model's own 0-100 confidence when the run's engine confidence
+   *  is a quantity (the oracle's swing models — see swingModelConfidence);
+   *  null leaves it unset. */
+  confidence: number | null = null,
+): import("./backtest.js").StrategyDecision {
   return {
     decision_no: r.decision_no,
     side: r.side as "BUY" | "SELL",
     exec_date: formatDate(r.exec_date),
     qty: toNum(r.qty) ?? 0,
+    // only a swing-model run carries the key — every other run's
+    // payload stays byte-identical
+    ...(confidence !== null ? { confidence } : {}),
     fill_price: toNum(r.fill_price) ?? 0,
     normalized_fill_price: toNum(r.normalized_fill_price) ?? 0,
     normalized_mean_buy_price: toNum(r.normalized_mean_buy_price) ?? 0,

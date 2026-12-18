@@ -16,11 +16,17 @@
  *     aligned to the gap-broken category axis)
  *   • the selected risk-analytics period shaded green (gain) / red
  *     (loss) with its label — the RiskPanel bar-click shading
- *   • the per-day tooltip block: the day's decision (side/#, fill, the
- *     signal reason as SUB-ROWS — MIXED runs render the per-algo
- *     breakdown, the other voices break at their own ` — ` / ` -> ` /
- *     [note] grammar) + the daily P&L rows (unrealized / total /
- *     position / qty / return / hold / Sharpes)
+ *   • the per-day tooltip block (user-directed 2026-12-17 "remove
+ *     ma5/20 etc, remove non-ohlcv, implement on-traded day config
+ *     trigger importing the exact config trigger to tooltip, not to
+ *     custom by rows"): the tooltip runs OHLCV-ONLY — the day's
+ *     O/H/L/C + Amount rows, everything else skipped (no MAs, no Total
+ *     P&L / EPS / margin rows, no trade-signal rows) — and the
+ *     singleton block imports the EXACT CONFIG TRIGGER from the
+ *     displayed run's kernel params (the gate dims with their exact
+ *     trained weights, the config's threshold, the history cells, the
+ *     continuous dims — the shared ModelConfigTrigger); days without a
+ *     decision append nothing
  *   • the selected-decision emphasis (grow + glow via selectedSignalDate)
  *     and the pan-to-marker request (focusDateRequest) driven by the
  *     page's DecisionTable row click
@@ -30,7 +36,7 @@
  *     does not cover (strategy_daily ends before the baseline rows do —
  *     the stale-run case: strategy through 2026-11-13, market through
  *     2026-11-16 shades the uncovered day and says so in the subtitle),
- *     plus the run's Total Return in the sign color
+ *     plus the run's Annualized Return in the sign color
  *
  * Everything else — the sec-baseline fetch lifecycle, OHLC/MA/PE/amount
  * rendering, the mode / regimes / trend toggles, the range slider, the
@@ -52,11 +58,8 @@ import { rebasePriceArrays, type OhlcMode } from "@/lib/ohlc";
 import { breakArraysAtGaps, fmtNum } from "@/lib/series";
 import { signalMarkerSpec } from "@/shared/charts/signalMarker";
 import { DOWN_COLOR, PE_COLOR, UP_COLOR } from "@/theme/chart-palette";
-import {
-  escapeTooltipText,
-  tooltipComponents,
-} from "@/lib/react-tooltip-renderer";
-import { fmtTodayEvidence, parseMixReason, splitReasonRows } from "@/strategy/_common/mixReason";
+import { SingletonSignalTooltip } from "@/strategy/_common/SingletonSignalTooltip";
+import { exactKernelOf } from "@/strategy/_common/mixReason";
 import type { SelectedPeriod } from "../_common/types";
 import type {
   StrategyBacktestResponse,
@@ -97,12 +100,6 @@ export interface SingletonStrategyCodeTrendChartProps
 /** True when a SELL decision is the run's final liquidation row. */
 function isLastDaySell(d: { side: string; signal_reason: string }): boolean {
   return d.side === "SELL" && !!d.signal_reason?.startsWith("LAST DAY SELL");
-}
-
-/** One-decimal signed magnitude — the mix breakdown's `+37.5` look (the
- *  collector's `{:+.1f}` human-tail format). */
-function signed1(v: number): string {
-  return (v >= 0 ? "+" : "") + v.toFixed(1);
 }
 
 /** Period label of a date for the selected risk period ("2024",
@@ -163,17 +160,35 @@ export default class SingletonStrategyCodeTrendChart extends CodeTrendChart<Sing
     if (!bt) return NO_TRADE_SIGNALS;
     const key = String(bt.seq_id ?? "none");
     if (this.signalsCache?.key !== key) {
+      // The SIGNAL MARKS layer first (drawn under the solid decisions):
+      // the fired-but-turned-off signals at confidence 0 → the light
+      // triangles; the no-action marks at negative confidence → the
+      // veto ✕ (the existing confidence < 0 branch). Then the executed
+      // decisions — their sign is the SIDE, not no-action, so it stays
+      // abs'd.
+      const marks: OhlcTradeSignal[] = (bt.signal_marks ?? []).map((m) => ({
+        date: m.date,
+        action: m.action,
+        signal_type: m.family,
+        signal_sub_type: m.sub_label
+          ?? (m.state === "no_action" ? "no action" : "trained off"),
+        confidence: m.confidence,
+        ...(m.state === "off" ? { turned_off: true } : {}),
+      }));
       this.signalsCache = {
         key,
-        signals: bt.decisions
-          .filter((d) => !isLastDaySell(d))
-          .map((d) => ({
-            date: d.exec_date,
-            action: d.side.toLowerCase(),
-            signal_type: "singleton",
-            signal_sub_type: `#${d.decision_no} ${d.side} ${d.qty}u @ ${d.fill_price}`,
-            confidence: Math.abs(d.signal_value ?? 0),
-          })),
+        signals: [
+          ...marks,
+          ...bt.decisions
+            .filter((d) => !isLastDaySell(d))
+            .map((d) => ({
+              date: d.exec_date,
+              action: d.side.toLowerCase(),
+              signal_type: "singleton",
+              signal_sub_type: `#${d.decision_no} ${d.side} ${d.qty}u @ ${d.fill_price}`,
+              confidence: Math.abs(d.signal_value ?? 0),
+            })),
+        ],
       };
     }
     return this.signalsCache.signals;
@@ -240,9 +255,6 @@ export default class SingletonStrategyCodeTrendChart extends CodeTrendChart<Sing
       `${period ? `${period.periodType}:${period.periodValue}:${period.isGain}` : "-"}`;
     if (this.extrasCache?.key === key) return this.extrasCache.extras;
 
-    const dailyByDate = new Map(
-      (bt ? bt.daily : []).map((d) => [d.trade_date, d]),
-    );
     const decisionByDate = new Map(
       (bt ? bt.decisions : []).map((d) => [d.exec_date, d]),
     );
@@ -388,105 +400,25 @@ export default class SingletonStrategyCodeTrendChart extends CodeTrendChart<Sing
       ...(periodSeries ? [periodSeries as never] : []),
     ];
 
-    // ---- Per-day tooltip block: the day's decision + the daily P&L
-    // rows (the original chart's tooltip strategy half). Null on days
-    // with neither — the formatter appends nothing.
+    // ---- Per-day tooltip block (user-directed 2026-12-17 — the old
+    // decision/signal + daily-P&L rows are REPLACED): the tooltip runs
+    // OHLCV-ONLY (see ohlcChartProps — its O/H/L/C + Amount rows ARE
+    // the day's OHLCV section) and on an ACTION DATE the block renders
+    // THE SHARED SingletonSignalTooltip — the exact model-config
+    // trigger from the displayed run's own kernel params joined with
+    // the day's fired evidence (no ohlcRow here — the base rows are
+    // the OHLCV table); null on days without a decision.
+    const kernel = exactKernelOf(bt?.params ?? null);
     const tooltipExtraRows =
-      bt && (bt.decisions.length > 0 || bt.daily.length > 0)
+      bt && bt.decisions.length > 0
         ? (date: string): React.ReactNode => {
             const decision = decisionByDate.get(date);
-            const daily = dailyByDate.get(date);
-            if (!decision && !daily) return null;
-            const lines: React.ReactNode[] = [];
-            if (decision) {
-              const color = decision.side === "BUY"
-                ? UP_COLOR
-                : isLastDaySell(decision)
-                  ? LAST_DAY_SELL_COLOR
-                  : DOWN_COLOR;
-              lines.push(
-                React.createElement(
-                  tooltipComponents.Bold,
-                  { key: "dec", style: { color } },
-                  `${decision.side} #${decision.decision_no}`,
-                ),
-              );
-              lines.push(`Fill: ${fmtNum(decision.fill_price, 4)}`);
-              // The Signal rows — SUB-ROWS, never one 300-char line (the
-              // ECharts html tooltip does not wrap): a MIXED decision
-              // renders its structured per-algo breakdown (the
-              // __MIX__ JSON, one row per firing algo + the blended Σ,
-              // the DecisionTable's breakdown as tooltip rows); every
-              // other voice renders through the reason's own segment
-              // grammar (splitReasonRows — the oracle's ~300-char
-              // sentence breaks at its ` — ` / ` -> ` markers, its
-              // trailing [scale]/[amp] notes peel off), the first
-              // segment riding the Signal: row.
-              const parsed = parseMixReason(decision.signal_reason);
-              if (parsed.mix) {
-                lines.push(
-                  `Signal: MIXED ${parsed.mix.side}`
-                  + (parsed.mix.netted ? " (netted)" : ""),
-                );
-                for (const a of parsed.mix.algos) {
-                  if (a.c === 0 && a.n === 0) continue;
-                  lines.push(
-                    `· ${escapeTooltipText(a.a)}`
-                    + ` w=${Math.round(a.w * 100)}%`
-                    + ` c=${signed1(a.c)}→${signed1(a.n)}`,
-                  );
-                }
-                lines.push(`· Σ ${signed1(parsed.mix.blended)}`);
-                const k = parsed.mix.kernel;
-                if (k) {
-                  lines.push(
-                    `· kernel ${k.state}`
-                    + ` (gate ${signed1(k.gate)} · hist ${signed1(k.hist)}`
-                    + ` · amp ${k.amplify})`,
-                  );
-                  // The today kernels' evidence — one more row only on a
-                  // decision a live valuation / risk / position kernel scaled.
-                  if (k.today) {
-                    lines.push(`· today ${fmtTodayEvidence(k.today)}`);
-                  }
-                }
-              } else {
-                const [first, ...rest] = splitReasonRows(parsed.human);
-                if (first) {
-                  lines.push(`Signal: ${escapeTooltipText(first)}`);
-                  for (const seg of rest) {
-                    lines.push(`· ${escapeTooltipText(seg)}`);
-                  }
-                }
-              }
-            }
-            if (daily) {
-              const colored = (label: string, v: number, suffix = "") =>
-                React.createElement(
-                  React.Fragment,
-                  { key: label },
-                  `${label}: `,
-                  React.createElement(
-                    tooltipComponents.Bold,
-                    { style: { color: v >= 0 ? UP_COLOR : DOWN_COLOR } },
-                    `${v >= 0 ? "+" : ""}${fmtNum(v, 2)}${suffix}`,
-                  ),
-                );
-              lines.push(colored("Unrealized", daily.unrealized_pnl));
-              lines.push(colored("Total P&L", daily.total_pnl));
-              lines.push(`Position: ${fmtNum(daily.position_value, 2)}`);
-              lines.push(`Total Qty: ${fmtNum(daily.total_qty, 1)}`);
-              lines.push(colored("Return", daily.return_rate * 100, "%/yr"));
-              lines.push(`Hold: ${fmtNum(daily.normalized_mean_buy_period, 1)}d`);
-              lines.push(`Sharpe (full): ${fmtNum(daily.sharpe_ratio, 2)}`);
-              lines.push(`Sharpe (252d): ${fmtNum(daily.sharpe_ratio_252d, 2)}`);
-              lines.push(`Sharpe (504d): ${fmtNum(daily.sharpe_ratio_504d, 2)}`);
-            }
-            return React.createElement(
-              React.Fragment,
-              null,
-              lines.map((l, i) => React.createElement("div", { key: i }, l)),
-            );
+            if (!decision) return null;
+            return React.createElement(SingletonSignalTooltip, {
+              decision,
+              kernel,
+              escapeText: true,
+            });
           }
         : null;
 
@@ -519,17 +451,21 @@ export default class SingletonStrategyCodeTrendChart extends CodeTrendChart<Sing
       extraYAxis: extras.extraYAxis,
       extraSeries: extras.extraSeries,
       tooltipExtraRows: extras.tooltipExtraRows,
+      // OHLCV-ONLY tooltip (user-directed 2026-12-17 "remove ma5/20 etc,
+      // remove non-ohlcv"): the built-in blocks shrink to the day's
+      // O/H/L/C + Amount rows; the trigger block rides tooltipExtraRows.
+      ohlcVOnly: true,
     };
   }
 
   /** The inherited subtitle (bars + date span + extras) + the run/sync
-   *  line: which run is displayed, its Total Return, where its rows
+   *  line: which run is displayed, its Annualized Return, where its rows
    *  end, and (warning colored) how far the market data runs ahead. */
   protected renderSubtitle(): React.ReactNode {
     const bt = this.props.backtest;
     const { spans, lastStrategyDate, lastMarketDate, uncoveredDays } = this.sync;
     const lagging = spans.length > 0;
-    const retPct = bt?.summary.total_return_pct ?? null;
+    const retPct = bt?.summary.annualized_return_pct ?? null;
     return (
       <>
         {super.renderSubtitle()}
@@ -548,7 +484,7 @@ export default class SingletonStrategyCodeTrendChart extends CodeTrendChart<Sing
                   color: (retPct ?? 0) >= 0 ? "success.main" : "error.main",
                 }}
               >
-                Total Return {retPct != null && retPct >= 0 ? "+" : ""}
+                Annualized Return {retPct != null && retPct >= 0 ? "+" : ""}
                 {retPct != null ? `${fmtNum(retPct, 1)}%` : "—"}
               </Box>
               {" · "}

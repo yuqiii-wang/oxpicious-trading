@@ -1,14 +1,25 @@
 /**
- * The security key every Signals Risks reader addresses — mirrors
- * signals/valuation/_key.ts: sec_type and risk_type as label codes
- * (static.label_dim mirror), code expanded into its STORED FORMS
- * (stocks carry exchange suffixes, ETFs/indices/industries bare — every
+ * The security key every Signals Risks reader addresses — the family
+ * configuration of the shared forecast serving core
+ * (`../_forecast.js`, 2026-12-14 user-directed "refactor and simplify
+ * analysis signals risks to reference valuation rules"): sec_type and
+ * risk_type as label codes (static.label_dim mirror), code expanded
+ * into its STORED FORMS (stocks carry exchange suffixes,
+ * ETFs/indices/industries bare, the exchange venues verbatim — every
  * reader matches `code = ANY(codes)` and never a bare equality).
  */
-import { HttpError } from "@api/lib/http";
-import { codeVariants, stripExchangeSuffix } from "@api/lib/classify-etf";
-import { LABEL_CODE } from "@api/services/infra/label-codes";
 import type { RiskSecType } from "@shared/types";
+import {
+  codeFormsOf,
+  isPlainObject,
+  labelTypeCode,
+  newest,
+  normalizeForecastSecKey,
+  normalizeForecastSecType,
+  secTypeCodeOf,
+  toIso,
+  toJsonObject,
+} from "../_forecast.js";
 
 const VALID_SEC_TYPES: ReadonlySet<string> = new Set([
   "etf",
@@ -23,26 +34,11 @@ const VALID_SEC_TYPES: ReadonlySet<string> = new Set([
 export function normalizeRiskSecType(
   raw: string | undefined | null,
 ): RiskSecType {
-  const v = (raw ?? "").trim().toLowerCase();
-  if (!VALID_SEC_TYPES.has(v)) {
-    throw HttpError.invalidParam(
-      "sec_type",
-      `"${raw}" is not a risk sec_type (expected one of ` +
-        `${[...VALID_SEC_TYPES].join(", ")})`,
-    );
-  }
-  return v as RiskSecType;
+  return normalizeForecastSecType<RiskSecType>(raw, VALID_SEC_TYPES, "risk");
 }
 
 export function riskSecTypeCode(secType: RiskSecType): number {
-  const code = (LABEL_CODE.sec_type as Record<string, number>)[secType];
-  if (code === undefined) {
-    throw HttpError.invalidParam(
-      "sec_type",
-      `"${secType}" has no 'sec_type' label code`,
-    );
-  }
-  return code;
+  return secTypeCodeOf(secType);
 }
 
 export interface RiskSecKey {
@@ -53,67 +49,26 @@ export interface RiskSecKey {
 }
 
 export function riskCodeForms(secType: RiskSecType, code: string): string[] {
-  if (secType === "stock") return codeVariants(code);
-  if (secType === "etf") return [stripExchangeSuffix(code)];
-  return [code];
+  return codeFormsOf(secType, code);
 }
 
 export function normalizeRiskSecKey(
   rawSecType: string | undefined | null,
   rawCode: string | undefined | null,
 ): RiskSecKey {
-  const secType = normalizeRiskSecType(rawSecType);
-  const code = (rawCode ?? "").trim();
-  if (!code) throw HttpError.missingParam("code");
-  return {
-    secType,
-    secTypeCode: riskSecTypeCode(secType),
-    code,
-    codes: riskCodeForms(secType, code),
-  };
+  return normalizeForecastSecKey<RiskSecType>(
+    rawSecType,
+    rawCode,
+    VALID_SEC_TYPES,
+    "risk",
+  );
 }
 
 export function riskTypeCode(
   raw: string | undefined | null,
 ): { riskType: string; typeCode: number } {
-  const riskType = (raw ?? "").trim().toLowerCase();
-  const typeCode = (LABEL_CODE.risk_type as Record<string, number>)[riskType];
-  if (typeCode === undefined) {
-    throw HttpError.invalidParam(
-      "risk_type",
-      `"${riskType}" is not a 'risk_type' label`,
-    );
-  }
-  return { riskType, typeCode };
+  const { label, typeCode } = labelTypeCode("risk_type", "risk_type", raw);
+  return { riskType: label, typeCode };
 }
 
-export function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-export function toJsonObject(v: unknown): Record<string, unknown> | null {
-  if (v == null) return null;
-  let obj: unknown = v;
-  if (typeof v === "string") {
-    try {
-      obj = JSON.parse(v);
-    } catch {
-      return null;
-    }
-  }
-  return isPlainObject(obj) ? obj : null;
-}
-
-export function toIso(v: unknown): string | null {
-  if (v == null) return null;
-  if (v instanceof Date) {
-    return Number.isNaN(v.getTime()) ? null : v.toISOString();
-  }
-  return String(v);
-}
-
-export function newest(a: string | null, b: string | null): string | null {
-  if (a == null) return b;
-  if (b == null) return a;
-  return a >= b ? a : b;
-}
+export { isPlainObject, newest, toIso, toJsonObject };

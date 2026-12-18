@@ -8,11 +8,15 @@
  * Δ-since-last-anchor pair on a right axis (bp), the Est-levels
  * overlay — the picked method's two horizontal dashed lines, built by
  * the SHARED markLine block (@/shared/charts/roofFloor, the MA-Spread
- * kit) — and the RSI State overlay (the SHORT-TERM SIGNAL RULE's
- * recent-high gauge at the picked RSI window 30/25: the state-on runs
- * shaded, the Wilder RSI line + its shifted top-2% bar on the third
- * 0-100 axis; the rows carry the rule columns since 2026-12-01, when
- * the former movements table folded into the lines).
+ * kit) — the RSI State overlay (the SHORT-TERM SIGNAL RULE's
+ * recent-high gauge at the picked RSI window 30/25/6/60/90: the
+ * state-on runs shaded, the Wilder RSI line + its shifted top-2% bar on
+ * the third 0-100 axis; the rows carry the rule columns since
+ * 2026-12-01, when the former movements table folded into the lines),
+ * and the MA Trend overlay (2026-12-16, the debt-window study — the
+ * debt-sized SMA 20/60/120 with the above-MA runs shaded; the debt
+ * chain y>ma20>ma60>ma120 outread the equity chain on every stat —
+ * the chain's stack edges stay data columns, no plot markers).
  *
  * The card's rows ARE the lines pivot (each row carries the yield
  * itself), so the page mounts ONE chart off the ONE roof-floor fetch.
@@ -62,19 +66,38 @@ export const RF_DEFAULT_METHOD: RoofFloorEstimateMethod = "median";
 /** The RSI State row's windows — the SHORT-TERM SIGNAL RULE's Wilder
  *  RSI-of-the-yield windows (the pipeline's curve_rule_rsi_windows —
  *  30 primary / 25 secondary / 6 the fastest, the debt-specific grid;
- *  6 added 2026-12-02, user-directed "rsi 6 should also be present").
+ *  6 added 2026-12-02, user-directed "rsi 6 should also be present";
+ *  60 + 90 the LONG windows of the 2026-12-16 debt-window study —
+ *  temp_scripts/debt_stm_stats_study_2026-12-16.py: the recent-high
+ *  entries at 60/90 carry the debt edge, the equity grid 6-20 measures
+ *  weakest on credit >=1Y).
  *  Picking one draws that window's RSI line and its top-2% bar on the
  *  bottom-biased right axis; null = no RSI line drawn. */
-export const RF_RSI_WINDOWS = [30, 25, 6] as const;
+export const RF_RSI_WINDOWS = [30, 25, 6, 60, 90] as const;
 export type DebtRsiWindow = (typeof RF_RSI_WINDOWS)[number];
 export const RF_DEFAULT_RSI_WINDOW: DebtRsiWindow = 30;
 
 /** The RSI Top-% history-rank shade options (analysis.debt_rsi_ranks —
  *  exact mirror of MaSpread's RSI_TOP_PCTS): splits `pct` evenly across
- *  the two ends of the series' own RSI-rank axis (top pct/2 = yield RSI
+ *  the two ends of the series' own ordinal RSI-rank axis (top pct/2 = yield RSI
  *  high / UP_COLOR, bottom pct/2 = yield RSI low / DOWN_COLOR). */
 export const RF_RSI_TOP_PCTS = [0.01, 0.02, 0.03, 0.05, 0.1] as const;
 const RF_RSI_SHADE_BASE_OPACITY = 0.18;
+
+/** The pct AUTO-ARMED when an RSI window is picked — the 2026-12-16
+ *  debt-window study's debt-optimal cut (tail 5%: hit 72.8-77.3% on
+ *  credit >=1Y vs 65-69% at 1%, the equity-mirrored first entry). */
+export const RF_DEFAULT_RSI_PCT = 0.05;
+
+/** The MA TREND row's windows (2026-12-16, the same study — "for debt
+ *  ma20 can be more useful than ma5 for debt is less volatile"): the
+ *  pipeline's CURVE_RULE_MA_WINDOWS, the debt-sized SMA set. Picking one
+ *  draws that SMA line and shades the yield-above-MA runs (the
+ *  rising-yield arrangement); no event markers on the plot
+ *  (user-directed 2026-12-17). */
+export const RF_MA_WINDOWS = [20, 60, 120] as const;
+export type DebtMaWindow = (typeof RF_MA_WINDOWS)[number];
+export const RF_DEFAULT_MA_WINDOW: DebtMaWindow = 20;
 
 /** What ONE RSI shade unit is (the Movements card's units row):
  *  "dates" = the by-date rank shading (every qualifying day counts);
@@ -114,6 +137,12 @@ export const rfRsiBarName = (w: DebtRsiWindow) => `RSI(${w}) bar`;
  *  whose markArea spans the state-on runs — the doc seed's series
  *  entry with this exact name). */
 export const RF_RECENT_HIGH_NAME = "Recent-high state";
+
+/** The MA Trend overlay's series names (the yield SMA line + the
+ *  above-MA shade; the stack edges stay data columns — no markers on
+ *  the plot, user-directed 2026-12-17). */
+export const rfMaName = (w: DebtMaWindow) => `MA(${w})`;
+export const RF_MA_ABOVE_NAME = "Above-MA state";
 
 /** Per-window fields picked off one pivoted lines row. */
 function rfWinFields(r: DebtRoofFloorLinesRow, w: DebtRfLineWindow) {
@@ -167,6 +196,14 @@ export interface RoofFloorCardBuild {
   /** Whether the RSI state reads ON at the anchor date (null = no
    *  reading). */
   recentHigh: boolean | null;
+  /** The MA Trend overlay's reading at the anchor date (null = the
+   *  overlay is off or the row predates the SMA's warm-up). */
+  maValue: number | null;
+  /** 1 = the yield at/above its SMA (the rising-yield arrangement). */
+  maState: boolean | null;
+  /** The alignment chain y>ma20>ma60>ma120's 0..3 leg score (null
+   *  before every leg warms up). */
+  alignScore: number | null;
 }
 
 export interface RoofFloorCardArgs {
@@ -181,6 +218,9 @@ export interface RoofFloorCardArgs {
   estMethod: RoofFloorEstimateMethod;
   /** The RSI State overlay's window (mutually exclusive with `window`; null = off). */
   rsiWindow: DebtRsiWindow | null;
+  /** The MA Trend overlay's window (mutually exclusive with `window` /
+   *  `rsiWindow` — the page guarantees it; null = off). */
+  maWindow?: DebtMaWindow | null;
   /** The RSI Top-% history-rank shade fraction (e.g. 0.01 = 1% split into
    *  top 0.5% + bottom 0.5%; mutually exclusive with `window`; null = off). */
   rsiTopPct: number | null;
@@ -350,6 +390,7 @@ export function buildRoofFloorOption(
     estOn,
     estMethod,
     rsiWindow,
+    maWindow,
     rsiTopPct,
     rsiUnits,
     rsiPeriods = NO_PERIODS,
@@ -359,6 +400,14 @@ export function buildRoofFloorOption(
   const activeRsi = !showRf ? rsiWindow : null;
   const activeRsiTopPct = !showRf ? rsiTopPct : null;
   const activeRsiUnits: RsiUnits = !showRf ? (rsiUnits ?? "dates") : "dates";
+  // The MA Trend overlay (2026-12-16, the debt-window study) — active
+  // only when neither Roof/Floor nor any RSI pick is on (the page
+  // guarantees the mutual exclusion; the pct-only shade state keeps
+  // precedence here like the RSI line does).
+  const activeMa: DebtMaWindow | null =
+    !showRf && activeRsi == null && activeRsiTopPct == null
+      ? (maWindow ?? null)
+      : null;
   const c = axisColors(mode);
   const dates = rows.map((r) => r.date);
   const yields = rows.map((r) => r.yield_pct);
@@ -626,6 +675,67 @@ export function buildRoofFloorOption(
     recentHighAt = at[stateKey] == null ? null : at[stateKey] === 1;
   }
 
+  // The MA Trend overlay (2026-12-16, the debt-window study): the
+  // picked SMA on the LEFT axis (a yield level) and the above-MA runs
+  // shaded (the rising-yield arrangement — the bond-unfriendly side).
+  // No event markers on the plot (user-directed 2026-12-17 "do not show
+  // up/down triangle markers on plot chart") — the stack edges stay
+  // data columns; the caption readout carries the chain score.
+  let maAt: number | null = null;
+  let maStateAt: boolean | null = null;
+  let alignScoreAt: number | null = null;
+  if (activeMa != null) {
+    const maKey = `yma_${activeMa}` as const;
+    const stateKey = `yma_state_${activeMa}` as const;
+    // The above-MA runs (state 1), one rect per run — the RSI shade
+    // carriers' exact pattern.
+    const runs: Array<{ start: string; end: string }> = [];
+    let cur: { start: string; end: string } | null = null;
+    for (let i = 0; i < n; i++) {
+      if (rows[i][stateKey] === 1) {
+        const dt = dates[i];
+        if (cur != null) cur.end = dt;
+        else {
+          cur = { start: dt, end: dt };
+          runs.push(cur);
+        }
+      } else {
+        cur = null;
+      }
+    }
+    if (runs.length > 0) {
+      series.push({
+        type: "line",
+        name: RF_MA_ABOVE_NAME,
+        data: [],
+        symbol: "none",
+        lineStyle: { opacity: 0 },
+        itemStyle: { color: DOWN_COLOR },
+        tooltip: { show: false },
+        markArea: {
+          silent: true,
+          label: { show: false },
+          data: runs.map((r) => [
+            { xAxis: r.start, itemStyle: { color: DOWN_COLOR, opacity: RF_RSI_SHADE_BASE_OPACITY } },
+            { xAxis: r.end },
+          ]),
+        },
+        z: 1,
+      });
+    }
+    series.push(line({
+      name: rfMaName(activeMa),
+      data: rows.map((r) => r[maKey] ?? null),
+      lineStyle: { color: MUTED_PALETTE[2], width: 1.3, opacity: 0.95 },
+      z: 4,
+      clip: true,
+    }));
+    const at = rows[idx];
+    maAt = at[maKey] ?? null;
+    maStateAt = at[stateKey] == null ? null : at[stateKey] === 1;
+    alignScoreAt = at.ma_align_score ?? null;
+  }
+
   const legendData: Array<string | { name: string; icon: string }> = [
     RF_YIELD_SERIES_NAME,
     ...(showRf
@@ -641,6 +751,7 @@ export function buildRoofFloorOption(
     ...(activeRsi != null
       ? [rfRsiName(activeRsi), rfRsiBarName(activeRsi)]
       : []),
+    ...(activeMa != null ? [rfMaName(activeMa)] : []),
     ...rsiShades.map((sh) => ({ name: sh.label, icon: "rect" })),
   ];
 
@@ -725,5 +836,8 @@ export function buildRoofFloorOption(
     rsi: rsiAt,
     rsiBar: rsiBarAt,
     recentHigh: recentHighAt,
+    maValue: maAt,
+    maState: maStateAt,
+    alignScore: alignScoreAt,
   };
 }

@@ -123,15 +123,24 @@ _CONNECT_TIMEOUT_S = 5
 # milliseconds; a hung statement must fail the pass, not wedge the loop).
 _STATEMENT_TIMEOUT_S = 15
 
+# The size walk gets a larger cap than the counters (it stats every
+# relation's files through the bind mount — 9-13s typical, with an
+# I/O-stall tail) and its own connection window: a slow or cancelled walk
+# must not drop the pass's counter deltas — the cached sizes ride on.
+_SIZE_TIMEOUT_S = 45
+
 # pg_total_relation_size() walks each table's files through the Docker
-# Desktop bind mount (~4.8ms/table — monitor.sql_audit: 84,092s of sampler
-# time over 24 days, ~1h/day, was almost entirely this walk across 1,739
-# relations; the counters query itself is 6-8ms). Exact sizes are sampled
-# every _SIZE_REFRESH_PASSES-th pass (hourly at the 300s cadence) and the
-# cached value rides every row in between — the size trend stays
-# continuous, only up to an hour stale (the deferred-partition trigger
-# likewise fires at most a refresh interval late).
-_SIZE_REFRESH_PASSES = 12
+# Desktop bind mount (~6ms/table regardless of byte size — monitor.sql_audit:
+# 84,092s of sampler time over 24 days, ~1h/day, was almost entirely this
+# walk across 1,808 relations; the counters query itself is 8ms). Exact
+# sizes are sampled every _SIZE_REFRESH_PASSES-th pass on the PRIMARY ONLY
+# (the replica is a physical byte copy — per-instance divergence during
+# replay is transient noise for a monitor series — its rows reuse the
+# primary's measurement), and the cached value rides every row in between —
+# the size trend stays continuous, a few hours stale at the 300s cadence
+# (the deferred-partition trigger likewise fires at most a refresh interval
+# late).
+_SIZE_REFRESH_PASSES = 48
 
 _RETENTION_AUDIT_SQL = """
 DELETE FROM monitor.db_table_audit
@@ -304,18 +313,35 @@ class DbTableAuditSampler:
                 with conn.cursor() as cur:
                     cur.execute(_STATS_SQL)
                     rows = cur.fetchall()
-                    if refresh_sizes:
-                        cur.execute(_SIZES_SQL)
-                        self._size_cache[instance] = {
-                            (r[0], r[1]): r[2] for r in cur.fetchall()
-                        }
             finally:
                 conn.close()
         except Exception as e:  # noqa: BLE001 — the sampler must outlive its target
             logger.error("[ALERT] %s: snapshot failed (%s: %s) — instance skipped this pass",
                          instance, type(e).__name__, str(e)[:200])
             return None
-        sizes = self._size_cache.get(instance, {})
+        if refresh_sizes:
+            # The size walk is an order of magnitude costlier than the
+            # counters, so it runs in its own connection window under its
+            # own timeout — a slow or cancelled walk leaves this pass's
+            # counter deltas intact and the previous cached sizes riding.
+            try:
+                conn = _connect(params)
+                try:
+                    conn.execute(f"SET statement_timeout = '{_SIZE_TIMEOUT_S}s'")
+                    with conn.cursor() as cur:
+                        cur.execute(_SIZES_SQL)
+                        self._size_cache[instance] = {
+                            (r[0], r[1]): r[2] for r in cur.fetchall()
+                        }
+                finally:
+                    conn.close()
+            except Exception as e:  # noqa: BLE001 — see the counters block above
+                logger.error("[ALERT] %s: size walk failed (%s: %s) — cached sizes ride",
+                             instance, type(e).__name__, str(e)[:200])
+        # Non-primary instances have no walk of their own (the primary's
+        # measurement is shared — see _SIZE_REFRESH_PASSES); an empty own
+        # cache falls back to the primary's.
+        sizes = self._size_cache.get(instance) or self._size_cache.get("primary", {})
         return [TableSnapshot(
             table_schema=r[0], table_name=r[1],
             seq_scan=r[2], seq_tup_read=r[3], idx_scan=r[4], idx_tup_fetch=r[5],
@@ -464,7 +490,13 @@ class DbTableAuditSampler:
             new_windows: dict[tuple[str, str], float] = {}
             seen_total = 0
             for instance in DB_INSTANCE_CODE:
-                refresh_sizes = self._pass_count % _SIZE_REFRESH_PASSES == 0
+                # The size walk runs on the PRIMARY only (see
+                # _SIZE_REFRESH_PASSES — the replica rows reuse the
+                # primary's measurement).
+                refresh_sizes = (
+                    instance == "primary"
+                    and self._pass_count % _SIZE_REFRESH_PASSES == 0
+                )
                 snapshots = self._fetch_snapshots(instance, refresh_sizes)
                 if snapshots is None:
                     continue

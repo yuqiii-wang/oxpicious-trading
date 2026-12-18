@@ -35,9 +35,10 @@
 --       Scheinkman risk decomposition; weekly sell-side studies use the
 --       same three factors).
 --    2. Each day's loadings = eigenvectors of the covariance of the
---       changes over an EXPANDING window from the curve's first date
+--       changes over a TRAILING 1260-change (5y lookback cap,
+--       2026-12-15) window ending at that date
 --       through the row's date. The first 120 change days reuse the fit
---       estimated at day 120 (they are the same expanding window).
+--       estimated at day 120 (they share the fit).
 --       (The loadings stay internal to the step — the projections need
 --       them; they are no longer persisted.)
 --    3. Labels: level = the first component (all loadings one sign,
@@ -53,7 +54,7 @@
 --         level     -> the change in the average of the nine yields
 --         slope     -> the change in the 30Y−1Y spread
 --         curvature -> the change in the 2Y−½(1Y+30Y) butterfly
---    5. var_share_slope = the slope factor's expanding-window eigenvalue
+--    5. var_share_slope = the slope factor's trailing-window eigenvalue
 --       share of the daily-change variance (%); var_share_top3 = the
 --       three factors' combined share (the level + curvature shares are
 --       not persisted — see the EVIDENCE BAR above).
@@ -84,10 +85,10 @@ CREATE TABLE IF NOT EXISTS analysis.debt_curve_pca (
     CONSTRAINT pk_debt_curve_pca PRIMARY KEY (date)
 );
 
-COMMENT ON TABLE  analysis.debt_curve_pca IS 'Principal-component (level / slope / curvature) decomposition of the ChinaBond treasury yield curve (stats.debt_treasury, nine tenors 1Y..30Y), one row per trading day: cumulative factor scores since the curve''s first date (2020-01-02, base 0), the slope factor''s share and the three factors'' combined share of the daily yield-change variance. Loadings are point-in-time (expanding window of the daily changes, no look-ahead), internal to the build step. Built by analysis.debt_analytics; all INSERTs in Python per project rule.';
+COMMENT ON TABLE  analysis.debt_curve_pca IS 'Principal-component (level / slope / curvature) decomposition of the ChinaBond treasury yield curve (stats.debt_treasury, nine tenors 1Y..30Y), one row per trading day: cumulative factor scores since the curve''s first date (2020-01-02, base 0), the slope factor''s share and the three factors'' combined share of the daily yield-change variance. Loadings are point-in-time (trailing 1260-change window of the daily changes, the 2026-12-15 lookback cap, no look-ahead), internal to the build step. Built by analysis.debt_analytics; all INSERTs in Python per project rule.';
 COMMENT ON COLUMN analysis.debt_curve_pca.date                IS 'Trading date (one row per stats.debt_treasury date).';
 COMMENT ON COLUMN analysis.debt_curve_pca.level               IS 'Cumulative LEVEL-factor score since the curve''s first date (base 0): the factor''s contribution to the change in the average of the nine yields, percentage points (x100 = bp). A parallel shift of the whole curve. Negative = the curve is lower than at 2020-01-02.';
 COMMENT ON COLUMN analysis.debt_curve_pca.slope               IS 'Cumulative SLOPE-factor score since the first date: the factor''s contribution to the change in the 30Y−1Y spread, percentage points. Positive = steepening (长端相对短端上行), negative = flattening.';
 COMMENT ON COLUMN analysis.debt_curve_pca.curvature           IS 'Cumulative CURVATURE-factor score since the first date: the factor''s contribution to the change in the 2Y−½(1Y+30Y) butterfly, percentage points. Positive = belly up relative to the wings. On this curve the factor is a short-end (1Y-3Y) butterfly.';
-COMMENT ON COLUMN analysis.debt_curve_pca.var_share_slope     IS 'Share of the daily yield-change variance (expanding-window covariance through the row''s date) explained by the slope factor, %. ~11-14 over 2020-2026. The one per-factor share kept (2026-12-06 study): its beyond-calm ordering is the measured regime lead.';
+COMMENT ON COLUMN analysis.debt_curve_pca.var_share_slope     IS 'Share of the daily yield-change variance (the trailing 1260-change window's covariance through the row''s date) explained by the slope factor, %. ~11-14 over 2020-2026. The one per-factor share kept (2026-12-06 study): its beyond-calm ordering is the measured regime lead.';
 COMMENT ON COLUMN analysis.debt_curve_pca.var_share_top3      IS 'The level + slope + curvature factors'' combined share of the daily yield-change variance, %. The decomposition-quality metric: the remainder is tenor-specific noise (median ~90%+ over 2020-2026).';

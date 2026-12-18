@@ -15,7 +15,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { HttpError, wrapAsync } from "../../lib/http.js";
-import { getReadPool } from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView } from "@api/lib/sql-views";
 import {
   maintainerTaskPlan,
@@ -241,6 +241,16 @@ interface BoardRow {
   hb_started_at: Date | null;
   beat_at: Date | null;
   beat_age_s: number | null;
+  /** The child-REPORTED progress (the heartbeat row's Phase 4 up
+   *  channel) — phase/state codes decoded through the label index, the
+   *  report time and its age, and the raw payload jsonb. */
+  hb_progress_phase: number | null;
+  hb_progress_phase_label: string | null;
+  hb_progress_state: number | null;
+  hb_progress_state_label: string | null;
+  hb_progress_payload: Record<string, unknown> | null;
+  hb_progress_at: Date | null;
+  hb_progress_age_s: number | null;
   nd_state_code: number | null;
   nd_state_label: string | null;
   missing_count: number | null;
@@ -307,6 +317,14 @@ export interface OrchestrationBoardTask {
   startedAt: string | null;
   beatAt: string | null;
   beatAgeS: number | null;
+  /** The child-REPORTED progress at its last safe checkpoint (the
+   *  heartbeat's Phase 4 up channel, decoded through the label index) —
+   *  the running row's live progress bar's data; nulls when the child
+   *  never reported. */
+  progressPhase?: string | null;
+  progressState?: string | null;
+  progressAt?: string | null;
+  progressAgeS?: number | null;
   /** Non-daily completeness join (nulls when the task has no row). */
   ndState: string | null;
   ndMissingCount: number | null;
@@ -459,11 +477,10 @@ async function loadBoard(): Promise<{
   noNeed: OrchestrationBoardTask[];
 }> {
   const readBoardRows = async (): Promise<BoardRow[]> => {
-    const pool = getReadPool();
     const { sql, params } = renderSqlView(
       "data_viz/api/routes/monitor/orchestration_board",
     );
-    const rows = await pool.query<BoardRow>(sql, params);
+    const rows = await query<BoardRow>(sql, params);
     return rows.rows;
   };
   // The dead-run reap (2026-12-06): a chunked run whose child died
@@ -517,6 +534,10 @@ async function loadBoard(): Promise<{
       startedAt: isoOrNull(r.hb_started_at),
       beatAt: isoOrNull(r.beat_at),
       beatAgeS: r.beat_age_s,
+      progressPhase: r.hb_progress_phase_label,
+      progressState: r.hb_progress_state_label,
+      progressAt: isoOrNull(r.hb_progress_at),
+      progressAgeS: r.hb_progress_age_s,
       ndState: r.nd_state_label,
       ndMissingCount: r.missing_count,
       ndAttempts: r.attempts,

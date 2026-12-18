@@ -30,6 +30,7 @@
 \ir analysis_signals/valuation_performance.sql
 \ir analysis_signals/valuation_rules.sql
 \ir analysis_signals/valuation_rule_state.sql
+\ir analysis_signals/trend_regimes_rules.sql
 \ir debt_carry.sql
 \ir debt_cn_us_spread.sql
 \ir debt_curve_pca.sql
@@ -77,12 +78,16 @@
 \ir pe_pct.sql
 \ir pe_pct_streaks.sql
 \ir signal_rule_state.sql
+\ir smallcap_rotation.sql
 \ir static/analysis_insight_metrics/insight_page_docs.sql
 \ir text_metrics_daily.sql
 \ir trends/trend_days.sql
 \ir trends/trend_episode_days.sql
 \ir volatility.sql
 \ir analysis_composites/industry_corr_benchmark_offsets.sql
+\ir analysis_composites/rise_fall_legs.sql
+\ir analysis_composites/rise_fall_reliefs.sql
+\ir analysis_composites/rise_fall_daily.sql
 \ir dividend_deliveries.sql
 \ir dividend_est.sql
 \ir dividends.sql

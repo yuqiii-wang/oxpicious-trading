@@ -31,39 +31,39 @@
 INSERT INTO static.signal_rules_docs (signal_type, document, updated_at)
 SELECT ld.code,
        $json${
-  "source": "the index's own closes (the response axis) + the code's Wilder RSI(10/14) and per-code adaptive percentile bars computed at the fetch boundary (the mov_rsi bar machinery — trailing 2520-row quantiles, min 252, shifted one row) + the 10Y CGB yield series (stats.debt_treasury.cb_10y) merged by date + the code's OWN see-saw gauge — the rolling Pearson corr of (daily return, Δyield bp) over the trailing windows (the debt_stock_bond_seesaw definition through the shared corr_from_running_sums; NULL below half the headline window of pairs). Universe INDEX-ONLY (etf/stock resolve empty and skip); not live-wired (the breach check has no yield-corr machinery)",
+  "source": "the index's own closes (the response axis) + the code's Wilder RSI(10/14) and per-code adaptive percentile bars computed at the fetch boundary (the mov_rsi bar machinery — trailing 1260-row quantiles (5y cap), min 252, shifted one row) + the 10Y CGB yield series (stats.debt_treasury.cb_10y) merged by date + the code's OWN see-saw gauge — the rolling Pearson corr of (daily return, Δyield bp) over the trailing windows (the debt_stock_bond_seesaw definition through the shared corr_from_running_sums; NULL below half the headline window of pairs). Universe INDEX-ONLY (etf/stock resolve empty and skip); not live-wired (the breach check has no yield-corr machinery)",
   "sub_signals": {
     "ss10_1pct": {
-      "meaning": "RSI(10) below its own trailing-10y bottom-1% adaptive bar while the code's see-saw gauge is ON (corr of the code's daily return with the 10Y yield change above the gauge bar — the flight-to-quality wash: a market-wide de-risking, not the code's own story). ALL-BUY; at-least tail population (a deeper wash also fires here — no nested carve, the hedge-trio precedent for monotone per-tail conditions). The winning gauge candidate rides bar_def (c120>0.05 / c120>0 / c60>0.05)",
-      "trigger": "rsi_10days < its trailing-2520d bottom-1% quantile (shifted one row) AND ss_c{gauge_window} > gauge_min_corr; measured evidence: pooled t 2.2-3.8, 4/6 years positive (2022/2026 negative — stated, never dressed)"
+      "meaning": "RSI(10) below its own trailing-5y bottom-1% adaptive bar while the code's see-saw gauge is ON (corr of the code's daily return with the 10Y yield change above the gauge bar — the flight-to-quality wash: a market-wide de-risking, not the code's own story). ALL-BUY; at-least tail population (a deeper wash also fires here — no nested carve, the hedge-trio precedent for monotone per-tail conditions). The winning gauge candidate rides bar_def (c120>0.05 / c120>0 / c60>0.05)",
+      "trigger": "rsi_10days < its trailing-1260d bottom-1% quantile (shifted one row) AND ss_c{gauge_window} > gauge_min_corr; measured evidence: pooled t 2.2-3.8, 4/6 years positive (2022/2026 negative — stated, never dressed)"
     },
     "ss10_2pct": {
       "meaning": "The same see-saw-gated wash at the wider bottom-2% tail (at-least — claims the 1% days too)",
-      "trigger": "rsi_10days < its trailing-2520d bottom-2% quantile (shifted) AND the see-saw gauge ON"
+      "trigger": "rsi_10days < its trailing-1260d bottom-2% quantile (shifted) AND the see-saw gauge ON"
     },
     "ss10_3pct": {
       "meaning": "The see-saw-gated wash at the bottom-3% tail (at-least)",
-      "trigger": "rsi_10days < its trailing-2520d bottom-3% quantile (shifted) AND the see-saw gauge ON"
+      "trigger": "rsi_10days < its trailing-1260d bottom-3% quantile (shifted) AND the see-saw gauge ON"
     },
     "ss10_5pct": {
       "meaning": "The see-saw-gated wash at the widest bottom-5% tail (at-least)",
-      "trigger": "rsi_10days < its trailing-2520d bottom-5% quantile (shifted) AND the see-saw gauge ON"
+      "trigger": "rsi_10days < its trailing-1260d bottom-5% quantile (shifted) AND the see-saw gauge ON"
     },
     "ss14_1pct": {
       "meaning": "The classic Wilder RSI(14) window — the see-saw-gated wash at the bottom-1% tail (at-least); the study's strongest pooled cell at c120>0 (+1.86% t 3.33)",
-      "trigger": "rsi_14days < its trailing-2520d bottom-1% quantile (shifted) AND the see-saw gauge ON"
+      "trigger": "rsi_14days < its trailing-1260d bottom-1% quantile (shifted) AND the see-saw gauge ON"
     },
     "ss14_2pct": {
       "meaning": "The RSI(14) wash at the bottom-2% tail (at-least)",
-      "trigger": "rsi_14days < its trailing-2520d bottom-2% quantile (shifted) AND the see-saw gauge ON"
+      "trigger": "rsi_14days < its trailing-1260d bottom-2% quantile (shifted) AND the see-saw gauge ON"
     },
     "ss14_3pct": {
       "meaning": "The RSI(14) wash at the bottom-3% tail (at-least)",
-      "trigger": "rsi_14days < its trailing-2520d bottom-3% quantile (shifted) AND the see-saw gauge ON"
+      "trigger": "rsi_14days < its trailing-1260d bottom-3% quantile (shifted) AND the see-saw gauge ON"
     },
     "ss14_5pct": {
       "meaning": "The RSI(14) wash at the widest bottom-5% tail (at-least)",
-      "trigger": "rsi_14days < its trailing-2520d bottom-5% quantile (shifted) AND the see-saw gauge ON"
+      "trigger": "rsi_14days < its trailing-1260d bottom-5% quantile (shifted) AND the see-saw gauge ON"
     }
   }
 }$json$::jsonb,

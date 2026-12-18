@@ -34,6 +34,12 @@ SELECT s.service, s.tier, s.step, s.freq, s.priority, s.state,
        hb.pid, hb.started_at AS hb_started_at, hb.beat_at,
        GREATEST(0, extract(epoch FROM (now() - hb.beat_at)))::int
          AS beat_age_s,
+       hb.progress_phase, hb.progress_state, hb.progress_payload,
+       hb.progress_at,
+       GREATEST(0, extract(epoch FROM (now() - hb.progress_at)))::int
+         AS hb_progress_age_s,
+       ppl.label AS hb_progress_phase_label,
+       psl.label AS hb_progress_state_label,
        nd.state AS nd_state_code,
        ndl.label AS nd_state_label,
        nd.missing_count, nd.attempts, nd.next_check_at,
@@ -95,6 +101,12 @@ SELECT s.service, s.tier, s.step, s.freq, s.priority, s.state,
   LEFT JOIN monitor.service_heartbeat hb
          ON hb.service = s.service AND hb.stop_reason IS NULL
         AND hb.beat_at > now() - make_interval(secs => 240)
+  -- The child-REPORTED progress (the Phase 4 up channel) decoded through
+  -- the label index — the running row's live progress bar's data.
+  LEFT JOIN static.label_dim ppl
+         ON ppl.domain = 'progress_phase' AND ppl.code = hb.progress_phase
+  LEFT JOIN static.label_dim psl
+         ON psl.domain = 'progress_state' AND psl.code = hb.progress_state
   LEFT JOIN monitor.non_daily_task_state nd
          ON nd.service = s.service
   LEFT JOIN static.label_dim ndl

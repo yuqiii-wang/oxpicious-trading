@@ -24,6 +24,7 @@ import type {
 import { fmtAge, liveAge } from "@/monitor/fmt";
 import ServiceRunTrend from "@/monitor/components/service-run-trend";
 import RepairProgress from "@/monitor/components/repair-progress";
+import HeartbeatProgress from "@/monitor/components/heartbeat-progress";
 import DependsOnLine from "@/monitor/components/depends-on-line";
 import DependencyChainStrip from "@/monitor/components/dependency-chain";
 import { preCheckTip } from "./preCheckTip";
@@ -102,6 +103,22 @@ export default function BoardRow({
         compact
       />
     ) : null;
+  // The child-REPORTED progress (the heartbeat's Phase 4 up channel): a
+  // live row whose child posts its phase at each safe checkpoint shows
+  // the indeterminate "where is it now" bar — the determinate chunk
+  // ledger above outranks it when the task ran through the chunk engine.
+  // Null (→ the cell's em dash) when the child never reported: an element
+  // that renders null is still truthy and would blank the fallback.
+  const heartbeatBar =
+    section === "running" &&
+    (task.progressPhase != null || task.progressState != null) ? (
+      <HeartbeatProgress
+        phase={task.progressPhase ?? null}
+        state={task.progressState ?? null}
+        at={task.progressAt ?? null}
+        ageS={task.progressAgeS ?? null}
+      />
+    ) : null;
   const freqTip = [
     task.schedule,
     task.dependentPrevTask.length > 0
@@ -119,7 +136,22 @@ export default function BoardRow({
   // the next drive starts first.
   const waitsOn = task.taskPlan?.waitingOn ?? [];
   const waitsOnChip =
-    section === "queue" && waitsOn.length > 0 ? (
+    section === "queue" && task.taskPlan?.state === "held" ? (
+      // An ACTIVE HALT (the maintainer's POST /halt, 2026-12-15): the
+      // task was stopped or withheld by the operator's scope hold and
+      // queues until it lifts — the tooltip carries the scope and the
+      // resume time. FIRST in the chain: the hold outranks the generic
+      // waits-for annotation (a held row's deps usually read not-loaded
+      // too, and the halt is the actionable fact).
+      <Tooltip title={task.taskPlan.reason}>
+        <Chip
+          size="small"
+          variant="outlined"
+          color="warning"
+          label="halted"
+        />
+      </Tooltip>
+    ) : section === "queue" && waitsOn.length > 0 ? (
       <Tooltip
         title={`waits for: ${waitsOn.join(", ")} — starts once their data is loaded (service_config dependent_prev_task)`}
       >
@@ -240,7 +272,7 @@ export default function BoardRow({
             <TableCell>
               {fmtAge(liveAge(task.beatAt, nowMs) ?? task.beatAgeS)}
             </TableCell>
-            <TableCell>{repairBar ?? "—"}</TableCell>
+            <TableCell>{repairBar ?? heartbeatBar ?? "—"}</TableCell>
           </>
         )}
         {section === "queue" && (

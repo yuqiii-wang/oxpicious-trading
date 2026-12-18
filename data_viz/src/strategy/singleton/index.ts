@@ -13,3 +13,5 @@ export { TrainConfigsDialog } from "./TrainConfigsDialog";
 export type { TrainConfigsDialogProps } from "./TrainConfigsDialog";
 export { TrainLogsDialog } from "./TrainLogsDialog";
 export type { TrainLogsDialogProps } from "./TrainLogsDialog";
+export { KernelChips } from "./KernelChips";
+export type { KernelChipsProps } from "./KernelChips";

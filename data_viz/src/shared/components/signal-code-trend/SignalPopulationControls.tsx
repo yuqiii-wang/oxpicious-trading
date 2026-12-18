@@ -22,6 +22,11 @@
  * tooltip: a family the picked security's OHLCV inputs cannot compute
  * (no turnover, no published high/low) stays listed so the reader sees
  * it exists and learns why it is off, instead of silently vanishing.
+ *
+ * `compounding` (2026-12-15 — the Short-Term Movs co-fire twins, then
+ * user-directed "move the compounding filter btn to above family signal
+ * btn row") puts its toggle on its OWN ROW above the family row; the
+ * default strip stays one row.
  */
 import { Box, Stack, ToggleButton, ToggleButtonGroup, Tooltip } from "@mui/material";
 import { SIGNAL_TYPE_LABELS } from "./families";
@@ -52,6 +57,19 @@ export interface SignalPopulationTogglesProps<T extends string = string> {
    *  enabled one — `firstEnabledSignalType`, ./moneyFlow). Default:
    *  nothing disabled. */
   signalTypeDisabled?: Partial<Record<T, string>>;
+  /** The COMPOUNDING filter (2026-12-15 — the Short-Term Movs strip,
+   *  user-directed "add a filter in short term move is compounding", then
+   *  "move the compounding filter btn to above family signal btn row"): a
+   *  standalone toggle on its OWN ROW above the family-pick row. On = the
+   *  rules panel lists the compounding rules (the picked family's cells
+   *  firing with another signal family on the same side — the
+   *  "<signal-1> + <signal-2>" pair rules) in place of the plain cells;
+   *  clicking the pressed button clears it. Omit = no toggle and the
+   *  strip stays the ONE family row (every other surface). */
+  compounding?: {
+    value: boolean;
+    onChange: (value: boolean) => void;
+  };
 }
 
 export function SignalPopulationToggles<T extends string = string>({
@@ -62,18 +80,14 @@ export function SignalPopulationToggles<T extends string = string>({
   onSignalTypeChange,
   signalTypeLabels,
   signalTypeDisabled,
+  compounding,
 }: SignalPopulationTogglesProps<T>) {
   const noun = countNoun ?? "event";
   const showSignalPick = Boolean(
     signalTypeOptions && signalTypeOptions.length > 0 && onSignalTypeChange,
   );
-  return (
-    <Stack
-      direction="row"
-      spacing={1}
-      alignItems="center"
-      sx={{ flexWrap: "wrap", rowGap: 0.5 }}
-    >
+  const strip = (
+    <>
       {showSignalPick && (
         <ToggleButtonGroup
           size="small"
@@ -114,6 +128,45 @@ export function SignalPopulationToggles<T extends string = string>({
       <span style={{ fontSize: 11, opacity: 0.7 }}>
         {count} {noun}{count === 1 ? "" : "s"}
       </span>
+    </>
+  );
+  if (compounding == null) {
+    // the default: the ONE family row, exactly as before this prop
+    return (
+      <Stack
+        direction="row"
+        spacing={1}
+        alignItems="center"
+        sx={{ flexWrap: "wrap", rowGap: 0.5 }}
+      >
+        {strip}
+      </Stack>
+    );
+  }
+  // the compounding filter leads: its own row ABOVE the family row
+  return (
+    <Stack spacing={0.75} sx={{ alignItems: "flex-start" }}>
+      <Tooltip
+        title="is_compounding — list the compounding rules: the picked family's cells firing with another signal family on the same side (signal-1 + signal-2)"
+        enterDelay={300}
+      >
+        <ToggleButtonGroup
+          size="small"
+          exclusive
+          value={compounding.value ? "on" : ""}
+          onChange={(_, v) => compounding.onChange(v === "on")}
+        >
+          <ToggleButton value="on">Compounding</ToggleButton>
+        </ToggleButtonGroup>
+      </Tooltip>
+      <Stack
+        direction="row"
+        spacing={1}
+        alignItems="center"
+        sx={{ flexWrap: "wrap", rowGap: 0.5 }}
+      >
+        {strip}
+      </Stack>
     </Stack>
   );
 }

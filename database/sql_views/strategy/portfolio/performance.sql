@@ -24,6 +24,10 @@
 --             slug or curve family slug)
 --   strategy_sector: value text|null — RIGHT column L1 pick (strategy dim)
 --   theme_slug: value text|null — RIGHT column L2 pick
+--   watched_only: value bool|null — true = the Portfolio page's Watch List
+--             Selected mode: the peer group IS the watch list (only
+--             strategy.watch_list codes rank, and the composite / rank
+--             percentiles are computed over that watched set alone)
 WITH scoped AS (
     SELECT pf.seq_id,
            pf.sec_type,
@@ -37,7 +41,9 @@ WITH scoped AS (
            pf.run_start_date,
            pf.run_end_date,
            pf.as_of,
-           pc.category
+           pc.category,
+           EXISTS (SELECT 1 FROM strategy.watch_list wl
+                   WHERE wl.sec_type = pf.sec_type AND wl.code = pf.code) AS watched
     FROM strategy.portfolio_performance pf
     JOIN strategy.portfolio_classification pc
       ON pc.mode = pf.mode AND pc.sec_type = pf.sec_type AND pc.code = pf.code
@@ -86,11 +92,18 @@ WITH scoped AS (
             AND ({{theme_slug}}::text IS NULL OR c3.industry_slug = {{theme_slug}})
       ))
 ),
+-- The Watch List Selected mode's gate (no CASE): watched_only=true keeps
+-- only the ticked codes, so every percentile below ranks over the watch
+-- list alone; NULL/false = the whole filtered scope (All mode).
+peers AS (
+    SELECT * FROM scoped
+    WHERE ({{watched_only}}::bool IS NOT TRUE OR watched)
+),
 scored AS (
     SELECT s.*,
            percent_rank() OVER (ORDER BY s.total_pnl NULLS LAST)  AS pnl_pct,
            percent_rank() OVER (ORDER BY s.risk_score NULLS LAST) AS risk_pct
-    FROM scoped s
+    FROM peers s
 ),
 ranked AS (
     SELECT x.*,
@@ -118,6 +131,7 @@ SELECT row_number() OVER (ORDER BY b.composite DESC, b.code) AS rank,
        b.run_end_date,
        b.as_of,
        b.composite,
+       b.watched,
        COALESCE(cls.name, debt_i.name, dc.name) AS name,
        cls_lab.sector_label,
        cls_lab.industry_label

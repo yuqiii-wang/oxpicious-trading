@@ -75,11 +75,14 @@ BIG_MV_RSI3_WINDOW = 3
 BIG_MV_COOLDOWN_BD = 5
 
 # One surviving (industry_id, date): the industry's composite close series.
-# pool_size filters by its static.label_dim SMALLINT code (3 = 'all').
+# pool_size / aggregation_src filter by their static.label_dim SMALLINT
+# codes (3 = 'all' — the composite row; the per-source margin rows carry
+# NULL mean_close).
 INDUSTRY_CLOSE_SQL = """
     SELECT industry_id, date, mean_close::float8 AS mean_close
     FROM stats.industry_basic_stats
-    WHERE pool_size = 3 AND mean_close IS NOT NULL
+    WHERE pool_size = 3 AND aggregation_src = 3
+      AND mean_close IS NOT NULL
     ORDER BY industry_id, date
 """
 

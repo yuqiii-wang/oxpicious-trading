@@ -17,12 +17,24 @@
  *
  * The page is ONE card over one pick (the curve from the
  * classification nav, the tenor from the nav's Tenor next-level row):
- * three MUTUALLY EXCLUSIVE overlay groups on the yield —
+ * four MUTUALLY EXCLUSIVE overlay groups on the yield —
  *   RSI                     — the recent-high gauge: the state-on runs
  *                             shaded, the Wilder RSI line + its shifted
  *                             top-2% bar on the second right axis; the
- *                             rsi30 / rsi25 button group picks the
- *                             window
+ *                             rsi30/25/6/60/90 button group picks the
+ *                             window (60 + 90 the LONG windows of the
+ *                             2026-12-16 debt-window study — the
+ *                             equity-side windows measure weakest on
+ *                             debt; tail 5% the debt-optimal cut and
+ *                             the auto-arm default)
+ *   MA Trend                — the debt-sized SMA 20/60/120 (2026-12-16,
+ *                             the same study — user-directed "for debt
+ *                             ma20 can be more useful than ma5 for
+ *                             debt is less volatile"): the SMA line
+ *                             and the above-MA runs shaded (the
+ *                             alignment chain y>ma20>ma60>ma120's
+ *                             stack edges stay data columns — no plot
+ *                             markers, user-directed 2026-12-17)
  *   Roof/Floor Trendlines   — the MA-Spread roof/floor stack on the
  *                             yield (the window's High/Low envelope,
  *                             the two anchor trendlines — click a date
@@ -104,11 +116,14 @@ import { useDebtCurveNav } from "./navScope";
 import {
   buildRoofFloorOption,
   RF_DEFAULT_METHOD,
+  RF_DEFAULT_RSI_PCT,
   RF_DEFAULT_WINDOW,
+  RF_MA_WINDOWS,
   RF_METHOD_LABELS,
   RF_RSI_TOP_PCTS,
   RF_RSI_WINDOWS,
   RF_WINDOWS,
+  type DebtMaWindow,
   type DebtRsiWindow,
   type RsiUnits,
 } from "./chartOption/roofFloorOption";
@@ -230,12 +245,13 @@ export default function DebtShortTermMovementsPage() {
     setPickedTenor(null);
   }, [selCurve]);
 
-  // ---- Movements overlays — RSI, Roof/Floor Trendlines and Yield
-  //      Streaks are MUTUALLY EXCLUSIVE (single discriminated union so
-  //      clicking any chip of one group auto-unticks the others, matching
-  //      MaSpread). Roof/Floor 252d opens active by default; picking an
-  //      RSI window auto-arms 1% and a Yield Streaks window auto-arms
-  //      the 252d × 1% combo (and toggling a group's last armed chip off
+  // ---- Movements overlays — RSI, MA Trend, Roof/Floor Trendlines and
+  //      Yield Streaks are MUTUALLY EXCLUSIVE (single discriminated union
+  //      so clicking any chip of one group auto-unticks the others,
+  //      matching MaSpread). Roof/Floor 252d opens active by default;
+  //      picking an RSI window auto-arms 5% (the 2026-12-16 study's
+  //      debt-optimal cut) and a Yield Streaks window auto-arms the
+  //      252d × 1% combo (and toggling a group's last armed chip off
   //      clears the overlay to the plain Yield curve). `anchorIdx` is the
   //      clicked date (null = latest) for the roof/floor anchor; the
   //      streak shading keeps its OWN anchor (`streakAnchorIdx`) + the
@@ -247,6 +263,7 @@ export default function DebtShortTermMovementsPage() {
   const [overlay, setOverlay] = useState<
     | { kind: "rf"; window: DebtRfLineWindow }
     | { kind: "rsi"; window: DebtRsiWindow | null; topPct: number | null; units: RsiUnits }
+    | { kind: "ma"; window: DebtMaWindow }
     | { kind: "streak"; period: number | null; pct: number | null }
     | null
   >({ kind: "rf", window: RF_DEFAULT_WINDOW });
@@ -258,6 +275,8 @@ export default function DebtShortTermMovementsPage() {
     overlay?.kind === "rsi" ? overlay.topPct : null;
   const rsiUnits: RsiUnits =
     overlay?.kind === "rsi" ? overlay.units : "dates";
+  const maOverlayWindow: DebtMaWindow | null =
+    overlay?.kind === "ma" ? overlay.window : null;
   const streakOverlay =
     overlay?.kind === "streak" ? overlay : null;
 
@@ -275,8 +294,8 @@ export default function DebtShortTermMovementsPage() {
       if (prev?.kind === "rsi" && prev.window === w) return null;
       const topPct =
         prev?.kind === "rsi"
-          ? (prev.topPct ?? RF_RSI_TOP_PCTS[0])
-          : RF_RSI_TOP_PCTS[0];
+          ? (prev.topPct ?? RF_DEFAULT_RSI_PCT)
+          : RF_DEFAULT_RSI_PCT;
       const units = prev?.kind === "rsi" ? prev.units : "dates";
       return { kind: "rsi", window: w, topPct, units };
     });
@@ -307,6 +326,17 @@ export default function DebtShortTermMovementsPage() {
       prev?.kind === "rf" && prev.window === w
         ? null
         : { kind: "rf", window: w },
+    );
+  }, []);
+  // The MA Trend pick (mutually exclusive with RSI / Roof/Floor /
+  // Yield Streaks): one SMA window's line + the above-MA runs shaded;
+  // re-clicking the picked chip clears the overlay (the plain Yield
+  // curve).
+  const handleMaClick = useCallback((w: DebtMaWindow) => {
+    setOverlay((prev) =>
+      prev?.kind === "ma" && prev.window === w
+        ? null
+        : { kind: "ma", window: w },
     );
   }, []);
   // The Yield Streaks picks (the PE card's toggles): the WINDOW chips arm
@@ -426,6 +456,7 @@ export default function DebtShortTermMovementsPage() {
         estOn: rfEstOn,
         estMethod: rfEstMethod,
         rsiWindow,
+        maWindow: maOverlayWindow,
         rsiTopPct,
         rsiUnits,
         rsiPeriods,
@@ -433,7 +464,7 @@ export default function DebtShortTermMovementsPage() {
       },
       themeMode,
     );
-  }, [rfAligned, rf.data, lines, rfWindow, rfEstOn, rfEstMethod, rsiWindow, rsiTopPct, rsiUnits, rsiPeriods, anchorIdx, themeMode]);
+  }, [rfAligned, rf.data, lines, rfWindow, rfEstOn, rfEstMethod, rsiWindow, maOverlayWindow, rsiTopPct, rsiUnits, rsiPeriods, anchorIdx, themeMode]);
 
   // ---- The streak shading (the Yield Streaks overlay): the observations
   //      are the roof/floor lines' own yield column (one fetch serves
@@ -503,10 +534,10 @@ export default function DebtShortTermMovementsPage() {
         setSelectedStreak(null);
         return;
       }
-      if (rfWindow == null && rsiWindow == null) return;
+      if (rfWindow == null && rsiWindow == null && maOverlayWindow == null) return;
       setAnchorIdx((prev) => (prev === dataIdx ? null : dataIdx));
     },
-    [overlay?.kind, rfWindow, rsiWindow],
+    [overlay?.kind, rfWindow, rsiWindow, maOverlayWindow],
   );
 
   // Clicking an archive streak row: anchor the shading window at the
@@ -585,6 +616,12 @@ export default function DebtShortTermMovementsPage() {
       : rfBuild.recentHigh == null
         ? ` · RSI(${rsiWindow}) — no reading at this date (the bar warms up)`
         : ` · RSI(${rsiWindow}) ${fmtNum(rfBuild.rsi, 1)} vs bar ${fmtNum(rfBuild.rsiBar, 1)} — ${rfBuild.recentHigh ? "RECENTLY HIGH (BUY the bond)" : "not recently high"}`;
+  const maReadout =
+    rfBuild == null || maOverlayWindow == null
+      ? null
+      : rfBuild.maValue == null
+        ? ` · SMA(${maOverlayWindow}) — no reading at this date (the SMA warms up)`
+        : ` · SMA(${maOverlayWindow}) ${fmtNum(rfBuild.maValue, 3)} — ${rfBuild.maState ? "yield ABOVE its SMA (rising-yield arrangement)" : "yield BELOW its SMA (the yield downtrend the bond rides)"}${rfBuild.alignScore != null ? ` · chain y>ma20>ma60>ma120 score ${rfBuild.alignScore}/3` : ""}`;
 
   // ---- The nav's TENOR next-level row (2026-12-01, user-directed "move
   //      Tenor to classification nav debt scope as the next level
@@ -662,9 +699,11 @@ export default function DebtShortTermMovementsPage() {
                   ? `${selected.curveName} · ${selected.tenor} — the window's roof (top + 2nd yield highs) / floor lines at the anchor date, every level a YIELD level: a yield pressing its roof = rates stretched HIGH = the bond at its year-LOW price`
                   : rsiWindow != null
                     ? `${selected.curveName} · ${selected.tenor} — Wilder RSI(${rsiWindow}) of the yield vs its shifted top-2% bar (shaded runs = recent-high sessions, the short-term signal rule's entry sharpener)`
-                    : streakOverlay != null
-                      ? `${selected.curveName} · ${selected.tenor} — the yield vs its month-anchored trailing ${streakOverlay.period ?? "—"}-obs top/bottom ${streakOverlay.pct ?? "—"}% band: a HIGH streak = the yield stretched vs its own history, a LOW streak = compressed`
-                      : `${selected.curveName} · ${selected.tenor} — daily ChinaBond yield series`
+                    : maOverlayWindow != null
+                      ? `${selected.curveName} · ${selected.tenor} — the yield vs its SMA(${maOverlayWindow}) (the debt-sized MA set 20/60/120 — the 2026-12-16 study: the debt chain outreads the equity ma5 chain on every stat): shaded runs = the yield above its SMA (the rising-yield arrangement)`
+                      : streakOverlay != null
+                        ? `${selected.curveName} · ${selected.tenor} — the yield vs its month-anchored trailing ${streakOverlay.period ?? "—"}-obs top/bottom ${streakOverlay.pct ?? "—"}% band: a HIGH streak = the yield stretched vs its own history, a LOW streak = compressed`
+                        : `${selected.curveName} · ${selected.tenor} — daily ChinaBond yield series`
                 : undefined
             }
           >
@@ -782,7 +821,32 @@ export default function DebtShortTermMovementsPage() {
                   />
                 ))}
               </Box>
-              {/* Button group 3: Yield Streaks (band-break; mutually
+              {/* Button group 3: MA Trend (2026-12-16, the debt-window
+                  study — the yield's SMA at the DEBT-SIZED windows
+                  20/60/120, the debt chain y>ma20>ma60>ma120 outreading
+                  the equity ma5 chain; mutually exclusive with RSI /
+                  Roof/Floor / Yield Streaks): one chip draws that SMA
+                  line and shades the above-MA runs (no plot markers —
+                  user-directed 2026-12-17). */}
+              <Box sx={PERIOD_GRID_SX}>
+                <SectionLabel
+                  docId="ui.debt.group.maTrend"
+                  active={maOverlayWindow != null}
+                />
+                {RF_MA_WINDOWS.map((w, col) => (
+                  <Chip
+                    key={w}
+                    label={`MA ${w}`}
+                    size="small"
+                    clickable
+                    color={maOverlayWindow === w ? "primary" : "default"}
+                    variant={maOverlayWindow === w ? "filled" : "outlined"}
+                    onClick={() => handleMaClick(w)}
+                    sx={{ gridColumn: col + 3, ...PERIOD_CHIP_SX }}
+                  />
+                ))}
+              </Box>
+              {/* Button group 4: Yield Streaks (band-break; mutually
                   exclusive with RSI + Roof/Floor Trendlines — the PE
                   card's Valuation Streaks pattern on the yield; the
                   standalone Yield Streaks page folded in here
@@ -849,9 +913,9 @@ export default function DebtShortTermMovementsPage() {
                   ))}
                 </Box>
               )}
-              {rfWindow == null && rsiWindow == null && streakOverlay == null && (
+              {rfWindow == null && rsiWindow == null && maOverlayWindow == null && streakOverlay == null && (
                 <Typography variant="caption" color="text.secondary" sx={{ display: "block", fontSize: "0.65rem" }}>
-                  pick an RSI, Roof/Floor Trendlines or Yield Streaks control above to draw its overlay
+                  pick an RSI, Roof/Floor Trendlines, MA Trend or Yield Streaks control above to draw its overlay
                 </Typography>
               )}
               {rfBuild != null && rfWindow != null && (
@@ -875,8 +939,13 @@ export default function DebtShortTermMovementsPage() {
                   {rsiWindow != null
                     ? `${rsiTopPct != null ? " · " : ""}anchor ${rfBuild.anchorDate ?? "—"}${rsiReadout ?? ""} · RSI right axis: 0–100 · click a date to inspect`
                     : rsiUnits === "periods"
-                      ? " · pick RSI 30 / 25 / 6 above to lead the fill and draw the RSI line"
-                      : " · pick RSI 30 / 25 / 6 above to scope the ranks and draw the RSI line"}
+                      ? " · pick an RSI window above to lead the fill and draw the RSI line"
+                      : " · pick an RSI window above to scope the ranks and draw the RSI line"}
+                </Typography>
+              )}
+              {rfBuild != null && maOverlayWindow != null && (
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", fontSize: "0.65rem" }}>
+                  {`anchor ${rfBuild.anchorDate ?? "—"}${maReadout ?? ""} · click a date to inspect`}
                 </Typography>
               )}
               {streakOverlay != null && (
@@ -902,7 +971,7 @@ export default function DebtShortTermMovementsPage() {
               )}
             </Stack>
             <MovementsChart
-              mode={streakOverlay != null ? "streak" : rfWindow != null ? "rf" : rsiWindow != null ? "rsi" : "plain"}
+              mode={streakOverlay != null ? "streak" : rfWindow != null ? "rf" : rsiWindow != null ? "rsi" : maOverlayWindow != null ? "ma" : "plain"}
               rows={lines}
               build={rfBuild}
               rfWindow={rfWindow}
@@ -1024,7 +1093,7 @@ export default function DebtShortTermMovementsPage() {
  *  roof/floor build (height 480), the streak view draws the band-break
  *  shading (height 320 — the PE card's proportions). */
 function MovementsChart(props: {
-  mode: "rf" | "rsi" | "streak" | "plain";
+  mode: "rf" | "rsi" | "ma" | "streak" | "plain";
   rows: DebtRoofFloorLinesRow[];
   build: ReturnType<typeof buildRoofFloorOption> | null;
   rfWindow: DebtRfLineWindow | null;
@@ -1042,13 +1111,16 @@ function MovementsChart(props: {
   onCanvasClick: (dataIndex: number) => void;
 }) {
   const streak = props.mode === "streak";
+  const maMode = props.mode === "ma" ? (props.build?.option != null ? "ma" : "ma-idle") : null;
   const caption = streak
     ? "Band-break streak shading"
     : props.rfWindow != null
       ? "Roof/floor anchor lines · est levels"
       : props.rsiWindow != null
         ? `RSI(${props.rsiWindow}) state`
-        : "Yield series";
+        : maMode != null
+          ? "MA trend · alignment stack"
+          : "Yield series";
   const note = streak
     ? props.streakBuild != null && props.tenorLabel != null
       ? `${props.tenorLabel} yield (%) · light zones = the anchor window's top/bottom ${props.streakPct ?? "—"}% band, darker = break streaks vs that static edge`
@@ -1060,7 +1132,9 @@ function MovementsChart(props: {
         ? `est levels @ ${props.build.anchorDate ?? "—"} · Δ from the LAST roof/floor anchor on the right axis (bp)`
         : props.rsiWindow != null
           ? `Wilder RSI(${props.rsiWindow}) vs shifted top-2% bar on the right axis · shaded = recent-high sessions`
-          : "pick an RSI or Roof/Floor window above"
+          : props.build.option != null && maMode === "ma"
+            ? `SMA line on the yield axis · shaded = above-MA runs`
+            : "pick an RSI, MA or Roof/Floor window above"
       : props.hasPick
         ? (props.aligned ? "pick a window above" : "roof/floor rows misaligned — refresh")
         : "pick a curve + tenor above";
@@ -1095,7 +1169,9 @@ function MovementsChart(props: {
               ? "the window's roof/floor anchor lines + est levels at the anchor date"
               : props.rsiWindow != null
                 ? `Wilder RSI(${props.rsiWindow}) recent-high state at the anchor date`
-                : "daily yield series"
+                : props.mode === "ma"
+                  ? "the debt-sized SMA overlay (above-MA runs shaded)"
+                  : "daily yield series"
             : undefined
       }
       aiAskSpec={

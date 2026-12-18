@@ -39,10 +39,14 @@ const router = Router();
  *  demand when its data is not found or missing its latest date).
  *  analysis_signals.custom: the --code run builds ONE security's custom rules
  *  + events (the Signals Custom page's ad-hoc run button — same on-demand
- *  story; a bare stock pick reads as its stored suffixed key). */
+ *  story; a bare stock pick reads as its stored suffixed key).
+ *  pe_and_dividends.pe / pe_and_dividends.dividends: the 2026-12-17 process
+ *  split of the former pe_and_dividends nightly — the weekly PE process
+ *  (the Pe page's rebuild button) and the monthly dividends process. */
 const RUNNABLE_ANALYSIS_MODULES = new Set([
   "mov_ave_spread",
-  "pe_and_dividends",
+  "pe_and_dividends.pe",
+  "pe_and_dividends.dividends",
   "debt_analytics",
   "macro_analytics",
   "analysis_signals.valuation",

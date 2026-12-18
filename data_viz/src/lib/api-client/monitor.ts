@@ -1798,19 +1798,25 @@ export interface DbSqlResponse {
   success: true;
   generatedAt: string;
   order: string;
+  /** The trailing active window applied to last_active_at (hours; 0 =
+   *  archive — the audit's lifetime). The per-statement totals stay
+   *  cumulative since first seen — the table's grain. */
+  hours: number;
   rows: DbSqlEntry[];
 }
 
 /** The SQL audit rows, ordered by the given key (total_ms | calls |
  *  recent | avg_ms), optionally narrowed to a text substring or hash
- *  prefix. Plain no-store fetch — live audit state. */
+ *  prefix and to statements ACTIVE within the trailing window (hours;
+ *  0 = archive / lifetime). Plain no-store fetch — live audit state. */
 export async function fetchDbSql(
   order = "total_ms",
   limit = 100,
   q = "",
+  hours = 24,
 ): Promise<DbSqlResponse> {
   const res = await fetch(
-    `/api/monitor/db/sql?order=${order}&limit=${limit}&q=${encodeURIComponent(q)}`,
+    `/api/monitor/db/sql?order=${order}&limit=${limit}&q=${encodeURIComponent(q)}&hours=${hours}`,
     { cache: "no-store" },
   );
   if (!res.ok) {
@@ -1943,6 +1949,14 @@ export interface OrchestrationBoardTask {
   startedAt: string | null;
   beatAt: string | null;
   beatAgeS: number | null;
+  /** The child-REPORTED progress at its last safe checkpoint (the
+   *  heartbeat's Phase 4 up channel, decoded through the label index) —
+   *  the running row's live progress bar's data; nulls when the child
+   *  never reported. */
+  progressPhase?: string | null;
+  progressState?: string | null;
+  progressAt?: string | null;
+  progressAgeS?: number | null;
   /** Non-daily completeness join (nulls when the task has no row) — the
    *  queue's missing / attempts / next-check tooltip. */
   ndState: string | null;

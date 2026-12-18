@@ -220,6 +220,14 @@ def build_contract_meta_df(files, verbose=True):
         under = df["标的券名称及代码"].astype(str).str.strip()
         # "50ETF(510050)" / "科创50(588000)" → name + bare 6-digit code
         under_name = under.str.replace(r"\(\d{6}\)$", "", regex=True)
+        # SSE renames the underlying with a one-session XD/XR marker on the
+        # ex-dividend / ex-rights day ("XD50ETF(510050)") — not part of the
+        # identity: strip it so underlying_name stays one value per code
+        # (the raw marker listed 510050 twice in the UI's name+code
+        # DISTINCT underlying list, 2026-12-14). Vectorized inline strip —
+        # same pattern as builds._commons.security_names (the scalar twin
+        # serves the SZSE name parsers).
+        under_name = under_name.str.replace(r"^(XD|XR)", "", regex=True)
         under_code = under.str.extract(r"\((\d{6})\)", expand=False)
 
         part = pd.DataFrame({

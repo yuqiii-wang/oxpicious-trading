@@ -18,6 +18,18 @@ WITH events AS (
       AND h.confidence >= 0
       AND h.action IN (0, 1)
     GROUP BY h.signal_type, h.signal_sub_type
+    UNION ALL
+    -- the CUSTOM tier's positive fires (2026-12-16 audit widening;
+    -- the -150bp no-action marks stay out)
+    SELECT c.signal_type,
+           c.signal_sub_type,
+           count(*) FILTER (WHERE c.action = 0)::bigint AS n_buy,
+           count(*) FILTER (WHERE c.action = 1)::bigint AS n_sell
+    FROM analysis_signals.custom_signals c
+    WHERE c.sec_type = {{sec_type}}::smallint
+      AND c.confidence >= 0
+      AND c.action IN (0, 1)
+    GROUP BY c.signal_type, c.signal_sub_type
 ),
 cells AS (
     SELECT r.signal_type,
@@ -30,6 +42,37 @@ cells AS (
     WHERE r.sec_type = {{sec_type}}::smallint
       AND r.is_in_portfolio = FALSE
       AND r.action IN (0, 1)
+      -- PLAIN cells only (2026-12-15): a co-fire twin (is_compounding
+      -- TRUE) is an evidence variant of its cell — never a second cell
+      AND NOT r.is_compounding
+    GROUP BY r.signal_type, r.signal_sub_type
+    UNION ALL
+    -- the CUSTOM tier's rule rows (2026-12-16): the TRADING rules
+    -- (sub < 6604) are the pass cells (is_valid = the informational
+    -- reading; invalid ones stay out — the tier fires as defined, it
+    -- never vetoes); the NO-ACTION tier (sub >= 6604) IS the veto
+    -- column — every mark counts on its DECLINED side regardless of
+    -- the premise reading
+    SELECT r.signal_type,
+           r.signal_sub_type,
+           count(*) FILTER (WHERE r.action = 0 AND r.is_valid)::bigint AS cells_buy,
+           count(*) FILTER (WHERE r.action = 1 AND r.is_valid)::bigint AS cells_sell,
+           0::bigint AS reject_buy,
+           0::bigint AS reject_sell
+    FROM analysis_signals.custom_rules r
+    WHERE r.sec_type = {{sec_type}}::smallint
+      AND r.signal_sub_type < 6604
+    GROUP BY r.signal_type, r.signal_sub_type
+    UNION ALL
+    SELECT r.signal_type,
+           r.signal_sub_type,
+           0::bigint AS cells_buy,
+           0::bigint AS cells_sell,
+           count(*) FILTER (WHERE r.action = 0)::bigint AS reject_buy,
+           count(*) FILTER (WHERE r.action = 1)::bigint AS reject_sell
+    FROM analysis_signals.custom_rules r
+    WHERE r.sec_type = {{sec_type}}::smallint
+      AND r.signal_sub_type >= 6604
     GROUP BY r.signal_type, r.signal_sub_type
 ),
 joined AS (

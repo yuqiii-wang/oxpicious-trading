@@ -20,11 +20,21 @@ PE-only Valuation Streaks card.)
 
 Package layout:
   - _common/ — shared config (sec_type universe), the source-data fetch
-    layer, and the combined detail-frame assembly
+    layer, the combined detail-frame assembly, and the shared run
+    machinery (runner.py)
   - pe/ — PE compute (clean_pe) + the pe_pct[_streaks] bands/streaks
-    pipeline + its constants
+    pipeline + its constants + the WEEKLY PE process entry point
   - dividends/ — dividend-yield compute (trailing-12m DPS, index /
-    etf / stock yields) + its constants
+    etf / stock yields) + its constants + the estimation curve /
+    delivery audit stages + the MONTHLY dividends process entry point
 
-Run via ``python -m analysis.pe_and_dividends``.
+TWO PROCESSES (2026-12-17, user-directed "split analysis.pe_and_dividends
+to two main processes to pe and dividends, pe is a weekly analysis task,
+dividend is a monthly analysis task"):
+
+  - ``python -m analysis.pe_and_dividends.pe`` — the WEEKLY PE process
+    (the 'pe' stage; analysis_weekly tier);
+  - ``python -m analysis.pe_and_dividends.dividends`` — the MONTHLY
+    dividends process (the 'dividends' / 'tech' / 'deliveries' stages;
+    analysis_monthly tier).
 """

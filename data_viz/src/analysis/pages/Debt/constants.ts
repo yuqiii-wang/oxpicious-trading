@@ -139,12 +139,15 @@ export function seesawColumn(
   return `${metric}_${tenor}_${window}`;
 }
 
-/** The cumulative column of one tenor: ytd_corr_<tenor> / exp_corr_<tenor>. */
+/** The cumulative-column family of one tenor: ytd_corr_<tenor> (the
+ *  calendar-year corr) and the 5y cap window's corr_<tenor>_1260 (the
+ *  2026-12-15 lookback cap; was exp_corr_<tenor>, EXPANDING since the
+ *  index's first row). */
 export function seesawCumulativeColumn(
-  kind: "ytd_corr" | "exp_corr",
+  kind: "ytd_corr" | "cap",
   tenor: DebtSeesawTenor,
-): keyof DebtStockBondSeesawRow & `${typeof kind}_${string}` {
-  return `${kind}_${tenor}`;
+): `corr_${DebtSeesawTenor}_1260` | `ytd_corr_${DebtSeesawTenor}` {
+  return kind === "cap" ? `corr_${tenor}_1260` : `ytd_corr_${tenor}`;
 }
 
 /** The CGB yield level column of one tenor (cb_1y … cb_30y). */

@@ -456,6 +456,13 @@ export function commonTooltip(
     backgroundColor: c.tooltipBg,
     borderColor: c.splitLineColor,
     textStyle: { color: c.textColor, fontSize: 11 },
+    // The box stays inside the chart container and its lines RETURN —
+    // ECharts' own tooltip div hard-codes `white-space: nowrap`, so long
+    // content (the singleton tooltip's config lines) grew the box past
+    // the viewport (user-reported overflow). Short per-row tooltips are
+    // unaffected; a caller's `extra.extraCssText` overrides.
+    confine: true,
+    extraCssText: "max-width: 480px; white-space: normal; overflow-wrap: anywhere;",
     ...extra,
   };
 }

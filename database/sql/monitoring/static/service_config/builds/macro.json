@@ -7,11 +7,11 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "downloads_daily"
+    "downloads.macro.gold_silver"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 21:00 nightly chain (builds_daily loop order)",
+  "schedule": "every A-share trading date, after downloads.macro.gold_silver in the 21:00 nightly chain (builds_daily loop order)",
   "notes": "Reads temps/gold_silver/*.csv (downloads.macro.gold_silver) into stats.macro_identity/macro_basic_stats; serves the Macro tab via stats.v_macro_daily + /api/macro.",
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.508307+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

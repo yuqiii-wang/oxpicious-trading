@@ -125,7 +125,11 @@ function emptyRegimeAcc(): RegimeAcc {
 
 /** Derive the per-code analytics.
  *
- *  Every code in the response gets its per-code analytics computed. */
+ *  Every code in the response gets its per-code analytics computed.
+ *  The tercile cut-points and the hit-rate bins pool the code's
+ *  TRAILING 5 years of rows (the 2026-12-15 lookback cap; was the
+ *  whole fetched history) — older rows are dropped before any
+ *  statistic. */
 export function deriveAnalytics(
   seriesData: MarginIndustrySeriesResponse,
 ): MarginAnalytics {
@@ -141,6 +145,14 @@ export function deriveAnalytics(
       regime: r.regime,
     });
   }
+
+  // The 5y lookback cap (5 x 365.25 days; the _common/lookback.py mirror)
+  const allDates = seriesData.rows.map((r) => r.date).sort();
+  const lastDate = allDates[allDates.length - 1];
+  const cutoff = lastDate
+    ? new Date(Date.parse(lastDate) - 1826 * 86_400_000)
+        .toISOString().slice(0, 10)
+    : null;
 
   const byCode = new Map<string, CodeDerived>();
 
@@ -172,7 +184,12 @@ export function deriveAnalytics(
         ? r.buy / r.amount
         : NaN,
     );
-    const cutpoints = tercileCutpoints(buyShare);
+    // the cut-points pool the code's trailing 5y rows only (the
+    // 2026-12-15 lookback cap); the per-date map still covers everything
+    const pooledShares = cutoff
+      ? buyShare.filter((_, i) => rows[i].date >= cutoff)
+      : buyShare;
+    const cutpoints = tercileCutpoints(pooledShares);
 
     // ---- trailing vol + per-date point map -----------------------------
     const points = new Map<string, DerivedPoint>();
@@ -218,6 +235,7 @@ export function deriveAnalytics(
         quiet: emptyRegimeAcc(),
       };
       for (let i = 0; i < rows.length; i++) {
+        if (cutoff && rows[i].date < cutoff) continue;
         const r = ret[i];
         const t = points.get(rows[i].date)!.tercile;
         if (t < 0 || !Number.isFinite(r)) continue;

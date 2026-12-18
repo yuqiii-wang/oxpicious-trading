@@ -207,7 +207,7 @@ function ruleRowsForType(
         name: "Sharpener — driver blow-off state (the SELL arm armed)",
         trigger:
           "The driver's RSI(10) sits past its own top-2% bar on the latest row (the blow-off state in force — the equity market stretched) — the SELL rule's driver leg is armed wherever the yield also sits in its floor zone with the see-saw gate on",
-        params: "driver RSI(10) > its shifted trailing-2520d top-2% bar",
+        params: "driver RSI(10) > its shifted trailing-1260d top-2% bar",
         evidence:
           "Blow-off alone (no floor gate) measured roughly half the gated sell's edge — the floor zone + the see-saw gate are what make the sell pay; the armed state alone is context, never an event",
         on: latest?.atRoof ?? null,

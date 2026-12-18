@@ -35,9 +35,24 @@ export interface MarginRowInput {
  * margin rows. Returns null scores if both rz and rq are entirely zero/null.
  * Individual rows with null/zero balances produce null scores (no data) so
  * the chart does not interpolate across them.
+ *
+ * The min/max anchors and the percentile clip pool the TRAILING 5 years
+ * of the series (the 2026-12-15 lookback cap; was the whole fetched
+ * history) — rows are sliced to it before any statistic, older rows
+ * pass through with null scores.
  */
-export function computeMarginScores(rows: MarginRowInput[]): MarginScoreRow[] {
-  if (rows.length === 0) return [];
+export function computeMarginScores(allRows: MarginRowInput[]): MarginScoreRow[] {
+  if (allRows.length === 0) return [];
+
+  // The 5y lookback cap: everything from the latest row's date - 1826
+  // days on (5 x 365.25, the _common/lookback.py mirror).
+  const lastMs = Date.parse(allRows[allRows.length - 1].date);
+  const cutoff = new Date(lastMs - 1826 * 86_400_000).toISOString().slice(0, 10);
+  const rows = allRows.filter((r) => r.date >= cutoff);
+  if (rows.length === 0) {
+    return allRows.map((r) => ({ ...r, rz_score: null, rq_score: null }));
+  }
+  const prefixLen = allRows.length - rows.length;
 
   // Track which positions have missing margin data (null or zero). These
   // positions will be forced to null in the output so the chart line breaks
@@ -92,7 +107,7 @@ export function computeMarginScores(rows: MarginRowInput[]): MarginScoreRow[] {
   // Percentile clip
   const rzClipped = percentileClip(rzPlot, 0.5, 99.5);
   const rqClipped = percentileClip(rqPlot, 0.5, 99.5);
-  return rows.map((r, i) => ({
+  const scored = rows.map((r, i) => ({
     date: r.date,
     rz_balance: r.rz_balance,
     rq_balance_amt: r.rq_balance_amt,
@@ -101,4 +116,16 @@ export function computeMarginScores(rows: MarginRowInput[]): MarginScoreRow[] {
     rz_score: rzMissing[i] ? null : rzClipped[i],
     rq_score: rqMissing[i] ? null : rqClipped[i],
   }));
+  // rows before the cap carry null scores (the pool they referenced is
+  // gone) so the chart's overlay starts at the cap
+  const prefix = prefixLen > 0
+    ? allRows.slice(0, prefixLen).map((r) => ({
+        date: r.date,
+        rz_balance: r.rz_balance,
+        rq_balance_amt: r.rq_balance_amt,
+        rz_score: null,
+        rq_score: null,
+      }))
+    : [];
+  return [...prefix, ...scored];
 }

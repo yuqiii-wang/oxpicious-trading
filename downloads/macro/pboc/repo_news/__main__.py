@@ -7,6 +7,12 @@ inline-``__main__`` body is its ``run()`` (argparse moved to
 CSV-cycle functions became methods with unchanged bodies; the pure body/
 instrument parsers, the Chinese-date coercion helpers and every constant
 stay module-level.
+
+Trend/archive split (2026-12-17): the default window is the TREND window
+``(today - ARCHIVE_RECENT_YEARS, today]`` — the latest missing dates; the
+deep history ``[range.start, today - ARCHIVE_RECENT_YEARS]`` is the once
+archive's (``downloads.macro.pboc.repo_news.archive``). The range resolves
+from the ``static.download_range`` row ``'archive'``.
 """
 from __future__ import annotations
 
@@ -25,11 +31,11 @@ from bs4 import BeautifulSoup
 
 from downloads._common import (
     COMMON_BASE_HEADERS,
-    DEFAULT_START_DATE,
     EMPTY_MARKER_RETRY_DAYS,
     RE_DATEKEY_YYYYMMDD_DASH,
     AntiBotProxy,
     DownloadJob,
+    load_archive_range,
     setup_logger,
     resolve_out_dir,
     parse_date_window,
@@ -893,7 +899,11 @@ class PbocRepoNewsDownload(DownloadJob):
         """CLI surface — restores the former inline-``__main__`` options
         (the DownloadJob template owns parsing; ``run()`` reads them)."""
         parser.add_argument("--start-date", type=str, default=None,
-                            help="Download window start (YYYY-MM-DD; default 2020-01-01)")
+                            help="Download window start (YYYY-MM-DD; default the "
+                                 "trend window start — today - ARCHIVE_RECENT_YEARS "
+                                 "+ 1 day, resolved from the static.download_range "
+                                 "'archive' row; the deep history is the once "
+                                 "archive's downloads.macro.pboc.repo_news.archive)")
         parser.add_argument("--end-date", type=str, default=None,
                             help="Download window end (YYYY-MM-DD; default the last business day)")
         parser.add_argument("--convert-csv", action="store_true", default=True,
@@ -1328,13 +1338,16 @@ class PbocRepoNewsDownload(DownloadJob):
         convert_csv: bool = True,
         build_csv: bool = True,
         rescan: bool = False,
+        service: str = SERVICE,
     ) -> dict:
         """One fetch cycle. The default is the missing-dates walk: the
         window's business days minus the dates a REAL file or a CONFIRMED
         marker holds, list pages stopped at the oldest missing date, every
         detail fetch skipped for an announcement already on disk (slug).
         ``rescan`` walks the whole window instead (the repair for holes the
-        date cache hides)."""
+        date cache hides). ``service`` names the identity the AntiBotProxy
+        resolves its pacing row under (the once archive passes its own so
+        its external_request_config row paces the deep walk)."""
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "pboc_repo_news", out_root)
 
         if start_date is None and years is not None:
@@ -1345,7 +1358,14 @@ class PbocRepoNewsDownload(DownloadJob):
             )
         else:
             if start_date is None:
-                start_date = DEFAULT_START_DATE
+                # TREND half (trend/archive split 2026-12-17): the default
+                # window is the trend window (today - ARCHIVE_RECENT_YEARS,
+                # today] — the latest missing dates; the deep history
+                # [range.start, today - ARCHIVE_RECENT_YEARS] is the once
+                # archive's (downloads.macro.pboc.repo_news.archive). The
+                # range resolves from the static.download_range row
+                # 'archive'.
+                start_date = load_archive_range().recent_start().isoformat()
             _start, _end = parse_date_window(
                 end_date=end_date,
                 start_date=start_date,
@@ -1362,8 +1382,9 @@ class PbocRepoNewsDownload(DownloadJob):
         stats = RunStats()
 
         # Pacing + anti-bot toggles from the service's external_request_config
-        # JSON row (sleep_sec=5, sleep_jitter=0.5, host tracking ON).
-        proxy = AntiBotProxy(service=SERVICE)
+        # JSON row (sleep_sec=5, sleep_jitter=0.5, host tracking ON); the
+        # once archive passes its own identity for its row.
+        proxy = AntiBotProxy(service=service)
 
         prefixes = [CATEGORY_CONFIGS[c]["file_prefix"] for c in categories]
         now = datetime.now()

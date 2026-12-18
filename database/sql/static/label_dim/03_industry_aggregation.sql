@@ -3,7 +3,8 @@
 --
 --  How constituents are aggregated / ranked / pooled in the industry
 --  analytics. Owning tables: analysis.industry_hypes_and_drains /
---  _seasonal (weighting, rank_side), stats.industry_basic_stats,
+--  _seasonal (weighting, rank_side), stats.industry_basic_stats
+--  (pool_size, aggregation_src),
 --  analysis.industry_correlations / industry_etf_contribution,
 --  analysis_composites.industry_corr_benchmark_offsets (pool_size),
 --  analysis.pair_pct_change_ratios (pair_grain),
@@ -53,4 +54,13 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('stock_change_bucket',  8, '5~7.5%',       8),
     ('stock_change_bucket',  9, '7.5~12.5%',    9),
     ('stock_change_bucket', 10, '12.5~17.5%',  10),
-    ('stock_change_bucket', 11, '>=17.5%',     11);
+    ('stock_change_bucket', 11, '>=17.5%',     11),
+    -- aggregation_src: which member universe a stats.industry_basic_stats
+    -- row aggregates (code order is SEMANTIC index -> etf -> stock -> all,
+    -- mirroring pool_size's union-code-last convention); sort_order keeps
+    -- the Margin Trends category presentation order (all / etf / stock —
+    -- the pre-existing MarginCategory chip order; index is reserved)
+    ('aggregation_src', 0, 'index', 3),
+    ('aggregation_src', 1, 'etf',   1),
+    ('aggregation_src', 2, 'stock', 2),
+    ('aggregation_src', 3, 'all',   0);

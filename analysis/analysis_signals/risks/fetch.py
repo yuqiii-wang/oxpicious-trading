@@ -52,7 +52,7 @@ import pandas as pd
 
 from _common.build_commons import rec_cols
 from _common.df_utils import epoch_col_to_dt64
-from _common.sql_views import render_sql_view
+from _common.sql_views import frag, render_sql_view
 from analysis.analysis_signals.risks import config
 from analysis.analysis_signals.valuation.fetch import (
     EVAL_COLUMNS,
@@ -66,6 +66,16 @@ _EVAL_VIEW_ROOT = "analysis/analysis_signals/risks/evaluation/"
 _MARGIN_VIEWS: dict[str, str] = {
     "industry": "margin_industry",
     "exchange": "margin_exchange",
+}
+
+#: The TREND risk type's close table per sec_type — the base-stats table
+#: the trend classification rides (a SQL FRAGMENT arg of the
+#: trend_monotone_source view; analysis.trend_days classifies exactly
+#: these scopes).
+_CLOSE_TABLES: dict[str, str] = {
+    "index": "stats.index_basic_stats",
+    "etf": "stats.etf_basic_stats",
+    "stock": "stats.stock_basic_stats",
 }
 
 
@@ -111,6 +121,22 @@ class RiskSources:
             ["code", "date", "close"], codes=list(codes),
             sec_type=config.SEC_TYPE_CODES[sec_type],
             window=window)
+
+    async def fetch_trend_monotone(self, sec_type: str,
+                                   codes: Sequence[str]) -> pd.DataFrame:
+        """The TREND risk type's (risk_type 2, 2026-12-16) source frame —
+        [code, date, close, trend]: the scope's per-date closes joined to
+        its analysis.trend_days classification (the step folds the
+        direction legs' monotonicity off these; full history per code —
+        the leg runs and the trailing rank kernel each need the code's
+        whole trailing context). The close table is the sec_type's own
+        base-stats table (a fragment arg — never a parameter value)."""
+        close_table = frag(_CLOSE_TABLES[sec_type])
+        return await self._frame(
+            _VIEW_ROOT + "trend_monotone_source",
+            ["code", "date", "close", "trend"], codes=list(codes),
+            sec_type=config.SEC_TYPE_CODES[sec_type],
+            close_table=close_table)
 
     async def fetch_industry_universe(self) -> list[str]:
         """The INDUSTRY scope's data-defined margin universe — every

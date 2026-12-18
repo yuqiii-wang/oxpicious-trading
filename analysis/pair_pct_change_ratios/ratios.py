@@ -255,7 +255,7 @@ async def _fetch_industry_universe(conn) -> Set[str]:
 async def _plan_target_grid_dates(
     conn, read_conn, stride: int, grid_dates: List[datetime.date],
     *, force: bool, filtered: bool, universe: Set[str],
-    subjects: Sequence[str],
+    subjects: Sequence[str], archive: bool = False,
 ) -> List[datetime.date]:
     """Which dates this run must (re)materialize.
 
@@ -275,6 +275,15 @@ async def _plan_target_grid_dates(
     the chart is never up to a stride-interval stale; stride 20 ≈ a
     month); when the universe grew since the last run, the whole grid
     is re-targeted so the new industries get full history.
+    archive (--archive, user-directed 2026-12-16): EXACTLY the grid
+    dates missing for the stride — the mutable latest-grid refresh and
+    the off-grid LIVE frontier sample are staleness hedges, not missing
+    keys, and the stale off-grid purge never runs in this mode. The
+    stride walk itself stays the plan: it is already the FULL-HISTORY
+    key compare at the write grain (grid dates x pairs), which the
+    rendered comparison views cannot express against this target
+    (grain (pair, interval, date) on a stride subset; the walk is the
+    finer superset check).
 
     Grid dates with no subject-industry member close (A-share holidays
     carried by the cross-border-index global calendar) are dropped —
@@ -292,7 +301,8 @@ async def _plan_target_grid_dates(
     target = [d for d in grid_dates if d not in existing]
 
     # SRC reads (stats calendar + closes) — rides the lag-gated read conn
-    frontier = await fetch_calendar_frontier(read_conn)
+    frontier = None if archive else \
+        await fetch_calendar_frontier(read_conn)
     if frontier is not None and frontier > grid_dates[-1]:
         gap = await read_conn.fetchval(
             f"SELECT COUNT(DISTINCT date) FROM {SOURCE_TABLE} "
@@ -334,7 +344,7 @@ async def _plan_target_grid_dates(
 # ---------------------------------------------------------------------------
 async def run_pair_pct_change_ratios(
     conn, read_conn, *, force: bool = False, stride: int = INTERVAL_DAYS,
-    codes: Optional[Sequence[str]] = None,
+    codes: Optional[Sequence[str]] = None, archive: bool = False,
 ) -> None:
     """Materialize analysis.pair_pct_change_ratios on the stride grid.
 
@@ -351,6 +361,10 @@ async def run_pair_pct_change_ratios(
       codes: filtered mode — recompute ALL grid dates for these subject
         INDUSTRY ids only (UI refresh). None = the full industry
         universe.
+      archive: --archive run mode (user-directed 2026-12-16) — exactly
+        the missing grid dates for the stride, no mutable frontier
+        refresh, no stale off-grid purge; stored off-grid dates are
+        REPORTED (db-only), never deleted.
     """
     t0 = time.time()
     logger.info(f"\n[0/3] Resolving industry universes + stride grid "
@@ -381,13 +395,28 @@ async def run_pair_pct_change_ratios(
 
     target = await _plan_target_grid_dates(
         conn, read_conn, stride, grid_dates, force=force, filtered=filtered,
-        universe=universe, subjects=subjects,
+        universe=universe, subjects=subjects, archive=archive,
     )
     logger.info(f"    -> {len(subjects)} subject industries (= benchmark "
           f"universe) of {len(universe)}; markets "
           f"{', '.join(MARKET_BENCHMARKS)}; {len(target)} of "
           f"{len(grid_dates)} grid dates to materialize "
-          f"({'all' if len(target) == len(grid_dates) else 'incremental'})")
+          f"({'all' if len(target) == len(grid_dates) else 'archive' if archive else 'incremental'})")
+    if archive:
+        # --archive db-only report (user-directed 2026-12-16): dates the
+        # stride holds that the global grid does not (a re-strided or
+        # retired grid's leftovers) — REPORT ONLY, never deleted (the
+        # stale off-grid purge below does not run in this mode).
+        rows = await conn.fetch(
+            f'SELECT DISTINCT date FROM {TABLE} WHERE "interval" = $1 '
+            f"AND grain = {_GRAIN_INDUSTRY} "
+            "AND date IS NOT NULL", stride)
+        db_only = sorted({r["date"] for r in rows} - set(grid_dates))
+        if db_only:
+            logger.info(
+                "    -> [archive] %d off-grid date(s) stored for stride "
+                "%d (db-only, report-only): %s .. %s",
+                len(db_only), stride, db_only[0], db_only[-1])
     if not target:
         logger.info(f"    -> {TABLE} up to date; nothing to do.")
         await upsert_analysis_identity(
@@ -413,9 +442,12 @@ async def run_pair_pct_change_ratios(
     # Sample set = grid dates + the LIVE FRONTIER DATE when it is past
     # the last grid date (the mutable off-grid trailing sample — keeps
     # the chart current between grid dates; a stride of 20 trading days
-    # is otherwise up to a month stale at the right edge).
+    # is otherwise up to a month stale at the right edge). --archive
+    # skips it (user-directed 2026-12-16): exactly the missing grid
+    # dates, no frontier hedge.
     # SRC read (stats calendar) — rides the lag-gated read conn
-    frontier = await fetch_calendar_frontier(read_conn)
+    frontier = None if archive else \
+        await fetch_calendar_frontier(read_conn)
     sample_ns = grid_ns
     if frontier is not None and frontier > grid_dates[-1]:
         frontier_ns = np.asarray(

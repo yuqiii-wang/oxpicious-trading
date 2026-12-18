@@ -9,31 +9,31 @@ analysis.mov_ave_rsi row-for-row.
 =======================================================================
 
 For each (sec_type, code) and window W, rank_rsi_{W}days is the ordinal
-position of that date's rsi_{W}days WITHIN THE CODE'S OWN FULL RSI
-HISTORY (every date whose rsi_{W}days is non-null): rank 1 = the code's
-highest RSI reading ever for the window, N = the lowest. Ties break by
-earlier date (order of appearance — the build frame is date-sorted).
-Ranks are DENSE 1..N, so MAX(rank) per (sec_type, code, window) equals
-the count of ranked days and the UI's "top X%" cutoff is
-``rank <= ceil(X% * MAX(rank))``.
+position of that date's rsi_{W}days WITHIN THE CODE'S OWN TRAILING
+1260-ROW window (the 5y lookback cap, 2026-12-15; was the FULL RSI
+HISTORY — every date whose rsi_{W}days is non-null): rank 1 = the
+trailing window's highest RSI reading for the window, N = the lowest.
+Ties break by earlier date (order of appearance — the build frame is
+date-sorted). Ranks are DENSE 1..N, so MAX(rank) per (sec_type, code,
+window) equals the trailing window's ranked-day count and the UI's
+"top X%" cutoff is ``rank <= ceil(X% * MAX(rank))`` — unchanged, the
+distribution it cuts just narrows to the trailing 5y.
 
 A date's rank is NULL wherever its RSI is NULL (the first W-1 rows of a
 code's history — min_periods=W — plus fully-flat gain/loss windows),
 so the rank columns are nullable and the table mirrors mov_ave_rsi 1:1.
 
 =======================================================================
-  REBUILD SEMANTICS (ranks SHIFT — wholesale per sec_type)
+  REBUILD SEMANTICS (wholesale per sec_type — the convention)
 =======================================================================
 
-Every stored rank can shift whenever ANY new day's RSI lands anywhere in
-the code's history: a new reading re-ranks the whole distribution and
-moves every percentile denominator. Incremental per-date upserts would
-therefore update nearly every row on every run — the table is instead
-rebuilt WHOLESALE per sec_type on every run that recomputes RSI (the
-streaks precedent): DELETE the run's sec_type/code scope, recompute from
-the RSI step's already-computed full-history frame (no extra DB
-round-trip, and no recomputation of the recursive Wilder EWM), CSV-COPY
-insert, registry upsert.
+The TRAILING rank is causal (a new day's RSI never re-ranks an earlier
+row), but the table keeps its established WHOLESALE per-sec_type
+rebuild on every run that recomputes RSI (the streaks precedent):
+DELETE the run's sec_type/code scope, recompute from the RSI step's
+already-computed full-history frame (no extra DB round-trip, and no
+recomputation of the recursive Wilder EWM), CSV-COPY insert, registry
+upsert.
 
 Per-code semantics also keep the rebuild valid in --code single-code
 mode: a single code's ranks need only that code's own history (a
@@ -46,16 +46,15 @@ table is never rewritten on no-op runs.
   GPU LAYOUT (cudf.pandas)
 =======================================================================
 
-The rank is ONE whole-frame grouped pass per window, formulated to stay
-on the cudf fast path end-to-end: cuDF's ``groupby.rank`` rejects
-NaN-bearing value columns (NotImplementedError → CPU fallback), so the
-rank is built as sort + cumcount — a frame sort by
-(sec_type, code, value DESC, date ASC, NaN last) makes each
-(sec_type, code) group contiguous with its non-null values in rank
-order, ``groupby(...).cumcount()`` (GPU-native) numbers them 1..k, and
-a ``where(notna)`` masks the trailing NaN-value rows back to NaN. The
-result maps back positionally via the (unique) index labels — an
-assignment the proxy aligns by index, no host ndarrays anywhere.
+The sliding ordinal rank has NO cuDF-native form (cuDF's
+``groupby.rank`` rejects NaN-bearing value columns, and a sliding
+window rank has no grouped fast path at all), so the rank is ONE
+sanctioned HOST-NUMPY boundary per run:
+``_common.df_utils.trailing_ordinal_rank`` over the
+(sec_type, code, date)-sorted frame — per group the values unwrap
+once and the counts come off a boolean comparison grid (t-blocks x
+window slices; the probe temp_scripts/trailing_rank_probe_2026-12-15
+brute-force-verified the dense / earlier-ties / NaN-skip semantics).
 Ties break by earlier date (the explicit date-ASC sort key — identical
 to pandas rank(method="first") on the date-sorted frame).
 
@@ -75,8 +74,9 @@ import numpy as np
 import pandas as pd
 
 from _common.db_commons import chunked_purge_async, csv_copy_frame_chunked_async
-from _common.df_utils import host_array, host_unique
+from _common.df_utils import host_array, host_unique, trailing_ordinal_rank
 from _common.labels import SEC_TYPE_LABEL
+from _common.lookback import MAX_LOOKBACK
 from analysis._common import upsert_analysis_identity
 from analysis.mov_ave_spread._common.steps import sec_type_code
 from analysis.mov_ave_spread.steps.rsi import RSI_WINDOWS
@@ -99,15 +99,17 @@ RSI_RANKS_COLUMNS = [
 RSI_RANKS_DESCRIPTION = (
     "Per-code RSI history ranks (ETF + Index + Stock). For each security "
     "and date, the ordinal rank of each Wilder RSI window (rsi_3days .. "
-    "rsi_60days) WITHIN THE CODE'S OWN FULL RSI HISTORY: rank 1 = the "
-    "code's highest RSI reading for the window, N = the lowest, earlier "
-    "date wins ties; ranks are dense 1..N so MAX(rank) per (code, window) "
-    "is the count of ranked days and a top-X% cutoff is rank <= ceil(X% * "
-    "MAX(rank)). Rank columns are NULL wherever that window's RSI is NULL "
-    "(before min_periods=W / flat windows). Mirrors analysis.mov_ave_rsi "
-    "row-for-row and is rebuilt WHOLESALE per sec_type on every run that "
-    "recomputes RSI (a new day's RSI can re-rank the code's whole "
-    "history, so incremental upserts would update nearly every row)."
+    "rsi_60days) WITHIN THE CODE'S OWN TRAILING 1260-ROW (5y lookback "
+    "cap, 2026-12-15; was the FULL RSI HISTORY) window ending at it: "
+    "rank 1 = the trailing window's highest RSI reading, ties break to "
+    "the earlier date; ranks are dense 1..N so MAX(rank) per (code, "
+    "window) is the trailing window's ranked-day count and a top-X% "
+    "cutoff is rank <= ceil(X% * MAX(rank)). Rank columns are NULL "
+    "wherever that window's RSI is NULL (before min_periods=W / flat "
+    "windows). Mirrors analysis.mov_ave_rsi row-for-row and is rebuilt "
+    "WHOLESALE per sec_type on every run that recomputes RSI (the "
+    "established rebuild convention; the trailing rank itself is "
+    "causal)."
 )
 
 # Rows per CSV COPY chunk left at the helper's default (the 100K-row
@@ -123,21 +125,23 @@ RSI_RANKS_DESCRIPTION = (
 def compute_rsi_ranks(df: pd.DataFrame) -> pd.DataFrame:
     """Add rank_rsi_{W}days columns for the 6 Wilder windows.
 
-    Per (sec_type, code): ordinal rank of each date's rsi_{W}days within
-    the code's own non-null RSI history — rank 1 = highest RSI, ties
-    break by earlier date, NaN (unranked) where the window's RSI is NaN.
+    Per (sec_type, code): the dense ordinal rank of each date's
+    rsi_{W}days within the code's TRAILING 1260-row (5y lookback cap,
+    2026-12-15; was the full RSI history) window ending at it — rank 1
+    = the window's highest RSI, ties break by earlier date, NaN
+    (unranked) where the window's RSI is NaN.
 
-    Formulated as sort + cumcount (see the module docstring's GPU layout
-    section): cuDF's groupby.rank rejects NaN-bearing columns, so each
-    window's rank is one frame sort (groups contiguous, values
-    descending, date ascending among ties, NaN last) + one GPU-native
-    groupby.cumcount + a where(notna) mask, assigned back by index
-    labels.
+    HOST-NUMPY BOUNDARY (see the module docstring's GPU layout
+    section): the sliding ordinal rank has no cuDF-native form —
+    ``_common.df_utils.trailing_ordinal_rank`` over the one
+    (sec_type, code, date)-sorted frame, one boolean comparison grid
+    per (window, group-block).
 
     Args:
       df: frame carrying (sec_type, code, date, rsi_{W}days) — the RSI
-          step's FULL per-code history frame (compute_rsi output) with a
-          unique default index.
+          step's FULL per-code history frame (compute_rsi output),
+          sorted by (sec_type, code, date), with a unique default
+          index.
 
     Returns:
       A NEW frame with only the rank-relevant columns (sec_type, code,
@@ -150,20 +154,19 @@ def compute_rsi_ranks(df: pd.DataFrame) -> pd.DataFrame:
     rsi_cols = [f"rsi_{w}days" for w in RSI_WINDOWS]
     base = df[["sec_type", "code", "date", *rsi_cols]].copy()
     grp = ["sec_type", "code"]
+    codes = host_array(base["code"])
+    secs = host_array(base["sec_type"])
+    change = np.empty(len(base), dtype=bool)
+    change[0] = True
+    if len(base) > 1:
+        np.logical_or(secs[1:] != secs[:-1], codes[1:] != codes[:-1],
+                      out=change[1:])
+    group_starts = np.flatnonzero(change)
     for w, col in zip(RSI_WINDOWS, rsi_cols):
-        ordered = base.sort_values(
-            [*grp, col, "date"],
-            ascending=[True, True, False, True],
-            na_position="last",
-        )
-        rk = ordered.groupby(grp, sort=False).cumcount() + 1
-        # Cast to float64 BEFORE the where: cudf's where on an int64
-        # column builds an int64-with-NULLs column, and every later
-        # to_numpy on it logs a cast fallback — float64 carries NaN
-        # natively (na_option="keep" semantics).
-        base[f"rank_rsi_{w}days"] = (
-            rk.astype("float64").where(ordered[col].notna())
-        )
+        values = host_array(
+            base[col].to_numpy(dtype="float64", na_value=np.nan))
+        base[f"rank_rsi_{w}days"] = trailing_ordinal_rank(
+            values, group_starts, MAX_LOOKBACK.rows)
     return base
 
 

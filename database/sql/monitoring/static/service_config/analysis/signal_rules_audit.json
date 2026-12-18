@@ -1,0 +1,14 @@
+{
+  "service": "analysis.signal_rules_audit",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "monthly",
+  "dependent_prev_task": [],
+  "priority": 50,
+  "schedule": "monthly pass on the 1st in the nightly chain (analysis_monthly steps 3-5, after the valuation monthly review and the analysis-signal rules review — a rules-adjusted family's rebuilt history is what gets audited by then; the arrangement's calendar-monthly boundary runs it on the first trading night at/after and keeps it due nightly until it succeeds). Scope: step 3 index --balance, step 4 etf, step 5 stock (2026-12-16, user-directed 'set up Signal Rules Audit as a monthly task ... include them all and refactor'; monthly scope index + etf + stock, balance ladder on index — user-confirmed).",
+  "notes": "The SIGNAL RULES AUDIT (2026-12-16 refactor, user-directed 'study that there more signal rules and continuous valuation and risk to evaluate, as well as compounding, need to include them all and refactor to design the signal rules audit'): per YEAR per family census + pairwise overlap (population: history_signals' standalone trading tier UNION the custom tier's positive fires — signal_type 20, the -150bp no-action marks out), the CONTINUOUS valuation/risk per-year audits (valuation_audit / risk_audit — the month-end forecast runs' side balance cheap/expensive · high/low and their side separation over complete windows, per target and horizon), and the COMPOUNDING axis's current-state census (signal_compounding_audit + signal_compounding_pairs_audit — co-fire twins beside their plain bearers, the twins' latest snapshots, the pair rules' with/without lifts, the options co-fire window pairs). --balance (index step) rebuilds the buy/sell SIDE-BALANCE ladder (signal_side_balance, whole-universe current-state, ~2-3 min per swept family). Incremental: complete years compute once, the trailing + grace years recompute every run, stale event-less periods purge; --force truncates the scope's rows in ALL seven audit tables; --archive is a declared no-op (the tables key on year aggregates, a (date, code) compare cannot decide anything). The UI refresh button (POST /api/analysis/signals-audit/run) runs the SAME module on demand — its py-runner path and this chain step are interchangeable; a mid-month chain rerun recomputes only the trailing + grace years plus the current-state steps. The module self-registers (DataAnalysis.execute()'s autoregister) — the arrangement's monthly calendar verdict reads this service's monitor.service_audit row; without a registered run the step would read as due every night.",
+  "source_ref": "scripts/orchestration/analysis_monthly.json",
+  "updated_at": "2026-12-16T00:00:00.000000+00:00"
+}

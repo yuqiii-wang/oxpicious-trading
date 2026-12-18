@@ -497,8 +497,9 @@ def load_bse_index_history(verbose: bool = True,
                            code_filter: str | None = None) -> list:
     """Load BSE index daily history CSVs (temps/bse_index_archive) — 北证50
     (899050) and 北证专精特新 (899601), downloaded from each index's own
-    kline endpoint by ``downloads.index.bse.archive`` (serves both the
-    historical archive and the daily trend). See
+    kline endpoint by the daily ``downloads.index.bse`` trend process
+    (trend/archive split 2026-12-17 — the once
+    ``downloads.index.bse.archive`` is the history seed). See
     ``_load_csindex_schema_history`` for the shared load contract.
     """
     return _load_csindex_schema_history(

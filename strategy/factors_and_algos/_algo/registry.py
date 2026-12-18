@@ -25,13 +25,12 @@ from strategy.factors_and_algos._algo.base import AlgoBase
 ALGO_REGISTRY: dict[str, str] = {
     "macd": "strategy.factors_and_algos.macd",
     # The ORACLE mode (2026-11-19): the hindsight local-min/max pivot
-    # tier (analysis.oracle_signals source, swing-proportional
-    # confidence; see _oracle/algo.py's docstring). Its former
-    # dedicated optimizer is DEMISED (2026-11-21) and the weight-matrix
-    # trainer (2026-12-10) rejects oracle — it trains mixed portfolios
-    # of at least two signal families, and oracle is never blended — so
-    # this registry entry (dedicated fetch + reason phrasing) stays the
-    # mode's ONLY footprint outside its package.
+    # tier (analysis.oracle_signals source, each pivot at the analysis
+    # tier's gap-proportional favorable-move grade). A SOLO mode with its
+    # own isolated module set — signals / model config / trainer
+    # (``_oracle``; see ``SOLO_ALGOS`` below) — so this registry entry
+    # (dedicated fetch + reason phrasing) stays the mode's ONLY footprint
+    # outside its package.
     "oracle": "strategy.factors_and_algos._oracle",
     # The CUSTOM rules tier (2026-12-13, user-directed "add custom signal
     # to gate kernel"): the Analysis Signals "Custom" page's fires. A
@@ -65,6 +64,45 @@ ALGO_ABBR: dict[str, str] = {
 #  DEFAULT_ALGO — the algo used when --algo is omitted from the CLI
 # ---------------------------------------------------------------------------
 DEFAULT_ALGO: str = "macd"
+
+
+# ---------------------------------------------------------------------------
+#  SOLO_ALGOS — name → the dotted path of the module that TRAINS it, for
+#  the algos that are a MODE of their own (2026-12-14, user-directed
+#  "explicitly isolate the signals and model config and training
+#  optimization in implementation as diff module to ensure no
+#  intervention").
+#
+#  A solo algo is never blended with a signal family and is never trained
+#  by the kernel trainer: its signals, its model config and its training
+#  optimization live in their own package. The run / train parsers read
+#  THIS declaration — the one place a mode's isolation is stated — never
+#  a hardcoded name.
+# ---------------------------------------------------------------------------
+SOLO_ALGOS: dict[str, str] = {
+    # The hindsight oracle: strategy/factors_and_algos/_oracle —
+    # signals.py (the pickup of analysis.oracle_signals), config.py (the
+    # model config), train/ (its exhaustive trainer).
+    "oracle": "strategy.factors_and_algos._oracle.train",
+}
+
+
+def solo_conflict(names) -> str | None:
+    """The first solo algo in ``names`` that rides beside another name
+    — None when the selection is a legal one (a solo algo alone, or no
+    solo algo at all)."""
+    listed = list(names)
+    for name in listed:
+        if name in SOLO_ALGOS and len(listed) > 1:
+            return name
+    return None
+
+
+def solo_trainer_of(name: str) -> str | None:
+    """The dotted module path that trains ``name`` when it is a solo
+    mode, else None (a signal family is trained by the kernel trainer
+    over its portfolio)."""
+    return SOLO_ALGOS.get(name)
 
 
 def register_algo(name: str, dotted_path: str) -> None:
@@ -122,7 +160,10 @@ __all__ = [
     "ALGO_REGISTRY",
     "ALGO_ABBR",
     "DEFAULT_ALGO",
+    "SOLO_ALGOS",
     "register_algo",
     "get_algo",
     "short_name",
+    "solo_conflict",
+    "solo_trainer_of",
 ]

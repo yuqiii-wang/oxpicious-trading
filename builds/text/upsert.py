@@ -37,30 +37,51 @@ bulk helpers already wrap):
                           corpus is small and answers can be rewritten /
                           soft-deleted in place); skipped while no Q&A was
                           written since the last rewrite.
+  6. text.keyword_taxonomy_state — per source, the taxonomy fingerprint
+                          under which the run derived (or carried) every
+                          in-scope article. An unchanged article skips the
+                          extraction while its source's stamp equals the
+                          current fingerprint (builds.text.keywords
+                          .ArticleTagger); a missing / different stamp
+                          re-derives the source and re-keywords ALL its
+                          articles — the keyword-seeded-later case the
+                          word_count proxy cannot see.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime
 import hashlib
 import logging
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Sequence, Tuple
 
 from _common.build_commons import copy_insert_async
+from _common.db_commons import DEFAULT_CHUNK_PAUSE_S, analyze_tables_async
 from _common.sql_views import render_sql_view
-from _common.sql_writes import render_sql_write
+from _common.sql_writes import load_sql_write, render_sql_write
 from _common.tokenization import SearchIndexer
 
 from builds.text.data_definitions import ArticleWritePlan
 
 logger = logging.getLogger(__name__)
 
-# Kept aligned with database/sql/text/news.sql — the build only writes
-# rows; schema changes belong to the DDL files.
+# Kept aligned with database/sql/text/*.sql — the build only writes rows;
+# schema changes belong to the DDL files.
 NEWS_TABLE = "text.news"
 KEYWORDS_TABLE = "text.news_keywords"
 COMMENTS_TABLE = "text.news_comments"
+TAXONOMY_STATE_TABLE = "text.keyword_taxonomy_state"
+# Sentinel source key in text.keyword_taxonomy_state tracking non-file-loader
+# text.news rows (Q&A / online_search_summary web-reference articles).
+EXTERNAL_SOURCES_STAMP = "__external__"
 # Aligned with database/sql/text/llm/12_llm_qa_keywords.sql.
 QA_KEYWORDS_TABLE = "llm.llm_qa_keywords"
+
+# Article batch size for chunked DELETE+COPY in refresh_keyword_rows (~60-75k
+# keyword rows/chunk, well below DEFAULT_COMMIT_CHUNK_ROWS so WAL advances
+# smoothly on taxonomy re-derives and backfills; small daily runs stay 1 chunk).
+KEYWORD_REFRESH_ARTICLE_CHUNK = 2500
+KEYWORD_ANALYZE_THRESHOLD = 100_000
 
 NewsKey = Tuple[str, str, datetime.date]
 
@@ -145,25 +166,54 @@ class TextUpsert:
         self,
         articles: List[Tuple[int, Dict[str, Any]]],
     ) -> int:
-        """Replace keyword rows of *articles*: delete per news_id, insert fresh."""
+        """Replace keyword rows of *articles*: chunked delete + COPY per batch."""
         if not articles:
             return 0
-        news_ids = [nid for nid, _ in articles]
-        delete = render_sql_write(
-            "builds/text/upsert/news_keywords/delete_of_articles", news_ids)
-        await self.conn.execute(delete.sql, *delete.params)
-        all_rows: List[Dict[str, Any]] = []
-        for nid, row in articles:
-            all_rows.extend(build_keyword_rows(nid, row))
-        if all_rows:
-            # Conflict-free by construction: the DELETE above emptied every
-            # touched news_id's rows and build_keyword_rows emits one row per
-            # distinct keyword per article (dict keys) — no in-batch or stored
-            # PK can collide, so the rows take the COPY fast path.
-            await copy_insert_async(self.conn, KEYWORDS_TABLE, all_rows)
+        total_written = 0
+        for start in range(0, len(articles), KEYWORD_REFRESH_ARTICLE_CHUNK):
+            if start > 0:
+                await asyncio.sleep(DEFAULT_CHUNK_PAUSE_S)
+            batch = articles[start : start + KEYWORD_REFRESH_ARTICLE_CHUNK]
+            news_ids = [nid for nid, _ in batch]
+            delete = render_sql_write(
+                "builds/text/upsert/news_keywords/delete_of_articles", news_ids)
+            await self.conn.execute(delete.sql, *delete.params)
+            batch_rows: List[Dict[str, Any]] = []
+            for nid, row in batch:
+                batch_rows.extend(build_keyword_rows(nid, row))
+            if batch_rows:
+                # Conflict-free by construction: the DELETE above emptied every
+                # touched news_id's rows and build_keyword_rows emits one row per
+                # distinct keyword per article (dict keys) — COPY fast path.
+                await copy_insert_async(self.conn, KEYWORDS_TABLE, batch_rows)
+                total_written += len(batch_rows)
+        if total_written >= KEYWORD_ANALYZE_THRESHOLD:
+            await analyze_tables_async(self.conn, [KEYWORDS_TABLE])
         logger.info("    [DB] keyword rows rewritten for %d articles "
-                    "(%d rows)", len(articles), len(all_rows))
-        return len(all_rows)
+                    "(%d rows)", len(articles), total_written)
+        return total_written
+
+    async def fetch_external_keyword_candidates(
+        self,
+        loader_sources: Sequence[str],
+        *,
+        only_missing: bool,
+    ) -> List[Dict[str, Any]]:
+        """Non-empty text.news rows outside *loader_sources* (Q&A / web refs).
+
+        ``only_missing=True`` fetches only rows with no text.news_keywords
+        entry (newly stored refs, placeholder-to-content upgrades, plus any
+        zero-hit residual); ``only_missing=False`` fetches every non-empty
+        external row (first backfill, taxonomy change, or --force).
+        """
+        view_name = (
+            "builds/text/upsert/news_keywords/external_news_missing"
+            if only_missing else
+            "builds/text/upsert/news_keywords/external_news_all"
+        )
+        view = render_sql_view(view_name, loader_sources=list(loader_sources))
+        rows = await self.conn.fetch(view.sql, *view.params)
+        return [dict(r) for r in rows]
 
     # ----------------------------------------------------------------------------
     # 3. llm.llm_qa_keywords (the QA corpus's keyword audit)
@@ -216,13 +266,56 @@ class TextUpsert:
         return len(kw_rows)
 
     # ----------------------------------------------------------------------------
+    # 3b. text.keyword_taxonomy_state (the per-source taxonomy stamps)
+    # ----------------------------------------------------------------------------
+    async def fetch_keyword_fingerprints(self) -> Dict[str, str]:
+        """{source: fingerprint} — the taxonomy each source's in-scope
+        articles were last derived under. Empty when nothing is stamped or
+        the table does not exist yet (a fresh install before its DDL): the
+        caller then derives every article, as before the stamps."""
+        try:
+            view = render_sql_view(
+                "builds/text/upsert/keyword_taxonomy_state/stored_fingerprints")
+            rows = await self.conn.fetch(view.sql, *view.params)
+        except Exception as exc:  # noqa: BLE001 — an unreadable stamp is never fatal
+            logger.warning(
+                "    [DB] %s unreadable (%s: %s) — deriving every article "
+                "(run database/sql/text/keyword_taxonomy_state.sql)",
+                TAXONOMY_STATE_TABLE, type(exc).__name__, exc)
+            return {}
+        return {r["source"]: r["fingerprint"] for r in rows}
+
+    async def store_keyword_fingerprints(
+        self, fingerprints: Mapping[str, str],
+    ) -> int:
+        """Stamp each source with the fingerprint its in-scope articles were
+        just derived (or carried) under. Returns the number of sources
+        stamped; 0 when there is nothing to stamp or the table does not
+        exist — an unstamped source is simply re-derived by the next run."""
+        if not fingerprints:
+            return 0
+        try:
+            sql = load_sql_write(
+                "builds/text/upsert/keyword_taxonomy_state/store_fingerprints")
+            await self.conn.executemany(sql, list(fingerprints.items()))
+        except Exception as exc:  # noqa: BLE001 — fail-soft like the matview refresh
+            logger.warning(
+                "    [DB] %s not stamped (%s: %s) — the next run re-derives "
+                "(run database/sql/text/keyword_taxonomy_state.sql)",
+                TAXONOMY_STATE_TABLE, type(exc).__name__, exc)
+            return 0
+        return len(fingerprints)
+
+    # ----------------------------------------------------------------------------
     # 4. today_industry_change
     # ----------------------------------------------------------------------------
     async def fetch_industry_stats_rows(self) -> List[Any]:
-        # pool_size filters by its static.label_dim SMALLINT code (3 = 'all').
+        # pool_size / aggregation_src filter by their static.label_dim
+        # SMALLINT codes (3 = 'all' — the composite row).
         return await self.conn.fetch(
             f'SELECT industry_id, date, mean_close '
-            f'FROM stats.industry_basic_stats WHERE pool_size = 3')
+            f'FROM stats.industry_basic_stats '
+            f'WHERE pool_size = 3 AND aggregation_src = 3')
 
     async def apply_today_industry_change(
         self,
@@ -325,6 +418,7 @@ def plan_article_writes(
     rows: List[Dict[str, Any]],
     pre_existing: Dict[NewsKey, Dict[str, Any]],
     force: bool,
+    rekeyword_sources: FrozenSet[str] = frozenset(),
 ) -> ArticleWritePlan:
     """What this run writes for *rows*, decided from the stored state.
 
@@ -337,6 +431,13 @@ def plan_article_writes(
     industry_id drive the extraction). A stored article whose content
     changed is re-indexed even though its tsvector exists — the indexer's
     IS NULL guard would otherwise keep the stale vector.
+
+    *rekeyword_sources* names the sources whose stored keyword rows
+    predate the current taxonomy (text.keyword_taxonomy_state): every
+    in-scope article of such a source gets its keyword rows rewritten,
+    unchanged content or not — an equal word_count says the CONTENT did
+    not move, never that the seeded vocabulary did not. --force covers
+    them all.
 
     Returns the parsed rows grouped by work; pair the keyword set with its
     news_ids via map_news_ids after the upsert.
@@ -379,8 +480,13 @@ def plan_article_writes(
             and (cur["url"] or None) == (r.get("url") or None)
             and cur["votes"] == r.get("votes")
         )
+        # A source stamped under another taxonomy: its stored keyword rows
+        # predate the current vocabulary — rewrite them whatever the
+        # content proxy says.
+        rekeyword = r["source"] in rekeyword_sources
         upsert_needed = force or not (same_words and same_meta)
-        keywords_needed = force or not (same_words and same_industry)
+        keywords_needed = (
+            force or rekeyword or not (same_words and same_industry))
         if upsert_needed:
             upsert_rows.append(r)
         if keywords_needed:

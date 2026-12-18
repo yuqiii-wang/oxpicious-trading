@@ -40,8 +40,13 @@
           AND p.open_gap_pct IS NOT NULL
           AND p.ret_pct IS NOT NULL
           AND v.x IS NOT NULL
+          -- the 5y lookback cap (2026-12-15): the pooled corr / sign
+          -- counts read the trailing 5y of the index's own latest row
+          AND p.date >= (SELECT max(p2.date) - interval '5 years'
+                         FROM analysis.macro_overnight_passthrough p2
+                         WHERE p2.code = p.code)
     ), s AS (
-        -- per driver over the whole history (half NULL) and per half-year
+        -- per driver over the 5y window (half NULL) and per half-year
         SELECT driver_no,
                driver,
                half,

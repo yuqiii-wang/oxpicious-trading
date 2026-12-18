@@ -1,34 +1,44 @@
 """CLI entry: ``python -m strategy.forecast_next_day``.
 
-The ±kσ next-day scenario forecast (see the package docstring). Per
-code: the trailing-20d σ of daily returns projects six next-day closes;
-each scenario evaluates the active rule cells of the scenario-evaluable
-families against the synthetic close and registers the fired signals
-(the summary row + one row per fired cell) into
-strategy.forecast_next_day.
+The ±kσ next-day SCENARIO DECISION (see the package docstring). Per
+code: the trailing-20d σ of daily returns projects six next-day closes
+and each scenario records what the NIGHTLY SINGLETON STRATEGY would
+decide under it — the strategy's own signal path (the picked-up family
+events of the synthetic day → the kernel blend with the code's resolved
+kernels → the engine's execution gate), with the constituent factors
+and the model config it was made under — into strategy.forecast_next_day.
 
-Incremental by default: a code whose registered anchor already matches
-its OHLCV horizon is skipped (reads filter on the target table's PK);
-``--force`` purges the run's scope and regenerates. The AUTO-LINK
-(strategy_link.StrategyFreshness) spawns the nightly strategy run
-first when its latest active run is behind the bar horizon —
-``--skip-strategy`` opts out (the tier ordering usually made it fresh
-already).
+This is the standalone pass — the nightly tier's safety-net pass and
+the Strategy → Forecast page's Run Forecast button. The primary writer
+is the singleton run's own tail hook (``sync.ForecastSyncRunner``):
+every ``strategy.singleton_trading`` run of the nightly portfolio
+decides its scope's scenarios right after its risks. Both drive the ONE
+``ForecastService``.
+
+Incremental by default: a code whose registered anchor IS its current
+anchor and whose decision rows were made under the code's current model
+config is skipped (a new bar, a legacy row or a retrain re-forecasts
+it); ``--force`` purges the run's scope and regenerates.
+
+ARCHIVE MODE (2026-12-16, user-directed; default off) — ``--archive``
+compares the source-of-record frontier (the gate families' event dates
+in ``analysis_signals.history_signals``) against the registered anchors
+in ``strategy.forecast_next_day`` (``strategy.forecast_next_day
+.archive``) and defeats the anchor-current skip for exactly the plan's
+stale codes. Db-only registered anchors are reported, never deleted.
+Mutually exclusive with ``--force`` (exit 2).
 
 SCOPE IS AN ARGUMENT (never a constant here): ``--sec-type`` (index by
 default) x ``--codes`` — no ``--codes`` = the sec_type's FULL universe
 (every code with a close row, resolved at run time: the nightly / dev
-scope since 2026-11-29 — before, the module defaulted to the 10 study
-indices); ``--codes test`` = the named test scope; ``--codes A B`` =
-explicit codes (``_common.code_scope.CodeScope``).
+scope since 2026-11-29); ``--codes test`` = the named test scope;
+``--codes A B`` = explicit codes (``_common.code_scope.CodeScope``).
 
 The :class:`ForecastNextDayPipeline` entry class (a
 :class:`StrategyPipeline` subclass) owns the runtime + connection
-lifecycle; the per-code forecast is ``ForecastService``
-(``strategy.forecast_next_day.sync``) — the one implementation, shared
-with the singleton run's hook (``ForecastSyncRunner``, 2026-12-14). Bootstrap-first layout: the
-runtime setup runs before this module's analysis-importing imports
-(values/evaluation pull the analysis configs).
+lifecycle. Bootstrap-first layout: the runtime setup runs before this
+module's analysis-importing imports (the forecast service pulls the
+strategy collector and the analysis configs).
 """
 from __future__ import annotations
 
@@ -36,8 +46,8 @@ import logging
 from pathlib import Path
 
 # Runtime bootstrap — pre-check → silence warnings → cudf.pandas hook →
-# UTF-8 stdout. MUST run before the analysis imports below (they pull
-# pandas through the config/fetch modules; the hook patches first).
+# UTF-8 stdout. MUST run before the strategy imports below (they pull
+# pandas through the collector; the hook patches first).
 from _common.data_pipeline import bootstrap_runtime
 
 bootstrap_runtime()
@@ -47,15 +57,10 @@ from strategy._common.constants import VALID_STRATEGY_SEC_TYPES  # noqa: E402
 from strategy._common.fetch import validate_important_stock_codes  # noqa: E402
 from strategy._common.strategy_base import StrategyPipeline  # noqa: E402
 from strategy.forecast_next_day import (  # noqa: E402
+    NIGHTLY_TIER_JSON,
     SKIPPED_FAMILIES,
 )
-from strategy.forecast_next_day.debt_forecast import (  # noqa: E402
-    fetch_debt_curve_contexts,
-)
-from strategy.forecast_next_day.fetch import (  # noqa: E402
-    ForecastFetch,
-)
-from strategy.forecast_next_day.strategy_link import StrategyFreshness  # noqa: E402
+from strategy.forecast_next_day.strategy_link import NightlyPortfolio  # noqa: E402
 from strategy.forecast_next_day.sync import ForecastService  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -64,8 +69,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class ForecastNextDayPipeline(StrategyPipeline):
-    """``python -m strategy.forecast_next_day`` — the σ-ladder forecast
-    register writer."""
+    """``python -m strategy.forecast_next_day`` — the σ-ladder scenario
+    decision register writer."""
 
     component = "forecast_next_day"
     title = "forecast_next_day"
@@ -80,192 +85,115 @@ class ForecastNextDayPipeline(StrategyPipeline):
         parser.add_argument(
             "--force", action="store_true",
             help="Purge the run's codes' rows and regenerate (default: "
-                 "incremental — codes whose anchor is current are "
-                 "skipped).",
+                 "incremental — codes whose anchor is current under their "
+                 "current model config are skipped).",
         )
-        parser.add_argument(
-            "--skip-strategy", action="store_true",
-            help="Skip the strategy-freshness self-spawn (the auto-link "
-                 "that runs strategy.singleton_trading when the nightly "
-                 "portfolio is behind the bar horizon).",
-        )
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         self.scope = CodeScope.parse(self.args.codes)
         self.sec_type = self.args.sec_type
+        self._portfolio = NightlyPortfolio(_REPO_ROOT)
+        if not self._portfolio.has_nightly_step(self.sec_type):
+            # A sec_type the nightly tier runs no mixed portfolio for
+            # (etf — the tier's non-oracle singleton steps cover index /
+            # stock / debt only). The forecast decides under that
+            # portfolio, so there is no strategy decision to forecast:
+            # exit with the actionable message instead of the unhandled
+            # tier-link ValueError the header build used to raise
+            # (2026-12-14 16:40 service_audit non-normal exit).
+            raise SystemExit(
+                f"{NIGHTLY_TIER_JSON} has no non-oracle "
+                f"strategy.singleton_trading step for "
+                f"sec_type={self.sec_type!r} — the forecast decides under "
+                "the nightly portfolio, so this sec_type has no strategy "
+                "decision to forecast; add the tier step (and mirror the "
+                "Forecast page's runnable sec_types) before forecasting it"
+            )
         if self.sec_type == "stock" and self.scope.is_all:
             raise SystemExit(
                 "stock forecast runs are enabled for important stocks "
-                "(importance_rank <= 1) only — pass --codes important or "
-                "explicit rank 0-1 stock codes"
+                "(importance_rank <= 1) and the user-curated watch list "
+                "only — pass --codes important, --codes watch or explicit "
+                "rank 0-1 stock codes"
             )
 
     def header_fields(self) -> dict:
-        if self.sec_type == "debt":
-            return {
-                "sec_type": self.sec_type,
-                "scope": self.scope.describe(),
-                "families": "debt_rf_reject+debt_rf_touch+debt_rf_trendline_reject",
-                "skipped": "—",
-            }
+        selection = list(self._portfolio.selection(self.sec_type))
         return {
             "sec_type": self.sec_type,
             "scope": self.scope.describe(),
-            "families": "+".join(SCENARIO_FAMILIES),
-            "skipped": "+".join(SKIPPED_FAMILIES),
+            "mode": ("archive (source frontier vs registered anchors)"
+                     if self.args.archive
+                     else "FORCE (purge + regenerate)" if self.args.force
+                     else "incremental (anchor-current codes skipped)"),
+            "strategy": self._portfolio.strategy_name(self.sec_type),
+            "evaluated": "+".join(f for f in selection
+                                  if f not in SKIPPED_FAMILIES),
+            "not evaluable": "+".join(
+                f for f in selection if f in SKIPPED_FAMILIES) or "—",
         }
-
-    async def _run_debt(self, fetch: ForecastFetch) -> None:
-        conn = self.conn
-        sec_label = "debt"
-
-        codes = await self.scope.resolve(conn, sec_label)
-        logger.info(
-            "scope: %s — %d debt curve×tenor series",
-            self.scope.describe(), len(codes),
-        )
-        if not codes:
-            logger.warning("empty debt code scope — done")
-            return
-
-        contexts = await fetch_debt_curve_contexts(conn, codes)
-        anchors = {
-            code: ctx.anchor_date
-            for code, ctx in contexts.items()
-            if ctx.yields
-        }
-        if not anchors:
-            logger.warning("no debt yield history for the run's codes — done")
-            return
-
-        # --force regenerates every anchored code (the service runs the
-        # SCOPE purge — each code's whole forecast history — just before
-        # it writes); the default skips the codes whose registered anchor
-        # is already current.
-        if self.args.force:
-            existing: dict = {}
-        else:
-            existing = await fetch.fetch_existing_anchors(
-                sec_label, sorted(anchors),
-            )
-        todo = [
-            code for code in sorted(anchors)
-            if existing.get(code) != anchors[code]
-        ]
-        logger.info(
-            "anchors: %d debt series with data, %d to forecast (%d current, skipped)",
-            len(anchors), len(todo), len(anchors) - len(todo),
-        )
-        if not todo:
-            return
-
-        freshness = StrategyFreshness(_REPO_ROOT)
-        if not self.args.skip_strategy:
-            await freshness.ensure_fresh(
-                fetch, conn, sec_label,
-                {code: anchors[code] for code in todo},
-            )
-        strategy_name = freshness.strategy_name(sec_label)
-
-        summary = await ForecastService(conn).forecast_debt(
-            sec_label, todo, contexts,
-            {code: anchors[code] for code in todo},
-            strategy_name, purge="scope" if self.args.force else None,
-        )
-        logger.info(
-            "debt forecast registered: %d row(s) across %d series — %d "
-            "scenarios (%d summary rows), %d fired signal(s) %s",
-            summary["rows"], summary["codes"], summary["scenarios"],
-            summary["scenarios"],
-            summary["rows"] - summary["scenarios"],
-            summary["fired"] or "—",
-        )
 
     async def run(self) -> None:
         conn = self.conn
-        fetch = ForecastFetch(conn)
-        sec_label = self.sec_type
-        if sec_label == "debt":
-            await self._run_debt(fetch)
-            return
+        sec_type = self.sec_type
 
         # 0. the run's scope — the PASSED code list (the sec_type's full
         # universe by default), resolved at run time
-        codes = await self.scope.resolve(conn, sec_label)
-        if sec_label == "stock":
+        codes = await self.scope.resolve(conn, sec_type)
+        # The watch-list scope bypasses the important-only validation: its
+        # codes ARE the user's own curation (strategy.watch_list rows) —
+        # a watched stock outside the importance ranks is exactly what
+        # the reader asked to follow (2026-12-16, the daily watch-list
+        # scope). Explicit codes and `important` keep the validation.
+        if sec_type == "stock" and not self.scope.is_watch:
             try:
                 await validate_important_stock_codes(conn, codes)
             except ValueError as exc:
                 logger.error("error: %s", exc)
                 raise SystemExit(2) from None
         logger.info("scope: %s — %d %s code(s) with a close row",
-                    self.scope.describe(), len(codes), sec_label)
+                    self.scope.describe(), len(codes), sec_type)
         if not codes:
             logger.warning("empty code scope — done")
             return
 
-        # 1. the price ladders → the per-code anchors (the OHLCV horizon)
-        closes_by_code = await fetch.fetch_closes(sec_label, codes)
-        anchors = {
-            code: dates[-1]
-            for code, (dates, closes) in closes_by_code.items()
-            if closes
-        }
-        if not anchors:
-            logger.warning("no close history for the run's codes — done")
-            return
+        # 1-4. the strategy's frames, the σ ladder + the synthetic day's
+        # events, the real kernel blend + the engine gate, the register
+        # write — the ONE implementation (ForecastService), shared with
+        # the singleton run's hook
+        #
+        # --archive (2026-12-16, user-directed): the source-vs-target
+        # frontier compare first — its stale codes defeat the
+        # anchor-current skip for exactly those codes
+        archive_codes: list = []
+        if self.args.archive:
+            from strategy.forecast_next_day.archive import ForecastArchivePlan
 
-        # 2. the incremental skip (or the --force purge + regenerate)
-        # --force regenerates every anchored code (the service runs the
-        # SCOPE purge — each code's whole forecast history — just before
-        # it writes); the default skips the codes whose registered anchor
-        # is already current.
-        if self.args.force:
-            existing: dict = {}
-        else:
-            existing = await fetch.fetch_existing_anchors(
-                sec_label, sorted(anchors),
-            )
-        todo = [
-            code for code in sorted(anchors)
-            if existing.get(code) != anchors[code]
-        ]
-        logger.info(
-            "anchors: %d code(s) with data, %d to forecast "
-            "(%d current, skipped)",
-            len(anchors), len(todo), len(anchors) - len(todo),
-        )
-        if not todo:
-            return
+            archive_codes = await ForecastArchivePlan(
+                conn, sec_type=sec_type,
+                families=self._portfolio.selection(sec_type),
+                codes=codes,
+            ).run()
 
-        # 3. THE AUTO-LINK — the strategy-freshness self-spawn (the
-        # trigger reading applies to a current position state)
-        freshness = StrategyFreshness(_REPO_ROOT)
-        if not self.args.skip_strategy:
-            await freshness.ensure_fresh(
-                fetch, conn, sec_label,
-                {code: anchors[code] for code in todo},
-            )
-        strategy_name = freshness.strategy_name(sec_label)
-
-        # 4-7. the per-run reads, the σ ladder + scenario evaluation per
-        # code, and the register write — the ONE implementation
-        # (ForecastService), shared with the singleton run's hook
-        summary = await ForecastService(conn).forecast_equity(
-            sec_label, todo, closes_by_code,
-            {code: anchors[code] for code in todo},
-            strategy_name, purge="scope" if self.args.force else None,
-        )
+        stats = await ForecastService(
+            conn, selection=self._portfolio.selection(sec_type),
+        ).forecast(sec_type, codes, force=self.args.force,
+                   archive_codes=archive_codes)
         logger.info(
             "forecast registered: %d row(s) across %d code(s) — %d "
-            "scenarios (%d summary rows), %d fired signal(s) %s; "
-            "not-evaluable families skipped: %s",
-            summary["rows"], summary["codes"], summary["scenarios"],
-            summary["scenarios"],
-            summary["rows"] - summary["scenarios"],
-            summary["fired"] or "—",
-            ", ".join(SKIPPED_FAMILIES),
+            "scenario(s), %d decision(s) (%d buy / %d sell, %d gated), "
+            "%d constituent event(s); %d current code(s) skipped; "
+            "%d code(s) with the signals tier behind their anchor; "
+            "not-evaluable families: %s",
+            stats["rows"], stats["codes"], stats["scenarios"],
+            stats["decisions"], stats["buy"], stats["sell"],
+            stats["blocked_sells"], stats["events"], stats["skipped"],
+            stats.get("lagging_inputs", 0),
+            ", ".join(f for f in self._portfolio.selection(sec_type)
+                      if f in SKIPPED_FAMILIES) or "—",
         )
+
 
 if __name__ == "__main__":
     ForecastNextDayPipeline().execute()

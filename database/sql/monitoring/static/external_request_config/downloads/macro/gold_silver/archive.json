@@ -1,0 +1,30 @@
+[
+  {
+    "service": "downloads.macro.gold_silver.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 30,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 120,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": 600,
+    "settle_sleep_sec": null,
+    "urls": {
+      "sge_dailyhq": "https://www.sge.com.cn/graph/Dailyhq",
+      "sge_quote_page": "https://www.sge.com.cn/sjzx/mrhq",
+      "sina_global_kline": "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_S{today}=/GlobalFuturesService.getGlobalFuturesDailyKLine",
+      "sina_future_page": "https://finance.sina.com.cn/money/future/hf.html",
+      "binance_kline": "https://data-api.binance.vision/api/v3/klines",
+      "binance_page": "https://www.binance.com/en/markets"
+    },
+    "notes": "Macro daily-bars trend/archive split (2026-12-15): the once archive's own pacing row — mirrors downloads.macro.gold_silver (same SGE/sina/Binance hosts, 30s base sleep); the sources serve the full inception-to-date series per request, so the archive's seed pass is the same ~14-request walk.",
+    "source_ref": "downloads/macro/gold_silver/archive.py",
+    "updated_at": "2026-12-15T00:00:00.000000+00:00"
+  }
+]

@@ -4,5 +4,5 @@
     "min_closes": 21
   },
   "tier": "strategy_daily",
-  "notes": "strategy.forecast_next_day per-code anchor lag vs the code's close frontier (1-day stagger slack, min_closes sigma-ladder floor 21 = RETURNS_WINDOW + 1): a lagging anchor means the nightly forecast pass stopped for the code. The stage tree's last link — surfacing + the daily check read it; the strategy stage is the chain's tail (no downstream gate consumes it)."
+  "notes": "strategy.forecast_next_day per-code anchor lag vs the code's close frontier (1-day stagger slack, min_closes sigma-ladder floor 21 = RETURNS_WINDOW + 1): a lagging anchor means the forecast stopped for the code — its primary writer is the strategy.singleton_trading run's own tail hook (the strategy's σ-scenario decision, registered right after the run), with the forecast pass as the safety net. The stage tree's last link — surfacing + the daily check read it; the strategy stage is the chain's tail (no downstream gate consumes it)."
 }

@@ -208,6 +208,13 @@ class DataPipeline(abc.ABC):
             args = parser.parse_args(argv)
         self.args = args
         self.apply_args()
+        if getattr(args, "archive", False):
+            # The --archive run mode's usage contract — validated for
+            # every task that parsed the flag, wired or not (the
+            # _common.archive_compare docstring carries the contract).
+            from _common.archive_compare import validate_archive_mode
+
+            validate_archive_mode(args)
         return args
 
     async def amain(self) -> None:

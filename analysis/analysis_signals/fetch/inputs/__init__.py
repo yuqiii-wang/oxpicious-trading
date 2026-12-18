@@ -5,7 +5,10 @@ _momentum, _rf_break, _rebound,
 _macd (the classic MACD construction computed at the fetch
 boundary), _crowdedness (the nightly market crowdedness
 composite, data-driven universe), _volatility (the realized-vol
-panel, data-driven universe), _money_flow (the four money-flow
+panel, data-driven universe), _options (the options_vix / options_wall
+families' shared value source — the base OHLCV frame of the option
+underlyings with the options substrate LEFT JOINed, data-driven
+universe), _money_flow (the four money-flow
 families' shared value source — the ma-spread money_flow table; the
 requested scope intersected with the codes whose rows carry each
 family's OHLCV inputs) and _seesaw (the Stock-Bond See-Saw
@@ -82,6 +85,10 @@ from ._volatility import (
     fetch_volatility_inputs,
     resolve_volatility_universe,
 )
+from ._options import (
+    fetch_options_inputs,
+    resolve_options_universe,
+)
 from ._money_flow import (
     MONEY_FLOW_TABLE,
     fetch_money_flow_inputs,
@@ -121,6 +128,7 @@ __all__ = [
     "fetch_money_flow_inputs",
     "fetch_momentum_codes",
     "fetch_momentum_inputs",
+    "fetch_options_inputs",
     "fetch_rebound_inputs",
     "fetch_rf_inputs",
     "fetch_rsi_codes",
@@ -131,6 +139,7 @@ __all__ = [
     "resolve_hedge_debt_pairs",
     "resolve_hedge_pair_universe",
     "resolve_money_flow_universe",
+    "resolve_options_universe",
     "resolve_sec_type_universe",
     "resolve_seesaw_universe",
     "resolve_volatility_universe",

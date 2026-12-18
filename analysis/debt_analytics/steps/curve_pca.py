@@ -4,9 +4,11 @@ analysis.debt_curve_pca (cumulative scores + the evidenced variance
 shares).
 
 POINT-IN-TIME (no look-ahead): each date's loadings are the
-eigenvectors of the covariance of the daily yield changes over an
-EXPANDING window ending on that date; the first ``pca_min_changes``
-change days reuse the fit estimated at that day. Labels: level = the
+eigenvectors of the covariance of the daily yield changes over a
+TRAILING window ending on that date — ``pca_window`` changes, the 5y
+lookback cap (2026-12-15; was EXPANDING from the curve's first date);
+the first ``pca_min_changes`` change days reuse the fit estimated at
+that day. Labels: level = the
 first component (all loadings one sign, made positive); slope = the
 other component most correlated with a short-negative / long-positive
 ramp (sign: the longest tenor's loading minus the shortest's > 0);
@@ -37,6 +39,7 @@ import numpy as np
 import pandas as pd
 
 from _common.df_utils import host_array
+from _common.lookback import MAX_LOOKBACK
 
 from analysis.debt_analytics import config
 from analysis.debt_analytics.data_definitions import CURVE_PCA_OUT_COLUMNS
@@ -78,8 +81,8 @@ class CurvePcaStep:
             for col in columns])                              # (T, n), in %
         changes = np.diff(yields, axis=0)                     # row s = change INTO date s+1
 
-        eigenvalues, eigenvectors = self._expanding_eigen(
-            changes, self.cfg.pca_min_changes)
+        eigenvalues, eigenvectors = self._trailing_eigen(
+            changes, self.cfg.pca_window, self.cfg.pca_min_changes)
         loadings, shares = self._label_factors(eigenvalues, eigenvectors)
         projections = np.einsum("tik,ti->tk", loadings, changes)
         named = projections * self._named_metric_scale(loadings)
@@ -102,16 +105,26 @@ class CurvePcaStep:
     # -- host core ---------------------------------------------------------
 
     @staticmethod
-    def _expanding_eigen(changes: np.ndarray, min_changes: int) -> tuple[np.ndarray, np.ndarray]:
-        """Eigendecomposition of the expanding covariance of the changes
-        at every row: row t uses changes[0..t]; the rows before
-        ``min_changes`` reuse the covariance at row ``min_changes - 1``.
-        Returns eigenvalues (T, n) descending and the matching
-        eigenvectors (T, n, n) with vectors[t][:, k] the k-th one."""
+    def _trailing_eigen(changes: np.ndarray, window: int,
+                        min_changes: int) -> tuple[np.ndarray, np.ndarray]:
+        """Eigendecomposition of the TRAILING-window covariance of the
+        changes at every row: row t uses the last ``window`` changes
+        ending at it (the head truncates — count = t + 1); the rows
+        before ``min_changes`` reuse the covariance at row
+        ``min_changes - 1``. Returns eigenvalues (T, n) descending and
+        the matching eigenvectors (T, n, n) with vectors[t][:, k] the
+        k-th one."""
         t_len, n = changes.shape
-        count = np.arange(1, t_len + 1, dtype=np.float64)[:, None]
-        first = np.cumsum(changes, axis=0)
-        second = np.cumsum(changes[:, :, None] * changes[:, None, :], axis=0)
+        # sliding sums over the trailing window (cumsum differences —
+        # cs[t] - cs[t - window], cs[-1] = 0)
+        cs = np.cumsum(np.vstack([np.zeros((1, n)), changes]), axis=0)
+        cs2 = np.cumsum(np.vstack([np.zeros((1, n, n)),
+                                   changes[:, :, None] * changes[:, None, :]]),
+                        axis=0)
+        lo = np.maximum(np.arange(1, t_len + 1) - window, 0)
+        count = (np.arange(1, t_len + 1, dtype=np.float64) - lo)[:, None]
+        first = cs[1:] - cs[lo]
+        second = cs2[1:] - cs2[lo]
         mean = first / count
         covariance = second / count[:, :, None] - mean[:, :, None] * mean[:, None, :]
         last_shared = min(min_changes, t_len) - 1

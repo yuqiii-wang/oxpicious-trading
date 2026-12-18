@@ -37,6 +37,11 @@ here: ``--debt-only`` (the hedge_pairs DEBT mode has no nightly home —
 the monthly pass is its cadence, forced when hedge_pairs' fingerprint
 changed, incremental otherwise). ``--force`` bypasses the gate (the
 always-full escape hatch: every family forced in every child).
+``--archive`` (2026-12-16, user-directed) rides through to the
+children — every child the gate did NOT force is spawned with
+``--archive`` (its per-family source-vs-history comparison decides
+the keys; mutually exclusive with the child's ``--force``, so a
+gate-forced family drops it).
 
 The children are spawned exactly like the valuation monthly's
 (the trainer's post-training-run spawn pattern — the former ``strategy.weekend_run._spawn_child`` module, removed 2026-12-10): ``python -u -m
@@ -169,6 +174,15 @@ class SignalsMonthlyRun:
             help="Bypass the rules-fingerprint gate — every family "
                  "forced in every child run.",
         )
+        # --archive (user-directed 2026-12-16): declared + validated
+        # HERE (a plain class — no DataPipeline.parse_argv central
+        # check); when set, every child run whose family list the gate
+        # did NOT force carries --archive (the child's own archive
+        # branch does the real work) — mutually exclusive with the
+        # child's --force, so a gate-forced family drops it.
+        from _common.archive_compare import add_archive_arg
+
+        add_archive_arg(parser)
 
     # -- the derived child scopes ------------------------------------------
 
@@ -307,8 +321,15 @@ class SignalsMonthlyRun:
         if spec_forced:
             cmd += ["--families", ",".join(spec_forced),
                     "--force", "--analyze"]
-        elif spec.families is not None:
-            cmd += ["--families", ",".join(spec.families)]
+        else:
+            if spec.families is not None:
+                cmd += ["--families", ",".join(spec.families)]
+            if self.args.archive:
+                # the un-forced child compares its families' sources vs
+                # history_signals over the FULL history (user-directed
+                # 2026-12-16); a forced child takes --force instead —
+                # the child rejects the combination (exit 2)
+                cmd.append("--archive")
         return cmd
 
     def _debt_child_cmd(self, forced: bool) -> list[str]:
@@ -318,6 +339,14 @@ class SignalsMonthlyRun:
                "--sec-type", "index", "--debt-only"]
         if forced:
             cmd += ["--force", "--analyze"]
+        elif self.args.archive:
+            # the un-forced debt child rides --archive (user-directed
+            # 2026-12-16); hedge_pairs itself has no (date, code)
+            # source table, so the child logs the family's plain-gate
+            # fallback — the flag still governs every decidable family
+            # the child would run (none under --debt-only today, but
+            # the pass stays future-proof to the family loop)
+            cmd.append("--archive")
         return cmd
 
     async def _spawn_child(self, cmd: list[str]) -> int:
@@ -344,6 +373,12 @@ def main() -> None:
     )
     entry.add_arguments(parser)
     entry.args = parser.parse_args()
+    # --archive usage contract (a plain class — no DataPipeline central
+    # validation): --archive + --force is a contradiction (the forced
+    # children rebuild everything anyway) — exit 2 before registering.
+    from _common.archive_compare import validate_archive_mode
+
+    validate_archive_mode(entry.args)
     # SELF-REGISTER (after argparse — --help / bad-argv exits are not
     # audited as runs): the arrangement's monthly calendar verdict reads
     # this service's monitor.service_audit row; without it the step

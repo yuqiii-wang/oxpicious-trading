@@ -31,6 +31,27 @@ self-test's chart anchor reads 0.5039 against its 0.5 floor — and OCR
 transcripts can flip a token at a near-tie; the 2026-11-30 probes), so
 a lane whose outputs gate thresholds stays at 1 until those thresholds
 are re-validated for batched reads.
+
+The 2026-12-14 batch study on the REAL workloads
+(``temp_scripts/text_gpu_study/jev_ocr``) is that rule measured:
+
+* ``systemone`` at ``max_batch`` 4 (a side instance running the
+  digestion workload, against the resident single path, quiet GPU):
+  1.5-1.7x — 15.5-16.8 forwards/s against 9.8-10.6 — and nothing more
+  at 8. The single path is bit-for-bit repeatable (185/185 reads equal
+  over two runs); the batched reads are not: 38-44% stay identical,
+  |dp| reaches 0.021 on a score read and 0.008 on the gated nouls, and
+  0.3-4.7% of the stored gate reads sit within that drift of their
+  gate. Under GPU contention the gap widens (2.3 forwards/s single
+  against 10-14 batched) — a lane that must run on a GPU shared with
+  the cudf pipelines is the one case worth re-validating for.
+* ``ocr`` at ``max_batch`` 4 is where batching pays: 8 real screenshots
+  took 117 s one by one and 45 s as rounds of 4 single-image requests
+  (75.7 -> 199.4 tok/s), 7 of 8 transcripts identical. One request
+  CARRYING several images is the slow form (1.43x against 2.04-2.62x):
+  a static batch waits for its longest image and joins no running
+  decode — callers send one image per request and keep the lane's four
+  slots filled.
 """
 from __future__ import annotations
 
@@ -66,10 +87,13 @@ class LanePolicy(BaseModel):
 
 def default_lane_policies() -> dict[str, LanePolicy]:
     """The checked-in lane policies: the calibrated reads and the
-    segmenter single-item, the OCR transcription lane batched AND
-    continuous (its greedy transcripts matched the one-by-one path on
-    every row of the 2026-11-30 probe; the evict+admit session is the
-    same probe's fastest scheme)."""
+    segmenter single-item (opening ``systemone`` is a threshold
+    re-validation, not a speed knob — the module docstring's measured
+    list), the OCR transcription lane batched AND continuous (its
+    greedy transcripts matched the one-by-one path on every row of the
+    2026-11-30 probe; the evict+admit session is the same probe's
+    fastest scheme, and 2026-12-14 measured it at 2.6x on real
+    screenshots)."""
     return {
         "segment": LanePolicy(max_batch=1),
         "systemone": LanePolicy(max_batch=1),

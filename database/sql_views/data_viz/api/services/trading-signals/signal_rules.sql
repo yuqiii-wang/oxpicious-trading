@@ -5,7 +5,10 @@
 -- history_signal_performance snapshot laterally joined (perf_* columns —
 -- the measured half of the 2026-10-19 split; the service folds it back
 -- into rule_params). Stored identity columns are SMALLINT label codes —
--- decoded back to the labels the UI speaks.
+-- decoded back to the labels the UI speaks. A cell's CO-FIRE TWIN
+-- (is_compounding TRUE, 2026-12-15) is its own row beside it — the plain
+-- row first in the ORDER BY; the LATERAL equi-joins the flag so each
+-- reads its own snapshot.
 -- Serves GET /api/live-data/trading-signals/rules.
 -- args:
 --   codes: value text[] — the code's STORED forms (a stock's bare pick +
@@ -29,6 +32,7 @@ SELECT r.code,
             r.signal_rule_id::float8 AS signal_rule_id,
             r.is_valid,
             r.is_in_portfolio,
+            r.is_compounding,
             r.rule_entry,
             r.rule_params,
             perf.perf_date,
@@ -42,4 +46,4 @@ SELECT r.code,
             ON d.signal_type = r.signal_type{{perf_join}}
      WHERE r.sec_type = {{sec_type_code}} AND r.code = ANY({{codes}}::text[])
      ORDER BY r.signal_type, r.signal_sub_type, r.trend,
-              r.regime_state, r.action
+              r.regime_state, r.action, r.is_compounding

@@ -14,10 +14,19 @@
 --   codes: value text[] — the subject's code variants (codeVariants) — {{codes}}
 --   target_date: value date — requested date or NULL (= MAX(date) fallback) — {{target_date}}
 --   name_table: fragment — PERF_ATTR_NAME_TABLE[sec_type] identity table
+-- The NULL-date fallback reads stats.cross_stats_code_summary (the
+-- build-maintained per-(sec_type, code) first/last-date rollup, refreshed
+-- in the same run that writes cross_stats), NOT MAX(date) over cross_stats
+-- itself: a NULL target_date used to walk every hash partition's
+-- (sec_type, date) index backward to the end — minutes per call (the
+-- slow-SQL audit's worst live UI statement). The summary's last_date is
+-- the same MAX(date) at the same grain; a subject missing from the
+-- summary yields an empty payload (the summary is repaired/self-healed
+-- by builds.cross_stats on its no-op path).
     WITH target_date AS (
       SELECT COALESCE(
         {{target_date}}::date,
-        (SELECT MAX(date) FROM stats.cross_stats
+        (SELECT MAX(last_date) FROM stats.cross_stats_code_summary
          WHERE sec_type = {{sec_type}}::text
            AND code = ANY({{codes}}::text[]))
       ) AS max_date

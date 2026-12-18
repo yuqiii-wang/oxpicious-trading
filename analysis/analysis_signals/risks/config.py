@@ -36,7 +36,15 @@ ANALYSIS_DESCRIPTION = (
     "remove other scopes\" — the EXCHANGE scope's official market-wide "
     "totals (analysis.exchange_margin_summary's rz_balance, codes "
     "'SS' / 'SZ'; no membership, so every non-null curve date is "
-    "stable); margin rides no other scope; risk type 1 "
+    "stable) and — 2026-12-17, user-directed \"add mean value of two "
+    "exchanges' margin curve in every industry 2nd plot\" — the "
+    "MARKET-WIDE MEAN curve (sub_type 1 exchange_mean, code 'MEAN'): "
+    "the arithmetic mean of the two venues' rz_balance totals on the "
+    "dates BOTH publish, as its EMA6 + rank — a substrate curve, no "
+    "rule row, never plotted (its consumer is the continuous kernel\'s "
+    "market-wide risk dim; the industry margin view\'s SECOND CHART "
+    "reads the two venues\' own curves); margin rides "
+    "no other scope; risk type 1 "
     "roof_floor_gap (2026-12-12), EIGHT sub-type rules off the ONE "
     "ma-spread source analysis.mov_ave_spreads_roof_and_floor_lines "
     "(the rolling window min/max recomputed exactly like the MA-Spread "
@@ -87,11 +95,35 @@ ANALYSIS_DESCRIPTION = (
 # The page's TYPE pick — WHICH risk measure a rule's curve reads.
 TYPE_MARGIN = RISK_TYPE_CODE["margin"]
 TYPE_ROOF_FLOOR_GAP = RISK_TYPE_CODE["roof_floor_gap"]
+# 2 trend (2026-12-16): the trend-structure type — the current rise/fall
+# leg's monotonicity off analysis.trend_days; the equity scopes only.
+TYPE_TREND = RISK_TYPE_CODE["trend"]
 
 # --- the risk sub types (static.label_dim 'risk_sub_type') -----------------
 # WHICH RULE the curve carries — the curve grain IS the rule grain
 # (2026-12-12): risk_sub_type is a PK member of analysis_signals.risk.
 SUB_BALANCE = RISK_SUB_TYPE_CODE["balance"]
+# 1 exchange_mean (2026-12-17, user-directed "add mean value of two
+# exchanges' margin curve in every industry 2nd plot") — the margin
+# type's MARKET-WIDE MEAN curve: the arithmetic mean of the two venues'
+# official rz_balance totals on the dates BOTH publish, as its EMA6 +
+# own-history trailing rank. A SUBSTRATE curve, never a rule: it rides
+# no rule row, no sides, no forecast evaluation — it is the industry
+# margin charts' reference overlay — REVERTED the same day, the
+# view's second chart reads the two venues' own curves instead) — its
+# consumer is the continuous kernel's market-wide risk dim
+# (risk.margin.exchange_mean).
+SUB_EXCHANGE_MEAN = RISK_SUB_TYPE_CODE["exchange_mean"]
+# 10 leg_monotone (2026-12-16, the trend type's only sub type).
+SUB_LEG_MONOTONE = RISK_SUB_TYPE_CODE["leg_monotone"]
+
+# --- the exchange-mean curve's storage identity -----------------------------
+# The market-wide mean curve is ONE series, stored under the exchange
+# scope's own 'MEAN' code (the venues 'SS' / 'SZ' are its DERIVERS, not
+# its storage; the codes mirror analysis.exchange_margin_summary's CHECK
+# vocabulary — the mean is an OUTPUT identity, never a run-scope filter).
+MARGIN_MEAN_CODE = "MEAN"
+MARGIN_MEAN_SOURCES: tuple[str, ...] = ("SS", "SZ")
 
 # --- the roof_floor_gap type's base window ----------------------------------
 # The FAMILY's base period in trading days (252 — the Gaps UI row's 1y

@@ -7,11 +7,11 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "builds_daily"
+    "builds.index"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after builds_daily in the 21:00 nightly chain (analysis_daily loop order)",
+  "schedule": "every A-share trading date, after builds.index in the 21:00 nightly chain (analysis_daily loop order)",
   "notes": "pair pct-change ratio MAs (analysis.pair_pct_change_ratios), two grains: index grain = ALL active indexes as subjects x ALL active benchmarks on the stride-20 global-calendar grid (corr pattern); industry grain = AVG over member-index rows. Reads stats.index_basic_stats + stats.sec_classification only.",
   "source_ref": "scripts/orchestration/analysis_daily.json",
-  "updated_at": "2026-12-13T03:30:07.353976+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

@@ -1,0 +1,27 @@
+[
+  {
+    "service": "downloads.macro.pboc.repo_news.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 5,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 60,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "site": "https://www.pbc.gov.cn",
+      "omo_transaction_list_base": "https://www.pbc.gov.cn/zhengcehuobisi/125207/125213/125431/125475/",
+      "outright_repo_list_base": "https://www.pbc.gov.cn/zhengcehuobisi/125207/125213/125431/5492845/"
+    },
+    "notes": "PBoC repo-news trend/archive split (2026-12-17): the once archive's own pacing row — mirrors downloads.macro.pboc.repo_news (same pbc.gov.cn hosts, same 5s base sleep); the deep-history walk [range.start, today - recent_years] passes this identity into the daily fetch cycle so the AntiBotProxy and its host tracking resolve here.",
+    "source_ref": "downloads/macro/pboc/repo_news/archive.py",
+    "updated_at": "2026-12-17T00:00:00.000000+00:00"
+  }
+]

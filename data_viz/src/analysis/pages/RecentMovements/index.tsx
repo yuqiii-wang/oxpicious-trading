@@ -39,10 +39,21 @@
  *     branch's OHLC/trend panel (curves have no OHLC of their own). Bond
  *     indices / ETFs ride as ordinary index / etf items under sector 债券,
  *     as before.
+ *
+ * The OPTIONS scope (2026-12-15, user-directed "in short term movs
+ * signals add a scope options"): the sec-nav's options-UNDERLYING scope
+ * (the shared createOptionsThemesSource — the venue's underlyings as one
+ * chip row: CFFEX = the index options, SSE / SZSE = the ETF options). The
+ * pick is an option UNDERLYING and the panel reads it on the venue's own
+ * kind (CFFEX -> index, SSE / SZSE -> etf) with `familyScope = "options"`:
+ * the two options -> underlying families alone (options_vix /
+ * options_wall), each plotting the Analysis Options page's own chart for
+ * its signal type with the buy / sell markers ON THE UNDERLYING's CLOSE
+ * CURVE (SignalTrendPanel's doc).
  */
 import { useEffect, useMemo, useState } from "react";
 import { Box, Chip, CircularProgress, Typography } from "@mui/material";
-import { SecNavShell, useSecNav, DEBT_NAV_SOURCE, defaultDebtTenor } from "@/shared/components/sec-nav";
+import { SecNavShell, useSecNav, DEBT_NAV_SOURCE, createOptionsThemesSource, defaultDebtTenor } from "@/shared/components/sec-nav";
 import type { SecNavSecType, SecNavThemesSource } from "@/shared/components/sec-nav";
 import { ChipRow } from "@/shared/components/sec-classification/ChipRow";
 import { useChartData } from "@/shared/charts/base-chart";
@@ -65,7 +76,7 @@ import { DEBT_ANALYTICS_API_PREFIX } from "../Debt/constants";
  *  Industry is excluded — the registry endpoints are classification-tree
  *  sources and industry entities sit above that taxonomy; "all" has no
  *  tree either (locked exchange-only nav), and "text" is not offered here
- *  (Partial — the page lists only etf / index / stock / debt). */
+ *  (Partial — the page lists etf / index / stock / debt / options). */
 const THEMES_SOURCES: Partial<Record<SecNavSecType, SecNavThemesSource>> = {
   etf: {
     themes: (exchange) => fetchEtfThemes(exchange),
@@ -83,6 +94,9 @@ const THEMES_SOURCES: Partial<Record<SecNavSecType, SecNavThemesSource>> = {
   // no exchange row — the source ignores the exchange arg) — the pick
   // IS the curve the rule runs on.
   debt: DEBT_NAV_SOURCE,
+  // The options scope: the venue's option underlyings as one chip row
+  // (the shared options-UNDERLYING source the Options page's nav uses).
+  options: createOptionsThemesSource(),
 };
 
 const CACHE_PREFIXES: Partial<Record<SecNavSecType, string[]>> = {
@@ -90,7 +104,14 @@ const CACHE_PREFIXES: Partial<Record<SecNavSecType, string[]>> = {
   index: ["/api/index/themes", "/api/index/strategy-themes"],
   stock: ["/api/stock/themes", "/api/stock/strategy-themes"],
   debt: [DEBT_ANALYTICS_API_PREFIX],
+  options: ["/api/szse-options/underlyings"],
 };
+
+/** The options scope's picked venue -> the underlying's kind (CFFEX lists
+ *  the INDEX options; SSE / SZSE the ETF options — the same split the
+ *  options api-client's venueToTargetType reads). */
+const optionsTargetSecType = (exchange: string | null): CodeTrendSecType =>
+  exchange === "CFFEX" ? "index" : "etf";
 
 export default function RecentMovementsPage() {
   // Shared nav: sec_type toggle + code search + classification selection.
@@ -172,7 +193,7 @@ export default function RecentMovementsPage() {
             Bound / Stock-Bond See-Saw — each type's own BUY/SELL triggers
             are the RULES above the chart); the tenor rides the nav's
             Tenor row."
-      secTypes={["etf", "index", "stock", "debt"]}
+      secTypes={["etf", "index", "stock", "debt", "options"]}
       refreshTooltip="Refresh the classification trees (bypass cache)"
       errorPrefix="classification data"
       navRows={tenorRow}
@@ -180,6 +201,15 @@ export default function RecentMovementsPage() {
       {nav.searchCode ? (
         nav.secType === "debt" ? (
           <DebtCurveSignalPanel curve={nav.searchCode} tenor={effTenor} />
+        ) : nav.secType === "options" ? (
+          // The options scope: the underlying read on its venue's kind,
+          // the two options families alone
+          <SignalTrendPanel
+            secType={optionsTargetSecType(nav.exchange)}
+            code={nav.searchCode}
+            name={nav.findItemName(nav.searchCode)}
+            familyScope="options"
+          />
         ) : (
           <SignalTrendPanel
             // The toggle above offers etf/index/stock for the code-trend

@@ -21,12 +21,13 @@ item can carry a scheduled/wrong EditTime) — text.news is a dated corpus
 and nothing may be dated past the build day.
 
 Every artifact family of the downloader loads through this one path,
-dated by each item's own EditTime: the daily asks, the big-move extra
-asks (``<keyword>_bigmv_<date>_q<n>.json``) and the weekly / monthly
-review asks (``<keyword>_weekly_<key>.json`` / ``_monthly_<key>.json`` —
-a Sunday / month-end review lands on its publish date, like any other
-post); the cross-artifact ContentID dedup below absorbs the overlap
-between the asks of one day.
+dated by each item's own EditTime: the daily asks, the date-less
+latest-news ask (``<keyword>_latest_<today>.json`` — 大摩/路透/彭博),
+the big-move extra asks (``<keyword>_bigmv_<date>_q<n>.json``) and the
+weekly / monthly review asks (``<keyword>_weekly_<key>.json`` /
+``_monthly_<key>.json`` — a Sunday / month-end review lands on its
+publish date, like any other post); the cross-artifact ContentID dedup
+below absorbs the overlap between the asks of one day.
 """
 from __future__ import annotations
 

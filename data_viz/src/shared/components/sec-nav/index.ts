@@ -13,6 +13,7 @@ export { default as SecNavShell } from "./SecNavShell";
 export { useSecNav } from "./useSecNav";
 export { DEBT_NAV_SOURCE, defaultDebtTenor } from "./debtSource";
 export { MACRO_NAV_SOURCE } from "./macroSource";
+export { NEWS_NAV_SOURCE } from "./newsSource";
 export {
   ENTITY_NAV_SOURCE,
   ENTITY_MIN_SECURITIES_ALL,

@@ -67,13 +67,14 @@ const METHOD_COLOR: Record<string, "success" | "secondary" | "warning" | "error"
   delete: "error",
 };
 
-/** Compact duration — "42s" / "12m" / "3.4h"; null → em dash (mirror of
- *  the Service Monitor page's fmt.ts). */
+/** Compact duration — "42s" / "12m" / "3.4h" / "1.1d"; null → em dash
+ *  (mirror of the Service Monitor page's fmt.ts). */
 function fmtAge(s: number | null): string {
   if (s == null) return "—";
   if (s < 90) return `${s}s`;
   if (s < 5400) return `${Math.round(s / 60)}m`;
-  return `${(s / 3600).toFixed(1)}h`;
+  if (s < 86_400) return `${(s / 3600).toFixed(1)}h`;
+  return `${(s / 86_400).toFixed(1)}d`;
 }
 
 /** Age of ``iso`` as of the ticking ``nowMs`` (client-side, 1s cadence). */

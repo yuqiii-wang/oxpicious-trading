@@ -173,6 +173,9 @@ export default function EChart({ option, height = 320, minHeight = 200, group, o
       chart.on(eventName, handler);
     }
     return () => {
+      // the mount effect's cleanup disposes the instance first — unbinding
+      // a disposed chart is a no-op that ECharts flags in dev
+      if (chart.isDisposed()) return;
       for (const eventName of Object.keys(onEvents)) {
         chart.off(eventName);
       }

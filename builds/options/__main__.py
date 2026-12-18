@@ -20,6 +20,16 @@ and the DB missing-date skip is bypassed — the date is always
 upsert write paths (no truncation, no deletes). Mutually exclusive
 with --force.
 
+With --archive: the archive repair mode (user-directed 2026-12-16) — the
+flag is declared here and THREADED into the preset child Namespaces
+(getattr pattern); each child builder runs its own --archive branch
+(the exchange-scoped source-vs-stats.options_settlement comparison over
+the full history — see the children's run()). The orchestrator itself
+compares nothing and, like the children, never purges in archive mode
+(the --force truncate/delete branch stays force-only). Mutually
+exclusive with --force / --date (validated centrally in
+DataPipeline.parse_argv).
+
 Usage:
   python -m builds.options
   python -m builds.options --start-date 2026-07-01 --end-date 2026-07-31
@@ -92,6 +102,10 @@ class OptionsBuild(DataBuild):
     def add_arguments(self, parser) -> None:
         self.add_date_range_args(parser)
         self.add_code_arg(parser)
+        # --archive repair mode (user-directed 2026-12-16): declared here
+        # and threaded into the preset child Namespaces below — each
+        # child runs its own comparison branch.
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         # --date / --force are mutually exclusive; parse the forced single date.
@@ -110,6 +124,7 @@ class OptionsBuild(DataBuild):
         return {
             "Date range":   f"{self.args.start_date or '(all)'} → {self.args.end_date or '(all)'}",
             "Force rebuild": str(self.args.force),
+            "Archive repair": str(getattr(self.args, "archive", False)),
             "Code filter":  self.code_filter or "(none — all underlyings)",
             "Today":        self._today(),
         }
@@ -124,7 +139,10 @@ class OptionsBuild(DataBuild):
 
         Children run WITHOUT --force: the purge already happened here, so
         a child truncate would erase the other child's freshly written
-        rows (they share the same 7 tables).
+        rows (they share the same 7 tables). --archive threads through
+        (getattr — a child run standalone declares its own flag): each
+        child executes its own comparison branch; the orchestrator
+        purges nothing in that mode.
         """
         args = self.args
         return argparse.Namespace(
@@ -133,6 +151,7 @@ class OptionsBuild(DataBuild):
             force=False,
             date=args.date,
             code=args.code,
+            archive=getattr(args, "archive", False),
         )
 
     async def _run_child(self, child_cls, error_label: str) -> None:

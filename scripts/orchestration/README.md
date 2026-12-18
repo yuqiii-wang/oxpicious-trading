@@ -246,14 +246,48 @@ holds (409); the driver then leaves the task to that run and asks again
 next tick. A whole-tier run (the UI's tier button, the weekend tiers)
 waits the file's task-level runs out before it starts.
 
-**The nightly order is now the config**: builds → `downloads_daily`;
-analysis → `builds_daily`; `builds.text` → the three crawls; the QA
-builds and the four `text.*` steps → `builds.text`; the strategies →
-every analysis task but the `text.*` line (grep-verified: no
-`analysis.*` / `strategy.*` module reads `text.news` or `llm.llm_qa`).
-Editing a dependency is a service_config edit — the Service Config
-page's "Dependent prev task" field or the JSON itself; the PUT validates
-every entry against the service tree and the tier names.
+**The nightly order is now the config** — and since 2026-12-14 the
+dependencies are DATA-FLOW EXACT, not tier-coarse (user-directed
+"some builds and analysis tasks do not need full downloads ... a build
+task may require all downloads daily to finish which is not
+mandatory"; the code-traced mapping that produced the sets is in each
+service_config file's `schedule` line): each daily build names the
+daily DOWNLOAD services whose files it loads (e.g. `builds.bond` →
+shibor / chinabond / chinamoney / cds / the three pboc csvs;
+`builds.stock` → the three exchange trend files + `pe_latest` + the
+two margin downloads) plus the daily builds whose tables it reads
+(`builds.etf` → `builds.stock` for the PE aggregation;
+`builds.cross_stats` → `builds.index` + `builds.stock`;
+`builds.industry` → `builds.index` + `builds.stock` + `builds.etf`
+(the etf_liquidity_margin turnover arm since 2026-12-18);
+`builds.market_regimes` → the four basic_stats
+builds; `builds.options` → `builds.index` for the cffex underlyings;
+`builds.financial_report` → nothing daily). Each daily analysis names
+the builds it reads (`analysis.options` → `builds.options` alone;
+`analysis.analysis_signals.trend_regimes` reads NOTHING — `[]`) plus the
+analyses whose tables it reads (`analysis_signals` → mov_ave_spread /
+volatility / market_crowdedness / analysis_composites /
+debt_analytics; `risks` → margins /
+mov_ave_spread; the pe legs read analysis.pe — produced WEEKLY by
+`analysis.pe_and_dividends.pe` since the 2026-12-17 process split, so no
+daily dep names it any more — a daily task never waits on a non-daily
+one; `news_text_daily` → `text.news_audit`). Until then every build said
+`["downloads_daily"]` and every analysis `["builds_daily"]` — the
+2026-12-10 audit trail shows the whole builds stage waiting until
+00:04 for `downloads.macro.gold_silver` +
+`downloads.bond.chinabond`, which only builds.macro / builds.bond
+consume. Non-daily downloads stay unnamed (a weekly / monthly /
+quarterly / once download is a vacuous dependency by the graph's
+daily-only rule — a daily consumer picks its output up on the next
+night's incremental run), and the stream residents are named
+nowhere (they never count in any gate). `builds.text` → the three
+crawls; the QA builds and the `text.*` steps → `builds.text`; the
+strategies → every analysis task but the `text.*` line (grep-verified:
+no `analysis.*` / `strategy.*` module reads `text.news` or
+`llm.llm_qa`). Editing a dependency is a service_config edit — the
+Service Config page's "Dependent prev task" field or the JSON itself;
+the PUT validates every entry against the service tree and the tier
+names.
 
 **Read it live**: `GET /task-plan` on the maintainer (port 8775) is the
 engine's read-only evaluation over the daily chain — each task's band,
@@ -377,6 +411,68 @@ the rows the pass just ran as queued again.
 **Read it**: the plan rows (`GET /task-plan`) carry the queue priority
 and a `missing_data` flag (a repair row); the board shows a "repair"
 chip on such a queued row and "repair priority" on its why-due line.
+
+### Halt a scope into the queue (2026-12-15)
+
+User-directed ("in maintainer add a request api, halt, by which
+maintainer can pause currently running services and put them in queue,
+it can takes scope what kinds of services to pause, such as only move
+non downloads services to queue"). Code:
+`server_cluster/maintainer/halt.py` — the registry + the stop executor
++ the routes on the maintainer (port 8775); the drivers read the same
+registry (`server_cluster/maintainer/task_driver.py`).
+
+**`POST /halt`** takes a SCOPE — `all` | `downloads` | `non_downloads`
+(the default: the computation-intensive stages — builds / analysis /
+strategy, the GPU / RAM / DB-write work) | a dotted service prefix
+(`builds.text` = that service alone if it is one, else everything
+under it; a bare tier file name is refused, 422) — plus
+`resume_after_min` (default 60) and `source` (the trail's face).
+`GET /halt` reads the live halts; `POST /halt/resume` lifts one (or
+all). The face exists for the developer's "the machine is mine for an
+hour" ask: halting the non-download stages is SANCTIONED operator /
+agent behavior, and the downloads keep flowing under a
+`non_downloads` halt.
+
+**What it does, in order**: (1) the HOLD registers first on the
+registry — from that instant every driver tick reads the scope's
+tasks `held`: never started while the halt lives (the freed capacity
+goes to the work outside the scope — under `non_downloads`, the
+downloads), a run the stop leg stopped settles `held` (never a repair
+round, never a failure — the exit is the halt's), dependents wait
+behind the held mark, and `GET /task-plan` shows state `held` with the
+scope and the resume time. (2) the STOP leg walks the monitor runner's
+in-flight runs (task-level and whole-tier alike), and every RUNNING
+step of a matching service is stopped at its OWNING area server
+(`POST /jobs/{tag}/stop` — the runner's own give-way stop face;
+SIGTERM → grace → SIGKILL; the entry tags come off the runner's own
+per-step records, no arithmetic). Residents are never halt targets (a
+stream poller's life is a RECYCLE, not a queue row), and an ad-hoc
+run outside the runner (a singleton run, an `analysis-run` child) is
+not one either — stop those from their own pages. (3) THE QUEUE
+RE-ENTRY: a stopped child closes its audit row NON-normally, so its
+arrangement row keeps reading due with no success since — the task
+sits in the Monitor UI's to-run queue. The 1h FAILURE BACKOFF stands
+in front of the re-run (a stopped run is a non-normal exit), which
+the default `resume_after_min = 60` dovetails exactly: when the halt
+lifts by itself the next queue tick re-runs the tasks unheld. Lifting
+EARLIER re-opens them to the drivers at once — the chain passes (the
+nightly chain, the 07:15 backfill) retry a due row immediately, the
+queue driver at the backoff's boundary. `resume_after_min: null`
+holds until an explicit lift. The registry is IN-MEMORY like the
+runner's own run table — a maintainer restart lifts every halt (the
+backoff and the idle gates still guard the machine) — and the action
+lands an info row in the Cautions tab beside the runner's honest
+step-failure cautions for the stopped steps.
+
+A halt is ALLOWED mid-chain-pass — pausing the nightly chain's
+computation-heavy stages while it runs is the face's primary use: the
+pass continues with what is outside the scope, the halted tasks settle
+`held` (the pass record's tiers read `not_run` / `failed` with a
+"halted by operator" detail, and `remaining` lists them for the
+finish / re-drive machinery), and the queue pickup resumes them after
+the lift. The pipelines are incremental: a re-run picks up where the
+stop interrupted.
 
 ## Stage gates: downloads → builds → analysis → strategy
 
@@ -662,6 +758,26 @@ normal exit). It serves the Commons Holiday page
 study is MEDIANS-first on purpose — single events are outlier-driven (the
 2020 春节 COVID crash, the 2024-09-30 stimulus rally).
 
+**Step 3 — the WEEKLY PE process** (`analysis.pe_and_dividends.pe`,
+2026-12-17, user-directed "split analysis.pe_and_dividends to two main
+processes to pe and dividends, pe is a weekly analysis task, dividend is
+a monthly analysis task"): the 'pe' stage of the pe_and_dividends
+machinery — analysis.pe raw PE (per-key incremental, the caution-19708
+probe) + the pe_pct bands / pe_pct_streaks / pe_ratio internal steps +
+the pe_codes summary refresh — over all four sec_types, split out of the
+former nightly `analysis.pe_and_dividends` (removed from
+`analysis_daily`; the dividend-side stages went the other way, to the
+monthly `analysis_monthly` tier's `analysis.pe_and_dividends.dividends`).
+Index/industry pe additionally self-gates on NEW source pe
+(`fetch.pe_stage_due` — their only pe source is the weekly CSIndex peg
+merge via `downloads.index.csindex.pe` → `builds.index` →
+`builds.industry`; a run fired before/after a failed merge skips the
+stage instead of fetch-and-write-nothing), so pe:index / pe:industry
+trail the frontier up to ~8 days by design; etf/stock pe are
+daily-sourced builds — a weekly run fills the week's missing keys in one
+pass (`dependent_prev_task`: the four builds; the daily_data_check
+carries a 10-day slack on every pe row).
+
 The **`analysis_monthly` tier**
 (2026-12-08, user-directed "two tasks, nightly is for new one daily
 value incremental by constant static rules, while monthly is for review
@@ -672,8 +788,12 @@ rules as a monthly task, that will check if rules hold or need to
 adjust, and if adjusted, need to rerun history performance, otherwise
 that if rules are unchanged not even for params, then run performance
 history only incremental by month, it is not a zcode automation task,
-add it in service config") is the MONTHLY rules review pass over TWO
-steps, serial, never parallel:
+add it in service config"; widened 2026-12-16 — user-directed "set up
+Signal Rules Audit as a monthly task, also study that there more signal
+rules and continuous valuation and risk to evaluate, as well as
+compounding, need to include them all and refactor to design the signal
+rules audit") is the MONTHLY rules review pass over SIX steps, serial,
+never parallel:
 
 - **Step 1 — the premium valuation curves** (`analysis.analysis_signals.valuation_monthly`,
   user-directed same day): Equity-Bond Premium (valuation type 4, the
@@ -708,8 +828,45 @@ steps, serial, never parallel:
   a fourth child `--debt-only` runs the hedge_pairs DEBT mode (no
   nightly home — the monthly pass is its cadence). Any child failure
   fails the step honestly (caution row, no baseline write).
+- **Steps 3–5 — the SIGNAL RULES AUDIT** (`analysis.signal_rules_audit`,
+  2026-12-16, user-directed "set up Signal Rules Audit as a monthly
+  task … include them all and refactor to design the signal rules
+  audit"; scope index + etf + stock with the balance ladder on index —
+  user-confirmed): the audit's FULL pass per scope — the per-year
+  family census + pairwise overlap (population: history_signals'
+  standalone trading tier UNION the custom tier's positive fires), the
+  CONTINUOUS valuation/risk per-year audits (side balance + side
+  separation of the month-end forecast runs, `valuation_audit` /
+  `risk_audit`) and the COMPOUNDING axis's current-state census
+  (`signal_compounding_audit` + `signal_compounding_pairs_audit`) —
+  plus the buy/sell SIDE-BALANCE ladder refresh on the index step
+  (`--balance`). Runs after step 2 so a rules-adjusted family's
+  rebuilt history is what gets audited. Incremental (complete years
+  once; trailing + grace years recompute; the current-state steps
+  purge + rewrite), so a mid-month rerun is near-no-op; the UI refresh
+  button runs the same module on demand.
+- **Step 6 — the MONTHLY dividends process**
+  (`analysis.pe_and_dividends.dividends`, 2026-12-17, user-directed
+  "split analysis.pe_and_dividends to two main processes to pe and
+  dividends, pe is a weekly analysis task, dividend is a monthly
+  analysis task"): the dividend-side stages of the pe_and_dividends
+  machinery — analysis.dividends trailing-12m dividend yields
+  (date-grain incremental + the invalid exact-zero self-heal),
+  analysis.dividend_est the ETF dividend price estimation curve
+  ('tech') and analysis.dividend_deliveries the rolling 5y delivery
+  audit ('deliveries' — a tiny wholesale-rebuild stage with no
+  missing-date gating, so it keeps every run alive) — over all four
+  sec_types (industry last: its yield cross-sectional-means the member
+  indices' own analysis.dividends rows), split out of the former
+  nightly `analysis.pe_and_dividends` (removed from `analysis_daily`;
+  the pe stage went the other way, to the weekly `analysis_weekly`
+  tier's `analysis.pe_and_dividends.pe`). `--metrics` narrows a run to
+  a subset of dividends / tech / deliveries. The yield series trails
+  the bars frontier by up to ~1 month by design (the daily_data_check
+  carries a 35-day slack on the dividends rows); a mid-month manual
+  rerun fills any newer missing dates.
 
-Both steps ride the chain AFTER `analysis_daily` (their sources are
+All six steps ride the chain AFTER `analysis_daily` (their sources are
 done by then); a mid-month manual rerun is an incremental no-op (the
 fingerprint baselines), and a failed run leaves the baseline standing —
 the pass stays due nightly until it succeeds. Higher-cadence tiers (monthly, quarterly, weekly) ride every
@@ -901,13 +1058,70 @@ arrangement's data pre-check queues the step whenever a closed session
 is absent from `strategy.strategy_identity` (a live run's `end_date`
 advances in place, so the verdict is unchanged). Step 1's `--algo` list
 is the single source of the nightly portfolio's identity:
-`strategy.forecast_next_day`'s auto-link reuses step 1's args verbatim
-(it reads tier step `1`), the Saturday-night `strategy_weekend` tier
+`strategy.forecast_next_day`'s `NightlyPortfolio` link reuses step 1's
+args verbatim (it reads tier step `1` — the forecast decides under this
+portfolio), the Saturday-night `strategy_weekend` tier
 trains under the same
 `portfolio:…` key, and the morning check's `strategy_name` param
 (`daily_data_checks/strategy/singleton_trading.json`) mirrors it —
 change the list in all of them together. The scope is a passed arg
 (`--sec-type index`), never coded.
+
+**The forecast is the strategy's own σ-scenario test (2026-12-14,
+user-directed "the signal is actual from strategy singleton, i.e.,
+strategy singleton daily incremental run will also test the diff 6 std
+scenarios as assumed next day, and record the result to forecast").**
+Every `strategy.singleton_trading` run of the NIGHTLY MIXED PORTFOLIO
+(steps 1 / 4 / 7 — steps 3 / 6 / 9 are the oracle, which the hook skips)
+ends with a tail hook (`strategy.forecast_next_day.sync.
+ForecastSyncRunner`): per code of its whole scope, the trailing-20d
+return σ projects six next-day closes (±1σ/±2σ/±3σ) and each scenario is
+decided THE WAY THE RUN ITSELF WOULD DECIDE that bar — the synthetic
+day's picked-up family events (the active cells' fire → the engines'
+carve → the episode first-day K-absorb → the pickup's lowest sub type →
+the own-history rank), re-blended through the run's own
+`KernelPipeline` with the code's resolved kernels over its real signal
+frame, then the engine's dust filter and execution gate (the book
+entering the bar, the SELL holding gate). The decision row carries its
+consolidated action / confidence / kernel state and scores, the
+execution reading, the `__MIX__` evidence and a MODEL-CONFIG SNAPSHOT
+(the resolved kernel, the gates, the gate's families with their weights
+and scenario-evaluability); trigger_no 1..n rows carry the constituent
+family events with their breach evidence and what each added to the
+gate — the Strategy → Forecast page shows all of it. The hook is
+incremental (a code whose registered anchor is current under its current
+model config AND decision logic version AND inputs horizon is skipped —
+`ModelConfig.same_decision`; a new bar, a retrain, a legacy row, a logic
+bump, or an `analysis_signals` step that has since recorded a bar
+re-forecasts) and best-effort (a failure logs and never fails the
+run). THE INPUTS HORIZON (`inputs_through` on each decision's model
+config — the last bar whose family events + trend the `analysis_signals`
+step recorded for the code, its latest `analysis.trend_days` date capped
+at the anchor): a run between a bar's landing and that step's nightly
+pass — the page's Run Forecast in the evening — decides on a frame one
+bar behind the anchor and registers PROVISIONAL rows (what the strategy
+itself would decide at that moment; flagged on the page); the first pass
+after the step catches up re-registers them though anchor and kernel are
+unchanged. The chain itself is ordered after `analysis.volatility` and
+`analysis.analysis_signals` (both are `dependent_prev_task` of the two
+strategy services), so the nightly hook never lags. The volatility panel
+is the one lagging input that is close-derivable:
+`values.VolPanelGap` extends it to the anchor by the panel's own
+formulas (hv_20 over the 20 ladder log returns, one RiskMetrics step per
+missing day off the panel's last stored level — exact to 1e-4 against
+the stored rows), so the volatility bars, the episode K-window's last
+row and the ewma seed never stop a row early. The forecast steps 2 / 5 /
+8 (`strategy.forecast_next_day`,
+the same `ForecastService`) are the chain's SAFETY-NET passes and the
+page's Run Forecast button; they no longer read a stored strategy run
+and NO LONGER SPAWN one — until 2026-12-14 the step's self-heal re-ran
+the ~1h incremental strategy run from inside the forecast step whenever
+staggered bar arrival left the portfolio "behind the horizon". ETF has
+NO nightly singleton step, so there is no strategy decision to forecast
+for it (`strategy_link.NightlyPortfolio` raises): the page's Run
+Forecast is disabled on the ETF scope and the equity All scope submits
+index + stock only — an ETF step in this tier is what would bring ETFs
+under the forecast.
 
 `strategy_daily` step 3 (2026-11-28) is the NIGHTLY ORACLE strategy run
 — the same service with `--algo oracle --sec-type index` (oracle is

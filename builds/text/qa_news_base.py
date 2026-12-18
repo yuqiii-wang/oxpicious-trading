@@ -154,6 +154,11 @@ class QaNewsBuild(DataBuild):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        # --archive (user-directed 2026-12-16) — declared on the shared
+        # base parser; the generated-question planners run a NO-OP under
+        # it (see run()). The usage contract (--archive ⊕ --force) is
+        # validated centrally in DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
         parser.add_argument(
             "--max-asks", type=int, default=None,
             help="Ask at most N due events this run, newest-first (the "
@@ -164,6 +169,8 @@ class QaNewsBuild(DataBuild):
     def header_fields(self) -> dict:
         mode = ("FORCE (purge + rebuild)" if self.args.force
                 else "incremental (build missing event dates only)")
+        if getattr(self.args, "archive", False):
+            mode += " [archive: no-op — generated-question planner]"
         if not self.args.force and self.args.max_asks is not None:
             mode += f", newest-first cap {self.args.max_asks} ask(s)"
         return {
@@ -313,6 +320,24 @@ class QaNewsBuild(DataBuild):
     async def run(self) -> None:
         conn = await self.connect_db()
         try:
+            if self.args.archive:
+                # --archive is a NO-OP here (user-directed 2026-12-16):
+                # the generated-question planners have no staged
+                # source-of-record dataset to compare — the "source" is
+                # the planner's own question list, generated fresh each
+                # run, and the existing StoredAsk skip below already
+                # recomputes the FULL key comparison over it (every
+                # planned event whose question is not stored is due
+                # again, any history depth, on EVERY run). A
+                # source-vs-DB comparison would re-implement that same
+                # anti-join with nothing on the source side. Log the
+                # reason and fall through to the plain incremental run.
+                logger.info(
+                    "archive mode: no-op — generated-question planner "
+                    "(category=%s): the source is the planner's own "
+                    "event list, and the stored-questions skip already "
+                    "recompares the full plan vs llm.llm_qa on every "
+                    "run; nothing staged to diff", self.CATEGORY)
             asks = await self.plan_asks(conn)
             logger.info("plan: %d event date(s) qualify (%s … %s)",
                         len(asks),

@@ -506,7 +506,7 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
 (
   'ui.debt.group.rsi',
   'RSI',
-  'The SHORT-TERM SIGNAL RULE''s recent-high gauge — Wilder RSI of the YIELD LEVEL at the picked window, ranked against its own shifted trailing-row top-2% bar ({{rsw}} = the window; 30 primary / 25 secondary / 6 fastest — the debt-specific grid, not the equity 10/14; 6 added 2026-12-02). The chart shades the sessions where the RSI reads its bar (recent_high: the yield stretched HIGH = the bond at its year-LOW price = BUY the bond) and draws the RSI line + its bar on the right axis; the tooltip reads RSI vs bar. The rule columns ride analysis.debt_roof_floor_lines.',
+  'The SHORT-TERM SIGNAL RULE''s recent-high gauge — Wilder RSI of the YIELD LEVEL at the picked window, ranked against its own shifted trailing-row top-2% bar ({{rsw}} = the window; 30 primary / 25 secondary / 6 fastest — the debt-specific grid, not the equity 10/14; 60 + 90 the LONG windows of the 2026-12-16 debt-window study, where the recent-high entries at 60/90 carry the debt edge and the equity windows measure weakest on credit >=1Y; the pct row auto-arms 5%, the study''s debt-optimal tail). The chart shades the sessions where the RSI reads its bar (recent_high: the yield stretched HIGH = the bond at its year-LOW price = BUY the bond) and draws the RSI line + its bar on the right axis; the tooltip reads RSI vs bar. The rule columns ride analysis.debt_roof_floor_lines.',
   '[
     {"key": "rsi", "name": "RSI({{rsw}})", "unit": "", "description": "Wilder RSI({{rsw}}) of the yield level (right axis 0-100)"},
     {"key": "rsiBar", "name": "RSI({{rsw}}) bar", "unit": "", "description": "the RSI''s shifted trailing-252-row 98th-percentile bar — the state''s threshold"},
@@ -517,6 +517,20 @@ INSERT INTO static.docs (doc_id, title, intro, series, notes, ordinal) VALUES
     {"key": "bar", "text": "The bar is the RSI''s own top-2% history rank SHIFTED one session (min 120 ranked days) — point-in-time, no look-ahead; the state reads 0 while the bar warms up."}
   ]'::jsonb,
   2
+),
+(
+  'ui.debt.group.maTrend',
+  'MA Trend',
+  'The MA TREND overlay (2026-12-16, the debt-window study — user-directed "for debt ma20 can be more useful than ma5 for debt is less volatile"): the yield''s SMA at the DEBT-SIZED windows 20/60/120 (the equity ma5 crosses ~6.3x per series-year on CGB — whipsaw; the debt chain y>ma20>ma60>ma120 outreads the equity chain y>ma5>ma20>ma60 on every stat of the study). The picked chip draws that SMA line on the yield axis and shades the above-MA runs (the rising-yield arrangement — the bond-unfriendly side). No event markers on the plot (user-directed 2026-12-17) — the alignment chain''s full-stack edges stay data columns (analysis.debt_roof_floor_lines'' MA block; the stack BREAK measured credit >=1Y +24.1bp forward, hit 86%, 7/7 positive years — the studied bond-buy timing stat), and the caption readout carries the chain score at the anchor date. The plain trend STATE never beat buy&hold on the CGB legs — the state shading is context.',
+  '[
+    {"key": "maLine", "name": "MA({{maw}})", "unit": "%", "description": "the yield''s SMA({{maw}}) — a yield level on the left axis"},
+    {"key": "maAbove", "name": "Above-MA state", "description": "shaded runs where the yield sits at/above its SMA — the rising-yield arrangement"}
+  ]'::jsonb,
+  '[
+    {"key": "polarity", "text": "The yield BELOW its falling SMA = the yield downtrend the bond rides (context); the tradeable read (the full-stack BREAK) stays in the data columns ma_stack_ent/exit, not on the plot."},
+    {"key": "score", "text": "The chain score 0..3 counts the positive legs (y>ma20, ma20>ma60, ma60>ma120); the caption readout shows it at the anchor date — 3 = the full bull-yield stack, 0 = the full bear-yield arrangement."}
+  ]'::jsonb,
+  3
 ),
 (
   'ui.debt.group.roofFloor',

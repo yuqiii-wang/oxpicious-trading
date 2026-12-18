@@ -1,23 +1,27 @@
 /**
- * topicTree — the page's unified classification tree: EVERY topic is an L2
- * "Industry" chip (the Topic picker merged into the Industry row,
- * 2026-12-13 — user-directed "merge topic to industry").
+ * topicTree — the page's TWO-COLUMN classification tree: EVERY topic is an
+ * L2 chip (the Topic picker merged into the L2 rows, 2026-12-13 —
+ * user-directed "merge topic to industry"); 2026-12-15 the columns are the
+ * news classification's own split again (user-directed: the news scope's
+ * sector and strategy had been merged into one Sector column — split them).
  *
  * The skeleton is the news corpus's own classification (the AI Market
- * Sentiments QA page's News scope: sector → industry beside strategy →
- * theme), flattened into ONE column of L1 groups because a topic IS an
- * industry here whatever column it was classified in. The news tree's
- * nodes that no keyword topic maps onto drop out, and three page-owned
- * groups complete the topic universe:
+ * Sentiments QA page's News scope), now fed as its TWO columns — the LEFT
+ * source (sector → industry, industry-primary rows) and the RIGHT source
+ * (strategy → theme, strategy-primary rows). The nodes no keyword topic
+ * maps onto drop out, and page-owned groups complete the topic universe:
  *
- *   1. the classification's groups, in the tree's own order — 金融,
- *      科技, … (the sector column), then its broad / strategy / dividend /
- *      region / overseas groups — 宽基, 策略, … (the strategy column);
- *   2. 未分类 — the keyword industries with no classification row (PORT,
- *      POWER_EQUIP, STRAT_MICRO): the same "outside the security
- *      classification" bucket the registry reports for them;
- *   3. Market state and Theme — the kw_market word families and the
- *      kw_theme macro themes (no classification membership at all).
+ *   LEFT  (Sector → Industry)
+ *     1. the industry classification's groups, in the tree's own order —
+ *        金融, 科技, …;
+ *     2. 未分类 — the keyword industries with no classification row (PORT,
+ *        POWER_EQUIP, STRAT_MICRO): the same "outside the security
+ *        classification" bucket the registry reports for them;
+ *   RIGHT (Strategy → Theme)
+ *     3. the strategy classification's groups — 宽基, 策略, 红利-class …;
+ *     4. Market state and Theme — the kw_market word families and the
+ *        kw_theme macro themes (no classification membership at all; they
+ *        are themes, not industries, so they ride the theme column).
  *
  * CHIP COUNTS are the page's own measure, in ONE unit across every node:
  * the articles that ever mentioned the topic's keywords (the registry's
@@ -26,7 +30,7 @@
  * kept: no tag exists for the page-owned groups, and the page reads talk
  * by keyword, not by the article's single industry tag.
  */
-import type { IndustryNode, NewsTopic, SectorNode } from "@shared/types";
+import type { IndustryNode, NewsTopic, SectorNode, StrategyNode } from "@shared/types";
 import { NEWS_UNCLASSIFIED_ID } from "@/lib/api-client";
 import { TOPIC_KIND, refKey } from "./topicFormat";
 
@@ -42,8 +46,11 @@ const TOPIC_GROUPS: ReadonlyArray<{
 ];
 
 export interface TopicTree {
-  /** The L1 groups, in nav order; each holds only its topics as L2 nodes. */
+  /** The LEFT column's L1 groups (industry classification + 未分类). */
   sectors: SectorNode[];
+  /** The RIGHT column's L1 groups (strategy classification + the
+   *  page-owned Market state / Theme groups). */
+  strategies: StrategyNode[];
   /** The topic behind an L2 node, by the node's industry_id. */
   topicByNodeId: Map<string, NewsTopic>;
   /** The L2 node of a topic, by the topic's refKey. */
@@ -86,14 +93,17 @@ function toNode(m: Member): IndustryNode {
 }
 
 /**
- * Build the unified tree. `classification` is the news corpus's
- * classification as ONE list of L1 groups (the sector column, then the
- * strategy column); `topics` the panel's registry; `kinds` the Category
- * row's pick (NULL = every kind) — a group outside the kinds is dropped,
- * so the nav can never lead the trending list into an empty scope.
+ * Build the two-column tree. `classification` is the news corpus's LEFT
+ * column (the industry classification as L1 groups, GET /api/news/themes)
+ * and `strategyClassification` its RIGHT column (GET
+ * /api/news/strategy-themes); `topics` the panel's registry; `kinds` the
+ * Category row's pick (NULL = every kind) — a group outside the kinds is
+ * dropped, so the nav can never lead the trending list into an empty
+ * scope.
  */
 export function buildTopicTree(
   classification: readonly SectorNode[],
+  strategyClassification: readonly SectorNode[],
   topics: readonly NewsTopic[],
   kinds: readonly number[] | null,
 ): TopicTree {
@@ -107,23 +117,30 @@ export function buildTopicTree(
       .map((t) => [t.industry_id as string, t]),
   );
   const catalogIds = new Set(
-    classification.flatMap((s) => s.industries.map((i) => i.industry_id)),
+    [...classification, ...strategyClassification]
+      .flatMap((s) => s.industries.map((i) => i.industry_id)),
   );
 
   const sectors: SectorNode[] = [];
+  const strategies: StrategyNode[] = [];
   const topicByNodeId = new Map<string, NewsTopic>();
   const nodeByKey = new Map<string, IndustryNode>();
   const groupLabelByKey = new Map<string, string>();
   /** Add one group — and index its topics — unless it holds none. The
    *  member and its node travel as one pair through the count-desc sort. */
-  const add = (sectorId: string, sectorLabel: string, members: Member[]): void => {
+  const add = (
+    into: SectorNode[],
+    sectorId: string,
+    sectorLabel: string,
+    members: Member[],
+  ): void => {
     if (members.length === 0) return;
     const pairs = members
       .map((m) => ({ m, node: toNode(m) }))
       .sort((a, b) =>
         b.node.count - a.node.count
         || a.node.industry_label.localeCompare(b.node.industry_label));
-    sectors.push({
+    into.push({
       sector_id: sectorId,
       sector_label: sectorLabel,
       count: pairs.reduce((sum, p) => sum + p.node.count, 0),
@@ -136,18 +153,27 @@ export function buildTopicTree(
     }
   };
 
-  // 1. the classification's groups, each keeping only the nodes a keyword
-  //    topic maps onto
+  // LEFT 1. the industry classification's groups, each keeping only the
+  //         nodes a keyword topic maps onto
   for (const sector of classification) {
     const members: Member[] = sector.industries.flatMap((node) => {
       const topic = industryById.get(node.industry_id);
       return topic ? [{ topic, node }] : [];
     });
-    add(sector.sector_id, sector.sector_label, members);
+    add(sectors, sector.sector_id, sector.sector_label, members);
+  }
+  // RIGHT 3. the strategy classification's groups, same filter
+  for (const sector of strategyClassification) {
+    const members: Member[] = sector.industries.flatMap((node) => {
+      const topic = industryById.get(node.industry_id);
+      return topic ? [{ topic, node }] : [];
+    });
+    add(strategies, sector.sector_id, sector.sector_label, members);
   }
 
-  // 2. the keyword industries outside the classification
+  // LEFT 2. the keyword industries outside the classification
   add(
+    sectors,
     NEWS_UNCLASSIFIED_ID,
     "未分类",
     inKind
@@ -158,14 +184,15 @@ export function buildTopicTree(
       .map((topic) => ({ topic })),
   );
 
-  // 3. the market-state word families and the macro themes
+  // RIGHT 4. the market-state word families and the macro themes
   for (const g of TOPIC_GROUPS) {
     add(
+      strategies,
       g.id,
       g.label,
       inKind.filter((t) => t.topic_kind === g.kind).map((topic) => ({ topic })),
     );
   }
 
-  return { sectors, topicByNodeId, nodeByKey, groupLabelByKey };
+  return { sectors, strategies, topicByNodeId, nodeByKey, groupLabelByKey };
 }

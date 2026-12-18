@@ -61,12 +61,18 @@ async def build_pe_scope(
     end_date: str | None,
     existing_keys: set,
     forced_date: datetime.date | None = None,
+    archive_mask: Optional[np.ndarray] = None,
 ) -> PeScope:
     """Compute scope masks and merge harmonic-weighted PE into ``merged``.
 
     ``forced_date`` (--date mode) collapses the date range to that single
     date (start/end ignored) and makes every row of it a PE/write
     candidate — existing rows are refreshed via the upsert path.
+
+    ``archive_mask`` (--archive mode, user-directed 2026-12-16): the
+    source-vs-DB comparison's restated rows — every planned code from its
+    earliest affected date onward — also join the PE/write candidate set
+    (the recomputed rows need their harmonic PE re-derived).
     """
     logger.info("\n[5/7] Computing ETF PE (harmonic-weighted constituent PE) …")
 
@@ -178,7 +184,10 @@ async def build_pe_scope(
     # Force mode: existing_keys empty → exists all-False → full scope.
     # --date mode: forced_mask puts every row of the forced date in scope
     # (existing rows re-upserted; PE recomputed for the whole date).
+    # --archive mode: archive_mask adds the comparison's restated rows.
     cand = (~exists | split_mask | pe_null_hit | forced_mask) & in_range
+    if archive_mask is not None:
+        cand = cand | (archive_mask & in_range)
 
     merged = await compute_and_merge_pe(conn, merged, comp_latest, cand)
 

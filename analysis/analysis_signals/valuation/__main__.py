@@ -4,7 +4,11 @@ Run via ``python -m analysis.analysis_signals.valuation``.
 
 Pipeline (default: incremental — write exactly the (code, date,
 valuation_type) keys the target lacks; ``--force``: valuation-type-scoped
-purge + full rebuild).
+purge + full rebuild; ``--archive`` 2026-12-16 — a declared no-op: the
+default per-type missing-key plan already diffs the type's own source
+against the target over the FULL history, per-key exact, and upserts
+exactly those keys, so the archive comparison would decide nothing
+further — logged when set, then the same plan runs).
 
 Per sec_type (index / etf / stock / industry / debt, in this order):
   1. Resolve the PASSED code scope (_common.code_scope.CodeScope —
@@ -195,6 +199,10 @@ class ValuationAnalysis(DataAnalysis):
                  "valuation_monthly) narrows its child to the two premium types "
                  "with this.",
         )
+        # --archive (user-directed 2026-12-16): declared for the task
+        # contract, validated centrally (DataPipeline.parse_argv);
+        # cannot decide anything beyond the default plan (see run).
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         self.scope = CodeScope.parse(self.args.codes)
@@ -255,6 +263,9 @@ class ValuationAnalysis(DataAnalysis):
                         f"debt {config.DEBT_WINDOW}/{config.DEBT_MIN_OBS}"),
             "mode": ("FORCE (valuation-type-scoped delete + full rebuild)"
                      if self.args.force
+                     else "archive (no-op — the default plan already "
+                          "diffs the source per key over FULL history)"
+                     if self.args.archive
                      else "incremental (missing (code, date, "
                           "valuation_type) keys only)"),
         }
@@ -279,10 +290,37 @@ class ValuationAnalysis(DataAnalysis):
 
         logger.info("=" * 78)
         logger.info("  VALUATION  (%s mode)  sec_types=%s  types=%s",
-                    "FORCE" if force else "incremental",
+                    "FORCE" if force else
+                    "archive" if self.args.archive else "incremental",
                     ",".join(sec_types),
                     ",".join(self.types) if self.types else "all")
         logger.info("=" * 78)
+        # --archive no-op reason (user-directed 2026-12-16, rule: tasks
+        # where the comparison cannot decide anything): the DEFAULT
+        # incremental plan already IS the archive comparison, per
+        # valuation type — equity: equity_missing_keys.sql anti-joins
+        # the type's OWN source (analysis.pe / analysis.pe_ratio / the
+        # premium's pe ⋈ treasury JOIN) against analysis_signals.
+        # valuation over the FULL history, per-key exact ("a
+        # never-built code lands its whole history ... an interior hole
+        # is found like any other missing key"); debt:
+        # debt_missing_keys diffs the computed frames against the
+        # stored keys in memory, whole registry. Both write exactly the
+        # missing keys via the upsert path; db-only rows are never
+        # touched. The _common.archive_compare engine would re-derive
+        # the same keys minus the type admission predicates (its
+        # DbSourceAdapter takes ONE table and cannot express the
+        # premium's two-table JOIN) — same writes, more reads. The
+        # important-codes stock scope and --types keep narrowing the
+        # run as in a plain pass. The run therefore proceeds as the
+        # plain incremental, which computes exactly the missing keys
+        # the archive asks for.
+        if self.args.archive:
+            logger.info("[valuation] --archive: no-op decision — the "
+                        "default per-type missing-key plan already "
+                        "compares the source vs the target over FULL "
+                        "history and upserts exactly the missing keys; "
+                        "running the same plan.")
 
         n_total = 0
         n_eval = 0

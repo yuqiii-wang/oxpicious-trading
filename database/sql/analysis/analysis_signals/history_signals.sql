@@ -24,7 +24,7 @@ DROP TABLE IF EXISTS analysis_signals.history_signals CASCADE;
 CREATE TABLE analysis_signals.history_signals (
     code            TEXT          NOT NULL,  -- ticker (etf "510050" / index "000300" / stock)
     sec_type        SMALLINT      NOT NULL,  -- label code (static.label_dim 'sec_type'): 0=etf 1=index 2=stock
-    signal_type     SMALLINT      NOT NULL,  -- label code (static.label_dim 'signal_type'): 0=mov_rsi 1=bollinger 2=ma_cross 5=momentum (3/4 the retired options families) — the strategy's detection family
+    signal_type     SMALLINT      NOT NULL,  -- label code (static.label_dim 'signal_type'): 0=mov_rsi 1=bollinger 2=ma_cross 5=momentum (3=options_wall / 4=options_vix — the options → underlying families re-instated 2026-12-15) — the strategy's detection family
     signal_sub_type SMALLINT      NOT NULL,  -- the strategy this event belongs to, as its static.label_dim ('signal_sub_type') THRESHOLD code (e.g. 'rsi14_2pct' / 'boll20_2p5std' / 'ma120_g5pct')
     date            DATE          NOT NULL,  -- the trigger day — each qualifying episode's FIRST day (the moment the signal becomes observable)
     time            TIME          NOT NULL,  -- the bar time of the recorded breach (history rows: 15:00:00 day close)
@@ -51,6 +51,21 @@ SELECT public.create_hash_partitions('analysis_signals', 'history_signals', 16);
 -- Date-first lookup (UI / "signals on day X for sec_type Y").
 CREATE INDEX IF NOT EXISTS idx_history_signals_date
     ON analysis_signals.history_signals (sec_type, signal_type, date);
+
+-- Family-census covering index (the Singleton Strategy's SIGNAL TAGS
+-- menu, database/sql_views/strategy/signal-families/signal_families.sql,
+-- and any per-family census read): sec_type-first entries ordered
+-- (signal_type, code, date) with the pickup filters (action,
+-- confidence) in INCLUDE, so the whole-universe family census — the
+-- menu has NO code/date candidate set by design — is an INDEX-ONLY
+-- ordered scan: no heap pass over every partition, and the
+-- GROUP BY signal_type + count(DISTINCT code) consumes the index order
+-- directly (the former plan seq-scanned all 16 partitions then
+-- external-sorted 1.4M rows to disk per call — 3.6s avg / 95s max,
+-- monitor.sql_audit d1412d712410, 2026-12-18).
+CREATE INDEX IF NOT EXISTS idx_history_signals_family_census
+    ON analysis_signals.history_signals (sec_type, is_in_portfolio, signal_type, code, date)
+    INCLUDE (action, confidence);
 
 -- ----------------------------------------------------------------------------
 --  Data-quality gates (shared helpers, see 00_partition_utils.sql): the

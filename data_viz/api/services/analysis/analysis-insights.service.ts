@@ -82,7 +82,7 @@ export interface InsightMetricValue {
   delta: number | null;
   /** Rarity: the value's percentile within its PRIOR trailing history —
    *  the share of the metric's own prior observations (same scope filters,
-   *  10y window, one row per date) at or below this value; 0.95 = the top
+   *  5y window, one row per date) at or below this value; 0.95 = the top
    *  5% tail. NULL for non-numeric values, thin history (< RANK_MIN_N), or
    *  spec `"rank": false` (categorical codes). pct_rank_n = the prior
    *  sample size behind it. */
@@ -110,8 +110,10 @@ export interface InsightMetricValue {
 }
 
 /** Prior-history window + sample floor for the rarity rank (the repo's
- *  per-code trailing-tail convention; ≥120 = the ohlc-gap flags' floor). */
-const RANK_WINDOW_YEARS = 10;
+ *  per-code trailing-tail convention; ≥120 = the ohlc-gap flags' floor).
+ *  Window = the 5y lookback cap (2026-12-15; was 10y), mirroring the py
+ *  resolver's RANK_WINDOW_YEARS. */
+const RANK_WINDOW_YEARS = 5;
 const RANK_MIN_N = 120;
 
 /** Past-60d window stats (win_* / delta_60d_*): the metric's own prior
@@ -344,7 +346,7 @@ async function resolveTableMetric(
       out.delta_60d_min = out.value - lo;
     }
     // Rarity rank: the value's percentile within its PRIOR trailing
-    // history (same scope filters, one row per date, the 10y window
+    // history (same scope filters, one row per date, the 5y window
     // ending at the value's own date).
     const lePred = pred(`v <= ?`, out.value);
     const rankPreds = whereFor([

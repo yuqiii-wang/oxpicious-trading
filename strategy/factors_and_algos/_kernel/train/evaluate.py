@@ -3,9 +3,9 @@
 One surface for every candidate grade: the ``AlgoSignalCollector``
 (mixed mode) with its per-algo frames (``collector._mixed_dfs``) swapped
 to the segment being evaluated — the same pattern the former Optuna
-trainer's ``CollectorBacktester`` used, so IS / OOS / full-series
+trainer's ``CollectorBacktester`` used, so training / test / full-series
 backtests run on segment-standalone data (the per-code positional split
-``split_is_oos`` applies to the unified frames too).
+``split_train_test`` applies to the unified frames too).
 
 Every evaluation runs purely in-memory against fetch-once data (no
 strategy_identity / trade_decision rows are written) and forces
@@ -15,12 +15,14 @@ open position — clean and comparable across candidates.
 from __future__ import annotations
 
 import hashlib
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 
 from _common.df_utils import host_array, py_date_array, safe_columns
+
+from analysis.analysis_signals.compounding.config import MIN_FAMILIES
 
 from strategy._risks.compute import compute_risk_seq
 from strategy._trading.constants import FEE_RATE, SLIPPAGE_BAND
@@ -31,9 +33,23 @@ from strategy._trading.engine import (
 from strategy.factors_and_algos._algo.tuning import SIGNAL_CONFIDENCE_THRESHOLD
 from strategy.factors_and_algos.algo_signal_collector import FamilySignalCache
 from strategy.factors_and_algos._kernel.config import KernelParams, coerce_kernel
-from strategy.factors_and_algos._kernel.fetch import (
-    RISK_RANK_COL,
-    VALUATION_RANK_COL,
+from strategy.factors_and_algos._kernel.continuous import dim_score
+from strategy.factors_and_algos._kernel.data_definitions import (
+    HISTORY_DESCRIPTORS,
+    HISTORY_LAGS,
+    POTENTIAL_SIDES,
+    TODAY_ONLY_FAMILIES,
+)
+from strategy.factors_and_algos._kernel.gate_dims import (
+    ADMITTED_RULE_SUB_TYPES,
+    cofire_dim_values,
+    is_detection_family,
+    is_gate_family,
+    rule_dim_of_column,
+)
+from strategy.factors_and_algos._kernel.sources import (
+    dim_of,
+    score_dims_for,
 )
 from strategy.factors_and_algos._kernel.numba_kernels import (
     backtest_segment_njit,
@@ -45,9 +61,16 @@ from strategy.factors_and_algos._kernel.train.bootstrap import pooled_levels
 from strategy.factors_and_algos._kernel.train.loss import (
     CALMAR_LOSS,
     LossEvaluation,
+    annualized_faces,
+    excess_faces,
     equity_max_drawdown,
     trade_returns,
 )
+
+#: The history descriptors' registry positions — the packed tensor's
+#: descriptor axis.
+_descriptor_index: Dict[str, int] = {
+    spec.name: spec.index for spec in HISTORY_DESCRIPTORS}
 
 #: The params the engine + the dust tuning read besides the blended
 #: signal — the memo key's fixed part (a study holds them constant; a
@@ -65,11 +88,11 @@ def _no_reason(row, side: str, params: dict, confidence: float) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Segments — the positional IS/OOS split (the former _split_is_oos rule)
+# Segments — the positional training/test split (the former _split_is_oos rule)
 # ---------------------------------------------------------------------------
-def split_is_oos(dfs: dict, oos_frac: float):
-    """Split each code's series into IS (the search span) / OOS (the
-    gate span) rows.
+def split_train_test(dfs: dict, test_frac: float):
+    """Split each code's series into TRAINING (the search span) / TEST
+    (the gate span) rows.
 
     Codes too short to split meaningfully (< 60 rows on either side)
     run BOTH segments on the full series (with a warning). Slices are
@@ -78,31 +101,31 @@ def split_is_oos(dfs: dict, oos_frac: float):
     overlapping segments bleed state into each other (the 2026-11-19
     contamination probe).
     """
-    if oos_frac <= 0.0:
+    if test_frac <= 0.0:
         return dfs, dfs
-    is_dfs, oos_dfs = {}, {}
+    train_dfs, test_dfs = {}, {}
     for code, df in dfs.items():
         n = len(df)
-        cut = int(round(n * (1.0 - oos_frac)))
+        cut = int(round(n * (1.0 - test_frac)))
         if cut < 60 or (n - cut) < 60:
             print(f"  warning: {code} too short to split ({n} rows) — "
                   f"both segments use the full series")
-            is_dfs[code] = df
-            oos_dfs[code] = df
+            train_dfs[code] = df
+            test_dfs[code] = df
             continue
-        is_dfs[code] = df.iloc[:cut].copy()
-        oos_dfs[code] = df.iloc[cut:].copy()
-    return is_dfs, oos_dfs
+        train_dfs[code] = df.iloc[:cut].copy()
+        test_dfs[code] = df.iloc[cut:].copy()
+    return train_dfs, test_dfs
 
 
 def split_mixed_segments(
-    collector, oos_frac: float,
+    collector, test_frac: float,
 ) -> Dict[str, Dict[str, pd.DataFrame]]:
-    """Positional IS/OOS split of the collector's per-algo frames.
+    """Positional training/test split of the collector's per-algo frames.
 
-    Mirrors ``split_is_oos``'s per-code positional rule applied to every
-    algo's OWN frame (each family has its own date set; the unified
-    frame is the union). Returns ``{"is": {algo: df}, "oos": {algo: df},
+    Mirrors ``split_train_test``'s per-code positional rule applied to
+    every algo's OWN frame (each family has its own date set; the unified
+    frame is the union). Returns ``{"train": {algo: df}, "test": {algo: df},
     "full": {algo: df}}`` — the study's segments swap through
     :class:`SegmentBacktester.prepare`. Codes too short to split keep
     the FULL frame in both segments.
@@ -111,21 +134,21 @@ def split_mixed_segments(
     replaces the former per-code Python slice + ``pd.concat`` loop that
     emitted ~30 ``[cudf fallback]`` lines per training run.
     """
-    segments: dict = {"is": {}, "oos": {}, "full": {}}
+    segments: dict = {"train": {}, "test": {}, "full": {}}
     for algo_name, frame in collector._mixed_dfs.items():
         segments["full"][algo_name] = frame
-        if frame.empty or oos_frac <= 0.0:
-            segments["is"][algo_name] = frame
-            segments["oos"][algo_name] = frame
+        if frame.empty or test_frac <= 0.0:
+            segments["train"][algo_name] = frame
+            segments["test"][algo_name] = frame
             continue
         pos = frame.groupby("code", sort=False).cumcount()
         sizes = frame.groupby("code", sort=False)["code"].transform("size")
-        cuts = (sizes * (1.0 - oos_frac)).round().astype("int64")
+        cuts = (sizes * (1.0 - test_frac)).round().astype("int64")
         too_short = (cuts < 60) | ((sizes - cuts) < 60)
-        segments["is"][algo_name] = (
+        segments["train"][algo_name] = (
             frame.loc[too_short | (pos < cuts)].reset_index(drop=True)
         )
-        segments["oos"][algo_name] = (
+        segments["test"][algo_name] = (
             frame.loc[too_short | (pos >= cuts)].reset_index(drop=True)
         )
     return segments
@@ -188,17 +211,47 @@ class SegmentBacktester:
 # Pre-aligned contiguous segment arrays — ONE merge + ONE GPU family pass
 # per segment, then disk-cached @cached_njit blend + backtest + pool/DD
 # ---------------------------------------------------------------------------
+class KernelWeightArrays:
+    """One kernel candidate's blend inputs over a :class:`SegmentArrayCache`
+    (:meth:`SegmentArrayCache.kernel_weights`): the gate / day-reading
+    weight vectors over ``cache.gate_dims``, the history descriptor
+    tensor ``(L, K, 2)``, the amplification, the position dim's weight and
+    window, and the continuous dims twice — the LIVE-dim view of the score
+    bank with its signed weights (what the segment blend reads) and every
+    dim's signed weight over the whole bank (what the batched blend
+    reads; an inert dim carries 0 and is skipped)."""
+
+    __slots__ = ("gate_w", "pot_w", "hist_w", "amplify", "w_pos",
+                 "position_window", "dim_scores", "dim_w", "dim_w_all")
+
+    def __init__(self, gate_w: np.ndarray, pot_w: np.ndarray,
+                 hist_w: np.ndarray, amplify: float, w_pos: float,
+                 position_window: int, dim_scores: np.ndarray,
+                 dim_w: np.ndarray, dim_w_all: np.ndarray) -> None:
+        self.gate_w = gate_w
+        self.pot_w = pot_w
+        self.hist_w = hist_w
+        self.amplify = amplify
+        self.w_pos = w_pos
+        self.position_window = position_window
+        self.dim_scores = dim_scores
+        self.dim_w = dim_w
+        self.dim_w_all = dim_w_all
+
+
+
 class SegmentArrayCache:
     """Pre-aligned contiguous host arrays for one training segment.
 
-    Built ONCE per segment (``"is"`` / ``"oos"`` / ``"full"``):
+    Built ONCE per segment (``"train"`` / ``"test"`` / ``"full"``):
       1. Runs each family's ``algo.apply_signals`` ONCE via the collector
          (on GPU under ``cudf.pandas``).
       2. Merges all family ``sig_<family>`` columns onto each code's
          unified OHLC frame ONCE (eliminating 15×N_codes DataFrame merges
          per trial).
       3. Packs OHLC, ``ft_delta_abs``, ``last_day_sell``, ``tradable``,
-         ``cheapness``, ``risk``, and pre-indexed ``date_axis_idx`` into
+         the continuous dims' score rows (``dim_scores``) and pre-indexed
+         ``date_axis_idx`` into
          contiguous NumPy buffers consumed directly by the disk-cached
          ``@cached_njit`` kernels in :mod:`_kernel.numba_kernels`.
 
@@ -222,17 +275,26 @@ class SegmentArrayCache:
         ft_delta_abs: np.ndarray,
         last_day_sell: np.ndarray,
         tradable: np.ndarray,
-        cheapness: np.ndarray,
-        risk: np.ndarray,
-        has_val: bool,
-        has_risk: bool,
-        sources: Any,
+        dim_scores: np.ndarray,
+        dims: List[str],
         date_axis_idx: np.ndarray,
         axis_dates: List[Any],
         empty_codes: List[str],
+        gate_dims: Optional[List[str]] = None,
+        no_action_masks: Optional[Dict[str, np.ndarray]] = None,
     ) -> None:
         self.segment = segment
         self.families = list(families)
+        #: The GATE DIM keys the ``sigs`` rows pack — the selection's
+        #: FAMILY dims (a rules-only family carries none: custom joins
+        #: through its rule dims), then the extras (the custom rules, the
+        #: co-fire dims) sorted by key (the canonical order a gate map's
+        #: dim keys resolve in). A candidate's gate weights index THIS
+        #: list; a dim the kernel's map does not name rides weight 0 (the
+        #: twin skips it, the reference never resolves it — the same
+        #: accumulation).
+        self.gate_dims = list(gate_dims) if gate_dims is not None \
+            else list(families)
         self.codes = list(codes)
         self.empty_codes = list(empty_codes)
         self.code_starts = code_starts
@@ -244,16 +306,26 @@ class SegmentArrayCache:
         self.ft_delta_abs = ft_delta_abs
         self.last_day_sell = last_day_sell
         self.tradable = tradable
-        self.cheapness = cheapness
-        self.risk = risk
-        self.has_val = has_val
-        self.has_risk = has_risk
-        self.sources = sources
+        #: ``(K, N)`` — one score row per curve dim the frames carry a
+        #: reading for (registry order), and ``dims`` their names.
+        self.dim_scores = dim_scores
+        self.dims = list(dims)
+        #: Live-dim row views of ``dim_scores`` by the rows' index tuple
+        #: (a fancy-indexed slice is a C-contiguous copy — cut once per
+        #: distinct live set, not once per evaluation).
+        self._dim_views: Dict[Tuple[int, ...], np.ndarray] = {}
         self.date_axis_idx = date_axis_idx
         self.axis_dates = axis_dates
         self.axis_len = len(axis_dates)
         self.n_rows = int(high.shape[0])
         self.n_codes = len(codes)
+        #: The no-action ADMITTED marks' raw day-side flag arrays packed
+        #: in the same row order as :attr:`sigs` (``na_<sub>_<side>`` ->
+        #: ``(N,)`` 0/1) — the admission clone's suppression factors
+        #: read them (absent on frames the custom algo did not fetch:
+        #: no marks, every admission vector grades identically).
+        self.no_action_masks: Dict[str, np.ndarray] = dict(
+            no_action_masks or {})
 
         # Reusable output buffers (single-threaded search loop)
         self._buf_conf = np.empty(self.n_rows, dtype=np.float64)
@@ -290,7 +362,7 @@ class SegmentArrayCache:
         if not mixed_dfs:
             return None
 
-        frames = study.dfs if segment == "is" else study.oos_dfs
+        frames = study.dfs if segment == "train" else study.test_dfs
         cache = collector._family_signal_cache
         sig_frames: List[pd.DataFrame] = []
         families: List[str] = []
@@ -304,11 +376,24 @@ class SegmentArrayCache:
                          algo_params=algo_params, algo_name=algo_name):
                 res = algo.apply_signals(df_algo.copy(), algo_params)
                 col = f"sig_{algo_name}"
-                return pd.DataFrame._fsproxy_slow({
+                data = {
                     "code": host_array(res["code"]),
                     "date": host_array(res["date"]),
                     col: host_array(res["signal_confidence"]),
-                })
+                }
+                # The algo's own gate DIM columns (the custom rules'
+                # ``sig_custom_<sub_type>``) ride the same sig frame —
+                # and the custom tier's raw ADMITTED-mark flags
+                # (``na_<sub>_<side>``; never the derived ``na_scale_*``
+                # factors) so the pack can carry the admission masks.
+                for dim_col in getattr(algo, "SIGNAL_DIM_OUTPUTS", ()):
+                    if dim_col in safe_columns(res):
+                        data[dim_col] = host_array(res[dim_col])
+                for mark_col in safe_columns(res):
+                    if mark_col.startswith("na_") \
+                            and not mark_col.startswith("na_scale"):
+                        data[mark_col] = host_array(res[mark_col])
+                return pd.DataFrame._fsproxy_slow(data)
 
             sig = (cache.get(algo_name, overrides, _compute)
                    if cache is not None else _compute())
@@ -318,12 +403,16 @@ class SegmentArrayCache:
         if not families:
             return None
 
-        sources = getattr(collector, "_kernel_sources", None)
-        high_is_cheap = (
-            sources.high_is_cheap(sources.valuation_type)
-            if sources is not None and sources.valuation_type is not None
-            else False
-        )
+        # Every curve dim of the study's scope, in registry order: a
+        # dim's score rows pack when its rank column is on the frames
+        # (the trainer's ONE fetch carries them all), scored by the same
+        # helper the reference blend uses; a dim no frame carries a
+        # reading for gets no row at all (every candidate would tie its
+        # seed).
+        score_dims = score_dims_for(study.sec_type)
+        dim_parts: Dict[str, List[np.ndarray]] = {
+            spec.name: [] for spec in score_dims}
+        dim_has: Dict[str, bool] = {spec.name: False for spec in score_dims}
 
         # Merge sig_frames onto each code's unified frame ONCE, then
         # unwrap every column once into contiguous host arrays.
@@ -332,17 +421,36 @@ class SegmentArrayCache:
         starts_list: List[int] = []
         ends_list: List[int] = []
         sigs_per_fam: List[List[np.ndarray]] = [[] for _ in families]
+        # The algos' own gate DIM columns (the custom rules'
+        # ``sig_custom_<sub_type>``), in their frame order — packed as
+        # rows beside the families'.
+        rule_cols: List[str] = []
+        seen_rule_cols: set = set()
+        for name, sig in zip(families, sig_frames):
+            algo = collector._algos[name]
+            for col in getattr(algo, "SIGNAL_DIM_OUTPUTS", ()):
+                if col in safe_columns(sig) and col not in seen_rule_cols:
+                    seen_rule_cols.add(col)
+                    rule_cols.append(col)
+        rule_sigs: List[List[np.ndarray]] = [[] for _ in rule_cols]
+        # The custom tier's raw admitted-mark flags on the sig frames —
+        # packed per code beside the rule rows (the admission clone's
+        # masks; the derived ``na_scale_*`` factors are NOT packed).
+        mask_cols: List[str] = sorted({
+            col
+            for sig in sig_frames
+            for col in safe_columns(sig)
+            if col.startswith("na_") and not col.startswith("na_scale")
+        })
+        mask_parts: Dict[str, List[np.ndarray]] = {
+            col: [] for col in mask_cols}
         highs: List[np.ndarray] = []
         lows: List[np.ndarray] = []
         closes: List[np.ndarray] = []
         ft_deltas: List[np.ndarray] = []
         last_sells: List[float] = []
         tradables: List[np.ndarray] = []
-        cheap_list: List[np.ndarray] = []
-        risk_list: List[np.ndarray] = []
         dates_list: List[np.ndarray] = []
-        has_val = False
-        has_risk = False
         offset = 0
 
         for code in study.codes:
@@ -370,6 +478,20 @@ class SegmentArrayCache:
                 else:
                     arr = np.zeros(n, dtype=np.float64)
                 sigs_per_fam[fi].append(arr)
+            for ri, col in enumerate(rule_cols):
+                if col in cols:
+                    arr = host_array(cd[col]).astype(np.float64, copy=False)
+                    arr = np.where(np.isnan(arr), 0.0, arr)
+                else:
+                    arr = np.zeros(n, dtype=np.float64)
+                rule_sigs[ri].append(arr)
+            for col in mask_cols:
+                if col in cols:
+                    arr = host_array(cd[col]).astype(np.float64, copy=False)
+                    arr = np.where(np.isnan(arr), 0.0, arr)
+                else:
+                    arr = np.zeros(n, dtype=np.float64)
+                mask_parts[col].append(arr)
 
             h_arr = (
                 host_array(cd["high_price"]).astype(np.float64, copy=False)
@@ -394,27 +516,17 @@ class SegmentArrayCache:
                 PositionTrack.tradable_mask(cd).astype(np.uint8, copy=False)
             )
 
-            if VALUATION_RANK_COL in cols:
-                vr = host_array(cd[VALUATION_RANK_COL]).astype(
-                    np.float64, copy=False)
-                sc = (2.0 * vr - 1.0) if high_is_cheap else (1.0 - 2.0 * vr)
-                sc = np.clip(np.where(np.isnan(sc), 0.0, sc), -1.0, 1.0)
-                if bool(np.any(~np.isnan(vr))):
-                    has_val = True
-                cheap_list.append(sc)
-            else:
-                cheap_list.append(np.zeros(n, dtype=np.float64))
-
-            if RISK_RANK_COL in cols:
-                rr = host_array(cd[RISK_RANK_COL]).astype(
-                    np.float64, copy=False)
-                sc = np.clip(
-                    np.where(np.isnan(rr), 0.0, 2.0 * rr - 1.0), -1.0, 1.0)
-                if bool(np.any(~np.isnan(rr))):
-                    has_risk = True
-                risk_list.append(sc)
-            else:
-                risk_list.append(np.zeros(n, dtype=np.float64))
+            for spec in score_dims:
+                parts = dim_parts[spec.name]
+                if spec.rank_col in cols:
+                    rank = host_array(cd[spec.rank_col]).astype(
+                        np.float64, copy=False)
+                    if not dim_has[spec.name] and bool(
+                            np.any(~np.isnan(rank))):
+                        dim_has[spec.name] = True
+                    parts.append(dim_score(spec, rank))
+                else:
+                    parts.append(np.zeros(n, dtype=np.float64))
 
             dates_list.append(py_date_array(host_array(cd["date"])))
             highs.append(h_arr)
@@ -429,8 +541,60 @@ class SegmentArrayCache:
         if not active_codes:
             return None
 
+        # The GATE DIM rows beside the families' (``_kernel.gate_dims``):
+        # the algos' own dim columns (the custom rules' per-side dims,
+        # the key read through the SHARED grammar ``rule_dim_of_column``
+        # — the same constructor ``available_gate_dims`` builds its
+        # vocabulary from, so the two orders cannot drift), then the
+        # COMPOUNDING dims — each accumulated family's co-fire signal
+        # derived over the whole packed span (the same whole-frame rule
+        # the collector's blend applies: the family's signal where
+        # MIN_FAMILIES partners fire the same side, else 0 — the custom
+        # family's NETTED signal stays a partner, counted before its row
+        # leaves the pack). The extras pack SORTED BY KEY — the canonical
+        # order a gate map's dim keys resolve in (the compiled twin
+        # iterates the packed rows in order, the reference the sorted
+        # dims — the two must match). A RULE_DIM_FAMILIES member (custom
+        # since "remove custom (netted)", 2026-12-15) carries no gate
+        # row: it joins the gate only through its rule dims.
+        fam_rows = [np.concatenate(parts) for parts in sigs_per_fam]
+        # name + row in LOCKSTEP — a column whose key does not parse
+        # (never expected: SIGNAL_DIM_OUTPUTS carries only resolvable
+        # dim columns) drops its row too, never shifts the pairing.
+        named_rule_rows = [
+            (rule_dim_of_column(col), ri)
+            for ri, col in enumerate(rule_cols)
+        ]
+        rule_names = [d.key for d, _ri in named_rule_rows if d is not None]
+        rule_rows = [
+            np.concatenate(rule_sigs[ri])
+            for d, ri in named_rule_rows if d is not None
+        ]
+        comp_names: List[str] = []
+        comp_rows: List[np.ndarray] = []
+        partners = [i for i, f in enumerate(families)
+                    if is_detection_family(f)]
+        bearers = [i for i in partners
+                   if families[i] not in TODAY_ONLY_FAMILIES]
+        if len(partners) >= 2 and bearers:
+            comp = cofire_dim_values(
+                np.vstack([fam_rows[i] for i in partners]),
+                np.vstack([fam_rows[i] for i in bearers]),
+                MIN_FAMILIES,
+            )
+            comp_names = [f"compounding:{families[i]}" for i in bearers]
+            comp_rows = [comp[k] for k in range(comp.shape[0])]
+        extras = sorted(
+            zip(rule_names + comp_names, rule_rows + comp_rows),
+            key=lambda kv: kv[0])
+        gate_fam_idx = [i for i, f in enumerate(families)
+                        if is_gate_family(f)]
+        gate_dims = [families[i] for i in gate_fam_idx] + [
+            key for key, _arr in extras]
+
         sigs = np.ascontiguousarray(
-            np.vstack([np.concatenate(parts) for parts in sigs_per_fam]),
+            np.vstack([fam_rows[i] for i in gate_fam_idx]
+                      + [arr for _key, arr in extras]),
             dtype=np.float64,
         )
         all_dates = np.concatenate(dates_list)
@@ -440,10 +604,18 @@ class SegmentArrayCache:
             (date_to_idx[d] for d in all_dates),
             dtype=np.int64, count=len(all_dates),
         )
+        dims = [name for name, has in dim_has.items() if has]
+        dim_scores = (
+            np.ascontiguousarray(
+                np.vstack([np.concatenate(dim_parts[name]) for name in dims]),
+                dtype=np.float64)
+            if dims
+            else np.zeros((0, offset), dtype=np.float64))
 
         return cls(
             segment=segment,
             families=families,
+            gate_dims=gate_dims,
             codes=active_codes,
             code_starts=np.asarray(starts_list, dtype=np.int64),
             code_ends=np.asarray(ends_list, dtype=np.int64),
@@ -456,19 +628,228 @@ class SegmentArrayCache:
             last_day_sell=np.asarray(last_sells, dtype=np.float64),
             tradable=np.ascontiguousarray(
                 np.concatenate(tradables), dtype=np.uint8),
-            cheapness=np.ascontiguousarray(
-                np.concatenate(cheap_list), dtype=np.float64),
-            risk=np.ascontiguousarray(
-                np.concatenate(risk_list), dtype=np.float64),
-            has_val=has_val,
-            has_risk=has_risk,
-            sources=sources,
+            dim_scores=dim_scores,
+            dims=dims,
             date_axis_idx=date_axis_idx,
             axis_dates=axis_dates,
             empty_codes=empty_codes,
+            no_action_masks={
+                col: np.ascontiguousarray(np.concatenate(parts),
+                                          dtype=np.float64)
+                for col, parts in mask_parts.items() if parts
+            },
         )
 
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    def admission_clone(
+        self, rules: Dict[str, float],
+    ) -> "SegmentArrayCache":
+        """A shallow clone whose PER-SIDE CUSTOM RULE rows carry one
+        admission vector's suppression — the pack-level twin of
+        ``_custom/algo._suppress``'s weighted arithmetic, so a
+        no-action weight vector grades without a pack rebuild: on a
+        (rule, side) row, the pooled day-side weight W = the strongest
+        enabled marking rule's weight there (the raw
+        ``na_<sub>_<side>`` masks ride :attr:`no_action_masks`), and
+        the row scales by ``1 - min(W, 1)`` — weight 0 = out of the
+        pool (no scaling), >= 1 = the full drop. Everything else (the
+        OHLC, the other dims, the buffers) shares the base cache — the
+        grades are read-only on it, and the memo keys on the blended
+        confidence's digest, so two vectors that blend identically
+        share their engine result exactly (the memo's contract).
+
+        No masks on these frames (no custom fetch) -> the base itself:
+        every vector grades identically."""
+        if not self.no_action_masks:
+            return self
+        import copy as _copy
+        clone = _copy.copy(self)
+        new_sigs = self.sigs.copy()
+        for row, key in enumerate(self.gate_dims):
+            if not key.startswith("custom:"):
+                continue
+            parts = key.split(":")
+            if len(parts) != 3 or parts[2] not in ("buy", "sell"):
+                continue
+            mask = self.no_action_masks.get(f"na_{parts[1]}_{parts[2]}")
+            if mask is None:
+                continue
+            w_row = np.zeros(self.n_rows, dtype=np.float64)
+            for sub_key, weight in rules.items():
+                if not weight:
+                    continue
+                m = self.no_action_masks.get(f"na_{sub_key}_{parts[2]}")
+                if m is None:
+                    continue
+                np.maximum(w_row, m * float(weight), out=w_row)
+            scale = 1.0 - np.minimum(w_row, 1.0)
+            new_sigs[row] = self.sigs[row] * scale
+        clone.sigs = new_sigs
+        return clone
+
+    def kernel_weights(self, cfg: KernelParams) -> "KernelWeightArrays":
+        """The arrays the compiled blend reads for one kernel candidate —
+        the exact per-dim weights :meth:`grade_search` always built: the
+        gate's per-DIM weights (the map over ``self.gate_dims``), the day
+        readings' weights (the gate's less the today-only families and
+        every dim key — a custom-rule / co-fire fire is a day-0 trigger,
+        so the twin skips them and the reference's readings iterate the
+        bare families), the history DESCRIPTOR TENSOR (row k = lag k+1,
+        the descriptor axis in registry order, column 0 the cell's
+        BUY-reading weight, column 1 its SELL weight), and the continuous
+        dims — one row per LIVE curve dim the cache carries (registry
+        order) with its SIGNED weight (direction × weight, the exact
+        chain the reference bank's tilt applies; a live dim the frames
+        carry no reading for adds no row — it scores 0 in the reference)
+        plus the position dim's weight for the book walk."""
+        gate_map, _dim_keys = cfg.gate_dim_weights_of(self.families)
+        family_set = set(self.families)
+        gate_w = np.array(
+            [float(gate_map.get(d, 0.0)) for d in self.gate_dims],
+            dtype=np.float64)
+        pot_w = np.array(
+            [0.0
+             if (d not in family_set or d in TODAY_ONLY_FAMILIES)
+             else float(gate_map.get(d, 0.0))
+             for d in self.gate_dims],
+            dtype=np.float64,
+        )
+        hist_w = np.zeros(
+            (len(HISTORY_LAGS), len(HISTORY_DESCRIPTORS), len(POTENTIAL_SIDES)),
+            dtype=np.float64)
+        for lag, desc, w_buy, w_sell in cfg.history_cells():
+            if 1 <= lag <= max(HISTORY_LAGS):
+                k = _descriptor_index[desc]
+                hist_w[lag - 1, k, 0] = float(w_buy)
+                hist_w[lag - 1, k, 1] = float(w_sell)
+        live = cfg.live_dim_weights()
+        row_of = {name: k for k, name in enumerate(self.dims)}
+        rows: List[int] = []
+        signed: List[float] = []
+        for name in self.dims:
+            weight = live.get(name, 0.0)
+            if weight > 0.0:
+                rows.append(row_of[name])
+                signed.append(dim_of(name).direction * weight)
+        dim_w = np.asarray(signed, dtype=np.float64)
+        rows_key = tuple(rows)
+        dim_scores = self._dim_views.get(rows_key)
+        if dim_scores is None:
+            dim_scores = self.dim_scores[list(rows_key)]
+            self._dim_views[rows_key] = dim_scores
+        # The whole-bank form the batched blend reads: every dim's
+        # signed weight (an inert dim 0 — skipped, the same terms in the
+        # same order the live view accumulates) over the full bank.
+        dim_w_all = np.asarray(
+            [dim_of(name).direction * live.get(name, 0.0) for name in self.dims],
+            dtype=np.float64)
+        return KernelWeightArrays(
+            gate_w=gate_w, pot_w=pot_w, hist_w=hist_w,
+            amplify=float(cfg.amplify), w_pos=float(live.get("position", 0.0)),
+            position_window=int(cfg.position_window),
+            dim_scores=dim_scores, dim_w=dim_w, dim_w_all=dim_w_all)
+
+    def bundle_from_buffers(
+        self,
+        study: "KernelStudy",
+        cached_returns: Dict[int, np.ndarray],
+        max_dd: float,
+        trough_idx: int,
+        n_days: int,
+        capture_pooled: bool,
+        market_pnl_by_code: Optional[Dict[str, float]] = None,
+    ):
+        """Pool the per-code results sitting in ``self._buf_pnl`` /
+        ``_buf_capital`` / ``_buf_n_dec`` into the loss bundle — the
+        shared tail of every fast-path grade (the segment grade and the
+        walk-forward's fold grades, so a fold's bundle is built by the
+        code the segment grade always used).
+
+        The cross-code totals are the BUILTIN sum() over the study's
+        codes in order — the same Neumaier-compensated summation
+        ``aggregate()`` performs (a naive running ``+=`` is one ulp off
+        it and flips a 4-dp rounding on rare trials). Empty codes ride
+        the list at their own position with 0.0, exactly as the
+        reference's per-code dicts do.
+
+        ``market_pnl_by_code`` (the walk-forward's fold grades pass it;
+        the split's own grades never do) switches the loss to the ALPHA
+        objective: the graded ``total_pnl`` becomes the strategy's less
+        the market chords' over the same span (the extra profit from
+        trading the fluctuation), with the raw faces and the
+        alpha / beta faces kept beside it. The constraint still reads
+        the strategy's real drawdown and ``n_trades`` its own trade
+        count — the no-trade refusal is unchanged."""
+        all_returns: List[float] = []
+        per_code_summary: Dict[str, dict] = {}
+        pnl_by_code: Dict[str, float] = {}
+        cap_by_code: Dict[str, float] = {}
+        nd_by_code: Dict[str, int] = {}
+        for c, code in enumerate(self.codes):
+            pnl_c = float(self._buf_pnl[c])
+            cap_c = float(self._buf_capital[c])
+            pnl_by_code[code] = pnl_c
+            cap_by_code[code] = cap_c
+            nd_by_code[code] = int(self._buf_n_dec[c])
+            rets = cached_returns[c]
+            if rets.size:
+                all_returns.extend(rets.tolist())
+        study_codes = list(study.codes)
+        total_pnl = sum(pnl_by_code.get(code, 0.0) for code in study_codes)
+        total_capital = sum(cap_by_code.get(code, 0.0) for code in study_codes)
+        total_decisions = sum(nd_by_code.get(code, 0) for code in study_codes)
+        for code in study_codes:
+            row = {
+                "pnl": round(pnl_by_code.get(code, 0.0), 4),
+                "capital": round(cap_by_code.get(code, 0.0), 4),
+                "n_decisions": nd_by_code.get(code, 0),
+            }
+            if market_pnl_by_code is not None:
+                row["alpha_pnl"] = round(
+                    pnl_by_code.get(code, 0.0)
+                    - float(market_pnl_by_code.get(code, 0.0)), 4)
+            per_code_summary[code] = row
+
+        alpha_pnl = total_pnl
+        beta_pnl = 0.0
+        if market_pnl_by_code is not None:
+            beta_pnl = sum(float(market_pnl_by_code.get(code, 0.0))
+                           for code in study_codes)
+            alpha_pnl = total_pnl - beta_pnl
+        bundle = CALMAR_LOSS.evaluate(LossEvaluation(
+            returns=all_returns,
+            max_dd_abs=float(max_dd),
+            total_pnl=alpha_pnl,
+            total_capital=total_capital,
+            n_decisions=total_decisions,
+        ))
+        bundle.update({
+            "pnl": round(total_pnl, 4),
+            # the raw face (the loss above evaluated the alpha pnl)
+            "total_return": (round(total_pnl / total_capital, 6)
+                             if total_capital > 0.0 else 0.0),
+            "capital": round(total_capital, 4),
+            "dd_trough_date": (
+                self.axis_dates[trough_idx] if trough_idx >= 0 else None
+            ),
+            "n_decisions": total_decisions,
+            "per_code": per_code_summary,
+            "risk_score": None,
+            # The report-only annualized faces (loss.annualized_faces) —
+            # the page's metric and the return on peak capital.
+            **annualized_faces(total_pnl, total_capital, n_days),
+        })
+        if market_pnl_by_code is not None:
+            bundle.update(**excess_faces(alpha_pnl, beta_pnl,
+                                         total_capital, n_days))
+        if capture_pooled:
+            active = np.flatnonzero(self._buf_has_row)
+            dates = [self.axis_dates[int(t)] for t in active]
+            levels = self._buf_levels[active].copy()
+            return bundle, {"dates": dates, "levels": levels}
+        return bundle
+
     def grade_search(
         self,
         study: "KernelStudy",
@@ -476,8 +857,9 @@ class SegmentArrayCache:
         params: Dict[str, Any],
         capture_pooled: bool = False,
     ):
-        """Evaluate one kernel candidate during IS coordinate search using
-        the pre-aligned arrays + disk-cached ``@cached_njit`` kernels."""
+        """Evaluate one kernel candidate during the training coordinate
+        search using the pre-aligned arrays + disk-cached ``@cached_njit``
+        kernels."""
         threshold = float(
             params.get("conf_threshold", SIGNAL_CONFIDENCE_THRESHOLD)
             or SIGNAL_CONFIDENCE_THRESHOLD
@@ -488,49 +870,23 @@ class SegmentArrayCache:
         ft = float(params.get("fault_tolerance", 0.0) or 0.0)
         skip_final_liq = 1 if params.get("skip_final_liquidation", False) else 0
 
-        gate_map = cfg.gate_weights_of(self.families)
-        gate_w = np.array(
-            [float(gate_map[f]) for f in self.families], dtype=np.float64)
-        lag_w = np.zeros((5, len(self.families)), dtype=np.float64)
-        fam_idx = {f: i for i, f in enumerate(self.families)}
-        for lag, weights in cfg.lag_weights_of(self.families).items():
-            if 1 <= lag <= 5:
-                for f, w in weights.items():
-                    lag_w[lag - 1, fam_idx[f]] = float(w)
-
-        sources = self.sources
-        w_val = (
-            float(cfg.valuation.weight)
-            if (cfg.valuation.weight > 0.0 and self.has_val
-                and sources is not None
-                and sources.valuation_is(cfg, sources.sec_type))
-            else 0.0
-        )
-        w_risk = (
-            float(cfg.risk.weight)
-            if (cfg.risk.weight > 0.0 and self.has_risk
-                and sources is not None
-                and sources.risk_is(cfg, sources.sec_type))
-            else 0.0
-        )
-        w_pos = float(cfg.position.weight)
+        w = self.kernel_weights(cfg)
 
         # (1) Fused multi-code @cached_njit kernel blend
         blend_segment_njit(
             self.sigs,
             self.code_starts,
             self.code_ends,
-            gate_w,
-            lag_w,
-            float(cfg.amplify),
+            w.gate_w,
+            w.pot_w,
+            w.hist_w,
+            w.amplify,
             threshold,
-            self.cheapness,
-            self.risk,
-            w_val,
-            w_risk,
-            w_pos,
+            w.dim_scores,
+            w.dim_w,
+            w.w_pos,
             self.tradable,
-            int(cfg.position.window),
+            w.position_window,
             min_hp,
             self._buf_conf,
         )
@@ -609,7 +965,7 @@ class SegmentArrayCache:
                     }
 
         # (4) Single-pass pooled equity + max drawdown (zero Python dicts)
-        max_dd, _peak, trough_idx, _n_days = pool_and_drawdown_njit(
+        max_dd, _peak, trough_idx, n_days = pool_and_drawdown_njit(
             self._buf_daily_pnl,
             self.date_axis_idx,
             self.axis_len,
@@ -617,60 +973,9 @@ class SegmentArrayCache:
             self._buf_has_row,
         )
 
-        # The cross-code totals are the BUILTIN sum() over the study's
-        # codes in order — the same Neumaier-compensated summation
-        # ``aggregate()`` performs (a naive running ``+=`` is one ulp
-        # off it and flips a 4-dp rounding on rare trials). Empty codes
-        # ride the list at their own position with 0.0, exactly as the
-        # reference's per-code dicts do.
-        all_returns: List[float] = []
-        per_code_summary: Dict[str, dict] = {}
-        pnl_by_code: Dict[str, float] = {}
-        cap_by_code: Dict[str, float] = {}
-        nd_by_code: Dict[str, int] = {}
-        for c, code in enumerate(self.codes):
-            pnl_c = float(self._buf_pnl[c])
-            cap_c = float(self._buf_capital[c])
-            pnl_by_code[code] = pnl_c
-            cap_by_code[code] = cap_c
-            nd_by_code[code] = int(self._buf_n_dec[c])
-            rets = cached_returns[c]
-            if rets.size:
-                all_returns.extend(rets.tolist())
-        study_codes = list(study.codes)
-        total_pnl = sum(pnl_by_code.get(code, 0.0) for code in study_codes)
-        total_capital = sum(cap_by_code.get(code, 0.0) for code in study_codes)
-        total_decisions = sum(nd_by_code.get(code, 0) for code in study_codes)
-        for code in study_codes:
-            per_code_summary[code] = {
-                "pnl": round(pnl_by_code.get(code, 0.0), 4),
-                "capital": round(cap_by_code.get(code, 0.0), 4),
-                "n_decisions": nd_by_code.get(code, 0),
-            }
-
-        bundle = CALMAR_LOSS.evaluate(LossEvaluation(
-            returns=all_returns,
-            max_dd_abs=float(max_dd),
-            total_pnl=total_pnl,
-            total_capital=total_capital,
-            n_decisions=total_decisions,
-        ))
-        bundle.update({
-            "pnl": round(total_pnl, 4),
-            "capital": round(total_capital, 4),
-            "dd_trough_date": (
-                self.axis_dates[trough_idx] if trough_idx >= 0 else None
-            ),
-            "n_decisions": total_decisions,
-            "per_code": per_code_summary,
-            "risk_score": None,
-        })
-        if capture_pooled:
-            active = np.flatnonzero(self._buf_has_row)
-            dates = [self.axis_dates[int(t)] for t in active]
-            levels = self._buf_levels[active].copy()
-            return bundle, {"dates": dates, "levels": levels}
-        return bundle
+        return self.bundle_from_buffers(
+            study, cached_returns, float(max_dd), int(trough_idx),
+            int(n_days), capture_pooled)
 
 
 # ---------------------------------------------------------------------------
@@ -679,10 +984,10 @@ class SegmentArrayCache:
 class KernelStudy:
     """Immutable per-study context: backtester + fetch-once data + statics.
 
-    ``dfs``     — the in-sample evaluation set (the search span); maps
+    ``dfs``     — the training evaluation set (the search span); maps
                   code → DataFrame slice (fetched ONE time before the
                   study).
-    ``oos_dfs`` — the out-of-sample set (the gate span).
+    ``test_dfs`` — the test set (the gate span).
     ``statics`` — the fixed execution assumptions (fee_rate,
                   slippage_band, buy_notional, fault_tolerance) merged
                   into every evaluation's params.
@@ -702,14 +1007,14 @@ class KernelStudy:
         sec_type: str,
         codes: List[str],
         dfs: Dict[str, pd.DataFrame],
-        oos_dfs: Dict[str, pd.DataFrame],
+        test_dfs: Dict[str, pd.DataFrame],
         statics: Dict[str, Any],
     ):
         self.backtester = backtester
         self.sec_type = sec_type
         self.codes = list(codes)
         self.dfs = dfs
-        self.oos_dfs = oos_dfs
+        self.test_dfs = test_dfs
         self.statics = dict(statics)
         #: The search evaluations' memo (2026-12-14): decision column →
         #: per-code result. Two candidates whose blend writes the SAME
@@ -725,23 +1030,141 @@ class KernelStudy:
         #: :attr:`MEMO_MAX_CELLS`).
         self.memo_cells = 0
         #: Lazily-built pre-aligned segment array caches (keyed by
-        #: segment name; ``None`` sentinel = not applicable / stub).
-        self._array_caches: Dict[str, Optional[SegmentArrayCache]] = {}
+        #: segment name + the study's no-action ADMISSION vector — the
+        #: flagged packs; ``None`` sentinel = not applicable / stub).
+        self._array_caches: Dict[Tuple[str, str],
+                                 Optional[SegmentArrayCache]] = {}
+        #: The study's NO-ACTION ADMISSION vector (2026-12-17, the
+        #: admission sweep's winner): the custom tier's admitted marks'
+        #: per-rule WEIGHTS (0 = the rule's marks out of the pool,
+        #: >= 1 = the full drop, in between a partial damp), fixed
+        #: before every cache build and every evaluation — the
+        #: input-stage decision the whole study (its stages, its folds)
+        #: grades under. ``None`` = all-1 by absence (the shipped
+        #: default; apply_signals' own default).
+        self.admission: Optional[Dict[str, float]] = None
+        #: The admission vocabulary — the custom tier's admitted rule
+        #: subs (the sweep's coordinates, the base pack's zero vector).
+        self._ADMITTED_SUBS = tuple(ADMITTED_RULE_SUB_TYPES)
+        #: The walk-forward protocol's evaluator (``train.walkforward``),
+        #: set by the run before the search: when present the search's
+        #: training grade is :meth:`grade_train` — the current fold's
+        #: lookback-window grade through the state-carrying engine.
+        #: None = the positional split (the ``"train"`` segment grade).
+        self.walkforward: Optional["WalkForwardEvaluator"] = None
+        #: The fold the search is on (0 = the first fold — its lookback
+        #: window before the first test block).
+        self.fold: int = 0
+
+    def grade_train(
+        self, cfg: KernelParams, capture_pooled: bool = False,
+    ):
+        """The search's TRAINING grade of one candidate: under the
+        walk-forward protocol the current fold's prefix grade
+        (:meth:`WalkForwardEvaluator.grade_train` at ``self.fold``), else
+        the ``"train"`` segment grade of the positional split."""
+        if self.walkforward is not None:
+            return self.walkforward.grade_train(cfg, self.fold, capture_pooled)
+        return grade(self, cfg, segment="train", search=True,
+                     capture_pooled=capture_pooled)
+
+    def grade_train_batch(
+        self, cfgs: Sequence[KernelParams], fold: int,
+        capture_pooled: bool = False,
+    ) -> List[Any]:
+        """:meth:`grade_train` over the alternatives of one coordinate —
+        ONE batched kernel call under the walk-forward (the candidates
+        blend and backtest together); the positional split grades them
+        one at a time, as it always did."""
+        if self.walkforward is not None:
+            return self.walkforward.grade_train_batch(cfgs, fold, capture_pooled)
+        return [self.grade_train(cfg, capture_pooled) for cfg in cfgs]
+
+    def _admission_key(
+        self, admission: Optional[Dict[str, float]],
+    ) -> str:
+        """The cache key of an admission vector (the study's own when
+        ``None``) — the weights sorted, ``sub:<weight>`` (0.5 and 1.0
+        key apart); ``""`` = all-1 by absence."""
+        eff = self.admission if admission is None else admission
+        if not eff:
+            return ""
+        return ",".join(
+            f"{key}:{float(value):g}"
+            for key, value in sorted(eff.items(), key=lambda kv: str(kv[0])))
+
+    @staticmethod
+    def _admission_block(
+        admission: Dict[str, float],
+    ) -> Dict[str, Any]:
+        """The ``no_action`` params block an admission vector builds."""
+        return {
+            "enabled": True,
+            "rules": {str(sub): float(w) for sub, w in admission.items()},
+        }
 
     def get_array_cache(
         self, segment: str, params: Dict[str, Any],
+        admission: Optional[Dict[str, float]] = None,
     ) -> Optional[SegmentArrayCache]:
         """Return (building once) the pre-aligned :class:`SegmentArrayCache`
-        for ``segment``, or ``None`` for stub/binary backtesters."""
-        if segment not in self._array_caches:
-            self._array_caches[segment] = SegmentArrayCache.build(
-                self, segment, params)
-        return self._array_caches[segment]
+        for ``segment`` at an ADMISSION vector (the study's own when
+        ``None`` — the flags ride the build's algo params so the custom
+        family's suppressed frames derive per vector; the caches key on
+        the vector), or ``None`` for stub/binary backtesters. Under the
+        walk-forward protocol the search reads the ``"full"`` series
+        cache (``walkforward.cache`` — every fold's span is a prefix of
+        it); this stays the positional split's own segment cache."""
+        key = (segment, self._admission_key(admission))
+        if key not in self._array_caches:
+            build_params = params
+            eff = self.admission if admission is None else admission
+            if eff:
+                build_params = dict(params)
+                build_params["no_action"] = self._admission_block(eff)
+            self._array_caches[key] = SegmentArrayCache.build(
+                self, segment, build_params)
+        return self._array_caches[key]
+
+    def grade_admission(
+        self, rules: Dict[str, float], families: Sequence[str],
+        capture_pooled: bool = False,
+    ):
+        """The NO-ACTION admission sweep's grade (``train.search``'s
+        ``sweep_no_action_admission``): the naive gate-only kernel over
+        the FULL-series pack at one admission WEIGHT vector. ONE base
+        pack builds at the all-zero vector (no suppression — the raw
+        rule-dim signals); the vector grades on
+        :meth:`SegmentArrayCache.admission_clone`'s scaled rows, so a
+        greedy sweep's ~100 vectors never rebuild the pack. Returns the
+        fast-path bundle (the pooled path alongside when
+        ``capture_pooled``)."""
+        kernel = KernelParams(
+            gate={f: 1.0 for f in families if is_gate_family(f)},
+            history=[], amplify=1.0)
+        params = self.eval_params(kernel)
+        params["no_action"] = self._admission_block(rules)
+        base = self.get_array_cache(
+            "full", params,
+            admission={str(sub): 0.0 for sub in self._ADMITTED_SUBS})
+        if base is None:
+            raise RuntimeError(
+                "the no-action admission sweep needs the array cache — "
+                "the study's backtester is not a mixed one")
+        cache = base.admission_clone(rules)
+        return cache.grade_search(
+            self, kernel, params, capture_pooled=capture_pooled)
 
     def eval_params(self, cfg: KernelParams) -> Dict[str, Any]:
         """The params one kernel candidate is graded at: the kernel +
         the FIXED execution params (conf_threshold / min_holding_period
-        at the production defaults, never searched)."""
+        at the production defaults, never searched — MEASURED
+        2026-12-15: the training landscape is flat across
+        conf_threshold 1.25 .. 20 and a per-code pick did not transfer
+        out of sample, so they stay fixed; :data:`search.DEFAULT_SEED`'s
+        note holds the study) + the study's no-action ADMISSION block
+        (the collector's fallback path and the algo-param cache keying
+        read the same vector the array caches were built at)."""
         from strategy.factors_and_algos._algo.tuning import (
             SIGNAL_CONFIDENCE_THRESHOLD,
         )
@@ -755,6 +1178,8 @@ class KernelStudy:
         # liquidation so every evaluation's PnL includes the mark-out of
         # the open position.
         params["skip_final_liquidation"] = False
+        if self.admission:
+            params["no_action"] = self._admission_block(self.admission)
         return params
 
 
@@ -769,13 +1194,14 @@ def _decision_signature(blended: pd.DataFrame) -> bytes:
 
 
 def run_evaluation(
-    study: KernelStudy, cfg: KernelParams, segment: str = "is",
+    study: KernelStudy, cfg: KernelParams, segment: str = "train",
     frames: Optional[Dict[str, pd.DataFrame]] = None,
     *, search: bool = False,
+    confidence: Optional[Dict[str, np.ndarray]] = None,
 ) -> Dict[str, dict]:
     """Run one kernel candidate across all codes on an evaluation set.
 
-    ``segment`` names the backtester segment to prepare ("is" / "oos" /
+    ``segment`` names the backtester segment to prepare ("train" / "test" /
     "full" — which per-algo frame map the collector blends from);
     ``frames`` overrides the per-code unified frames (default: the
     segment's own set). Returns per-code ``{"decisions", "daily_rows",
@@ -783,15 +1209,21 @@ def run_evaluation(
     daily-rows helper expects it); ``pnl`` = Σ SELL realized_pnl;
     ``capital`` = peak capital deployed.
 
-    ``search=True`` (the coordinate sweep's in-sample evaluations)
+    ``search=True`` (the coordinate sweep's training evaluations)
     drops what a search never reads — the per-decision reason text — and
     consults the study's evaluation memo: a candidate whose blend
     reproduces a ``signal_confidence`` column already evaluated for that
     code (same segment, same engine params) reuses that result. Every
-    number the loss reads is identical to an unmemoized run."""
+    number the loss reads is identical to an unmemoized run.
+
+    ``confidence`` (the walk-forward's stitched column,
+    ``train.walkforward``) overrides the blend: per code, the
+    ``signal_confidence`` values in the frame's row order are written
+    over the blended frame — the engine reads nothing else off the
+    signal layer (``signal_value`` is the column's absolute value)."""
     study.backtester.prepare(segment)
     if frames is None:
-        frames = study.dfs if segment == "is" else study.oos_dfs
+        frames = study.dfs if segment == "train" else study.test_dfs
     params = study.eval_params(cfg)
     engine_key = (tuple((k, params.get(k)) for k in _ENGINE_KEYS)
                   if search else None)
@@ -804,6 +1236,10 @@ def run_evaluation(
             continue
 
         blended = study.backtester.apply_signals(df, params)
+        if confidence is not None:
+            col = np.ascontiguousarray(confidence[code], dtype=np.float64)
+            blended["signal_confidence"] = col
+            blended["signal_value"] = np.abs(col)
         key = None
         if search:
             key = (segment, engine_key, code, _decision_signature(blended))
@@ -869,18 +1305,18 @@ def aggregate(per_code: Dict[str, dict]) -> dict:
 
 
 def grade(
-    study: KernelStudy, cfg: KernelParams, segment: str = "is",
+    study: KernelStudy, cfg: KernelParams, segment: str = "train",
     frames: Optional[Dict[str, pd.DataFrame]] = None,
     capture_pooled: bool = False,
     *, search: bool = False,
 ):
     """Grade one kernel candidate on a segment: the Calmar loss bundle +
-    the PnL context (the bundle the trial ledger stores). The OOS grade
+    the PnL context (the bundle the trial ledger stores). The test grade
     carries the official risk score (the gate's tiebreak); the
     full-series report passes ``frames`` = the full per-code set with
     ``segment="full"``.
 
-    ``search=True`` marks a coordinate-sweep (in-sample) evaluation:
+    ``search=True`` marks a coordinate-sweep (training) evaluation:
     no official risk score (the search commits on the loss alone — the
     score was 18% of an evaluation) and the evaluation memo is consulted
     (see :func:`run_evaluation`).
@@ -921,9 +1357,14 @@ def grade(
                 "n_decisions": len(r["decisions"])}
             for c, r in per_code.items()
         },
+        # The report-only annualized faces (loss.annualized_faces) — the
+        # page's metric and the return on peak capital.
+        **annualized_faces(
+            float(agg["total_pnl"]), float(agg["total_capital"]),
+            int(agg["dd"].get("n_days") or 0)),
     })
     risk_frames = frames if frames is not None else (
-        study.dfs if segment == "is" else study.oos_dfs)
+        study.dfs if segment == "train" else study.test_dfs)
     if (not search and not bundle.get("no_trades")
             and not bundle.get("violation")):
         bundle["risk_score"] = official_risk_score(per_code, risk_frames)
@@ -959,7 +1400,7 @@ def official_risk_score(
     The repo's own risk pipeline (``strategy._risks.compute
     .compute_risk_seq``) run in-memory per code: the 2026-11 study
     measured the official score separating good combs from naive 8-12x
-    while Calmar alone barely separates them, so it rides the OOS grade
+    while Calmar alone barely separates them, so it rides the test grade
     as the gate's tiebreak.
     """
     scores = []
@@ -993,6 +1434,6 @@ __all__ = [
     "grade",
     "official_risk_score",
     "run_evaluation",
-    "split_is_oos",
+    "split_train_test",
     "split_mixed_segments",
 ]

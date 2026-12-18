@@ -404,8 +404,31 @@ def build_identity_rows(
         )
     # board stores its static.label_dim SMALLINT code (0 MAIN / 1 STAR /
     # 2 GEM / 3 BSE — the label-code contract); map the CSV's board
-    # strings once at the write boundary.
-    _id_df["board"] = combined_db["board"].map(BOARD_CODE)
+    # strings once at the write boundary. A NON-EMPTY token outside the
+    # vocabulary fails LOUD here with the token named (the loader
+    # contract — an invalid value stops the run; the former failure mode
+    # was the cryptic asyncpg "cannot convert float NaN to integer" on
+    # argument $4). A MISSING board (NaN/empty — e.g. a mis-stamped
+    # source row) becomes SQL NULL, which the DDL sanctions ("NULL when
+    # the source row carries no board") — NaN would crash the int2
+    # encode on the upsert path (2026-12-17 builds.stock caution).
+    _board_mapped = combined_db["board"].map(BOARD_CODE)
+    _board_bad = (combined_db["board"].notna()
+                  & (combined_db["board"] != "") & _board_mapped.isna())
+    if bool(_board_bad.any()):
+        _tokens = sorted(set(
+            combined_db.loc[_board_bad, "board"].astype(str)))
+        raise ValueError(
+            "[STOCK-ID] unknown board token(s) in the canonical frame: "
+            f"{_tokens} — not in static.label_dim 'board' vocabulary "
+            f"{sorted(BOARD_CODE)}; fix the loader/source instead of "
+            f"mapping a fallback"
+        )
+    # object-dtype first so .where can hold a true None (float64 would
+    # round-trip NaN — the _nan_to_none comment in helpers): the row
+    # dicts then carry None → SQL NULL on both COPY and upsert paths.
+    _id_df["board"] = (
+        _board_mapped.astype("object").where(_board_mapped.notna(), None))
     _id_df["name"] = _id_df["name"].where(_id_df["name"].notna(), "")
     _id_df["name"] = _id_df["name"].astype(str)
 

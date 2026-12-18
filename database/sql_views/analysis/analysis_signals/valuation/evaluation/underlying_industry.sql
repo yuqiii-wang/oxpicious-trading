@@ -19,9 +19,12 @@
            b.mean_close::float8 AS level
     FROM stats.industry_basic_stats b
     WHERE b.mean_close IS NOT NULL
-      -- ONE row per (industry_id, date, pool_size) — pool_size 3 ('all',
-      -- the static.label_dim 'pool_size' code) is the composite the
-      -- industry PE prices (pe.sql: pool 'all'); the other pools would
-      -- fan the curve grid out under the join
+      -- ONE row per (industry_id, date, pool_size, aggregation_src) —
+      -- pool_size 3 ('all', the static.label_dim 'pool_size' code) +
+      -- aggregation_src 3 (the 'aggregation_src' code, the composite row
+      -- the industry PE prices; pe.sql: pool 'all'); the other pools /
+      -- the per-source margin rows (NULL mean_close) would fan the curve
+      -- grid out under the join
       AND b.pool_size = 3
+      AND b.aggregation_src = 3
       AND (cardinality({{codes}}::text[]) = 0 OR b.industry_id = ANY({{codes}}::text[]))

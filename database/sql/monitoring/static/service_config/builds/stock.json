@@ -7,11 +7,16 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "downloads_daily"
+    "downloads.margin.sse",
+    "downloads.margin.szse",
+    "downloads.stock.bse.price",
+    "downloads.stock.sse.pe_latest",
+    "downloads.stock.sse.trend",
+    "downloads.stock.szse.trend"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 21:00 nightly chain (builds_daily loop order)",
+  "schedule": "every A-share trading date, after its own daily downloads (stock trend sse/szse/bse, sse pe_latest, margin sse/szse) in the 21:00 nightly chain (builds_daily loop order)",
   "notes": "tech_stats (MA/EMA) runs as an internal final step; refreshes the stock board-tag slices.",
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.554048+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

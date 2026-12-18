@@ -8,13 +8,14 @@
  *     ([train_date, 9999-12-31], written when the train gate passes).
  *   - strategy.training_runs     one header row per Train Model click
  *     (status running/completed/failed + the winner's outcome: its
- *     convolution kernels, the search / out-of-sample grades and the
+ *     convolution kernels, the search / test grades and the
  *     report bundle with the train gate).
  *   - strategy.training_trials   one row per EVALUATED KERNEL of a run:
- *     the kernel payload, its in-sample Calmar grade and the
+ *     the kernel payload, its training Calmar grade and the
  *     HIERARCHICAL stage that evaluated it (label_dim training_stage:
- *     0 baseline / 1 gate / 2 history / 3 amplify / 4 today; null = a
- *     pre-staged row of the former flat sweep).
+ *     0 baseline / 1 gate / 2 history / 5 scaling — 3 amplify / 4 today
+ *     on runs recorded before the scalers merged; null = a pre-staged
+ *     row of the former flat sweep).
  *
  * Trials are returned for the LATEST run only (keeps the payload sane;
  * the UI run selector re-fetches when the user picks an older run via
@@ -36,29 +37,68 @@ export interface TrainConfigRow {
   updated_at: string | null;
 }
 
+/** The history kernel's descriptors (v12, 2026-12-15) — what one lag
+ *  day's per-side reading measures over the accumulated families'
+ *  signals on that bar (Python _kernel.data_definitions
+ *  .HISTORY_DESCRIPTORS). The TRAINER sweeps count / total / max since
+ *  the same day's narrowing (SEARCHED_HISTORY_DESCRIPTORS); `any` /
+ *  `mean` stay readable — a row trained before names them. */
+export type HistoryDescriptorName = "any" | "count" | "total" | "mean" | "max";
+
+/** One cell row of the history kernel's DESCRIPTOR TENSOR (v10 named the
+ *  lag day's two weights; v12 added the descriptor): `buy` scales the
+ *  BUY reading at t − lag of descriptor `desc` (absent = "total"), `sell`
+ *  its SELL reading. */
+export interface HistoryDayRow {
+  lag: number;
+  buy: number;
+  sell: number;
+  desc?: HistoryDescriptorName;
+}
+
+/** A history row recorded BEFORE 2026-12-14 — a weight per (lag,
+ *  family); the frontend reader projects it onto the day matrix. */
+export interface LegacyHistoryRow {
+  lag: number;
+  weights: Record<string, number>;
+}
+
 /** The convolution kernels — the strategy's one trained param
  *  (Python: strategy.factors_and_algos._kernel.config.KernelParams).
- *  One GATE kernel (a weight per family at t) + FIVE HISTORY 1-D kernels
- *  (one per lag t-1..t-5, a weight per family) + the AMPLIFICATION
- *  factor. The gate score Σ g_f·sig_f[t] is the ONLY action source; an
- *  agreeing history amplifies the gate, a disagreeing gate nullifies the
+ *  EVENT kernels — the only ACTION sources: one GATE kernel (a weight
+ *  per family at t: the custom rules + the Short-Term Movs families)
+ *  and the HISTORY kernel, the descriptor tensor (v12: cells t-1..t-10 ×
+ *  the descriptors any / count / total / mean / max × buy / sell; the
+ *  5 × 2 day-potential matrix's `total` cells before); an agreeing
+ *  history amplifies a fired gate, a disagreeing gate nullifies the
  *  history. An EMPTY gate map is the naive gate (every family 1.0 — the
- *  equal-weight blend); history kernels with no weights are OFF — the
- *  NEUTRAL kernel, the production default. PLUS the THREE TODAY KERNELS
- *  (2026-12-13): confidence scalers reading today only (valuation / risk /
- *  position — weight 0 = inert); a kernel whose today kernels are all
- *  inert serializes WITHOUT those blocks, so they are optional here. The
- *  JSON passes through unread (parseJsonAs) — the shape only types it. */
+ *  equal-weight blend); an EMPTY history is OFF — the NEUTRAL kernel, the
+ *  production default.
+ *  CONTINUOUS kernels (2026-12-13) — valuation / risk / position —
+ *  read dense daily series and SCALE a fired decision's confidence
+ *  (weight 0 = inert). EVERY DIM IS A RULE (v11, 2026-12-14): the
+ *  payload's `continuous` list carries one `{name, weight}` row per dim
+ *  (each valuation curve, each risk curve, the position) on a TRAINED
+ *  kernel; a payload recorded before v11 carries the three family blocks
+ *  instead; the neutral one serializes with neither. The JSON passes
+ *  through unread (parseJsonAs) — the shape only types it. */
 export interface KernelPayload {
   gate: Record<string, number>;
-  history: ReadonlyArray<{ lag: number; weights: Record<string, number> }>;
+  /** Cell rows since v10 (each naming its descriptor since v12); legacy
+   *  per-family rows on runs recorded before 2026-12-14. */
+  history: ReadonlyArray<HistoryDayRow | LegacyHistoryRow>;
   amplify: number;
+  /** v11: one row per continuous dim, inert or live. */
+  continuous?: ReadonlyArray<{ name: string; weight: number }>;
+  /** v11: the position dim's rolling reference window in bars. */
+  position_window?: number;
+  /** v8–v10 family blocks (projected onto a dim by the readers). */
   valuation?: { weight: number; valuation_type?: number | null };
   risk?: { weight: number; risk_type?: number | null; risk_sub_type?: number | null };
   position?: { weight: number; window?: number | null };
 }
 
-/** In-sample grade of one kernel candidate (train/loss.py
+/** Training grade of one kernel candidate (train/loss.py
  *  CalmarLoss.evaluate + the cross-code totals evaluate.grade adds). */
 export interface CalmarBundle {
   loss: number;
@@ -81,7 +121,10 @@ export interface CalmarBundle {
 
 /** The train gate (train/__main__.py): the winner vs the gate-only
  *  baseline (the production default), both graded once on the untouched
- *  OOS span. */
+ *  test span. ADVISORY since 2026-12-16 (user-directed "ship on every
+ *  training"): the verdict is recorded evidence — every completed study
+ *  ships the winner's kernels regardless (statics "ship": "on-complete"
+ *  stamps the runs recorded since). */
 export interface GateBlock {
   passed: boolean;
   winner: CalmarBundle | null;
@@ -144,9 +187,51 @@ export interface TrainDiagnostics {
   note?: string;
 }
 
+/** Stage C's continuous-kernel verdict — the persisted report key is
+ *  `today` (training_runs.report.stages.scaling.today, runs recorded
+ *  since the scaling grid, 2026-12-14): the all-off point every
+ *  valuation x risk x position combination was graded against, and the
+ *  best combination the grid found. */
+export interface TodayGridVerdict {
+  n_points?: number;
+  /** Continuous kernels carrying weight in the stage's winner. */
+  n_live?: number;
+  inert?: { trial_no: number; loss: number; calmar: number };
+  best?: {
+    trial_no: number;
+    weights: Record<string, number>;
+    loss: number;
+    calmar: number;
+  } | null;
+  /** Set when no continuous kernel has source data on the study's frames. */
+  skipped?: string;
+}
+
+/** Stage C's CONTINUOUS DIMS verdict since every dim is a rule (v11 —
+ *  the persisted report key `continuous`): the dims that had data, their
+ *  weight vocabulary, the dims sweep's spend, the all-inert point and
+ *  the best move tried. */
+export interface ContinuousDimsVerdict {
+  skipped?: string;
+  dims?: string[];
+  levels?: number[];
+  n_evals?: number;
+  n_committed?: number;
+  sweeps?: number;
+  n_live?: number;
+  live?: Record<string, number>;
+  inert?: { trial_no: number; loss: number; calmar: number } | null;
+  best?: {
+    trial_no: number;
+    weights: Record<string, number>;
+    loss: number;
+    calmar: number;
+  } | null;
+}
+
 /** One hierarchical stage's block (training_runs.report.stages, written
  *  by train/search.py): the stage's seed, spend, committed moves and its
- *  winning kernel at the in-sample span. */
+ *  winning kernel at the training span. */
 export interface TrainStageBlock {
   stage: number;
   title: string;
@@ -158,24 +243,39 @@ export interface TrainStageBlock {
   search_loss?: number;
   kernel?: KernelPayload;
   skipped?: string;
+  grid?: {
+    amplify_levels?: number[];
+    today_kernels?: string[];
+    today_points?: number;
+    blocks?: { name: string; n_evals: number }[];
+  } | null;
+  today?: TodayGridVerdict | null;
+  /** The dims verdict since every dim is a rule (v11). */
+  continuous?: ContinuousDimsVerdict | null;
 }
 
 /** training_runs.report: the full-series report, the train gate and the
- *  hierarchical stages' blocks + the report-only diagnostics. */
+ *  hierarchical stages' blocks + the report-only diagnostics. `scaling`
+ *  (Stage C since 2026-12-14) is absent on runs recorded before the
+ *  merge, which carry `amplify` + `today` instead. */
 export interface TrainReport {
   full_series?: {
     winner?: CalmarBundle | null;
     baseline?: CalmarBundle | null;
   } | null;
   gate?: GateBlock | null;
-  /** `today` (Stage D) is absent on runs recorded before 2026-12-13. */
   stages?: {
     gate?: TrainStageBlock;
     history?: TrainStageBlock;
     amplify?: TrainStageBlock;
     today?: TrainStageBlock;
+    scaling?: TrainStageBlock;
   } | null;
   diagnostics?: TrainDiagnostics | null;
+  /** The TRAINING SPAN's dates under the split protocol (the training
+   *  grade's first/last row across the codes — 2026-12-17; absent on
+   *  walk-forward runs, whose folds carry each fold's own window). */
+  train_span?: { start: string; end: string } | null;
 }
 
 /** One training_runs header (a Train Model invocation). */
@@ -185,7 +285,7 @@ export interface TrainRunRow {
   /** The evaluation budget (max_evals); n_trials is what actually ran. */
   trials: number;
   seed: number | null;
-  oos_frac: number;
+  test_frac: number;
   started_at: string | null;
   finished_at: string | null;
   winner_trial_no: number | null;
@@ -197,13 +297,14 @@ export interface TrainRunRow {
    *  row keeps its old matrix JSON — the UI renders it as legacy). */
   winner_kernel: KernelPayload | null;
   search_metrics: CalmarBundle | null;
-  oos_metrics: CalmarBundle | null;
+  test_metrics: CalmarBundle | null;
   error_text: string | null;
   report: TrainReport | null;
-  /** The study inputs snapshot (arrangement, sweeps, max_evals,
-   *  method) — "method: hierarchical" picks the Training Logs' staged
-   *  strip; null on pre-staged runs. */
-  statics: Record<string, unknown> | null;
+  /** The study inputs snapshot (arrangement, sweeps, max_evals, method,
+   *  and `stages` — the stage list — since 2026-12-14) — "method:
+   *  hierarchical" picks the Training Logs' staged strip; null on
+   *  pre-staged runs. */
+  statics: (Record<string, unknown> & { stages?: string[] }) | null;
   /** REAL count of the run's trial rows (one per evaluated kernel). */
   n_trials: number;
 }
@@ -218,8 +319,9 @@ export interface TrainTrialRow {
   constraint_ok: boolean;
   no_trades: boolean;
   /** The hierarchical stage that evaluated the trial (label_dim
-   *  training_stage: 0 baseline / 1 gate / 2 history / 3 amplify /
-   *  4 today); null on pre-staged rows (the former flat sweep). */
+   *  training_stage: 0 baseline / 1 gate / 2 history / 5 scaling —
+   *  3 amplify / 4 today on runs recorded before the scalers merged);
+   *  null on pre-staged rows (the former flat sweep). */
   stage: number | null;
   stageLabel: string | null;
 }
@@ -340,7 +442,7 @@ export async function fetchTrainInfo(
     status: String(r.status),
     trials: Number(r.trials),
     seed: numOrNull(r.seed),
-    oos_frac: Number(r.oos_frac),
+    test_frac: Number(r.test_frac),
     started_at: fmtTs(r.started_at),
     finished_at: fmtTs(r.finished_at),
     winner_trial_no: numOrNull(r.winner_trial_no),
@@ -348,7 +450,7 @@ export async function fetchTrainInfo(
     best_params: parseJsonObj(r.best_params),
     winner_kernel: parseJsonAs<KernelPayload>(r.winner_kernel),
     search_metrics: parseJsonAs<CalmarBundle>(r.search_metrics),
-    oos_metrics: parseJsonAs<CalmarBundle>(r.oos_metrics),
+    test_metrics: parseJsonAs<CalmarBundle>(r.test_metrics),
     error_text: strOrNull(r.error_text),
     report: parseJsonAs<TrainReport>(r.report),
     statics: parseJsonObj(r.statics),

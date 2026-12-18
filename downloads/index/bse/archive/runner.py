@@ -21,6 +21,17 @@ Code motion only (2026-11-07): the former module-level
 ``download_bse_index_archive`` orchestrator is now the method of the same
 name on :class:`BseArchiveRunner` (body verbatim); the shared cnindex
 history-CSV helpers and the bjs kline fetchers stay module-level imports.
+
+TREND/ARCHIVE SPLIT (2026-12-17, user-directed "let split archive vs trend
+as two processes"): this runner serves BOTH identities — the daily trend
+process ``downloads.index.bse`` (new ``downloads/index/bse/__main__.py``)
+keeps each session's final row landing, and the once archive process
+``downloads.index.bse.archive`` (this package's ``__main__.py``) is the
+one-time history seed (the source serves the full series per request, so
+seed and refresh are the same fetch — the seed's once window closes on
+its first normal exit and the trend keeps it fresh afterwards). Every
+per-service lookup (pacing / anti-bot / session-end hour) resolves from
+the method's ``service`` argument, never from a module constant.
 """
 from __future__ import annotations
 
@@ -65,18 +76,6 @@ REFETCH_MIN_INTERVAL_HOURS = 6.0
 
 SERVICE = "downloads.index.bse.archive"
 
-# A row dated TODAY is only appended after the session is over (the kline's
-# last record is the live intraday row before close). The boundary lives
-# in the service's service_config ``eod_hour`` (2026-12-08 migration of
-# the hardcoded 16 — the source's finality hour, distinct from the 17:00
-# start_time due boundary) — the literal is the fail-soft fallback.
-SESSION_END_HOUR = eod_hour_for(SERVICE, fallback=16)
-
-# Anti-bot sleep between requests — resolved from the service's
-# external_request_config JSON row (sleep_sec), overridable per-run with
-# --sleep-sec.
-SLEEP_SEC = sleep_sec_for(SERVICE)
-
 
 class BseArchiveRunner:
     """Runner for the BSE archive fetch cycle — the former
@@ -90,8 +89,15 @@ class BseArchiveRunner:
         index_codes: Optional[List[str]] = None,
         force: bool = False,
         sleep_sec: Optional[float] = None,
+        service: str = SERVICE,
     ) -> Dict[str, Any]:
-        """Refresh the BSE index daily archive CSVs (incremental by default)."""
+        """Refresh the BSE index daily archive CSVs (incremental by default).
+
+        ``service`` names the calling process (``downloads.index.bse`` for
+        the daily trend, the archive default for the once seed) — the
+        pacing / anti-bot / session-end lookups and the request audit
+        attribute to it.
+        """
         if index_codes is None:
             index_codes = list(BSE_INDEX_CODES)
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "bse_index_archive")
@@ -106,15 +112,22 @@ class BseArchiveRunner:
         )
 
         session = requests.Session()
-        # Pacing from the service's external_request_config JSON row (sleep_sec,
-        # sleep_jitter, timeouts, anti-bot toggles — the row keeps the proxy
-        # rotation-off); an explicit --sleep-sec overrides the row's base sleep
-        # only.
+        # Pacing from the calling service's external_request_config JSON row
+        # (sleep_sec, sleep_jitter, timeouts, anti-bot toggles — the row keeps
+        # the proxy rotation-off); an explicit --sleep-sec overrides the row's
+        # base sleep only.
         if sleep_sec is None:
-            sleep_sec = SLEEP_SEC
+            sleep_sec = sleep_sec_for(service)
         proxy = AntiBotProxy(replace(
-            antibot_config_for(SERVICE), base_sleep_sec=sleep_sec,
+            antibot_config_for(service), base_sleep_sec=sleep_sec,
         ))
+        # A row dated TODAY is only appended after the session is over (the
+        # kline's last record is the live intraday row before close). The
+        # boundary lives in the service's service_config ``eod_hour``
+        # (2026-12-08 migration of the hardcoded 16 — the source's finality
+        # hour, distinct from the 17:00 start_time due boundary) — the
+        # literal is the fail-soft fallback.
+        session_end_hour = eod_hour_for(service, fallback=16)
         stats = RunStats()
 
         for code in index_codes:
@@ -137,7 +150,7 @@ class BseArchiveRunner:
                 continue
 
             records = fetch_bse_index_kline(session, code, proxy=proxy,
-                                            service=SERVICE)
+                                            service=service)
             if not records:
                 logger.warning("  [kline] %s: fetch failed or no records", code)
                 stats.failed += 1
@@ -155,7 +168,7 @@ class BseArchiveRunner:
 
             rows = bse_index_kline_rows(records, code=code, name=name)
             today_iso = _dt.date.today().isoformat()
-            if _dt.datetime.now().hour < SESSION_END_HOUR:
+            if _dt.datetime.now().hour < session_end_hour:
                 # Live intraday row — appending it would freeze today's partial
                 # close (the gate would then skip tonight's final re-append).
                 live_rows = [r for r in rows if r["date"] == today_iso]
@@ -163,7 +176,7 @@ class BseArchiveRunner:
                 if live_rows:
                     logger.info("  [kline] %s: dropped %d live row(s) for %s "
                                 "(before %02d:00)", code, len(live_rows), today_iso,
-                                SESSION_END_HOUR)
+                                session_end_hour)
             if not rows:
                 logger.warning("  [kline] %s: no usable rows after live-row drop",
                                code)

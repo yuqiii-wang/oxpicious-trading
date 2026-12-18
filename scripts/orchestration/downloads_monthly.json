@@ -3,11 +3,5 @@
   "script": "downloads.macro.pboc.stats",
   "src_host": "pboc",
   "can_be_parallel": false
- },
- "2": {
-  "script": "downloads.futures.cffex.archive",
-  "src_host": "cffex",
-  "can_be_parallel": false,
-  "note": "monthly CFFEX ZIP archives into temps/cffex_archive (2020-01 -> last completed month); already-downloaded months are skipped so a monthly run fetches only the newly completed month (seeded once in downloads_once)"
  }
 }

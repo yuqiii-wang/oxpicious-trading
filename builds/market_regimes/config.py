@@ -194,23 +194,25 @@ SEC_TYPES = ("etf", "index", "stock", "industry")
 
 # Identity table per sec_type — the active-universe pre-filter
 # (fetch_codes_with_recent_data_async). Same convention as the retired
-# market_hypes build. Industry has no identity table: its universe is
-# the industry composite in stats.industry_basic_stats (pool_size = 3,
-# the 'all' slice), pre-filtered on industry_id recency.
+# market_hypes build. Industry reads the stats.industry_identity VIEW
+# (the (date, code, name) reshape of the pool-'all' + aggregation_src-
+# 'all' composite slice — the sibling analysis builds' identity table;
+# the view's internal pins keep the universe one row per (date,
+# industry) now that industry_basic_stats also carries per-source
+# margin rows), pre-filtered on code recency.
 SEC_TYPE_IDENTITY_TABLE = {
     "etf":   "stats.etf_identity",
     "index": "stats.index_identity",
     "stock": "stats.stock_identity",
-    "industry": "stats.industry_basic_stats",
+    "industry": "stats.industry_identity",
 }
 
-# The code column of each identity table (industry_basic_stats keys on
-# industry_id, not code).
+# The code column of each identity table.
 SEC_TYPE_IDENTITY_CODE_COLUMN = {
     "etf": "code",
     "index": "code",
     "stock": "code",
-    "industry": "industry_id",
+    "industry": "code",
 }
 
 # Per-sec_type source READS: code, date (epoch float — the fetch.py

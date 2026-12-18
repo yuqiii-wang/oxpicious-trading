@@ -1,0 +1,35 @@
+[
+  {
+    "service": "downloads.index.bse",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 3,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 60,
+    "rotate_browser_profile": false,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "list": "https://www.bse.cn/nqhqController/nqhq_en.do",
+      "referer_list": "https://www.bse.cn/nq/quotation.html",
+      "kline": "https://www.bse.cn/companyEchartsController/getKLine/list/{code}.do",
+      "referer_kline": "https://www.bse.cn/products/neeq_listed_companies/company_time_sharing.html",
+      "timesharing": "https://www.bse.cn/companyEchartsController/getTimeSharingChart/list/{code}.do",
+      "kline_899050": "https://www.bse.cn/neeqRealController/getBz50Kline.do",
+      "realtime_899050": "https://www.bse.cn/neeqRealController/getRealBZ50.do",
+      "referer_899050": "https://www.bse.cn/market_data/bse_indices/bse_bz50.html",
+      "kline_899601": "https://www.bse.cn/neeqRealController/getZjtxKline.do",
+      "realtime_899601": "https://www.bse.cn/neeqRealController/getRealZJTX.do",
+      "referer_899601": "https://www.bse.cn/market_data/bse_indices/bse_zjtx.html"
+    },
+    "notes": "BSE index kline (www.bse.cn) — the DAILY trend identity (trend/archive split 2026-12-17); same endpoints as downloads.index.bse.archive; no fingerprint rotation.",
+    "source_ref": "downloads/index/bse/__main__.py; downloads/index/bse/archive/runner.py",
+    "updated_at": "2026-12-17T00:00:00.000000+00:00"
+  }
+]

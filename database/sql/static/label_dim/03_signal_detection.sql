@@ -69,10 +69,16 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     -- signal_type: the analysis_signals detection family (converted
     -- 2026-10-10; registry order = pipeline order). Codes 3/4
     -- (options_wall / options_vix) RETIRED 2026-12-09 — the options
-    -- signal families removed (user-directed); the codes stay reserved
+    -- signal families removed (user-directed) — and RECLAIMED
+    -- 2026-12-15 by the options -> underlying study's re-designed
+    -- families (docs/options_to_underlying_signal_study_2026-12-15.md:
+    -- options_wall = the OBSERVATIONAL strike-wall breach flags,
+    -- never a trade; options_vix = the vol-index panic rules)
     ('signal_type', 0, 'mov_rsi',  0),
     ('signal_type', 1, 'bollinger', 1),
     ('signal_type', 2, 'ma_cross', 2),
+    ('signal_type', 3, 'options_wall', 3),
+    ('signal_type', 4, 'options_vix', 4),
     -- momentum (2026-10-15): the log-return momentum family — value
     -- axis ln(1 + momentum) of analysis.mov_ave_momentum (fixed 5/20d
     -- anchors + the vol-adaptive short/mid/long lookbacks); bars are
@@ -263,7 +269,8 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('signal_sub_type', 2902, 'ma252_eg8pct', 2902),
     -- ow_* / ovix_* (2026-10-12..19) RETIRED 2026-12-09 with the
     -- options signal families (user-directed): series codes 40-43 and
-    -- threshold codes 4100-4307 / 4400 stay reserved
+    -- threshold codes 4100-4307 / 4400 stay reserved (the RECLAIMED
+    -- type codes 3/4 use the NEW blocks 6700+ / 6800+ below)
     -- momentum (2026-10-15): the log-return momentum family — SERIES
     -- 50..54 the five lookback axes (mom5/mom20 the FIXED 5/20d
     -- anchors, momshort/mommid/momlong the VOL-ADAPTIVE lookbacks of
@@ -999,6 +1006,98 @@ INSERT INTO static.label_dim (domain, code, label, sort_order) VALUES
     ('signal_sub_type', 6607, 'no_climax_buy', 6607),
     ('signal_sub_type', 6608, 'no_lone_jump_buy', 6608),
     ('signal_sub_type', 6609, 'no_panic_sell', 6609),
+    -- conflict no-action 6610..6611 (2026-12-16, user-directed
+    -- "investigate strategy singleton custom no action, there are only
+    -- a few no action signals, study more to populate more no action;
+    -- ok to add compounding to study signal combination; study existing
+    -- no action rules to understand general purposes of the no action
+    -- which should be to avoid buy/sell with already missed
+    -- opportunities"): the custom tier's CONFLICT no-action rules — the
+    -- COMPOUNDING CANCEL lens as a mark. On a day a POSITIVE custom
+    -- rule fired (open_close_gap / ema6_slope_gap /
+    -- ema6_slope_deacceleration, the run's own fires), an OPPOSITE-side
+    -- REGULAR-family signal (analysis_signals.history_signals,
+    -- confidence >= 0) fired the SAME day on the same security; each
+    -- rule blocks the action the custom rule fired at the fixed
+    -- NEGATIVE confidence (-150bp) — the marked cohorts fail their own
+    -- side's gate everywhere (the cofire study: a trigger with an
+    -- opposite-side signal present measured worse in 26 of 28
+    -- family-sides), the kept populations measure positive. 6610
+    -- no_conflict_buy: NO BUY on a custom BUY fire the day a regular
+    -- SELL signal fired (a top-tail day wearing the reversal's costume
+    -- — the rebound is already gone; index -39bp date-equal on 5 of 6
+    -- lenses, etf -40 / 6 of 6, stock -60 / 6 of 6). 6611
+    -- no_conflict_sell: NO SELL on a custom SELL fire the day a regular
+    -- BUY signal fired (a washout day — the exit's top is behind it;
+    -- index -39bp date-equal 6 of 6, etf -85 t -12.8, stock -128
+    -- t -12.1). The same-side co-fire is the CONFIRMATION control
+    -- (never a mark); the lateness states (extreme age, prev-window
+    -- distance, day chase, self recency) measured out.
+    ('signal_sub_type', 6610, 'no_conflict_buy', 6610),
+    ('signal_sub_type', 6611, 'no_conflict_sell', 6611),
+    -- options_vix 6700+ (2026-12-15, the options -> underlying study,
+    -- docs/options_to_underlying_signal_study_2026-12-15.md): the
+    -- vol-index (VIX-style, analysis.options_vol_index) panic rules on
+    -- the UNDERLYING. 6700 ovix_atr_vol (BUY): the day move <= -1.5 x
+    -- its ATR20 WITH a vol response (the 5-session vol change >
+    -- +10%) — the only rule whose options leg is proven by a
+    -- same-event price-only twin; 6701 ovix_spike (BUY): the
+    -- 5-session vol change >= +20% gated by realized vol elevated
+    -- (rv_20's trailing-20 z > -0.5); 6702 ovix_zlo (SELL, exit
+    -- timing): the stored vol_z_20 < -1.5 (the vol collapse); 6703
+    -- ovix_panic_peak (BUY): a statistical vol extreme reached by a
+    -- significant rise on a down leg — the stored vol_z_20 >= 2.0 with
+    -- the vol change > +10% and the close below its 5-sessions-ago
+    -- close (2026-12-17 peak reshape: the former prior-120-session max
+    -- x 1.02 level bar was an all-time-high test that missed every
+    -- spike below the ATH)
+    ('signal_sub_type', 6700, 'ovix_atr_vol', 6700),
+    ('signal_sub_type', 6701, 'ovix_spike', 6701),
+    ('signal_sub_type', 6702, 'ovix_zlo', 6702),
+    ('signal_sub_type', 6703, 'ovix_panic_peak', 6703),
+    -- 6704 ovix_euphoria_peak (2026-12-16, user-directed "on vix peak
+    -- must consider buy or sell if underlying observed significant rise
+    -- or fall" — the peak's SELL flag, the panic peak's mirror): a
+    -- statistical vol extreme reached by a significant rise on an UP
+    -- leg — the stored vol_z_20 >= 2.0 with the 5-session vol change
+    -- > +10% and the close ABOVE its level 5 options sessions ago
+    -- (the bar re-measured 2026-12-17 from the vol-ATH level to the
+    -- z-extreme test) — OBSERVATIONAL wait rows (the standalone SELL
+    -- measured out twice: the 2026-10 study -9.12%/event hit 0%; the
+    -- 2026-12-17 re-measure -1.31%/event hit 52% — tops continue)
+    -- whose value is the consider-sell flag on the chart and a
+    -- sell-side WINDOW PARTNER of the compounding pass
+    -- (compounding.config OBSERVATION_SIDE; never a twin bearer)
+    ('signal_sub_type', 6704, 'ovix_euphoria_peak', 6704),
+    -- options_wall 6800+ (2026-12-15, the same study): the strike-wall
+    -- breaches — the close crossing the largest near-term (<= 45 DTE)
+    -- open-interest strike (analysis.options_wall_gex_stats) — as
+    -- OBSERVATIONAL wait rows: no wall event clears the bar in any
+    -- split (the breach reads ~0 on the house blend), so the family
+    -- records the context flags and never trades. 6800 ow_put_breach:
+    -- the close crosses BELOW the put wall; 6801 ow_call_breach: the
+    -- close crosses ABOVE the call wall
+    ('signal_sub_type', 6800, 'ow_put_breach', 6800),
+    ('signal_sub_type', 6801, 'ow_call_breach', 6801),
+    -- 6802+ (2026-12-17, the options_wall rule-design study
+    -- docs/options_wall_rules_study_2026-12-17.md — user-approved
+    -- trading promotion for rules that clear the house bar): 6802
+    -- ow_exit_flush_low is the study's ONE TRADING graduate — the
+    -- OI-mass corridor's EXIT_LOW day graded FLUSH (options_bands
+    -- exit_class, dev_z >= 1.5) is the capitulation snap-back: 15
+    -- index events +1.64% blend 73% hit t 2.34, both halves positive,
+    -- all fall-trend, while the NOISE twin continues (-0.90% t
+    -- -2.34); 6803 ow_exit_noise_low is that NOISE twin as an
+    -- OBSERVATIONAL wait row (the continuation flag, sell-side window
+    -- partner; the effect mean-reverts by 60d); 6804 ow_put_reclaim /
+    -- 6805 ow_call_relose complete the breach lifecycle (the close
+    -- back inside the wall after a breach) as wait rows — the put
+    -- reclaim reads +0.24% 5/7 years on the index (below the t bar,
+    -- inverted on the 1.5-year ETF sample)
+    ('signal_sub_type', 6802, 'ow_exit_flush_low', 6802),
+    ('signal_sub_type', 6803, 'ow_exit_noise_low', 6803),
+    ('signal_sub_type', 6804, 'ow_put_reclaim', 6804),
+    ('signal_sub_type', 6805, 'ow_call_relose', 6805),
     -- no-action 7000+ (2026-12-13, user-directed "migrate them out to
     -- as independent sub signal type rules ... follow the same set up
     -- logic as a proper rule as typical buy/sell signals but it is for

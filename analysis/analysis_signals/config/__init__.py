@@ -14,6 +14,8 @@ BOLL_WINDOWS.
 """
 from __future__ import annotations
 
+from _common.lookback import MAX_LOOKBACK
+
 # ---------------------------------------------------------------------------
 # the rules-review version (analysis.signals_monthly's fingerprint escape
 # hatch) — bump when a computation-affecting change is NOT carried by the
@@ -566,7 +568,7 @@ CONFIDENCE_CAP_BP = 10_000
 # window (never fixed 30/70); the tail pcts are the nested carving grid
 # (3% ⊃ 2% ⊃ 1% — a deep breach counts once, at its deepest claim)
 RSI_TAIL_PCTS = (1, 2, 3)
-RSI_BAR_WINDOW_DAYS = 2520   # trailing 10y
+RSI_BAR_WINDOW_DAYS = MAX_LOOKBACK.rows   # trailing 5y (2026-12-15 cap; was 2520 = 10y)
 RSI_BAR_MIN_PERIODS = 252
 # the rules-era ENTRY grid: 14 the Wilder classic + 10 the measured
 # best buy window (2026-10-15 window study, temp_scripts/
@@ -637,7 +639,7 @@ MA_RETEST_WINDOW = 20
 # across axes — a 5d and a 100d axis breach compare in sigma units).
 MOMENTUM_AXES = ("5days", "20days", "short", "mid", "long")
 MOMENTUM_TAIL_PCTS = (1, 2, 3)
-MOMENTUM_BAR_WINDOW_DAYS = 2520   # trailing 10y
+MOMENTUM_BAR_WINDOW_DAYS = MAX_LOOKBACK.rows   # trailing 5y (2026-12-15 cap; was 2520)
 MOMENTUM_BAR_MIN_PERIODS = 252
 
 # ---------------------------------------------------------------------------
@@ -829,7 +831,7 @@ MACD_EMA_SIGNAL = 9           # the signal line: EMA of the MACD line
 # the confidence depth normalizer's trailing window — the histogram's
 # own trailing sigma (pct of close), the momentum bar convention
 # (trailing 10y, one-row-shifted — no look-ahead)
-MACD_SIGMA_WINDOW = 2520
+MACD_SIGMA_WINDOW = MAX_LOOKBACK.rows   # trailing 5y (2026-12-15 cap; was 2520)
 MACD_SIGMA_MIN_PERIODS = 252
 
 # ---------------------------------------------------------------------------
@@ -1077,7 +1079,7 @@ HP_LEG_TAIL_PCTS = (1, 2, 3, 5, 10, 15, 20)
 # the trio's full grid (the portfolio candidates' own vocabulary)
 HP_STANDALONE_RSI_WINDOWS = (14, 10, 6)
 HP_STANDALONE_TAIL_PCTS = (1, 2, 3, 5, 10)
-HP_LEG_BAR_WINDOW_DAYS = 2520
+HP_LEG_BAR_WINDOW_DAYS = MAX_LOOKBACK.rows   # trailing 5y (2026-12-15 cap; was 2520)
 HP_LEG_BAR_MIN_PERIODS = 252
 # the hedge cells' FREQUENCY FLOOR (2026-10-25, user-directed "the
 # signals are too rare, loosen it to at least once per year", then the
@@ -1571,7 +1573,7 @@ VWAP_DEPTH_SIGMA = 1.0            # one unit of confidence depth per 1 sigma of 
 # row, nested widest-first carving).
 MFI_ENTRY_WINDOWS = (14, 10)
 MFI_TAIL_PCTS = (1, 2, 3, 5)
-MFI_BAR_WINDOW_DAYS = 2520        # trailing 10y (the RSI convention)
+MFI_BAR_WINDOW_DAYS = MAX_LOOKBACK.rows        # trailing 5y (the RSI convention; 2026-12-15 cap, was 2520)
 MFI_BAR_MIN_PERIODS = 252
 MFI_FSWING_WINDOWS = (14, 10)     # the Wilder failure swing on the MFI (the mov_rsi graduate)
 MFI_FSWING_TAIL_PCT = 5           # ... riding the family's WIDEST tail's breach episodes
@@ -1642,7 +1644,7 @@ DIV_MAX_PIVOT_GAP = 60
 # hedge_pairs candidate precedent).
 SS_RSI_WINDOWS = (10, 14)          # the wash grid (the mov_rsi measured bests)
 SS_TAIL_PCTS = (1, 2, 3, 5)        # the bottom-tail grid (at-least — no nested carve: the gauge candidates replace it)
-SS_BAR_WINDOW_DAYS = 2520          # the mov_rsi convention: trailing 10y bars
+SS_BAR_WINDOW_DAYS = MAX_LOOKBACK.rows          # the mov_rsi convention: trailing 5y bars (2026-12-15 cap)
 SS_BAR_MIN_PERIODS = 252
 SS_YIELD_LEG = "cb_10y"            # stats.debt_treasury column — the headline tenor
 SS_GAUGE_LADDER: tuple[tuple[int, float], ...] = (
@@ -1652,5 +1654,105 @@ SS_GAUGE_LADDER: tuple[tuple[int, float], ...] = (
     (60, 0.05),
 )
 SS_SEESAW_MIN_PAIRS = 60           # min rolling pairs before the corr reads (half the headline window)
-SS_DEPTH_SIGMA_WINDOW = 2520       # the depth normalizer: the RSI's own trailing sigma
+SS_DEPTH_SIGMA_WINDOW = MAX_LOOKBACK.rows       # the depth normalizer: the RSI's own trailing sigma (5y cap)
 SS_DEPTH_SIGMA_MIN = 252
+
+# ---------------------------------------------------------------------------
+# options_vix / options_wall — the OPTIONS -> UNDERLYING families
+# (2026-12-15; the type codes 3 / 4 of the 2026-12-09 retired families
+# are RECLAIMED by these re-designed rules)
+# ---------------------------------------------------------------------------
+# The study (docs/options_to_underlying_signal_study_2026-12-15.md;
+# temp_scripts/options_signal_study_2026-12-15{,_part2}.py): what the
+# derivative options data (analysis.options_*) says about TRADING THE
+# UNDERLYING. Its verdict, measured on the house blend with episode
+# clustering, price-only twins, per-year / halves stability and placebo
+# controls:
+#   - the options leg PROVES ITSELF on exactly one event: the ATR break
+#     WITH a vol response (+0.92%, 62% hit, t 2.86; 6 of 7 years) against
+#     the SAME price break WITHOUT it (-0.42%, 41%, t -2.14) — the
+#     panic day that bounces is the one the options market re-prices;
+#   - the vol spike (>= +20% over 5 sessions) reads +1.46% (t 2.66),
+#     +1.91% gated by realized vol elevated — lost 2022-2023 ungated;
+#   - the vol collapse (vol_z_20 < -2) is exit timing (+0.77% SELL
+#     reading, 63%);
+#   - the panic peak (a new 120-session vol high) is the strongest,
+#     thinnest population (10 events, +3.59%);
+#   - NO wall event clears the bar: the breach of the largest-OI strike
+#     reads ~0 at the blend in every split — the wall family is
+#     OBSERVATIONAL (context flags on the chart, never a trade).
+# Persistent states (the 1-year vol rank, the VRP level, the term
+# ratio, the wall position) flip sign with the year on non-overlapping
+# windows and are NOT entry filters.
+#
+# The TRIGGER features (vol changes, the wall distances, the ATR of the
+# day move) are computed on the code's OPTIONS-VALID subsequence — the
+# sessions the options pipeline has a vol-index row for — exactly the
+# study's frame (the index base table carries rows the options tables
+# lack: holiday rows, a missing session); the RESPONSE (the forward
+# blend) and the trend context stay the house's base close grid — the
+# trade is in the UNDERLYING, held over every one of its sessions.
+OPTIONS_FAMILIES = ("options_vix", "options_wall")
+OPTIONS_UNIVERSE_EXCHANGES = ("CFFEX", "SZSE")
+# stats.options_terms.underlying_target_type -> the families' sec_type
+OPTIONS_TARGET_SEC_TYPE = {"INDEX": "index", "ETF": "etf"}
+
+# --- options_vix -----------------------------------------------------------
+# 2026-12-16 LOOSENING (user-directed "loosen the options rules to
+# populate more signals"; the measured sweep
+# temp_scripts/options_compound_study/p5_loosen{,b}.out.txt): each bar
+# moved to the measured plateau edge — more events at a still-positive
+# blend, every side's pooled verdict intact. atr k 2.0 -> 1.5 (index 64
+# -> 86 events +0.37% 52% t 1.44; the ETF side stays pooled-out either
+# way); zlo -2.0 -> -1.5 (index 57 -> 116 events +0.44% t 2.04, ETF 12
+# -> 30 +1.15% t 2.37 — BOTH scopes' t improve); peak excess 1.05 ->
+# 1.02 (index 10 -> 16 +2.46% 75%, ETF 4 -> 7 +3.07% 100%); spike keeps
+# its +20% bar (loosening the bar kills the ETF pooled verdict — t
+# -0.10 at 12%) and relaxes only the RV gate 0 -> -0.5 (index 57 -> 62
+# t 3.09, ETF 23 -> 24 t 1.96). The deeper loosens (atr k1.5 + chg>5,
+# zlo -1.0, peak 1.00) measured out — dilution past the bar.
+OVIX_ATR_WINDOW = 20              # the day move's normalizer: mean |close - prior close| over the PRIOR W options sessions (shifted 1)
+OVIX_ATR_BREAK_K = 1.5            # ovix_atr_vol BUY: the day move <= -k x ATR20 ...
+OVIX_VOL_CHG_WINDOW = 5           # the vol-response leg: the vol-index change over W options sessions, %
+OVIX_ATR_VOL_CHG_MIN = 10.0       #   ... AND the vol change > +10%
+OVIX_SPIKE_PCT = 20.0             # ovix_spike BUY: the vol change >= +20% ...
+OVIX_RV_Z_WINDOW = 20             #   ... gated by realized vol not DEPRESSED: rv_20's z over its own trailing W options sessions > OVIX_RV_Z_MIN
+OVIX_RV_Z_MIN = -0.5              #   ... the RV gate's bar (2026-12-16: 0.0 -> -0.5, the measured free loosening)
+OVIX_VOL_Z_WINDOW = 20            # the stored vol_z_20's own window (the options pipeline's z, read as-is)
+OVIX_ZLO_BAR = -1.5               # ovix_zlo SELL: the stored vol_z_20 < -1.5 (the vol-collapse exit timing)
+# 2026-12-17 VIX-PEAK RESHAPE (user-directed "on significant rise of vix,
+# it often signals underlying asset price local extreme ... study more how
+# to measure VIX peaks"; the measured forms
+# temp_scripts/vix_peak_study_2026-12-17/p2_forms.out.txt): the peak bar
+# moved from the vol-ATH level (prior-120 max x 1.02 — an all-time-high
+# LEVEL test that missed every spike below the ATH, e.g. the 2026-05
+# euphoria peak 20.21 vs prior-max 24.13) to the STATISTICAL-EXTREME test
+# vol_z_20 >= 2.0 — the same-day-observable short-window z. Measured over
+# all 7 underlyings with vol_chg > +10 and the side leg: panic (close
+# below its 5-sessions-ago close) +1.15% blend t 3.37 n=124 hit 60% 7/7
+# years positive (z 2.5 +1.66% n=77, z 1.5 +0.86% n=219 — 2.0 the
+# balanced edge; the ATH form's 33 events are a near-subset, the OR adds
+# only 3); euphoria (close above) -1.31% AS A SELL, hit 52% — tops
+# continue, so the flag stays the ungated consider-SELL WAIT row.
+OVIX_PEAK_Z_MIN = 2.0             # ovix_panic_peak BUY / ovix_euphoria_peak WAIT: the stored vol_z_20 >= the bar (the vol-peak extreme test)
+OVIX_PEAK_SLOPE_MIN = 10.0        #   ... with the vol change > +10% and the side leg (close below / above its W-sessions-ago close)
+OVIX_DEPTH_FACTOR = 0.5           # the confidence depth: the event's size past its own bar, in bar units
+OVIX_EUPHORIA_DEPTH_FACTOR = 0.0  # the euphoria-peak WAIT rows' confidence: FLAT (observational —
+                                  # the wall family's OW_DEPTH_FACTOR convention)
+
+# --- options_wall (2026-12-15 OBSERVATIONAL breaches + the 2026-12-17
+# --- rule-design study's trading graduate + wait rows) --------------------
+# docs/options_wall_rules_study_2026-12-17.md: the two 2026-12-15 breach
+# flags stay ungated wait rows (OW_DEPTH_FACTOR 0 — the recorded evidence
+# is the product); ow_exit_flush_low is the study's ONE trading graduate —
+# the OI-mass corridor's EXIT_LOW day graded FLUSH is the capitulation
+# snap-back (15 index events +1.64% blend 73% hit t 2.34, both halves
+# positive, 5d +1.68 / 20d +4.39 / 60d +5.78, all fall-trend; the NOISE
+# twin continues -0.90% t -2.34 — the exit-class split IS the signal;
+# measured on the options_bands 2026-10-05 exit-quality classes, the
+# house contract). ow_exit_noise_low / ow_put_reclaim / ow_call_relose
+# ride along as wait rows (compounding window partners).
+OW_DEPTH_FACTOR = 0.0             # the wait rows' confidence: FLAT (the recorded evidence, not a trade)
+OW_EXIT_DEPTH_FACTOR = 0.5        # ow_exit_flush_low's confidence depth: the event's size past its own bar, in bar units (the ovix_depth convention)
+OW_EXIT_FLUSH_DEV_Z = 1.5         # the FLUSH class bar (options_bands.dev_z / sigma20 >= the bar = capitulation-grade breach)
+OW_EXIT_NOISE_DEV_Z = 0.5         # the NOISE class ceiling (dev_z below = sub-fluctuation cross — the continuation flag)

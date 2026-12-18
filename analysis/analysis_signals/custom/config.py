@@ -137,6 +137,22 @@ SUB_TYPE_NO_LONE_JUMP_BUY = 6608       # 'no_lone_jump_buy' — NO BUY on the
                              # ETF jump the market did not join
 SUB_TYPE_NO_PANIC_SELL = 6609          # 'no_panic_sell' — NO SELL on the
                              # ETF NON-jump day far below its EMA6
+# the CONFLICT no-action rules (2026-12-16, user-directed "investigate
+# strategy singleton custom no action, there are only a few no action
+# signals, study more to populate more no action; ok to add compounding
+# to study signal combination; study existing no action rules to
+# understand general purposes of the no action which should be to avoid
+# buy/sell with already missed opportunities"): the COMPOUNDING CANCEL
+# lens as a mark — on a day a POSITIVE custom rule fired, an OPPOSITE-
+# side REGULAR-family signal (analysis_signals.history_signals,
+# confidence >= 0) fired the SAME day; each blocks the action the custom
+# rule fired, where that action measured a loss
+SUB_TYPE_NO_CONFLICT_BUY = 6610        # 'no_conflict_buy' — NO BUY on a
+                             # custom BUY fire the day a regular SELL
+                             # signal fired (the compounding cancel)
+SUB_TYPE_NO_CONFLICT_SELL = 6611       # 'no_conflict_sell' — NO SELL on a
+                             # custom SELL fire the day a regular BUY
+                             # signal fired
 ACTION_BUY = 0               # 'action' 0 buy / 1 sell
 ACTION_SELL = 1
 RULE_ENTRY = "OpenCloseGapRule"
@@ -148,6 +164,36 @@ RULE_ENTRY_NO_BREAKOUT_SELL = "NoBreakoutSellRule"
 RULE_ENTRY_NO_CLIMAX_BUY = "NoClimaxBuyRule"
 RULE_ENTRY_NO_LONE_JUMP_BUY = "NoLoneJumpBuyRule"
 RULE_ENTRY_NO_PANIC_SELL = "NoPanicSellRule"
+RULE_ENTRY_NO_CONFLICT_BUY = "NoConflictBuyRule"
+RULE_ENTRY_NO_CONFLICT_SELL = "NoConflictSellRule"
+
+# THE VOCABULARY GROUPS (2026-12-17, the strategy singleton's gate-kernel
+# consumption — the SINGLE SOURCE the strategy tier imports; before this
+# the gate dims hardcoded their own copy of the positive tuple in
+# strategy.factors_and_algos._kernel.gate_dims): the POSITIVE rules fire
+# replayable actions and ride the gate as per-side dims
+# (``custom:<sub>:<side>``); the NO-ACTION rules are advice against an
+# action (confidence < 0) and reach the singleton only through their
+# ADMITTED marks — of those, 6604 no_jump is structurally outside the
+# admission view (its gate is the premise reading, no measured-harm
+# side; the marks view filters ``BETWEEN 6605 AND 6611``), so the
+# trainable admission flags cover exactly ADMITTED_RULE_SUB_TYPES.
+POSITIVE_RULE_SUB_TYPES: tuple = (
+    SUB_TYPE_OPEN_CLOSE_GAP,
+    SUB_TYPE_EMA6_SLOPE_GAP,
+    SUB_TYPE_EMA6_SLOPE_DEACCELERATION,
+)
+NO_ACTION_RULE_SUB_TYPES: tuple = (
+    SUB_TYPE_NO_JUMP,
+    SUB_TYPE_NO_CAPITULATION_SELL,
+    SUB_TYPE_NO_BREAKOUT_SELL,
+    SUB_TYPE_NO_CLIMAX_BUY,
+    SUB_TYPE_NO_LONE_JUMP_BUY,
+    SUB_TYPE_NO_PANIC_SELL,
+    SUB_TYPE_NO_CONFLICT_BUY,
+    SUB_TYPE_NO_CONFLICT_SELL,
+)
+ADMITTED_RULE_SUB_TYPES: tuple = NO_ACTION_RULE_SUB_TYPES[1:]
 TREND_POOLED = 4             # 'trend' 4 'all' — the tier's CONSTANT
                              # trend stamp (user-directed 2026-12-11 "in
                              # simple, no trend, just all"; the sparse-
@@ -614,6 +660,85 @@ NO_ACTION_STUDY: dict = {
         "both-sided no-action state in any scope",
         "an etf JOINED up jump after a large rise — its halves flip with "
         "the breadth bar: left under the neutral no_jump",
+    ),
+}
+
+# THE CONFLICT STUDY (2026-12-16, the two conflict rules' measured record;
+# temp_scripts/custom_noaction_missed_study_2026_12_16.py + its three
+# .out.txt files — the positive rules' FIRED populations over the shared
+# 2026-12-13 study caches, the DECLINED action's SIGN-ALIGNED forward
+# blend, the same six lenses and the same pre-registered resolution rule
+# as NO_ACTION_STUDY; the pooled cells below are what the shipped rule
+# marks — the three positive rules' fired rows of the declined action).
+# The state: the day carries an OPPOSITE-side REGULAR-family signal
+# (the compounding study's cancel lens — "a trigger measured with an
+# opposite-side signal present is worse in 26 of 28 family-sides").
+# The marked cohorts fail their own side's gate everywhere; the KEPT
+# populations measure positive everywhere (buy +48/+38/+58bp, sell
+# +26/+17/+32bp row on index/etf/stock — the marks are the late/
+# conflicted tail, not the rule).
+# Shares exceed the standalone tier's 3% family budget by design — the
+# custom tier's marks are day-state overlays (no_panic_sell's precedent),
+# not rarity marks; the pooled share rides each cell below.
+NO_ACTION_CONFLICT_STUDY: dict = {
+    "window_start": "2020-01-02",
+    "window_end": "2026-12-11",
+    "resolution_rule": (
+        "the same pre-registered rule as the prior-knowledge study: a "
+        "side is blocked only where its action LOSES >= 5 of six lenses "
+        "(row mean, row hit, date-equal mean, the <= 2022 half, the "
+        ">= 2023 half, >= 2/3 of the measurable years), both halves "
+        "agreeing, a material >= 30bp date-equal edge, >= 20 distinct "
+        "dates; the state's neighbouring bar (the within-5-traded-rows "
+        "window) reads directionally the same and diluted — the mark "
+        "ships at the same-day grain"),
+    "cells": (
+        {"sec_type": "index", "rule": "no_conflict_buy", "n": 7759,
+         "dates": 1000, "dir_ave_bp": -32.0, "deq_bp": -39.0,
+         "hit_rate": 0.429, "h1_bp": -21.0, "h2_bp": -50.0,
+         "legs_lost": 5},
+        {"sec_type": "etf", "rule": "no_conflict_buy", "n": 6129,
+         "dates": 1099, "dir_ave_bp": -46.0, "deq_bp": -40.0,
+         "hit_rate": 0.414, "h1_bp": -35.0, "h2_bp": -43.0,
+         "legs_lost": 6},
+        {"sec_type": "stock", "rule": "no_conflict_buy", "n": 3600,
+         "dates": 1221, "dir_ave_bp": -57.0, "deq_bp": -60.0,
+         "hit_rate": 0.419, "h1_bp": -45.0, "h2_bp": -71.0,
+         "legs_lost": 6},
+        {"sec_type": "index", "rule": "no_conflict_sell", "n": 14863,
+         "dates": 1319, "dir_ave_bp": -72.0, "deq_bp": -39.0,
+         "hit_rate": 0.403, "h1_bp": -38.0, "h2_bp": -39.0,
+         "legs_lost": 6},
+        {"sec_type": "etf", "rule": "no_conflict_sell", "n": 11500,
+         "dates": 1468, "dir_ave_bp": -96.0, "deq_bp": -85.0,
+         "hit_rate": 0.368, "h1_bp": -93.0, "h2_bp": -80.0,
+         "legs_lost": 6},
+        {"sec_type": "stock", "rule": "no_conflict_sell", "n": 7809,
+         "dates": 1484, "dir_ave_bp": -154.0, "deq_bp": -128.0,
+         "hit_rate": 0.416, "h1_bp": -140.0, "h2_bp": -120.0,
+         "legs_lost": 6},
+    ),
+    "negatives": (
+        "the SAME-side co-fire is a CONFIRMATION, never a mark — a "
+        "regular signal of the same side firing that day reads the "
+        "custom fire BETTER everywhere (buy +82..+195bp row, sell "
+        "+56..+95bp edge; the compounding study's steepening, control "
+        "co_reg_same_day)",
+        "the sell-side conflict state is the OPPOSITE-side regular BUY "
+        "fire; its mirror — a regular SELL fire on a custom SELL day, "
+        "same-side — reads the sell BETTER (+56..+95bp edge), so no "
+        "same-side sell mark exists",
+        "lateness states measured out on the fired populations — the "
+        "20-row extreme age / the prev-5-row extreme distance / the "
+        "trigger day's own move (day chase) / the same rule's same-side "
+        "recency: flat to slightly negative, never >= 5 of six lenses at "
+        "a material date-equal edge in more than one scope (consistent "
+        "with NO_ACTION_STUDY's 'don't chase a run-up' negative)",
+        "index open_close_gap BUY on a conflict day — 5 of six lenses "
+        "(its <= 2022 half reads +9bp): the pooled index/etf/stock "
+        "populations carry the rule",
+        "the within-5-rows window dilutes everywhere (the same-day grain "
+        "is the sharp one) — the mark ships at window 0",
     ),
 }
 

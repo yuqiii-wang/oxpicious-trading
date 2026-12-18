@@ -952,7 +952,7 @@ EXACTLY (`check_no_action_narrowed_etf_2026-12-13.py`: 6 codes, events
 + per-code evidence identical on all five rules — its two
 `[cudf fallback] Rolling.quantile` lines come from the SHARED input
 fetch on a small frame, the same signature in today's mov_ave_spread /
-debt_analytics / pe_and_dividends logs, not from this tier). Labels
+debt_analytics / pe_and_dividends.pe / pe_and_dividends.dividends logs, not from this tier). Labels
 6605..6609 in
 the three mirrors + the regenerated KG seed
 (`apply_no_action_2026-12-13.py` → `check_label_dim` OK →
@@ -961,3 +961,115 @@ the three mirrors + the regenerated KG seed
 participation,3d_cross,3e_table,3f_record}.py` (+ `.out.txt`) over the
 shared `no_action_prior_lib3.py`. UI record: `analysis-signal-ui` (the
 custom row).
+
+## The CUSTOM tier's CONFLICT no-action rules (2026-12-16 — `no_conflict_buy` 6610 + `no_conflict_sell` 6611)
+
+User-directed ("investigate strategy singleton custom no action, there
+are only a few no action signals, study more to populate more no
+action; ok to add compounding to study signal combination; study
+existing no action rules to understand general purposes of the no
+action which should be to avoid buy/sell with already missed
+opportunities"): the investigation found the custom marks few for a
+STRUCTURAL reason — every custom no-action rule but the ETF
+`no_panic_sell` fires ONLY on jump days (|gap| > 4.5σ ≈ 2% of days), so
+index had ~230 marks vs 7,359 positive fires in the last 60 trading
+days; the marks also never reach the singleton strategy (the
+`strategy/kernel/custom_fires` view filters `confidence >= 0`, and the
+old comb `NoActionOffset` consumer is GONE since the 2026-12-10
+param-set refactor — advisory-only on the Custom page). The general
+purpose read off the shipped rules: the custom tier's marks are
+already mostly "the opportunity is gone" states (the blow-off, the
+reverting drop, the priced panic), only jump-day-scoped.
+
+THE STUDY (`temp_scripts/custom_noaction_missed_study_2026_12_16.py`
++ the per-scope `.out.txt` + `custom_noaction_conflict_pooled_
+2026-12-16.py` — the three POSITIVE rules' fired populations over the
+shared 2026-12-13 study caches, the DECLINED action's SIGN-ALIGNED
+forward blend — CAUTION: the first draft measured the raw blend and
+inverted every SELL-side reading; the saved outputs are the corrected
+sign-aligned run): candidate "missed opportunity" states on the fired
+populations — the trailing-20-row extreme's age + distance (late
+rebound / rolled-off top), the prev-5-row extreme distance, the
+trigger day's own move (day chase), the same rule's same-side recency,
+and the COMPOUNDING lenses (same-day same-side / OPPOSITE-side regular
+fires from `analysis_signals.history_signals`, confidence >= 0). The
+same six lenses + the same pre-registered resolution rule
+(≥ 5/6, both halves agree, |deq| ≥ 30bp, ≥ 20 dates) judged every
+state. THE HONEST NEGATIVES: every lateness state measured out (flat
+to slightly negative — "don't chase" is false on these fired
+populations too, consistent with the 2026-12-13 negatives); the
+same-side co-fire is a CONFIRMATION (buy +82..+195bp row, sell
++56..+95bp edge — never a mark); the within-5-rows window dilutes.
+
+THE SHIPPED STATE — the compounding study's CANCEL lens as a mark: on
+a day a POSITIVE custom rule fired, an OPPOSITE-side regular-family
+signal fired the SAME day (same code). Two rules, both shipped on all
+three scopes at the fixed −150bp, the same one-sided payload shape
+(study record `config.NO_ACTION_CONFLICT_STUDY`, gate = the declined
+action's measured loss, `factors.window_rows = 0`):
+- `no_conflict_buy` 6610 — NO BUY on a custom BUY fire the day a
+  regular SELL fired (a top-tail day wearing the reversal's costume —
+  the rebound is already gone). POOLED: index −39bp date-equal on 5 of
+  6 lenses (its own gap-rule cell 5/6 with the ≤2022 half +9), etf
+  −40 / 6 of 6, stock −60 / 6 of 6; kept buys measure positive
+  everywhere.
+- `no_conflict_sell` 6611 — NO SELL on a custom SELL fire the day a
+  regular BUY fired (a washout day — the exit's top is behind it).
+  POOLED: index −39 / 6 of 6, etf −85 (t −12.8), stock −128
+  (t −12.1); kept sells measure positive everywhere. Per-rule cells
+  9/9 CANDIDATE.
+Share note: the pooled conflict share is 7.5–19% of a scope's fired
+side — above the standalone tier's 3% family budget BY DESIGN (the
+custom marks are day-state overlays, the `no_panic_sell` precedent),
+and the marked cohorts fail their own side's gate everywhere.
+
+ENGINE: a SECOND shared state beside `JumpDayState` —
+`ConflictState` (`engine.py`, jump-free): the run's OWN three positive
+rules' event frames (set via `set_inputs` AFTER the positive loop —
+see the wiring lesson) + the scope's regular fires
+(`fetch/fetch_regular_fires` → the view
+`database/sql_views/analysis/analysis_signals/custom/regular_fires.sql`
+— the tier's daily step runs AFTER analysis_signals in
+`analysis_daily`, so same-day current); the flags build as composite
+int64 keys (code id × span + day) matched by one `np.searchsorted` per
+side, attached as host bool arrays; one host pass materializes the
+fired rows + the per-code evidence (`materialize_gap_events`, the
+recorded signal = the day's gap reading vs reference 0.0, spacing =
+the code's previous conflict day). TWO RUN BUGS the rebuild caught:
+(1) the runner fed `set_inputs` BEFORE appending the last positive
+rule's own events — the deacc fires (56% of the population) were
+missing from the marks; append FIRST, then feed the state. (2) the
+fire inputs' codes must be filtered to the FRAME's codes — the scope
+includes codes whose fetch returned no rows (all-OHLC-estimated), and
+their `np.searchsorted` insertion positions collide with another
+code's key range (171 false index marks before the filter). Labels
+6610/6611 in the three mirrors + the regenerated KG seed
+(`apply_no_conflict_2026-12-16.py` → `generate_kg_data_labels.py` →
+`apply_kg.py`); the DDL banners of both tables document the rules
+(the COMMENT statements re-applied verbatim). REBUILT 2026-12-16 (one
+service-API `--force` per scope, stock `--codes important`; the final
+code): index 8,056 + 15,233, etf 6,617 + 12,018, stock 3,665 + 7,986
+marks — 0 marks without a positive twin, 0 without the opposite-side
+regular fire (`verify_no_conflict_2026-12-16.py`), 0 new
+`[cudf fallback]` signatures (the real_pd.concat on the REAL events
+frames is required — the proxy `pd.concat` falls back). UI verified
+on 000001 index: the No Action pick carries both rules, the rules
+table + expansion render the bar/stretch/factor words, the fixed
+−150bp confidence row, the acting-on-it digest and the per-scope
+study record.
+
+THE SINGLETON CONSUMPTION (2026-12-16, user-directed "integrate no
+action to singleton strategy in Model config … set up rules to ensure
+high confidence evidence shall then ship to singleton"): the ONE-SIDED
+rules' admitted marks now flow into the singleton strategy as a
+suppression — see skill `singleton-strategy-tuning` Part 40 for the
+full contract. Short form: the admission view
+`strategy/kernel/custom_no_action_marks` ships a mark only when its
+rule row on THAT security carries measured harm (gate passed + ≥ 10
+marked days + declined blend ≤ −0.25%); `no_jump` 6604 is excluded by
+design (the direction-neutral both-sided block the prior-knowledge
+study dismantled). The custom family's `apply_signals` zeroes the
+marked side's own fires that day (family-local same-side, the old
+`NoActionOffset` semantic re-based onto the kernels era), gated by the
+top-level `no_action` params block (default ON, carried verbatim by
+the trainer's ship). ~52–58% of each scope's marks admitted.

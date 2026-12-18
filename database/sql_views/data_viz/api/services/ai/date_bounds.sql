@@ -6,6 +6,7 @@
 --     joined " AND " (aliased to q.*; carries the caller's $n params)
 WITH td AS MATERIALIZED (
   SELECT DISTINCT date FROM stats.industry_basic_stats
+   WHERE aggregation_src = 3
 ), q AS (
   SELECT q.*, (q.qa_date AT TIME ZONE 'Asia/Shanghai')::date AS qa_day
     FROM llm.llm_qa q

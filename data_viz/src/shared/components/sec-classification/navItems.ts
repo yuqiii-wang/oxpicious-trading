@@ -23,6 +23,22 @@ export interface ActiveNavItem {
   industryId: string;
 }
 
+/** One node's items as L3 rows, each code once (first listing wins). */
+function dedupeByCode(
+  items: ReadonlyArray<{ code: string; name: string }>,
+  industryId: string,
+): ActiveNavItem[] {
+  const seen = new Set<string>();
+  const out: ActiveNavItem[] = [];
+  for (const it of items) {
+    if (!seen.has(it.code)) {
+      seen.add(it.code);
+      out.push({ code: it.code, name: it.name, industryId });
+    }
+  }
+  return out;
+}
+
 export function collectActiveItems(args: ActiveItemsArgs): ActiveNavItem[] {
   const {
     activeColumn,
@@ -40,7 +56,9 @@ export function collectActiveItems(args: ActiveItemsArgs): ActiveNavItem[] {
     if (!activeStrategy) return [];
     if (themeSlug) {
       const theme = activeStrategy.industries.find((t) => t.industry_slug === themeSlug);
-      return theme ? theme.items.map((it) => ({ code: it.code, name: it.name, industryId: theme.industry_id })) : [];
+      // one pass over the theme's items — a code the tree lists twice
+      // within one theme (the stock tree carries such rows) shows once
+      return theme ? dedupeByCode(theme.items, theme.industry_id) : [];
     }
     const seen = new Set<string>();
     const all: ActiveNavItem[] = [];
@@ -75,7 +93,8 @@ export function collectActiveItems(args: ActiveItemsArgs): ActiveNavItem[] {
     }
     if (industrySlug) {
       const ind = activeSector.industries.find((i) => i.industry_slug === industrySlug);
-      return ind ? ind.items.map((it) => ({ code: it.code, name: it.name, industryId: ind.industry_id })) : [];
+      // same de-duplication as the all-industries branch below
+      return ind ? dedupeByCode(ind.items, ind.industry_id) : [];
     }
     const seen = new Set<string>();
     const all: ActiveNavItem[] = [];

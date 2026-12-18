@@ -74,7 +74,7 @@ class StockBondSeesawStep:
             self._attach_pair_products(out, suffix)
             for window in cfg.seesaw_windows:
                 self._attach_rolling(out, suffix, window)
-            self._attach_expanding(out, suffix)
+            self._attach_cap_window(out, suffix)
             self._attach_ytd(out, suffix)
 
         return out[list(STOCK_BOND_SEESAW_OUT_COLUMNS)]
@@ -138,13 +138,22 @@ class StockBondSeesawStep:
         out[f"corr_{suffix}_{window}"] = corr
         out[f"beta_{suffix}_{window}"] = beta
 
-    # -- expanding (since the index's first row, >= min_expanding pairs) -----
+    # -- the 5y cap window (trailing 1260 rows, >= half the pairs) -----------
 
-    def _attach_expanding(self, out: pd.DataFrame, suffix: str) -> None:
-        corr, _ = self._restate(
-            *self._cumulative(out, suffix, [out["code"]]),
-            min_n=self.cfg.seesaw_min_expanding)
-        out[f"exp_corr_{suffix}"] = corr
+    def _attach_cap_window(self, out: pd.DataFrame, suffix: str) -> None:
+        """The trailing-window corr at the lookback cap (2026-12-15; was
+        EXPANDING since the index's first row, >= 120 pairs) — the same
+        construction as ``_attach_rolling`` at the cap window."""
+        window = self.cfg.seesaw_cap_window
+        min_pairs = window // 2
+        x_col = f"_{suffix}_x"
+        n = grouped_rolling_agg(out, "code", x_col, window,
+                                min_periods=min_pairs, agg="count", sort=False)
+        sums = [grouped_rolling_agg(out, "code", c, window,
+                                    min_periods=min_pairs, agg="sum", sort=False)
+                for c in _pair_columns(suffix)]
+        corr, _ = self._restate(n, *sums, min_n=min_pairs)
+        out[f"corr_{suffix}_1260"] = corr
 
     # -- calendar year (YTD through the row, >= min_ytd pairs) ---------------
 

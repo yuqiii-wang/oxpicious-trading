@@ -165,7 +165,12 @@ class ActiveSignalStore:
         # STARVATION scale is RECOMPUTED here (2026-10-20, the gate
         # digest left the cell snapshot with the combined-tier move):
         # min(n_episodes / the rule's gate.sample_floor constant, 1)
-        # — NULL when the rule carries no floor (no haircut)
+        # — NULL when the rule carries no floor (no haircut).
+        # The COMPOUNDING axis (2026-12-15): PLAIN cells and PLAIN
+        # snapshots only — a co-fire twin (is_compounding TRUE) is an
+        # evidence variant of its cell, never a second fire of the same
+        # trigger; equi-joined on both sides so a twin's snapshot can
+        # never be a plain cell's confidence base (or the reverse).
         rows = await self._conn.fetch(
             f"SELECT s.code, s.sec_type, s.signal_type, s.signal_sub_type, "
             f"       s.action, s.trend, s.regime_state, "
@@ -188,6 +193,7 @@ class ActiveSignalStore:
             f"      AND p.trend = s.trend "
             f"      AND p.regime_state = s.regime_state "
             f"      AND p.action = s.action "
+            f"      AND NOT p.is_compounding "
             f"      AND ($4::date IS NULL OR p.date <= $4::date) "
             f"    ORDER BY p.date DESC LIMIT 1 "
             f") perf ON TRUE "
@@ -195,6 +201,7 @@ class ActiveSignalStore:
             f"  AND s.signal_type = ANY($3) "
             f"  AND s.action <> {ACTION_CODE['wait']} "
             f"  AND NOT s.is_in_portfolio "
+            f"  AND NOT s.is_compounding "
             f"  AND s.signal_sub_type <> ALL($5) "
             f"ORDER BY s.signal_type, s.signal_sub_type, s.trend, "
             f"         s.regime_state, s.action",

@@ -55,6 +55,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from downloads._common import (
+    DEFAULT_START_DATE,
     COMMON_BASE_HEADERS,
     AntiBotProxy,
     DownloadJob,
@@ -829,14 +830,15 @@ class PbocOmaDownload(DownloadJob):
     ) -> dict:
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "pboc_oma_news", out_root)
 
-        # OMA announcements go back to 2020; default to that start
+        # Default to the global backfill horizon (the static.download_range
+        # 'archive' start).
         if start_date is None and years is not None:
             _start, _end = parse_date_window(
                 end_date=end_date, start_date=None, lookback_years=years,
             )
         else:
             if start_date is None:
-                start_date = "2020-01-01"
+                start_date = DEFAULT_START_DATE
             _start, _end = parse_date_window(
                 end_date=end_date, start_date=start_date, lookback_years=None,
             )

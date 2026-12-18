@@ -32,6 +32,17 @@ Incremental by missing sessions per (sec_type, scope) plus a rewrite of
 the newest sessions (bar arrival is staggered); --force deletes the
 run's slices and regenerates. The two calendar tables are re-derived
 whole on every run.
+
+With --archive (user-directed 2026-12-16): the same FULL-HISTORY
+session diff — the source calendar (the sec_type's bars table, per
+config.SEC_TYPE_SOURCES) vs the (sec_type, scope) slice of
+analysis.holiday_study_days — computing EXACTLY the missing sessions:
+the newest-N refresh rewrite is an incremental-mode staleness hedge,
+not a missing key, and is dropped in this mode. Sessions stored but
+absent from the source calendar are reported (db-only), never deleted.
+The satellite calendar tables (holiday_events / holiday_days) ride the
+same dates — they are re-derived whole on every run either way.
+Mutually exclusive with --force / --date.
 """
 from _common.data_pipeline import bootstrap_runtime
 
@@ -83,6 +94,7 @@ class HolidayStudyAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         parser.add_argument(
             "--sec-type", nargs="+",
             choices=tuple(config.SEC_TYPE_SOURCES), default=None,
@@ -113,6 +125,9 @@ class HolidayStudyAnalysis(DataAnalysis):
             "scope": self.scope.describe(),
             "mode": ("FORCE (scoped delete + full recompute)"
                      if self.args.force
+                     else "archive (full source-vs-DB comparison, "
+                          "missing sessions only)"
+                     if self.args.archive
                      else "incremental (missing sessions + newest refresh)"),
         }
 
@@ -122,7 +137,8 @@ class HolidayStudyAnalysis(DataAnalysis):
 
         logger.info("=" * 78)
         logger.info("  HOLIDAY STUDY  (%s mode)  sec_types=%s",
-                    "FORCE" if force else "incremental",
+                    "FORCE" if force
+                    else "archive" if self.args.archive else "incremental",
                     ",".join(self.sec_types))
         logger.info("=" * 78)
 
@@ -219,9 +235,29 @@ class HolidayStudyAnalysis(DataAnalysis):
                         "skipping.", tag)
             return
         have = await store.study_sessions(sec_code, scope_code)
+        # --archive (user-directed 2026-12-16): the planner's own
+        # session diff IS the archive comparison — a FULL-HISTORY
+        # source-vs-target key compare (the source calendar the sec_type's
+        # bars table carries vs the (sec_type, scope) slice of
+        # analysis.holiday_study_days) at the slice's own grain; the
+        # rendered comparison views cannot bind the slice key
+        # (sec_type, scope), so the engine is not substituted. Archive
+        # computes EXACTLY the missing sessions (refresh_sessions=0 — the
+        # newest-N rewrite is the incremental staleness hedge, not a
+        # missing key) and REPORTS db-only sessions below, never deletes.
+        # The satellite calendar tables ride the same dates (re-derived
+        # whole on every run regardless).
+        archive = bool(getattr(self.args, "archive", False))
         plan = SessionPlanner.plan(
             calendar_sessions, have, force=force,
-            refresh_sessions=config.REFRESH_SESSIONS)
+            refresh_sessions=0 if archive else config.REFRESH_SESSIONS)
+        if archive and not force:
+            db_only = sorted(have - set(calendar_sessions))
+            if db_only:
+                logger.info(
+                    "%s [archive] %d session(s) stored but not in the "
+                    "source calendar (db-only, report-only): %s .. %s",
+                    tag, len(db_only), db_only[0], db_only[-1])
         if force:
             n_del = await store.purge_study_scope(sec_code, scope_code)
             logger.info("%s force: deleted %s row(s) of the slice.",

@@ -3,7 +3,8 @@
  * of static.label_dim (database/sql/static/01_label_dim.sql).
  *
  * CONVERTED columns (regime / side / action / weighting / rank_side /
- * pool_size / px_speed / vol_state / board / sec_owner_type /
+ * pool_size / aggregation_src / px_speed / vol_state / board /
+ * sec_owner_type /
  * contract_type / option_type / sec_type in the analysis schema's
  * converted tables + stats.options_terms (option_type) + src_type in
  * monitor.src_data_audit) store their
@@ -31,6 +32,7 @@ export type LabelDomain =
   | 'weighting'
   | 'rank_side'
   | 'pool_size'
+  | 'aggregation_src'
   | 'pair_grain'
   | 'stock_change_bucket'
   | 'px_speed'
@@ -48,6 +50,8 @@ export type LabelDomain =
   | 'risk_horizon'
   | 'risk_side'
   | 'risk_target'
+  | 'trend_regime_type'
+  | 'trend_regime_sub_type'
   | 'board'
   | 'sec_owner_type'
   | 'sec_owner_sub_type'
@@ -69,6 +73,7 @@ export type LabelDomain =
   | 'attribution_type'
   | 'trade_side'
   | 'forecast_direction'
+  | 'kernel_state'
   | 'ext_resource'
   | 'ext_http_source'
   | 'ext_llm_provider'
@@ -99,6 +104,9 @@ export type LabelDomain =
   | 'roof_floor_method'
   | 'extreme_leg'
   | 'rf_rebound_outcome'
+  | 'rf_leg_side'
+  | 'rf_speed_state'
+  | 'rf_relief_state'
   | 'research_logic'
   | 'prompt_type'
   | 'agent_context_kind'
@@ -115,6 +123,7 @@ export type LabelDomain =
   | 'news_importance'
   | 'news_topic_kind'
   | 'news_trend_level'
+  | 'news_image_state'
   | 'kw_category_type'
   | 'kw_market'
   | 'kw_pos'
@@ -193,13 +202,19 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // the sparse non-trend-split families, never a day state)
   trend: { top: 0, bottom: 1, rise: 2, fall: 3, all: 4, unknown: 5 },
   // analysis_signals family identifier (converted 2026-10-10)
-  // options_wall (3) / options_vix (4) RETIRED 2026-12-09 (the options
-  // signal families removed, user-directed — codes stay reserved)
+  // options_wall (3) / options_vix (4): RETIRED 2026-12-09, RECLAIMED
+  // 2026-12-15 by the re-designed families (sub type blocks 6700+ /
+  // 6800+ below; the 2026-10 ow_* / ovix_* labels stay retired)
   // hp_rsi (8, 2026-10-18 two-layer merge): the hedge_pairs family's
   // RSI-sourced orchestration layer — the components' existing rsi
   // signal rules (type 0) are the source, orchestrated into
   // hp_entry_legs_rsi / hp_exit_mkt_high / hp_catchup_rsi_hi
-  signal_type: { mov_rsi: 0, bollinger: 1, ma_cross: 2, momentum: 5, rf_break: 6, hedge_pairs: 7, hp_rsi: 8,
+  signal_type: { mov_rsi: 0, bollinger: 1, ma_cross: 2,
+    // options_wall (3) / options_vix (4): RETIRED 2026-12-09, RECLAIMED
+    // 2026-12-15 by the options -> underlying study's re-designed
+    // families (options_wall = the OBSERVATIONAL strike-wall breach
+    // flags, never a trade; options_vix = the vol-index panic rules)
+    options_wall: 3, options_vix: 4, momentum: 5, rf_break: 6, hedge_pairs: 7, hp_rsi: 8,
     // rebound (9, 2026-10-26): the drop→rebound→resolution family —
     // the ma-spread rebound study's graduates as rule cells (the
     // PE-conditioned variant half unlinked 2026-11-01)
@@ -382,13 +397,14 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     ma252_eg5pct: 2901,
     ma252_eg8pct: 2902,
     // ow_* / ovix_* (2026-10-12..19) RETIRED 2026-12-09 with the
-    // options signal families (codes stay reserved)
+    // options signal families (codes stay reserved; the RECLAIMED
+    // type codes 3/4 use the NEW blocks 6700+ / 6800+ below)
     ma252_ed12pct: 2101,
     // momentum (2026-10-15): the log-return momentum family — mom5 /
     // mom20 the FIXED 5/20d anchor SERIES, momshort / mommid / momlong
     // the VOL-ADAPTIVE lookback SERIES of analysis.mov_ave_momentum
     // (thresholds only, no curves): the nested 1/2/3% tail carve of
-    // the axis's own trailing-10y log-return ln(1+momentum) quantile
+    // the axis's own trailing-5y log-return ln(1+momentum) quantile
     mom5: 50,
     mom20: 51,
     momshort: 52,
@@ -791,6 +807,53 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     no_climax_buy: 6607,
     no_lone_jump_buy: 6608,
     no_panic_sell: 6609,
+    // conflict no-action 6610..6611 (2026-12-16, user-directed "study
+    // more to populate more no action; ok to add compounding to study
+    // signal combination"): the custom tier's CONFLICT no-action rules —
+    // the COMPOUNDING CANCEL lens as a mark. On a day a POSITIVE custom
+    // rule fired, an OPPOSITE-side REGULAR-family signal
+    // (analysis_signals.history_signals, confidence >= 0) fired the
+    // SAME day on the same security; each blocks the action the custom
+    // rule fired at the fixed NEGATIVE confidence (-150bp) — the marked
+    // cohorts fail their own side's gate everywhere, the kept
+    // populations measure positive. no_conflict_buy: NO BUY on a custom
+    // BUY fire the day a regular SELL signal fired (a top-tail day —
+    // the rebound is already gone); no_conflict_sell: NO SELL on a
+    // custom SELL fire the day a regular BUY signal fired (a washout
+    // day — the exit's top is behind it).
+    no_conflict_buy: 6610,
+    no_conflict_sell: 6611,
+    // options_vix 6700+ (2026-12-15, the options -> underlying study):
+    // the vol-index panic rules on the UNDERLYING. ovix_atr_vol (BUY):
+    // the day move <= -2 x ATR20 WITH a vol response (5-session vol
+    // change > +10%); ovix_spike (BUY): 5-session vol change >= +20%
+    // gated by realized vol elevated; ovix_zlo (SELL, exit timing):
+    // vol_z_20 < -2 (the vol collapse); ovix_panic_peak (BUY): the vol
+    // index above its prior 120-session max x 1.05, vol change > +10%,
+    // close below its 5-sessions-ago close
+    ovix_atr_vol: 6700,
+    ovix_spike: 6701,
+    ovix_zlo: 6702,
+    ovix_panic_peak: 6703,
+    // ovix_euphoria_peak 6704 (2026-12-16): the peak's SELL flag —
+    // new 120d vol high + vol response + the close ABOVE its
+    // 5-sessions-ago level; OBSERVATIONAL wait rows + a sell-side
+    // window partner of the compounding pass (never a bearer)
+    // options_wall 6800+ (the same study): the strike-wall breaches —
+    // the close crossing the largest near-term open-interest strike —
+    // as OBSERVATIONAL wait rows (no wall event clears the bar; the
+    // family records the context flags and never trades).
+    // 6802+ (2026-12-17 rule-design study, trading promotion
+    // user-approved): ow_exit_flush_low is the corridor EXIT_LOW ×
+    // FLUSH capitulation snap-back — the family's one TRADING sub;
+    // ow_exit_noise_low (the NOISE continuation flag), ow_put_reclaim
+    // / ow_call_relose (the breach lifecycle completed) stay wait rows
+    ow_put_breach: 6800,
+    ow_call_breach: 6801,
+    ow_exit_flush_low: 6802,
+    ow_exit_noise_low: 6803,
+    ow_put_reclaim: 6804,
+    ow_call_relose: 6805,
     // no-action 7000+ (2026-12-13, user-directed): the INVALIDATION
     // rules of engines/no_action as their OWN signal_sub_type under
     // the family they invalidate. Code = 7000 + the retired
@@ -825,6 +888,12 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   weighting: { equal: 0, amt: 1 },
   rank_side: { HYPE: 0, DRAIN: 1 },
   pool_size: { small: 0, mid: 1, large: 2, all: 3 },
+  // aggregation_src: which member universe a stats.industry_basic_stats
+  // row aggregates (2026-12-18). Code order is semantic
+  // index -> etf -> stock -> all (union code last, like pool_size);
+  // 3 = the blended composite every composite-column consumer reads.
+  // Margin Trends' category all/etf/stock = codes 3/1/2.
+  aggregation_src: { index: 0, etf: 1, stock: 2, all: 3 },
   // stock_change_bucket: daily pct-change distribution bucket of
   // analysis.industry_stock_change_dist (Stock Attribution audit). Bucket
   // k = [edge[k-1], edge[k]) over edges -17.5/-12.5/-7.5/-5/-2.5/0/2.5/
@@ -910,7 +979,7 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // MA-Spread page's Roof/Floor Gaps read (the close's position inside
   // its trailing 252-session roof/floor close range, the two gap lines
   // folded) — the etf / index / stock scopes.
-  risk_type: { margin: 0, roof_floor_gap: 1 },
+  risk_type: { margin: 0, roof_floor_gap: 1, trend: 2 },
   // analysis_signals.risk / risk_rules / risk_performance
   // (risk_sub_type) — the RISK SUB TYPE: WHICH RULE under the risk
   // type, and (2026-12-12, user-directed "under the Roof/Floor Gaps
@@ -934,6 +1003,13 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // 120d / 252d / 504d (2y).
   risk_sub_type: {
     balance: 0,
+    // 1 exchange_mean (2026-12-17): the margin type's MARKET-WIDE MEAN
+    // curve — the mean of the two venues' rz_balance totals on the
+    // dates both publish, EMA6 + own-history rank, stored at the
+    // exchange scope's 'MEAN' code; no rule row — the industry margin
+    // charts' reference overlay (the 2nd plot) and the continuous
+    // kernel's market-wide risk dim's curve.
+    exchange_mean: 1,
     slope_60d: 2,
     slope_120d: 3,
     slope_252d: 4,
@@ -942,6 +1018,10 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     range_position_120d: 7,
     range_position_252d: 8,
     range_position_504d: 9,
+    // 10 leg_monotone (2026-12-16, the trend type's only sub type): the
+    // current rise/fall leg's Kaufman-efficiency monotonicity so far,
+    // own-history rank — the continuous kernel's trending dim's curve.
+    leg_monotone: 10,
   },
   // analysis_signals.risk_performance (horizon) — the FORECAST HORIZON
   // of the risk evaluation: over how many rows after an entry the
@@ -962,6 +1042,15 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // UNDERLYING movement curve, no benchmark (the price chain /
   // composite level — never the balance itself).
   risk_target: { curve: 0, underlying: 1 },
+  // analysis_signals.trend_regimes_rules (trend_regime_type) — the
+  // TREND REGIME TYPE of the Trends & Regimes page (2026-12-14; the tier
+  // renamed from 'metadata' 2026-12-16): trend_regimes (price trend +
+  // market regime) and ma_chain_alignment (five-leg MA-chain alignment).
+  trend_regime_type: { trend_regimes: 0, ma_chain_alignment: 1 },
+  // analysis_signals.trend_regimes_rules (trend_regime_sub_type) — WHICH
+  // RULE under the trend-regime type: trend (analysis.trend_days), regime
+  // (stats.market_regimes), alignment (analysis.mov_ave_spreads_detail).
+  trend_regime_sub_type: { trend: 0, regime: 1, alignment: 2 },
   board: { MAIN: 0, STAR: 1, GEM: 2, BSE: 3 },
   sec_owner_type: {
     fund_manager: 0,
@@ -1160,6 +1249,9 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // strategy.forecast_next_day.direction — the ±kσ next-day scenario's
   // side of the move
   forecast_direction: { down: 0, up: 1 },
+  // strategy.forecast_next_day.kernel_state — the kernel blend's decision
+  // state at the forecast's synthetic bar (the _kernel STATE_* codes)
+  kernel_state: { inactive: 0, gate: 1, amplify: 2, nullify: 3 },
   // monitor.external_resource_audit (sub_type's domain is selected by
   // resource_type: http -> ext_http_source, llm -> ext_llm_provider)
   ext_resource: { http: 0, llm: 1 },
@@ -1354,6 +1446,9 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   // rebound-audit outcome of a recorded extreme
   // (analysis.mov_ave_spreads_roof_floor_rebounds.outcome)
   rf_rebound_outcome: { no_rebound: 0, never_retested: 1, held: 2, broken: 3, unresolved: 4 },
+  rf_leg_side: { rise: 0, fall: 1 },
+  rf_speed_state: { fall_fast: 0, balanced: 1, rise_fast: 2 },
+  rf_relief_state: { one_way: 0, mild_relief: 1, choppy: 2 },
   // llm.llm_qa_by_research.logic_label — the dominant investing logic a
   // research-logic Q&A row classifies; 99 other = the fallback (did not
   // fit / unclassifiable). First llm.* LLM-layer enum converted
@@ -1579,6 +1674,20 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
     burst: 2,
     strong: 3,
   },
+  // text.news_images.is_ocr_done — the news image stage's settled outcome
+  // per DISTINCT image (sha256 of the bytes), in the stage's reading order
+  // (2026-12-14): 0 gate_other = the jev gate read it neither a text
+  // screenshot nor a stats chart (anchor stays untouched); 1 text_ocr_done
+  // = OCR transcribed (the stored reading rebuilds later rows' ocr fences);
+  // 2 chart_done = the cloud chart comprehension read; 3 ocr_unusable =
+  // the transcription failed the junk guard. Rows exist only in these
+  // settled states — a failed read writes nothing and retries next run.
+  news_image_state: {
+    gate_other: 0,
+    text_ocr_done: 1,
+    chart_done: 2,
+    ocr_unusable: 3,
+  },
   // static.keyword_maps — the seeded keyword → category map for news-text
   // auditing (2026-11-01). category_type picks the family; category_code
   // decodes via kw_market (market-state description: 下跌 → px_dn, 放量 →
@@ -1666,9 +1775,11 @@ export const LABEL_CODE: Record<LabelDomain, Record<string, number>> = {
   },
   // strategy.training_trials.stage — which stage of the kernel trainer's
   // HIERARCHICAL search evaluated a trial (search.py: Stage A gate →
-  // Stage B history → Stage C amplify → Stage D today — the valuation /
-  // risk / position confidence scalers); NULL = a pre-staged flat-sweep row
-  training_stage: { baseline: 0, gate: 1, history: 2, amplify: 3, today: 4 },
+  // Stage B history → Stage C scaling — the amplification and the valuation /
+  // risk / position confidence scalers, one exhaustive grid since 2026-12-14;
+  // amplify 3 / today 4 = the two stages of runs recorded before the merge);
+  // NULL = a pre-staged flat-sweep row
+  training_stage: { baseline: 0, gate: 1, history: 2, amplify: 3, today: 4, scaling: 5 },
   // analysis.holiday_events.kind + analysis.holiday_days.to_kind / from_kind
   // — the market-closure taxonomy of the holiday / weekend study: the
   // plain weekend, a short public-holiday closure, a golden week or two

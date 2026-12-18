@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from _common.labels import POOL_SIZE_CODE, SEC_TYPE_CODE
+from _common.labels import AGGREGATION_SRC_CODE, POOL_SIZE_CODE, SEC_TYPE_CODE
 
 
 # Map sec_type → trading_amount source table.
@@ -59,6 +59,7 @@ async def fetch_trading_amt(conn, sec_types: list[str]) -> pd.DataFrame:
                        total_trading_amount AS trading_amount
                 FROM stats.industry_basic_stats
                 WHERE pool_size = {POOL_SIZE_CODE['all']}
+                  AND aggregation_src = {AGGREGATION_SRC_CODE['all']}
                   AND total_trading_amount IS NOT NULL
             """)
             continue

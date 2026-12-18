@@ -326,6 +326,13 @@ engines/). Family-agnostic:
 
 **REMOVAL 2026-12-09 (user-directed): the options_wall / options_vix rows below are retired — the families, their engines, fetchers, static docs, label rows and UI page are gone; the derivative options data (`analysis.options_*`) stays.**
 
+**RE-INSTATED 2026-12-15 — the options → UNDERLYING families on the RECLAIMED type codes 4 / 3 (the study `docs/options_to_underlying_signal_study_2026-12-15.md`, `temp_scripts/options_signal_study_2026-12-15{,_part2}.py`; the two rows marked 2026-12-15 in the table below; user-directed "implement for every signal family as per above study"):** what the derivative chain's implied vol and OI walls say about TRADING THE UNDERLYING (index / ETF), never the option. Universe = the option underlyings on the measured venues (`stats.options_terms` by `config.OPTIONS_UNIVERSE_EXCHANGES` — CFFEX at index scope, SZSE at etf; SSE's OI is an estimator and stays out) via `resolve_options_universe`. The frame: the base clean OHLCV of the UNDERLYING with the options tables LEFT JOINed; the trigger features compute at the fetch boundary on the options-VALID subsequence (the sessions with a vol-index row — `fetch/inputs/_options.py`: vol_chg = the 5-options-session vol change, day_atr = the day move over the prior-20 mean |move| shifted 1, rv_z = rv_20's z over its last 20 REPORTED observations, vol_prior_max = the prior-120 max shifted 1, the wall distances one session back); the response blend + trend on the base grid. The type codes 3 / 4 and the label blocks 6700+ / 6800+ were reclaimed from the retired family (176 stale `signal_overlap_audit` rows purged). The families' freshness horizon reads the options tables (`run.py::_source_horizon_sql`), and the monthly review's maps carry them (`signals_monthly/state.py`). The Short-Term Movs page's OPTIONS SCOPE renders them (`analysis-signal-ui`).
+
+| family | entries | sub types | cells | K | live |
+|---|---|---|---|---|---|
+| **options_vix (2026-12-15; bars LOOSENED 2026-12-16 user-directed "loosen the options rules to populate more signals", the measured sweep `temp_scripts/options_compound_study/p5_loosen{,b}.out.txt` — each bar at the plateau edge, every side's pooled verdict intact; knowledge doc re-seeded)** | OvixPanicEntry (REGIME-FREE, trend split; `OHLCV_BOOST` off) | ovix_atr_vol BUY (day_atr ≤ **−1.5** AND vol_chg > +10% — the proven leg: the ATR break WITH a vol response; was −2), ovix_spike BUY (vol_chg ≥ 20% AND rv_z > **−0.5** — `OVIX_RV_Z_MIN`, was 0; the +20% bar itself STAYS: a looser bar kills the ETF pooled verdict), ovix_zlo SELL (vol_z_20 < **−1.5** — was −2; the collapse, exit timing), ovix_panic_peak BUY (vol30 > prior-120 max × **1.02** — was 1.05; AND vol_chg > 10 AND close below its 5-sessions-ago level); depth = the event's size past its own bar in bar units × `OVIX_DEPTH_FACTOR` (0.5); since 2026-12-16 its cells are TWIN BEARERS of the compounding pass on the options co-fire window ("The COMPOUNDING axis"), and `ovix_euphoria_peak` (label 6704, 2026-12-16 user-directed) adds the peak's consider-SELL leg as UNGATED WAIT rows — the panic peak's mirror (same vol-ATH bar ×1.02 + vol_chg > 10, the close ABOVE its 5-sessions-ago close; `OVIX_EUPHORIA_DEPTH_FACTOR` 0 — flat): 6 cells / 6 events (index 3, all 2024-09-26/27; etf 3) — the SELL flag never trades, it compounds as a window partner | code×trend (regime 4); the pooled BUY tier, the reject tier as every family | REENTRY_EXIT_DAYS | no |
+| **options_wall (2026-12-15, WIDENED 2026-12-17 — the rule-design study `docs/options_wall_rules_study_2026-12-17.md`, `temp_scripts/options_wall_rules_study_2026-12-17.py`, trading promotion user-approved)** | WallBreachFlagEntry — the 2026-12-15 flags, OBSERVATIONAL (`ungated=True`): no wall event cleared the bar in any split — PLUS WallCorridorEntry (2026-12-17): **ow_exit_flush_low the study's ONE TRADING graduate** (the STANDARD gate + pooled path — the OI-mass corridor of `analysis.options_bands`, its EXIT_LOW graded FLUSH with `dev_z` ≥ `OW_EXIT_FLUSH_DEV_Z` 1.5, is the capitulation snap-back: 15 index events +1.64% blend 73% hit t 2.34, both halves positive, 5d +1.68 / 20d +4.39 / 60d +5.78 all t ≥ 2, ALL fall-trend → the entry USES_TREND_SPLIT; the NOISE twin CONTINUES −0.90% t −2.34 — the class split IS the signal; the fetch gained the bands columns `band_event` / `exit_class` / `dev_z` on the has_vol gate), ow_exit_noise_low the continuation WAIT flag (`OW_EXIT_NOISE_DEV_Z` 0.5, ungated + OBSERVATION_SIDE sell — the continuation is a 5-session effect and the 60d leg mean-reverts, exit-timing context) | ow_put_breach (the close crossing BELOW the put wall — put_wall_dist_pct < 0 with the prior options session ≥ 0), ow_call_breach (ABOVE the call wall), ow_put_reclaim / ow_call_relose (2026-12-17: the wall distance flipping BACK inside after a breach — the lifecycle completed; the put reclaim +0.24% 5/7 years on the index, below the t bar, ETF-inverted −1.13 t −2.41); WAIT rows: action wait, is_valid FALSE, the confidence = the cell's measured base only (no depth scale — `OW_DEPTH_FACTOR` 0; a negative base clamps to 0) — the live tier and the strategy tier exclude them by action; the compounding pass excludes them as BEARERS and reads the wait subs as side-mapped window PARTNER fires (`OBSERVATION_SIDE`: put-side subs buy, call-side subs sell; the trading flush is a real buy fire, no mapping). Measured OUT by the 2026-12-17 study (declared, measured, rejected — the study's §4 table): the approach × wall-OI defense/abandonment split (the hypothesized separation absent — the abandoned wall reads mildly POSITIVE as a buy), the wall-shift events (+0.30% t 1.55 best), the high-side corridor mirrors (EXIT_HIGH & FLUSH n=5; EXIT_HIGH & NOISE scope-inconsistent), corridor REENTER (index flat; ETF readings its 2025 drift), the chain put-OI thrust (event t 1.92 but CLUSTER t 0.02 — within-cluster), the chain call-OI thrust (the best non-graduate: +0.24% t 1.37, 6/7 years — watch), the RR25 skew spike (index nothing). The study ALSO found + fixed the bands build's dropped `zone_rows` pass-through (`analysis.options.__main__._run_bands_pipeline` — `options_bands.wall_side_broken` / `wall_state_prior` NULL on every row since; the declared P11 "strongest cell" re-measures after the bands `--force` rebuild) | the flags POOLED on both axes (trend 4 / regime 4); the corridor entry splits the trend, pools the regime | REENTRY_EXIT_DAYS | the four flags + the noise flag: never (context flags + recorded evidence only); ow_exit_flush_low: history only (no SIGNAL_VALUE_SOURCE entry — no live bar; the strategy tier replays its history rows) |
+
 | family | entries | sub types | cells | K | live |
 |---|---|---|---|---|---|
 | mov_rsi | RsiTailEntry | rsi{14,10,6}_{1,2,3}pct buy/sell | code×trend×regime, trend-aware absorb | 5 | rsi |
@@ -536,6 +543,292 @@ never a detection, no per-family logic (the rules-era rewire of
    starvation scale (is_valid groups only — never a discount).
 10. After any run that wrote: ANALYZE the tables; verify by row counts
    per signal_type/sub_type, the trading-signals API, and the UI.
+
+## The COMPOUNDING axis (`signal_rules.is_compounding`, 2026-12-15)
+
+User-directed, the day of the co-fire study ("study analysis signals …
+if they can compound such as co occurrence can indicate a strong
+signals or on cancel each other"): "add is_compounding in signal_rules
+and set CONSTRAINT pk_signal_rules PRIMARY KEY (code, sec_type,
+signal_type, signal_sub_type, trend, regime_state, action,
+is_in_portfolio, is_valid, is_compounding), then implement above
+study", then "on UI let add a filter in short term move is compounding,
+then show the rule name as <signal-1> + <signal-2>, e.g., RSI + MA
+Cross".
+
+**THE STUDY** (same-side co-occurrence COMPOUNDS, opposite-side
+co-fires CANCEL — `temp_scripts/cofire_study/`): the fired day-sides
+carrying n detection families measure a monotonely steeper forward
+blend than a lone family's (buy +0.31% lone → +0.68% / +1.02% / +1.36%
+at n = 2 / 3 / 4+, 7 of 7 years, inside every market-breadth band; a
+trigger measured with an opposite-side signal present is worse in 26 of
+28 family-sides). Online evidence for the prior: confluence / multi-
+indicator agreement (Murphy's *Technical Analysis of the Financial
+Markets* — combine indicators of different construction, e.g. momentum
++ trend + volume; Kirkpatrick & Dahlquist), the "confirmation" literature
+on moving-average + volume breakouts, and the CMT / CFA treatment of
+signal alignment.
+
+**THE AXIS** — a PK member of BOTH tables (the migration
+`temp_scripts/apply_compounding_pk.py`, applied
+2026-12-15 11:31 on the 16 hash partitions of each): `signal_rules
+(code, sec_type, signal_type, signal_sub_type, trend, regime_state,
+action, is_in_portfolio, is_valid, is_compounding)` and
+`history_signal_performance (…, action, date, is_compounding)`. TRUE =
+the **CO-FIRE TWIN** of an is_valid TRUE standalone plain cell: the SAME
+rule (key, bar, episode definition) whose population is the plain
+cell's triggers on the (code, date) day-sides where at least
+`MIN_FAMILIES = 2` detection families fire the SAME side — the families'
+positive `history_signals` rows ∪ the custom tier's positive fires
+(a PARTNER family, never a twin bearer); the no-action marks, the
+REJECT rows and the portfolio source layer's rows are no fire. The twin
+carries its OWN verdict (the cell's dir_ave bar on the co-fire
+population; a buy additionally clears `pooled_evidence` over the sub
+type's co-fire population), NO `history_signals` rows, and its OWN
+dated snapshots under the same flag. It is emitted only when the
+co-fire measurable triggers reach the side's sample floor (2 sells /
+3 buys); a twin whose verdict fails is still written, with is_valid
+FALSE. FALSE = the plain cell (every row before 2026-12-15).
+
+**THE PAIR RULES** (block version 4 = version 3 + the euphoria-peak
+partner below; the "<signal-1> + <signal-2>"
+direction): the twin above pools EVERY partner family — WHICH family
+compounds with the cell is the PAIR grain, carried INSIDE the twin's
+evidence block `rule_params.compounding.pairs[]`: one entry per partner
+family whose own same-side population with the cell reaches the sample
+floor — `{family (the signal_type code label), n, dir_ave_pct,
+dir_std_pct, t_stat, hit_rate, rest{ n, dir_ave_pct }, passed,
+sample_scale, pooled, valid}`; population = the cell's triggers on the
+day-sides THAT family fired the same side (whatever else fired),
+`rest` = the cell's triggers WITHOUT the family (plain minus the pair —
+the comparison the claim reads against), `valid` = passed and (sell |
+pooled passed) at the pair grain (the pooled tier over the sub type's
+pair population across codes). The user-set PK keeps ONE compounding
+variant per cell, so a pair is EVIDENCE of its twin, never a second
+rule row; the pairs are current state only (no dated snapshots of
+their own — the twin's snapshot row stays the any-family measure).
+
+**THE PASS** — `analysis/analysis_signals/compounding/` (`runner.py`
+`CompoundingPass` / `run_compounding_pass`, `engine.py`
+`CompoundingEngine`, `fetch.py`, `config.py`, `data_definitions.py`;
+SQL views `database/sql_views/analysis/analysis_signals/compounding/`,
+the write `database/sql_writes/analysis/analysis_signals/compounding/
+insert_twins.sql`): the pipeline's POST-FAMILY step (`__main__.py`,
+after the family loop — `--no-compounding` skips it,
+`--compounding-only` runs it alone, `--force` always runs it; a no-op
+incremental run skips it on the twins' own freshness probe). Flow:
+read the day grids + plain cells + fired events → measure → FRAME
+CHECK → wipe the scope's twins (`chunked_purge_async` on
+`sec_type … AND is_compounding AND code = ANY(…)`) → INSERT … SELECT
+per code chunk (the plain row's rule_entry / rule_params copied at
+write time, `signal_rule_id` fresh) → upsert the snapshots
+(`copy_or_upsert_split_async`, `PERF_PK`) → the orphan audit (a twin
+without its snapshot on its as-of: must be 0). It reads what the
+families RECORDED — the plain engines are untouched and their rows stay
+bit-identical.
+
+- **Per-family DAY GRIDS** (`config.FAMILY_GRIDS`): each family's
+  triggers measure on ITS OWN engine's grid — `base_clean` (close rows,
+  the OHLC-estimated excluded; the default), `base_all` (every close
+  row: vwap / mfi / cmf / ad), `ma_gap` (ma_cross), `rf_estimates`
+  (rf_break). On a foreign grid the cells' n and means move 5–25%.
+- **THE FRAME CHECK** (the drift guard): wherever a plain cell's own
+  snapshot was taken on the pass's horizon, the pass's re-measured plain
+  population must reproduce it (n and dir_ave to 4 decimals); a
+  mismatching cell's twin is WITHHELD (exact or absent). LEFTOVER
+  triggers (the pass finds MORE — `history_signals` keeps a re-picked
+  rule's old rows) are an INFO line; FEWER triggers or a moved mean is a
+  GRID DRIFT WARN naming the family.
+- **The cell attribution**: history rows carry no `trend` — the day's
+  trend is re-derived by the engines' own `attach_trend` on the family's
+  grid; the regime rides the history row's `regime_state`; the forward
+  blend is `RuleEntry._attach_forward_for` bound to a stand-in self.
+- **Layout**: whole-frame pandas on GPU; ONE host boundary per frame
+  (`host_array`): the events' facts, the partner bookkeeping, the
+  pair-event long form of the pooled tier. The pass logs 0
+  `[cudf fallback]` lines.
+
+**READERS TAKE THE FALSE ROWS AS THE TRADING SET** — a twin is an
+EVIDENCE variant of its cell, never a second fire: the live active set
+(`live/live_signals/analysis/fetch/_active.py`), the forecast's active
+cells (`sql_views/strategy/forecast_next_day/active_cells.sql`), the
+run views `family_freshness` / `cell_birth_dates` / `scoped_cell_ids`,
+the API's configs count and the audit sides. The API's latest-
+performance LATERAL equi-joins the flag (`p.is_compounding =
+r.is_compounding`) so a twin reads its OWN snapshot; the portfolio
+member view is plain-only; `signal_rules.sql` projects the column.
+
+**POPULATION** (2026-12-15, as of 2026-12-14; service-API runs
+`--sec-type <st> --compounding-only --force` per nightly scope): index
+523 codes → 40,704 twins (37,014 valid; 75,664 pair rules, 63,679
+valid; 68 withheld by the frame check); stock important 355 → 24,772
+(22,233; 38,316 pairs, 31,110 valid; 26 withheld); etf 2,525 → 37,646
+(34,257; 52,237 pairs, 43,957 valid; 205 withheld); 0 twin/snapshot
+linkage violations, plain rows untouched. TRIGGER NOTE: the run
+request's `force` only bypasses the frequency auto-skip — re-measuring
+existing twins needs `--force` in `args` (safe with
+`--compounding-only`: the family loop is skipped, so it reaches the
+pass alone).
+
+**VERIFIED**: `temp_scripts/cofire_study/verify_compounding_engine.py`
+(`verify_all.sh` over the three scopes — the pass reproduces the plain
+cells' own stored snapshots exactly per family: index 103,231 of
+103,314, stock 62,763 of 62,797, etf 140,852 of 141,210; every residual
+is the leftover class); `verify_pairs.py` (`verify_pairs_all.sh` — an
+INDEPENDENT plain-pandas path re-derives every pair's population, the
+pair list and the rest arithmetic: index 5 codes 412 pairs, stock 4
+codes 148, etf 5 codes 19 — 0 mismatches); the page-context payload
+check `temp_scripts/ui_compounding_payload_check_2026-12-15.js`
+(twin ↔ plain linkage, the twin's own snapshot, verdict consistency,
+stock bare = suffixed form, an unknown code empty, the audit sides and
+the configs count unchanged, no twin in the portfolio view).
+
+**THE UI** is `analysis-signal-ui`'s "THE COMPOUNDING FILTER" section:
+the strip's Compounding toggle lists the pair rules as "<signal-1> +
+<signal-2>" rows; the default view folds each twin into its plain cell
+(the Evidence "co-fire" fragment + the expansion's compounding table).
+
+**WHAT THE PAIR GRAIN READS** (2026-12-15, off the stored twins —
+`temp_scripts/cofire_study/pair_gradient_db.py`, over the VALID pair
+rules): the pair population (WITH signal-2) beats the same cell's
+triggers WITHOUT it on 80% of the index buys (28,138 of 35,003), 77% of
+the index sells, 79% / 77% on stock and 79% / 76% on etf; episode-
+weighted, every (family × partner) group with ≥ 500 valid pair rules
+lifts — the steepest: index See-Saw BUY + Momentum +3.75% with vs
++0.47% without (1,159 pairs, 95% of them beat), stock VWAP BUY + MA
+Cross +3.41% vs +0.86%, index RSI BUY + Momentum +2.49% vs +0.79% (523
+pairs); the shallowest are the SELL side's money-flow × MA Cross /
+Custom pairs (+0.5–0.9 pp). The user's example pair, RSI + MA Cross
+BUY: index +1.88% with vs +0.85% without (127 pairs), etf +2.07% vs
++0.66% (111 pairs) — while on 000001 itself both RSI + MA Cross cells
+FAIL (n = 3 each, −0.58% / −0.09%): a pair's verdict is per CELL, the
+lift is the universe reading. `pair_gradient_db.out` is the record.
+
+**THE OPTIONS CO-FIRE WINDOW (block version 3, 2026-12-16; version 4
+the same day adds the euphoria-peak SELL flag to the observational
+partner fires)** —
+user-directed "study analysis signals options, and check regular signals
+in short term movs …, go online options wall and vix by what combination
+with that regular signals can give a good result, such as on high vix
+while underlying asset price is of recent low indicated by rsi or
+ma/ema, should signal; … implement signals rules as compounding, show
+the compounding in classification scope options" (the study
+`docs/options_compounding_study_2026-12-16.md`, code
+`temp_scripts/options_compound_study/`): an options signal and a
+regular Short-Term-Movs signal almost never fire the SAME day (the
+same-day grain produced 0 options pairs on the index underlyings) — the
+relation is an EPISODE one. So for a pair whose bearer OR partner is an
+options family (`cfg.OPTIONS_FAMILIES`), the partner counts when its
+same-side signal lies within the prior `OPTIONS_PAIR_WINDOW_ROWS = 10`
+traded rows of the code's own day grid (past-only, the day included; 2 ×
+the episode absorb, on the plateau of the W ∈ {0, 5, 10, 20} sweep). An
+options cell's OWN twin takes the window for its any-family population
+(`definition` = `DEFINITION_OPTIONS`, `window_rows` = 10 on its block);
+the observational options events are window PARTNERS only —
+`fired_events` reads their wait rows (action 2) and the fetch maps each
+side off the sub type (`config.OBSERVATION_SIDE`: put breach → buy,
+call breach → sell, and since version 4 `ovix_euphoria_peak` — the
+vol-ATH-on-an-UP-leg consider-SELL flag, user-directed "on vix peak must
+consider buy or sell if underlying observed significant rise or fall";
+the standalone SELL measured out twice, -9.12%/event hit 0% on the index
+— so it records context and compounds with regular SELL cells; SINCE
+2026-12-17 also the wall family's new wait subs: `ow_exit_noise_low` →
+sell, `ow_put_reclaim` → buy, `ow_call_relose` → sell — the 2026-12-17
+rule-design study; the trading graduate `ow_exit_flush_low` needs no
+mapping, it is a real buy fire) — never
+a bearer, never a same-day family. The engine's same-day split reads the
+same flag (`is_obs`; renaming the column means updating
+`CompoundingEngine.measure`'s split too — the 2026-12-16 09:35 runs
+crashed on exactly that before the fix). Every regular
+× regular pair and twin stays same-day bit-for-bit; each pair entry
+carries `window_rows` (10 across an options family, 0 otherwise).
+
+- MEASURED (stored events, index underlyings 000300 / 000852 / 000016):
+  all options BUY events alone +1.51% (103); with an RSI BUY in the
+  window +2.37% (68%) vs +0.96% without, Momentum +3.38 vs +0.74,
+  Bollinger +2.68 vs +1.00. The other way: RSI BUY + an options BUY in
+  the window +1.58% (70%, t 3.9, 6/6 years) vs +0.78% without; MA Cross
+  +1.46 vs +0.78; Bollinger +2.53 vs +0.85; Rebound +2.59 vs +0.46; MACD
+  +2.55 vs +0.28. Roof/Floor is the exception BOTH ways (+1.61 vs +1.48;
+  +1.43 vs +2.26 — it already fires at the low). The SELL side
+  (`ovix_zlo`) does not compound; walls are a weak partner (RSI / Boll
+  / Momentum buys +0.5–0.7 pp, MA Cross and Rebound none). The state
+  reading "high VIX + price at a recent low" holds as a STATE (a
+  below-MA20&60 day × VIX top-20% +2.79%, 93%, vs −0.23%) but the vol
+  side is the active ingredient.
+- PRODUCTION 2026-12-16 (service-API `--sec-type <st> --compounding-only
+  --force`; the final numbers are AFTER the euphoria flag, version 4):
+  index 41,021 twins (37,295 valid; 76,475 pair rules, 64,364 valid);
+  etf 38,066 (52,859 pairs, 44,457 valid); stock untouched (no options
+  code — identical evidence; its rows carry version 2 until the next
+  daily pass). The frame check is exact for `options_vix` (20/20 index)
+  on
+  `base_clean` — no `FAMILY_GRIDS` entry needed. AFTER the same day's
+  OPTIONS RULES LOOSENING (the families table row) the forced family
+  rebuilds re-measured: index 20 options twins / 519 window pairs, etf
+  13 / 99 — the window populations move with the options events (index
+  valid option twins 23 → 20: three cells' diluted means fell below the
+  0.25% bar).
+- PROVED UNCHANGED regular evidence: an engine A/B on IDENTICAL inputs
+  (the saved pre-change engine vs the live one, 523 codes / 770,099
+  events) — 40,998 of 40,998 regular twins identical on verdict, plain,
+  co-fire and regular pairs; the ETF store before/after — 0 regular
+  pairs, populations or verdicts moved. (A before-snapshot is only a
+  clean A/B when the scope's EVENTS predate the previous pass: the index
+  options_vix events were written three minutes AFTER that day's index
+  pass.)
+- ENGINE NOTES: the window presence joins on (grid, code_id, `_pos`,
+  action) — `_pos` is an ordinal among ONE grid's rows, so two grids'
+  rows must never match (the grid rides the key); the scope's partner
+  types grow by every family firing at the option underlyings; the
+  options rows' bookkeeping runs on their own window family book
+  (`_event_bookkeeping(day_col="bk_day", nfam_col="bk_nfam")`). The
+  fetch's lateral helper binds the chunk's codes FIRST, then
+  `params_pre` in text order — a new value arg on the SQL must be added
+  to that tuple too (the 2026-12-16 00:40 run failed on exactly that).
+- VERIFY BEFORE A PRODUCTION PASS: `dry_measure.py` runs the pass's
+  fetch + measure + frame check with NO write; `ab_engine.py` the old vs
+  new engine; `snapshot_twins.py` / `compare_twins.py` the store. A
+  failed run's DB caution resolves on Monitor → Cautions (✓).
+
+**OPEN DECISIONS (the user's — measured, NOT implemented)**: (1) the
+strategy / live / forecast tiers do not consume twins or pair rules
+(excluded by design — a pair rule fires when the cell fires on a day
+the partner family fires the same side); (2) the CANCEL side is only a
+descriptor (`compounding.conflict` — the plain triggers that met an
+opposite-side signal the same day), never a variant; (3) the custom
+tier is confirming-only (its fires count as partners; it keeps its own
+rule tables); (4) the monthly rules-review gate fingerprints `run.py`,
+whose edit (the PK key lists) forces ONE full family rebuild at the
+next monthly pass; (5) the MARKET-WIDE VOL-STRESS STATE (the 000300
+chain's implied vol) as a partner for every index's regular cells —
+measured the strongest effect of the options study (every BUY family
+3–5× on the chain's vol-stress dates, 468 indices / 930k events; the
+control isolates the vol state: stress without market price stress
++2.03 … +2.37 by date, price stress without a vol response +0.78 vs a
++0.45 baseline), but it is a date-level market-timing overlay, not a
+per-signal co-fire — the within-date interaction does not beat a
+120-session-stale placebo — and it needs a state source in the pass (a
+new partner kind); (6) the freshness probe is not version-aware — a
+`COMPOUNDING_VERSION` bump needs a forced run per sec_type.
+
+## The strategy singleton's consumption side (the SIGNAL SEAM)
+
+How the analysis signals (the standalone families' `history_signals`
+fires, the custom tier's positive rules + ADMITTED no-action marks, the
+compounding twins' co-fire populations) become the singleton strategy's
+gate-kernel inputs — the dim vocabulary (family dims / the custom
+rules' PER-SIDE dims `custom:<sub>:<side>` since 2026-12-17, the
+no-action marks' per-rule admission flags and the ADMISSION stage that
+sweeps them), the pack, the blend, the forecast's synthetic bar, and
+the two hook-up checklists (a new signal family; a new custom rule) —
+is **"Part 42 — THE SIGNAL SEAM" of the `singleton-strategy-tuning`
+skill** (2026-12-17, user-directed "bring all custom signals to
+strategy singleton to get optimized" + "write in dev skill about
+strategy singleton signals and analysis signals for dev hook up"). The
+custom tier's sub-type constants (`config.py POSITIVE_RULE_SUB_TYPES` /
+`NO_ACTION_RULE_SUB_TYPES` / `ADMITTED_RULE_SUB_TYPES`) are the SINGLE
+SOURCE both tiers import.
 
 ## Where things live
 

@@ -41,6 +41,10 @@ whose ``execute`` carries the pipeline; the shared skeleton lives in
   high_low_pct_streaks   — analysis.mov_ave_high_low_pct_streaks
   money_flow             — analysis.mov_ave_money_flow (the VWAP / MFI /
                            CMF / A-D money-flow indicators)
+  high_low               — analysis.mov_ave_high_low (the rolling 20 / 60 /
+                           120 / 252 trading-day highs / lows, the close's
+                           position inside each range and the age of each
+                           extreme)
   codes_summary          — analysis.mov_ave_spreads_codes refresh
 
 Standard steps inherit the template ``execute`` (target-date detection /
@@ -94,6 +98,7 @@ from analysis.mov_ave_spread.steps.money_flow import (
     MoneyFlowSpec,
     MoneyFlowStep,
 )
+from analysis.mov_ave_spread.steps.high_low import HighLowStep
 from analysis.mov_ave_spread.steps.codes_summary import refresh_codes_summary
 
 __all__ = [
@@ -115,5 +120,6 @@ __all__ = [
     "HighLowPctStep", "find_missing_high_low_pct_pairs",
     "HighLowPctStreaksStep",
     "MoneyFlowCalculator", "MoneyFlowSpec", "MoneyFlowStep",
+    "HighLowStep",
     "refresh_codes_summary",
 ]

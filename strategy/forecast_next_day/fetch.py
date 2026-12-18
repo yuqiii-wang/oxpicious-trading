@@ -4,14 +4,25 @@
 One conn-scoped class, one method per sql_views read (the views live
 under ``database/sql_views/strategy/forecast_next_day/`` — the module
 owns ALL its reads; no other tier's view is imported). Everything
-returns plain python structures (per-code scalar lists — the sanctioned
-per-group host boundary), with the label decoding + jsonb parsing the
-live tier does at its fetch boundary mirrored for the active cells.
+returns plain python structures (per-code dated scalar lists — the
+sanctioned per-group host boundary), with the label decoding + jsonb
+parsing the live tier does at its fetch boundary mirrored for the
+active cells.
+
+A ``DatedColumns`` history is ``(dates, {column: values})`` — the two
+lists positionally aligned, oldest-first, ending at the analysis
+tables' latest row; the evaluation resolves every position BY DATE.
+
+The position state and the strategy horizon reads are GONE (2026-12-14,
+the strategy's-own-signal refactor): the engine's book is replayed off
+the strategy's own blended frame (``decision.EngineBook``), and the
+forecast no longer spawns a strategy run.
 """
 from __future__ import annotations
 
 import json
 from datetime import date
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from asyncpg import Connection
 
@@ -20,24 +31,13 @@ from _common.labels import (
     ACTION_LABEL,
     SEC_TYPE_CODE,
     SIGNAL_SUB_TYPE_LABEL,
-    SIGNAL_TYPE_LABEL,
     SIGNAL_TYPE_CODE,
+    SIGNAL_TYPE_LABEL,
 )
 from _common.sql_views import frag, render_sql_view
 from _common.sql_writes import render_sql_write
 
-from analysis.analysis_signals.config import (
-    MFI_BAR_MIN_PERIODS,
-    MFI_BAR_WINDOW_DAYS,
-    MFI_ENTRY_WINDOWS,
-    MOMENTUM_BAR_MIN_PERIODS,
-    MOMENTUM_BAR_WINDOW_DAYS,
-    RSI_BAR_MIN_PERIODS,
-    RSI_BAR_WINDOW_DAYS,
-    RSI_WINDOWS,
-    VOL_BAR_MIN_PERIODS,
-    VOL_BAR_WINDOW_DAYS,
-)
+from analysis.analysis_signals import config as sig_cfg
 from analysis.mov_ave_spread.config.price_sources import (
     AMT_SOURCE,
     OHL_EST_FILTER,
@@ -45,27 +45,23 @@ from analysis.mov_ave_spread.config.price_sources import (
 )
 
 from strategy.forecast_next_day import CLOSE_ROW_LIMIT, SCENARIO_FAMILIES
-from strategy.forecast_next_day.evaluation import (
-    MOMENTUM_ANCHOR_ROWS,
-    PositionState,
-    ScenarioBars,
-    _tail_bars,
-    _trailing_sigma,
-    mfi_tail_window,
-)
 
 # the analysis tier's value-source tables (the fetch vocabulary
 # constants — analysis_signals' own _shared names, restated so the
 # module's reads stay self-contained)
 SIGNALS_TABLE = "analysis_signals.signal_rules"
 SIGNAL_PERFORMANCE_TABLE = "analysis_signals.history_signal_performance"
+SIGNAL_EVENTS_TABLE = "analysis_signals.history_signals"
 TREND_DAYS_TABLE = "analysis.trend_days"
 RSI_TABLE = "analysis.mov_ave_rsi"
 MOMENTUM_TABLE = "analysis.mov_ave_momentum"
 VOL_TABLE = "analysis.volatility"
 MF_TABLE = "analysis.mov_ave_money_flow"
 
-# the momentum FIXED anchors the scenario space evaluates (rows keyed
+#: ``(dates, {column: values})`` — one code's dated analysis history.
+DatedColumns = Tuple[List[date], Dict[str, List]]
+
+# the momentum FIXED anchors the scenario space evaluates (columns keyed
 # by the axis label; the vol-adaptive axes are not close-derivable)
 _MOMENTUM_ANCHOR_AXES = ("5days", "20days")
 
@@ -74,12 +70,12 @@ _MOMENTUM_ANCHOR_AXES = ("5days", "20days")
 # engine's own recursion runs the full history, identical from here on)
 _EMA_ROW_LIMIT = 500
 
-# the bar-window fetch caps (the trailing window + the shifted anchor
-# row the bar computation drops)
-_RSI_ROW_LIMIT = RSI_BAR_WINDOW_DAYS + 1
-_MOMENTUM_ROW_LIMIT = MOMENTUM_BAR_WINDOW_DAYS + 1
-_VOL_ROW_LIMIT = VOL_BAR_WINDOW_DAYS + 1
-_MFI_ROW_LIMIT = MFI_BAR_WINDOW_DAYS + 1
+# the bar-window fetch caps (the engine's whole bar window + the
+# margin the recent-day K-absorb reads back through)
+_RSI_ROW_LIMIT = sig_cfg.RSI_BAR_WINDOW_DAYS + 1
+_MOMENTUM_ROW_LIMIT = sig_cfg.MOMENTUM_BAR_WINDOW_DAYS + 1
+_VOL_ROW_LIMIT = sig_cfg.VOL_BAR_WINDOW_DAYS + 1
+_MF_ROW_LIMIT = sig_cfg.MFI_BAR_WINDOW_DAYS + 1
 
 # the money-flow INPUT ladder's calendar-row cap — the synthetic-day
 # recompute needs the trailing 19 (vwap W=20) / 14 (mfi) VALID rows
@@ -87,11 +83,40 @@ _MFI_ROW_LIMIT = MFI_BAR_WINDOW_DAYS + 1
 # (~10% of ETF rows); 120 calendar rows yield ≥ 20 valid with margin
 _MF_INPUT_ROW_LIMIT = 120
 
+# how far back the trend-aware K-absorb's trend readings reach: the
+# earliest anchor of a run minus a month covers the five traded rows
+# before it across any closure
+_TREND_LOOKBACK_DAYS = 31
+
 
 def _tech_stats_table(sec_type: str) -> str:
     """The macd family's EMA source table per sec_type (one table per
     sec_type — no sec_type column on it)."""
     return f"stats.{sec_type}_tech_stats"
+
+
+class ExistingForecast(NamedTuple):
+    """A code's latest registered forecast: its anchor, and the model
+    config its decision rows were made under (the JSONB text; None on
+    rows written before the strategy's-own-signal refactor)."""
+
+    anchor_date: date
+    model_config: Optional[str]
+
+
+def _dated(rows, columns: Sequence[str]) -> Dict[str, DatedColumns]:
+    """Group ``code, date, <columns>`` rows (ordered by code, date) into
+    one :data:`DatedColumns` history per code."""
+    out: Dict[str, DatedColumns] = {}
+    for r in rows:
+        entry = out.get(r["code"])
+        if entry is None:
+            entry = ([], {name: [] for name in columns})
+            out[r["code"]] = entry
+        entry[0].append(r["date"])
+        for name in columns:
+            entry[1][name].append(r[name])
+    return out
 
 
 class ForecastFetch:
@@ -103,8 +128,8 @@ class ForecastFetch:
     # -- the price ladder -------------------------------------------------
 
     async def fetch_closes(
-        self, sec_type: str, codes: list[str],
-    ) -> dict[str, tuple[list[date], list[float]]]:
+        self, sec_type: str, codes: List[str],
+    ) -> Dict[str, Tuple[List[date], List[float]]]:
         """The run's codes' trailing closes (oldest-first), with the
         engines' own OHLC-estimated-row exclusion — the σ ladder + the
         synthetic-day value recompute's ONE price history."""
@@ -119,7 +144,7 @@ class ForecastFetch:
             row_limit=CLOSE_ROW_LIMIT,
         )
         rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, tuple[list[date], list[float]]] = {}
+        out: Dict[str, Tuple[List[date], List[float]]] = {}
         for r in rows:
             dates, closes = out.setdefault(r["code"], ([], []))
             dates.append(r["date"])
@@ -129,15 +154,15 @@ class ForecastFetch:
     # -- the bar histories -------------------------------------------------
 
     async def fetch_rsi_history(
-        self, sec_type: str, codes: list[str],
-    ) -> dict[str, dict[int, list[float | None]]]:
-        """The trailing analysis.mov_ave_rsi rows per window
-        (oldest-first, None-free not guaranteed — thin warmup rows
-        carry NULL rsi) — the mov_rsi bars' input."""
+        self, sec_type: str, codes: List[str],
+    ) -> Dict[str, DatedColumns]:
+        """The trailing analysis.mov_ave_rsi rows per window (oldest-
+        first, None-free not guaranteed — thin warmup rows carry NULL
+        rsi) — the mov_rsi bars' input."""
         rsi_raw = ",\n               ".join(
-            f"r.rsi_{w}days::float8 AS rsi_{w}days" for w in RSI_WINDOWS
+            f"r.rsi_{w}days::float8 AS rsi_{w}days" for w in sig_cfg.RSI_WINDOWS
         )
-        rsi_names = ", ".join(f"rsi_{w}days" for w in RSI_WINDOWS)
+        names = [f"rsi_{w}days" for w in sig_cfg.RSI_WINDOWS]
         # strategy/forecast_next_day/rsi_history
         view = render_sql_view(
             "strategy/forecast_next_day/rsi_history",
@@ -146,21 +171,11 @@ class ForecastFetch:
             codes=codes,
             row_limit=_RSI_ROW_LIMIT,
             rsi_raw_cols=frag(rsi_raw),
-            rsi_cols=frag(rsi_names),
+            rsi_cols=frag(", ".join(names)),
         )
-        rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, dict[int, list[float | None]]] = {}
-        for r in rows:
-            per = out.setdefault(
-                r["code"], {w: [] for w in RSI_WINDOWS},
-            )
-            for w in RSI_WINDOWS:
-                per[w].append(r[f"rsi_{w}days"])
-        return out
+        return _dated(await self._conn.fetch(view.sql, *view.params), names)
 
-    async def fetch_money_flow_inputs(
-        self, sec_type: str, codes: list[str],
-    ) -> dict[str, list[tuple[float, float, float, float, bool]]]:
+    async def fetch_money_flow_inputs(self, sec_type: str, codes: List[str]):
         """The run's codes' trailing source rows (oldest-first) for the
         money-flow families' SYNTHETIC-DAY value recompute: (close,
         high, low, trading_amount, is_ohl_estimated) raw — the TP /
@@ -182,63 +197,54 @@ class ForecastFetch:
             row_limit=_MF_INPUT_ROW_LIMIT,
         )
         rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, list[tuple[float, float, float, float, bool]]] = {}
+        out: Dict[str, list] = {}
         for r in rows:
-            per = out.setdefault(r["code"], [])
-            per.append((r["close"], r["high"], r["low"],
-                        r["trading_amount"], bool(r["is_ohl_estimated"])))
+            out.setdefault(r["code"], []).append((
+                r["close"], r["high"], r["low"],
+                r["trading_amount"], bool(r["is_ohl_estimated"])))
         return out
 
-    async def fetch_mfi_history(
-        self, sec_type: str, codes: list[str],
-    ) -> dict[str, dict[int, list[float | None]]]:
-        """The trailing analysis.mov_ave_money_flow mfi columns per
-        window (oldest-first, None-free not guaranteed — thin warmup
-        rows carry NULL mfi) — the mfi tail cells' ADAPTIVE bars'
-        input (the rsi bars' construction over the stored MFI
-        series)."""
+    async def fetch_money_flow_history(
+        self, sec_type: str, codes: List[str],
+    ) -> Dict[str, DatedColumns]:
+        """The trailing analysis.mov_ave_money_flow rows (oldest-first):
+        the mfi columns of the tail grid's windows (``MFI_ENTRY_WINDOWS``
+        — the mfi bars' input) and the vwap band's ``vwap_20_dev`` (the
+        stretch cells' STORED value on real days — the episode K-absorb
+        reads it; the synthetic day recomputes it, values.vwap_dev).
+        Thin warmup rows carry NULLs."""
         mfi_raw = ",\n               ".join(
-            f"m.mfi_{w}::float8 AS mfi_{w}" for w in MFI_ENTRY_WINDOWS
+            f"m.mfi_{w}::float8 AS mfi_{w}" for w in sig_cfg.MFI_ENTRY_WINDOWS
         )
-        mfi_names = ", ".join(f"mfi_{w}" for w in MFI_ENTRY_WINDOWS)
-        # strategy/forecast_next_day/mfi_history
+        names = [f"mfi_{w}" for w in sig_cfg.MFI_ENTRY_WINDOWS] + ["vwap_20_dev"]
+        # strategy/forecast_next_day/money_flow_history
         view = render_sql_view(
-            "strategy/forecast_next_day/mfi_history",
-            mfi_table=frag(MF_TABLE),
+            "strategy/forecast_next_day/money_flow_history",
+            mf_table=frag(MF_TABLE),
             sec_type=SEC_TYPE_CODE[sec_type],
             codes=codes,
-            row_limit=_MFI_ROW_LIMIT,
-            mfi_raw_cols=frag(mfi_raw),
-            mfi_cols=frag(mfi_names),
+            row_limit=_MF_ROW_LIMIT,
+            mf_raw_cols=frag(mfi_raw),
+            mf_cols=frag(", ".join(names[:-1])),
         )
-        rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, dict[int, list[float | None]]] = {}
-        for r in rows:
-            per = out.setdefault(
-                r["code"], {w: [] for w in MFI_ENTRY_WINDOWS},
-            )
-            for w in MFI_ENTRY_WINDOWS:
-                per[w].append(r[f"mfi_{w}"])
-        return out
+        return _dated(await self._conn.fetch(view.sql, *view.params), names)
 
     async def fetch_momentum_history(
-        self, sec_type: str, codes: list[str],
-    ) -> dict[str, dict[str, list[float | None]]]:
+        self, sec_type: str, codes: List[str],
+    ) -> Dict[str, DatedColumns]:
         """The trailing FIXED-ANCHOR momentum axes as log-return series
-        (oldest-first) — the momentum bars' + depth normalizer's
-        input. ln(1.0 + momentum) — the family fetch's own boundary
-        transform — rides the column fragment, over the rows the family
-        fetch itself admits (the momentum row's base bar: close NOT
-        NULL, not OHLC-estimated — an estimated bar may carry a 0.0
-        close, i.e. momentum -1.0 and ln(0))."""
+        (oldest-first) — the momentum bars' + depth normalizer's input.
+        ln(1.0 + momentum) — the family fetch's own boundary transform
+        — rides the column fragment, over the rows the family fetch
+        itself admits (the momentum row's base bar: close NOT NULL, not
+        OHLC-estimated — an estimated bar may carry a 0.0 close, i.e.
+        momentum -1.0 and ln(0))."""
         base, _ = PRICE_SOURCE[sec_type]
         logret_raw = ",\n               ".join(
             f"ln(1.0 + m.momentum_{axis}::float8) AS logret_{axis}"
             for axis in _MOMENTUM_ANCHOR_AXES
         )
-        logret_names = ", ".join(
-            f"logret_{axis}" for axis in _MOMENTUM_ANCHOR_AXES
-        )
+        names = [f"logret_{axis}" for axis in _MOMENTUM_ANCHOR_AXES]
         # strategy/forecast_next_day/momentum_history
         view = render_sql_view(
             "strategy/forecast_next_day/momentum_history",
@@ -249,23 +255,16 @@ class ForecastFetch:
             codes=codes,
             row_limit=_MOMENTUM_ROW_LIMIT,
             logret_raw_cols=frag(logret_raw),
-            logret_cols=frag(logret_names),
+            logret_cols=frag(", ".join(names)),
         )
-        rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, dict[str, list[float | None]]] = {}
-        for r in rows:
-            per = out.setdefault(
-                r["code"], {a: [] for a in _MOMENTUM_ANCHOR_AXES},
-            )
-            for axis in _MOMENTUM_ANCHOR_AXES:
-                per[axis].append(r[f"logret_{axis}"])
-        return out
+        return _dated(await self._conn.fetch(view.sql, *view.params), names)
 
     async def fetch_vol_history(
-        self, sec_type: str, codes: list[str],
-    ) -> dict[str, dict[str, list[float | None]]]:
+        self, sec_type: str, codes: List[str],
+    ) -> Dict[str, DatedColumns]:
         """The trailing realized-vol panel rows (oldest-first) — the
         volatility bars' + depth normalizer's input."""
+        names = ["hv_20", "ewma_vol"]
         # strategy/forecast_next_day/vol_history
         view = render_sql_view(
             "strategy/forecast_next_day/vol_history",
@@ -274,19 +273,11 @@ class ForecastFetch:
             codes=codes,
             row_limit=_VOL_ROW_LIMIT,
         )
-        rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, dict[str, list[float | None]]] = {}
-        for r in rows:
-            per = out.setdefault(
-                r["code"], {"hv_20": [], "ewma_vol": []},
-            )
-            per["hv_20"].append(r["hv_20"])
-            per["ewma_vol"].append(r["ewma_vol"])
-        return out
+        return _dated(await self._conn.fetch(view.sql, *view.params), names)
 
     async def fetch_ema_history(
-        self, sec_type: str, codes: list[str],
-    ) -> dict[str, tuple[list[float], list[float]]]:
+        self, sec_type: str, codes: List[str],
+    ) -> Dict[str, Tuple[List[float], List[float]]]:
         """The trailing typical-EMA rows (oldest-first) — the macd
         recompute's input."""
         # strategy/forecast_next_day/ema_history
@@ -297,7 +288,7 @@ class ForecastFetch:
             row_limit=_EMA_ROW_LIMIT,
         )
         rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, tuple[list[float], list[float]]] = {}
+        out: Dict[str, Tuple[List[float], List[float]]] = {}
         for r in rows:
             e12, e26 = out.setdefault(r["code"], ([], []))
             e12.append(r["ema12"])
@@ -307,8 +298,8 @@ class ForecastFetch:
     # -- the cells + day context -------------------------------------------
 
     async def fetch_active_cells(
-        self, sec_type: str, codes: list[str], as_of: date,
-    ) -> dict[str, list[dict]]:
+        self, sec_type: str, codes: List[str], as_of: date,
+    ) -> Dict[str, List[dict]]:
         """The run's codes' ACTIVE RULE CELLS of the scenario-evaluable
         families (is_valid trading cells, wait + portfolio tiers
         excluded), post-processed like the live tier's fetch: labels
@@ -328,7 +319,7 @@ class ForecastFetch:
             wait_code=frag(str(ACTION_CODE["wait"])),
         )
         rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, list[dict]] = {}
+        out: Dict[str, List[dict]] = {}
         for r in rows:
             rec = dict(r)
             rec["signal_type"] = SIGNAL_TYPE_LABEL.get(
@@ -345,7 +336,7 @@ class ForecastFetch:
                 if isinstance(rec["confidence"], dict) else {}
             base_pct = rec.pop("base_pct", None)
             if base_pct is not None:
-                conf = {**conf, "base_pct": base_pct}
+                conf = {**conf, "base_pct": float(base_pct)}
             sample_scale = rec.pop("sample_scale", None)
             if sample_scale is not None:
                 conf = {**conf, "sample_scale": float(sample_scale)}
@@ -358,8 +349,8 @@ class ForecastFetch:
         return out
 
     async def fetch_day_context(
-        self, sec_type: str, codes: list[str], anchor: date,
-    ) -> tuple[dict[str, int], dict[str, int]]:
+        self, sec_type: str, codes: List[str], anchor: date,
+    ) -> Tuple[Dict[str, int], Dict[str, int]]:
         """The run's codes' day-context inputs at the anchor: the
         latest trend_days trend at-or-before the anchor (missing → the
         code is out — no cell can match) and the anchor's own
@@ -390,59 +381,82 @@ class ForecastFetch:
         regimes = {r["code"]: r["regime"] for r in regime_rows}
         return trends, regimes
 
-    # -- the strategy pickup preconditions -----------------------------------
-
-    async def fetch_position_state(
-        self, strategy_name: str, sec_type_label: str,
-        closes_by_code: dict[str, tuple[list[date], list[float]]],
-    ) -> dict[str, PositionState]:
-        """The nightly run's position state per code, mapped onto the
-        closes ladder (the last BUY's ladder index + the position flag
-        — would_execute's sell gate inputs)."""
-        codes = sorted(closes_by_code)
-        # strategy/forecast_next_day/position_state
+    async def fetch_recent_trends(
+        self, sec_type: str, codes: List[str], since: date,
+    ) -> Dict[str, List[Tuple[date, int]]]:
+        """The run's codes' trend_days rows since ``since`` (each
+        ``(date, trend)``, ascending) — the trend-aware K-absorb's
+        reading of the trend a recent breach day sat in."""
+        # strategy/forecast_next_day/recent_trends
         view = render_sql_view(
-            "strategy/forecast_next_day/position_state",
-            strategy_name=strategy_name,
-            sec_type_label=sec_type_label,
+            "strategy/forecast_next_day/recent_trends",
+            trend_days_table=frag(TREND_DAYS_TABLE),
+            sec_type=SEC_TYPE_CODE[sec_type],
             codes=codes,
+            since=since,
         )
-        rows = await self._conn.fetch(view.sql, *view.params)
-        out: dict[str, PositionState] = {}
-        for r in rows:
-            dates, _ = closes_by_code[r["code"]]
-            idx_of = {d: i for i, d in enumerate(dates)}
-            last_buy = r["last_buy_date"]
-            out[r["code"]] = PositionState(
-                position_open=bool(
-                    r["position_after"] is not None
-                    and float(r["position_after"]) > 0.0,
-                ),
-                last_buy_idx=idx_of.get(last_buy) if last_buy else None,
-                ladder_len=len(dates),
+        out: Dict[str, List[Tuple[date, int]]] = {}
+        for r in await self._conn.fetch(view.sql, *view.params):
+            out.setdefault(r["code"], []).append((r["date"], r["trend"]))
+        return out
+
+    async def fetch_tier_horizon(
+        self, sec_type: str, codes: List[str], through: date,
+    ) -> Dict[str, date]:
+        """The run's codes' SIGNALS-TIER horizon — the date of each
+        code's latest trend_days row at-or-before ``through`` (the last
+        bar whose family events the analysis_signals step recorded for
+        it; a code with no row is absent — the caller reads that as the
+        anchor). The decision identity's inputs horizon
+        (:class:`~strategy.forecast_next_day.writer.ModelConfig.
+        inputs_through`)."""
+        # strategy/forecast_next_day/tier_horizon
+        view = render_sql_view(
+            "strategy/forecast_next_day/tier_horizon",
+            trend_days_table=frag(TREND_DAYS_TABLE),
+            sec_type=SEC_TYPE_CODE[sec_type],
+            codes=codes,
+            through=through,
+        )
+        return {r["code"]: r["date"]
+                for r in await self._conn.fetch(view.sql, *view.params)}
+
+    # -- the strategy's event pools -----------------------------------------
+
+    async def fetch_event_confidences(
+        self, sec_type: str, codes: List[str], families: Sequence[str],
+    ) -> Dict[Tuple[str, str, str], Tuple[List, List[int]]]:
+        """The SIGNAL NORMALIZATION's rank pools: for every (code,
+        family, side) the ``(dates, confidences)`` of the events the
+        strategy's fetch picks up — the SAME DISTINCT ON (code, date)
+        lowest-sub-type pick of ``history_signals`` (standalone tier,
+        buy / sell, confidence ≥ 0) the collector's event legs read.
+        The confidences ascend; the dates ride aligned with them so
+        the ranker can bound the pool to the 5y lookback cap of the
+        anchor. Keyed ``(code, family, action label)``."""
+        # strategy/forecast_next_day/event_confidences
+        view = render_sql_view(
+            "strategy/forecast_next_day/event_confidences",
+            events_table=frag(SIGNAL_EVENTS_TABLE),
+            sec_type=SEC_TYPE_CODE[sec_type],
+            codes=codes,
+            signal_type_codes=[SIGNAL_TYPE_CODE[t] for t in families],
+            actions=[ACTION_CODE["buy"], ACTION_CODE["sell"]],
+        )
+        out: Dict[Tuple[str, str, str], Tuple[List, List[int]]] = {}
+        for r in await self._conn.fetch(view.sql, *view.params):
+            family = SIGNAL_TYPE_LABEL.get(r["signal_type"], r["signal_type"])
+            out[(r["code"], family, ACTION_LABEL[r["action"]])] = (
+                list(r["dates"]),
+                [int(v) for v in r["confidences"]],
             )
         return out
 
-    async def fetch_strategy_horizon(
-        self, strategy_name: str, sec_type_label: str, codes: list[str],
-    ) -> dict[str, date]:
-        """The run's codes' latest active strategy runs' end_dates —
-        the strategy-freshness input."""
-        # strategy/forecast_next_day/strategy_horizon
-        view = render_sql_view(
-            "strategy/forecast_next_day/strategy_horizon",
-            strategy_name=strategy_name,
-            sec_type_label=sec_type_label,
-            codes=codes,
-        )
-        rows = await self._conn.fetch(view.sql, *view.params)
-        return {r["code"]: r["end_date"] for r in rows}
-
-    async def fetch_analysis_horizon(self, sec_type: str) -> date | None:
+    async def fetch_analysis_horizon(self, sec_type: str) -> Optional[date]:
         """The sec_type's ANALYSIS HORIZON (max date on the
         mov_ave_spreads_detail build, or debt_roof_floor_lines for debt) —
-        the strategy runner's own cap: a strategy run can never end past it,
-        so the freshness check targets min(bar anchor, this horizon)."""
+        the strategy runner's own cap: the forecast anchors on the same
+        last bar the strategy run can decide on."""
         if sec_type == "debt":
             from strategy._common.debt_series import DebtSeriesLoader
 
@@ -458,10 +472,11 @@ class ForecastFetch:
     # -- the incremental input ----------------------------------------------
 
     async def fetch_existing_anchors(
-        self, sec_type: str, codes: list[str],
-    ) -> dict[str, date]:
-        """The run's codes' latest registered forecast anchors — the
-        incremental skip's input."""
+        self, sec_type: str, codes: List[str],
+    ) -> Dict[str, ExistingForecast]:
+        """The run's codes' latest registered forecast — the incremental
+        skip's input: its anchor, and the model config its decision rows
+        were made under (None = rows of the retired rule-cell logic)."""
         # strategy/forecast_next_day/existing_anchors
         view = render_sql_view(
             "strategy/forecast_next_day/existing_anchors",
@@ -469,12 +484,18 @@ class ForecastFetch:
             codes=codes,
         )
         rows = await self._conn.fetch(view.sql, *view.params)
-        return {r["code"]: r["anchor_date"] for r in rows}
+        return {
+            r["code"]: ExistingForecast(
+                anchor_date=r["anchor_date"],
+                model_config=r["model_config"],
+            )
+            for r in rows
+        }
 
-    # -- the force-mode purge -------------------------------------------------
+    # -- the pre-write purges -------------------------------------------------
 
     async def purge_scope(
-        self, sec_type: str, codes: list[str],
+        self, sec_type: str, codes: List[str],
     ) -> None:
         """--force: drop the run's codes' rows before regenerating."""
         write = render_sql_write(
@@ -485,13 +506,13 @@ class ForecastFetch:
         await self._conn.execute(write.sql, *write.params)
 
     async def purge_anchors(
-        self, sec_type: str, codes: list[str], anchors: list[date],
+        self, sec_type: str, codes: List[str], anchors: List[date],
     ) -> None:
-        """The singleton run hook's narrow purge: drop exactly each code's
-        given anchor row set before regenerating it (a fired row a
-        previous pass registered beyond today's count must not linger),
-        leaving the codes' earlier anchors — the forecast history — in
-        place. ``codes`` and ``anchors`` pair positionally."""
+        """The narrow purge: drop exactly each code's given anchor rows
+        before regenerating them (a constituent row a previous pass
+        registered beyond today's count must not linger), leaving the
+        codes' earlier anchors — the forecast history — in place.
+        ``codes`` and ``anchors`` pair positionally."""
         if not codes:
             return
         if len(codes) != len(anchors):
@@ -506,110 +527,4 @@ class ForecastFetch:
         await self._conn.execute(write.sql, *write.params)
 
 
-def build_scenario_bars(
-    cells_by_code: dict[str, list[dict]],
-    rsi_hist: dict[str, dict[int, list[float | None]]],
-    momentum_hist: dict[str, dict[str, list[float | None]]],
-    vol_hist: dict[str, dict[str, list[float | None]]],
-    mf_hist: dict[str, dict[int, list[float | None]]] | None = None,
-) -> dict[str, ScenarioBars]:
-    """Assemble each code's ScenarioBars from the REAL histories — the
-    bar sets are demand-driven (each family's tail-pct grid read off
-    the cells the code actually carries, so no bar is computed for a
-    population that cannot fire)."""
-    out: dict[str, ScenarioBars] = {}
-    for code, cells in cells_by_code.items():
-        rsi_pcts: set[int] = set()
-        rsi_windows: set[int] = set()
-        mom_pcts: set[int] = set()
-        vol_pcts: set[int] = set()
-        mfi_pcts: set[int] = set()
-        mfi_windows: set[int] = set()
-        for cell in cells:
-            bar_def = cell.get("bar_def") or {}
-            pct = bar_def.get("tail_pct")
-            if pct is None:
-                continue
-            if cell["signal_type"] == "mov_rsi":
-                window = cell.get("window")
-                if window is None:
-                    continue
-                rsi_pcts.add(int(pct))
-                rsi_windows.add(int(window))
-            elif cell["signal_type"] == "momentum" \
-                    and cell["signal_sub_type"].rsplit("_", 1)[0] \
-                    in MOMENTUM_ANCHOR_ROWS:
-                mom_pcts.add(int(pct))
-            elif cell["signal_type"] == "volatility":
-                vol_pcts.add(int(pct))
-            elif cell["signal_type"] == "mfi" \
-                    and mfi_tail_window(cell["signal_sub_type"]) is not None:
-                # the TAIL grid only — the fswing twins share the
-                # rolling_quantile bar_def kind but trigger on swing
-                # patterns (their window never collects a bar)
-                window = cell.get("window")
-                if window is None:
-                    continue
-                mfi_pcts.add(int(pct))
-                mfi_windows.add(int(window))
-        rsi_series = rsi_hist.get(code, {})
-        mom_series = momentum_hist.get(code, {})
-        vol_series = vol_hist.get(code, {})
-        rsi_bars: dict[tuple[int, int, str], float] = {}
-        for w in rsi_windows:
-            hist = rsi_series.get(w) or []
-            for pct, bar in _tail_bars(
-                hist, tuple(sorted(rsi_pcts)), RSI_BAR_WINDOW_DAYS,
-                RSI_BAR_MIN_PERIODS, buy_is_bottom=True,
-            ).items():
-                rsi_bars[(w, *pct)] = bar
-        mom_bars: dict[tuple[int, int, str], float] = {}
-        mom_sigma: dict[int, float] = {}
-        for label, rows in MOMENTUM_ANCHOR_ROWS.items():
-            axis = f"{rows}days"
-            hist = mom_series.get(axis) or []
-            for pct, bar in _tail_bars(
-                hist, tuple(sorted(mom_pcts)), MOMENTUM_BAR_WINDOW_DAYS,
-                MOMENTUM_BAR_MIN_PERIODS, buy_is_bottom=True,
-            ).items():
-                mom_bars[(rows, *pct)] = bar
-            sigma = _trailing_sigma(
-                hist, MOMENTUM_BAR_WINDOW_DAYS, MOMENTUM_BAR_MIN_PERIODS,
-            )
-            if sigma is not None:
-                mom_sigma[rows] = sigma
-        vol_bars: dict[tuple[str, int, str], float] = {}
-        vol_sigma: dict[str, float] = {}
-        for prefix in ("hv20", "ewma"):
-            col = "hv_20" if prefix == "hv20" else "ewma_vol"
-            hist = vol_series.get(col) or []
-            # the spike BUY breaches the TOP tail — the side convention
-            # is INVERTED vs mov_rsi/momentum
-            for pct, bar in _tail_bars(
-                hist, tuple(sorted(vol_pcts)), VOL_BAR_WINDOW_DAYS,
-                VOL_BAR_MIN_PERIODS, buy_is_bottom=False,
-            ).items():
-                vol_bars[(prefix, *pct)] = bar
-            sigma = _trailing_sigma(
-                hist, VOL_BAR_WINDOW_DAYS, VOL_BAR_MIN_PERIODS,
-            )
-            if sigma is not None:
-                vol_sigma[prefix] = sigma
-        mfi_bars: dict[tuple[int, int, str], float] = {}
-        mfi_series = (mf_hist or {}).get(code, {})
-        for w in mfi_windows:
-            hist = mfi_series.get(w) or []
-            for pct, bar in _tail_bars(
-                hist, tuple(sorted(mfi_pcts)), MFI_BAR_WINDOW_DAYS,
-                MFI_BAR_MIN_PERIODS, buy_is_bottom=True,
-            ).items():
-                mfi_bars[(w, *pct)] = bar
-        out[code] = ScenarioBars(
-            rsi=rsi_bars,
-            momentum=mom_bars,
-            momentum_sigma=mom_sigma,
-            volatility=vol_bars,
-            volatility_sigma=vol_sigma,
-            mfi=mfi_bars,
-        )
-    return out
+__all__ = ["DatedColumns", "ExistingForecast", "ForecastFetch"]

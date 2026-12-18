@@ -124,14 +124,14 @@ export default function StockBondSeesawChart({ code, name, tenor, refreshKey }: 
   const metricLabel = metricMeta?.label ?? metric;
 
   // The headline reading off the LAST row (stored values, nothing derived):
-  // the rolling corr at the picked window, this year's, and since the start.
+  // the rolling corr at the picked window, this year's, and the 5y window's.
   const last = rows.length > 0 ? rows[rows.length - 1] : null;
   const reading = last == null
     ? ""
     : [
       `${rollWindow}-session ${fmtCorr(last[seesawColumn("corr", tenor, rollWindow)])}`,
       `YTD ${fmtCorr(last[seesawCumulativeColumn("ytd_corr", tenor)])}`,
-      `since ${axisDates[0].slice(0, 4)} ${fmtCorr(last[seesawCumulativeColumn("exp_corr", tenor)])}`,
+      `5y ${fmtCorr(last[seesawCumulativeColumn("cap", tenor)])}`,
     ].join(" · ");
 
   const instruments = useMemo<AiAskInstrument[]>(
@@ -267,7 +267,7 @@ export default function StockBondSeesawChart({ code, name, tenor, refreshKey }: 
           emptyText={emptyText}
           height={220}
           aiAskTitle={askTitle}
-          aiAskSubtitle={`${askSubtitle} · calendar-year + expanding correlation`}
+          aiAskSubtitle={`${askSubtitle} · calendar-year + 5y-window correlation`}
           aiAskSpec={spec}
           extraOptions={[priceOption, rollingOption]}
         />

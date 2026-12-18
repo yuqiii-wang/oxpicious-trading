@@ -48,7 +48,7 @@ import {
 } from "@/lib/api-client";
 import type { RiskSecType } from "@shared/types";
 import RisksPanel from "./RisksPanel";
-import { RISKS_API_PREFIX } from "./risksMeta";
+import { RISKS_API_PREFIX } from "./risksFamily";
 
 const THEMES_SOURCES: Partial<Record<SecNavSecType, SecNavThemesSource>> = {
   etf: {

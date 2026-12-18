@@ -36,6 +36,15 @@ export {
   onlyMoneyFlowSignalTypes,
 } from "./moneyFlow";
 export { SIGNAL_TYPE_LABELS } from "./families";
+// the compounding pass's twin + pair readers (the hosts' pair-row sets
+// and the options co-fire window's word — SignalTrendPanel's
+// options-scope compounding view, 2026-12-16)
+export { isCompoundingRule, pairOf, pairWindowRows } from "./ruleParams";
+export {
+  OPTIONS_SIGNAL_TYPES,
+  isOptionsFamily,
+  type OptionsSignalFamily,
+} from "./options";
 export { SignalPopulationToggles } from "./SignalPopulationControls";
 export { default as SignalHistoryPanel } from "./SignalHistoryPanel";
 export type { SignalHistoryPanelProps } from "./SignalHistoryPanel";

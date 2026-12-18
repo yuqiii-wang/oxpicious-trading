@@ -115,6 +115,16 @@ Modes:
     --code / --codes scope purges ONLY the scoped codes' rows).
   --code CODE: recompute ALL rows for one security (the UI
     per-security rebuild path).
+  --archive (user-directed 2026-12-16, _common.archive_compare):
+    DECLARED but a declared no-op here: the incremental mode already
+    re-decides every code's FULL evaluable grid from the full close
+    history (the hindsight-pivot source) each run and diffs the target
+    at VALUES — every missing or changed row is upserted, every row the
+    engine no longer decides is deleted (its own diff semantics; db-only
+    rows are handled by that diff, not purged by an archive plan). A
+    key-grain archive comparison would decide strictly LESS than the
+    diff that runs anyway, so when --archive is set the run logs the
+    reason and proceeds unchanged.
 """
 from _common.data_pipeline import bootstrap_runtime
 
@@ -225,6 +235,7 @@ class OracleAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         self.add_sec_type_arg(
             parser, choices=(*config.SEC_TYPE_SOURCES, "debt"),
         )
@@ -245,9 +256,12 @@ class OracleAnalysis(DataAnalysis):
             "scope": self.scope.describe(),
             "mode": ("FORCE (scoped delete + full recompute)"
                      if self.args.force
-                     else ("single-code recompute" if self.args.code
-                           else "incremental (daily diff — add/remove/"
-                                "re-grade)")),
+                     else ("ARCHIVE (declared no-op — the incremental diff "
+                           "already re-decides + restates the full grid)"
+                           if self.args.archive
+                           else ("single-code recompute" if self.args.code
+                                 else "incremental (daily diff — add/"
+                                      "remove/re-grade)"))),
         }
 
     async def run(self) -> None:
@@ -257,10 +271,26 @@ class OracleAnalysis(DataAnalysis):
 
         logger.info("=" * 78)
         logger.info("  ORACLE SIGNALS  (%s mode)  scope=%s  sec_types=%s",
-                    "FORCE" if force else ("single-code" if self.args.code
-                                           else "incremental"),
+                    "FORCE" if force else ("archive (no-op)" if self.args.archive
+                                           else ("single-code" if self.args.code
+                                                 else "incremental")),
                     self.scope.describe(), ",".join(sec_types))
         logger.info("=" * 78)
+
+        if self.args.archive:
+            # --archive: declared no-op (the module docstring's --archive
+            # section) — the incremental diff below already re-decides
+            # every code's full evaluable grid from the full close
+            # history and diffs VALUES (missing / changed upsert, vanished
+            # delete), so a key-grain source-vs-DB comparison would
+            # decide strictly less. Nothing is purged, nothing is
+            # skipped: the run proceeds exactly as an incremental one.
+            logger.info(
+                "\n  [archive] no-op for analysis.oracle_signals: the "
+                "incremental mode already re-decides the FULL grid from "
+                "the full close history each run and diffs VALUES — a "
+                "key-grain archive compare would decide strictly less; "
+                "proceeding unchanged.")
 
         n_total = 0
         # The chunk ledger (monitor.non_daily_progress): one chunk per

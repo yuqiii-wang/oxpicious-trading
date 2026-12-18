@@ -6,6 +6,8 @@
 -- pair's portfolio rule through its signal_rule_ids array; a run that
 -- re-registers those cells but does not rewrite the industry rows
 -- snapshots the old ids here and remaps the references after its write.
+-- PLAIN cells only (NOT is_compounding): a co-fire twin is an evidence
+-- variant no portfolio group ever references.
 -- args:
 --   sec_type: value smallint — the family's sec_type code
 --   signal_type: value smallint — the scope's signal_type code
@@ -17,4 +19,5 @@ SELECT signal_rule_id, code, signal_type, signal_sub_type, trend,
 FROM analysis_signals.signal_rules
 WHERE sec_type = {{sec_type}}
   AND signal_type = {{signal_type}}{{tier_filter}}
+  AND NOT is_compounding
   AND code = ANY({{codes}})

@@ -31,8 +31,9 @@ rows are gone) — the MEASUREMENT stands, unencoded; this rule
 re-expresses it as overlay advice.
 
 The PE percentile is re-derived independently: today's PE among
-the code's own PRIOR PE readings (>= NO_ACTION_PE_MIN_PERIODS
-observations, strictly prior values — no look-ahead). The frame
+the code's own PRIOR PE readings within the 5y lookback cap
+(>= NO_ACTION_PE_MIN_PERIODS observations in the window, strictly
+prior values — no look-ahead). The frame
 still carries the `pe` column (the rebound fetch LEFT JOINs
 stats.index_valuation). This is the module's ONE sanctioned host
 boundary (a per-code gather/index algorithm — sorted insertion
@@ -43,12 +44,14 @@ claim.
 from __future__ import annotations
 
 from bisect import insort, bisect_left
+from collections import deque
 from typing import ClassVar
 
 import numpy as np
 import pandas as pd
 
 from _common.df_utils import host_array, safe_columns
+from _common.lookback import MAX_LOOKBACK
 
 from analysis.analysis_signals import config as cfg
 from analysis.analysis_signals.engines.no_action.base import NoActionRule
@@ -61,10 +64,14 @@ from analysis.analysis_signals.engines.no_action.quiet_market import (
 def pe_percentile(codes: np.ndarray, dates_us: np.ndarray,
                   pe: np.ndarray, min_periods: int) -> np.ndarray:
     """The prior-only PE percentile per (code, row): pe[t] ranked
-    among the code's STRICTLY PRIOR valid PE readings, 0..1, NaN
-    before ``min_periods`` prior observations or at a NaN PE. Rows
-    are walked in (code, date) order regardless of the frame's own
-    ordering (a lexsort permutation) — the host boundary core."""
+    among the code's STRICTLY PRIOR valid PE readings within the 5y
+    lookback cap (``MAX_LOOKBACK.days`` calendar days ending at t —
+    older readings evicted; was all-prior since 2026-10), 0..1, NaN
+    before ``min_periods`` in-window prior observations or at a NaN
+    PE. Rows are walked in (code, date) order regardless of the
+    frame's own ordering (a lexsort permutation) — the host boundary
+    core: per code a value-sorted list ranks the day and a
+    date-ordered deque evicts the expired readings."""
     n = len(codes)
     code_id = np.empty(n, dtype=np.int64)
     ids: dict[str, int] = {}
@@ -74,14 +81,22 @@ def pe_percentile(codes: np.ndarray, dates_us: np.ndarray,
     order = np.lexsort((dates_us, code_id))
     out = np.full(n, np.nan, dtype="float64")
     prior: list[list[float]] = [[] for _ in range(len(ids))]
+    dates: list[deque] = [deque() for _ in range(len(ids))]
+    cutoff_us = float(MAX_LOOKBACK.days) * 86_400_000_000.0
     for i in order:
         v = pe[i]
         if np.isnan(v):
             continue  # no valuation row — no claim either way
-        lst = prior[code_id[i]]
+        ci = code_id[i]
+        lst, seen = prior[ci], dates[ci]
+        oldest = dates_us[i] - cutoff_us
+        while seen and seen[0][0] < oldest:
+            _, old_v = seen.popleft()
+            del lst[bisect_left(lst, old_v)]
         if len(lst) >= min_periods:
             out[i] = bisect_left(lst, v) / len(lst)
         insort(lst, float(v))
+        seen.append((int(dates_us[i]), float(v)))
     return out
 
 

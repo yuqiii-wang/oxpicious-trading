@@ -176,6 +176,7 @@ async def fetch_source_data(
     *,
     target_dates: Optional[Set[datetime.date]] = None,
     code_filter: Optional[str] = None,
+    codes: Optional[Set[str]] = None,
 ) -> pd.DataFrame:
     """Fetch per-(code, date) price + MAs from the stats schema for the
     given sec_type ('etf', 'index', 'stock', or 'industry'), then compute
@@ -188,7 +189,8 @@ async def fetch_source_data(
     across their publication gap). A code with no recent data
     (delisted / suspended / never-traded) is excluded from the analysis
     universe entirely — its full history is skipped — so the detail table
-    only carries the active universe.
+    only carries the active universe. ``codes`` (the --archive plan's
+    code set) replaces the pre-filtered universe wholesale.
 
     Incremental mode (``target_dates`` is a non-empty set):
         Only rows whose date is in ``target_dates`` are returned for
@@ -261,6 +263,15 @@ async def fetch_source_data(
         # has no source data for this sec_type (caller skips it).
         active_codes = {code_filter}
         logger.info(f"      code filter: {code_filter} (single-code mode)")
+    elif codes is not None:
+        # Archive mode (--archive, 2026-12-16): the comparison plan's codes
+        # — computed regardless of the recency pre-filter. The recent-window
+        # window is a FRESHNESS gate for the nightly universe; an archive
+        # run repairs history, so its plan's codes must load even when
+        # delisted / suspended (no identity row inside the window).
+        active_codes = set(codes)
+        logger.info(f"      archive plan codes: {len(active_codes):,} "
+                    f"{sec_type} codes (recency pre-filter bypassed)")
     if not active_codes:
         return pd.DataFrame(columns=["sec_type", "code", "date", "price",
                                      "open", "low", "high",

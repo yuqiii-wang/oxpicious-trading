@@ -36,6 +36,18 @@ curves are fetched with the frame when the run's kernel reads them
 own rolling book (``_kernel.position``). The CUSTOM rules join the gate
 as a today-only family: never a history lag input.
 
+THE SIGNAL NORMALIZATION (2026-12-14, user-directed "for constituent
+signals, before loading, let do normalization that signal need to
+reference itself to normalize confidence so that all signal types have
+the same weight from the beginning") is the kernels' INPUT stage:
+``_fetch_mixed`` sizes every family's events by their recorded
+confidence's own-history percentile rank (``_kernel.normalize``) BEFORE
+they are loaded into the blend — the same fetch serves the strategy run
+and the kernel trainer, so the trainer's search starts on the same
+normalized signals the run blends. The stage is part of the kernel the
+fetch is prepared for (:meth:`set_kernel_sources_cfg`); a binary run
+fetches through the family's own algo and stays the flat replay.
+
 Per-algo contribution visibility
 -------------------------------
 In MIXED mode, the per-algo ``signal_confidence`` columns (``sig_<algo>``)
@@ -47,7 +59,10 @@ read them from the row and encode a per-algo breakdown into
 
 The JSON carries ``{algos: [{a, algo, w, c, n}], blended, netted}`` so the
 UI can render a structured tooltip showing each algo's weight (w), raw
-signal_confidence (c), and net contribution (n = w × c). ``netted=True``
+signal_confidence (c), and net contribution (n = w × c). On a bar a
+NORMALIZED family fired, its entry also carries ``r`` — the own-history
+percentile rank its event was sized by (``c`` is that rank mapped onto
+the band). ``netted=True``
 when some algos fired BUY (c>0) and others SELL (c<0) on the same bar —
 the composite signal is the net.
 
@@ -72,11 +87,15 @@ the two-phase mixed flow:
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Callable, Dict, List, Optional
 
+import numpy as np
 import pandas as pd
 
 from _common.df_utils import host_array, safe_columns
+
+from analysis.analysis_signals.compounding.config import MIN_FAMILIES
 
 from strategy._trading.engine import (
     run_backtest as _run_backtest_engine,
@@ -89,19 +108,38 @@ from strategy.factors_and_algos._algo.tuning import (
     tune_signals,
 )
 from strategy.factors_and_algos._algo.registry import short_name
+from strategy.factors_and_algos._custom.algo import CustomSignalAlgo
 from strategy.factors_and_algos._kernel import (
+    DEFAULT_HISTORY_DESCRIPTOR,
+    DEFAULT_KERNEL,
+    ContinuousDimSpec,
     KernelParams,
-    KernelSources,
     coerce_kernel,
+    dim_of,
+    legacy_day_mean,
 )
+from strategy.factors_and_algos._kernel.continuous import dim_tilt, score_col
+from strategy.factors_and_algos._kernel.sources import CONTINUOUS_DIMS
 from strategy.factors_and_algos._kernel.data_definitions import (
+    HISTORY_LAGS,
     STATE_AMPLIFY,
     STATE_GATE,
     STATE_INACTIVE,
     STATE_NULLIFY,
+    TODAY_ONLY_FAMILIES,
 )
 from strategy.factors_and_algos._kernel.fetch import KernelSourceFetcher
-from strategy.factors_and_algos._kernel.pipeline import KernelPipeline
+from strategy.factors_and_algos._kernel.gate_dims import (
+    dim_share_col,
+    dim_signal_col,
+    is_detection_family,
+    is_gate_family,
+    parse_gate_dim,
+)
+from strategy.factors_and_algos._kernel.normalize import SignalNormalizer
+from strategy.factors_and_algos._kernel.pipeline import KernelPipeline, pot_col
+
+logger = logging.getLogger(__name__)
 
 
 class FamilySignalCache:
@@ -192,27 +230,39 @@ class AlgoSignalCollector:
         self._mixed_dfs: Dict[str, pd.DataFrame] = {}
 
         # The kernel comb's SOURCE curves (MIXED mode, 2026-12-13): the
-        # valuation / risk curves the next mixed fetch reads are the ones
+        # curve dims the next mixed fetch reads are the ones
         # ``_kernel_sources_cfg`` names — set by the run before the fetch
         # (PortfolioRunner hands it the resolved kernel; the trainer
-        # turns it on). None, or a kernel whose valuation and risk
-        # kernels are inert, fetches no source at all: the default path
-        # pays nothing for the today kernels.
+        # turns it on). None, or a kernel whose continuous dims are all
+        # inert, fetches no source at all: the default path pays nothing
+        # for the continuous kernels. Each curve rides its own
+        # ``kernel_rank_<dim>`` column — a blend reads the columns its
+        # live dims name.
         self._kernel_sources_cfg: Optional[KernelParams] = None
-        #: The curves the LAST mixed fetch actually carried (set by
-        # _fetch_mixed; read by every blend on that frame — a kernel
-        # whose curve was not fetched reads neutral).
-        self._kernel_sources: Optional[KernelSources] = None
+        #: The SIGNAL NORMALIZATION the next mixed fetch runs on each
+        #: family's events (``_kernel.normalize``) — set together with
+        #: the source curves, from the same kernel, so the frames a
+        #: fetch hands the blend are always prepared for that kernel.
+        #: The neutral kernel's stage (on) until a run names its kernel.
+        self._normalizer = SignalNormalizer(DEFAULT_KERNEL.normalize)
+        #: The families the LAST mixed fetch normalized (their frames
+        #: carry the normalized magnitude) — the only ones whose
+        #: ``algo_conf_`` column encodes an own-history rank.
+        self._normalized_families: frozenset = frozenset()
         #: Optional per-segment family-signal cache (the kernel trainer
         #: installs one — ``FamilySignalCache``); None on a strategy run,
         #: where every blend recomputes the families' signals.
         self._family_signal_cache: Optional[FamilySignalCache] = None
 
     def set_kernel_sources_cfg(self, cfg: KernelParams) -> None:
-        """Name the kernel whose valuation / risk curves the next mixed
-        fetch reads (the run's resolved kernel). Call it BEFORE the
-        fetch."""
+        """Name the kernel the next mixed fetch is PREPARED FOR — call
+        it BEFORE the fetch (the runner's fetch callable carries no
+        params): the valuation / risk curves its today kernels read, and
+        the signal normalization its input stage runs (``cfg.normalize``
+        — the event sizing every blend of those frames reads, the
+        trainer's search included)."""
         self._kernel_sources_cfg = cfg
+        self._normalizer = SignalNormalizer(cfg.normalize)
 
     def set_family_signal_cache(
         self, cache: Optional[FamilySignalCache],
@@ -251,6 +301,19 @@ class AlgoSignalCollector:
         if not self.is_binary:
             return True
         return bool(getattr(self.primary_algo, "DUST_FILTER", True))
+
+    @property
+    def FT_CONFIDENCE_COLUMN(self):
+        """Binary-mode passthrough: the single wrapped algo's own
+        confidence column for the FT annotation (``AlgoBase
+        .FT_CONFIDENCE_COLUMN`` — an algo whose engine confidence is a
+        quantity declares one). Read by ``run_ft_stress`` (which
+        receives the collector as its ``algo`` argument). Mixed mode and
+        every signal family carry None — the annotation reads
+        ``signal_confidence``, as it always did."""
+        if not self.is_binary:
+            return None
+        return getattr(self.primary_algo, "FT_CONFIDENCE_COLUMN", None)
 
     # ------------------------------------------------------------------
     # Fetch — each algo fetches what data it needs
@@ -291,6 +354,11 @@ class AlgoSignalCollector:
         # (monitor.sql_audit: 1,424 duplicate bars calls, 3.3s each).
         # Debt/oracle algos own their sources and fetch as before.
         shared_bars: Optional[pd.DataFrame] = None
+        # The families whose events the signal normalization sized on
+        # this fetch (with their event counts), and the ones it passed
+        # through (no recorded confidence, or the stage off).
+        sized: List[str] = []
+        unsized: List[str] = []
 
         for algo_name, weight in self._active.items():
             algo = self._algos[algo_name]
@@ -301,6 +369,26 @@ class AlgoSignalCollector:
                 df = await algo.fetch_signal_data(conn, sec_type, codes)
             if df.empty:
                 continue
+            # THE SIGNAL NORMALIZATION — before loading: the family's
+            # events are sized by their recorded confidence's own-history
+            # rank on the WHOLE fetched frame (never per blend or per
+            # segment: the rank must read the code's full history, so a
+            # later slice — the trainer's IS/OOS split — carries it).
+            # A no-op for a family without event evidence (the debt
+            # roof/floor algos) and when the kernel's stage is off.
+            self._normalizer.annotate(df)
+            if isinstance(algo, CustomSignalAlgo):
+                # The custom family's RULE dims are their own signal
+                # types: each rule's fires size against the rule's own
+                # earlier fires of the side (the same stage, per rule
+                # series).
+                rule_sized = algo.annotate_rule_dims(df, self._normalizer)
+                if rule_sized:
+                    sized.append(f"custom rules({rule_sized})")
+            if self._normalizer.last_sized:
+                sized.append(f"{algo_name}({self._normalizer.last_sized})")
+            else:
+                unsized.append(algo_name)
             if shared_bars is None and isinstance(algo, AnalysisSignalAlgoBase):
                 shared_bars = df[
                     [c for c in key_cols if c in df.columns] + ohlc_cols
@@ -309,6 +397,18 @@ class AlgoSignalCollector:
             # Extract OHLC + keys for the merge frame.
             keep = [c for c in key_cols if c in df.columns] + ohlc_cols
             ohlc_frames.append(df[keep].copy())
+
+        if sized or unsized:
+            logger.info(
+                f"    [normalize] {self._normalizer.cfg.describe()}: "
+                f"sized {len(sized)} of {len(sized) + len(unsized)} "
+                f"family(ies) by own-history rank "
+                f"[{', '.join(sized) or 'none'}]"
+                + (f" · flat replay [{', '.join(unsized)}]" if unsized else ""))
+        # The families whose signal columns the reason builder may
+        # decode a rank from (a flat family's ±100 is no rank).
+        self._normalized_families = frozenset(
+            name.split("(", 1)[0] for name in sized)
 
         if not ohlc_frames:
             return pd.DataFrame()
@@ -334,19 +434,61 @@ class AlgoSignalCollector:
     async def _attach_kernel_sources(
         self, conn, sec_type: str, codes: list, df: pd.DataFrame,
     ) -> pd.DataFrame:
-        """Carry the today kernels' source curves on the unified frame
-        (the as-of valuation + risk ranks, ``_kernel.fetch``) when the
-        run's kernel reads them; otherwise the frame passes through and
-        no source query runs."""
+        """Carry the continuous dims' source curves on the unified frame
+        (each curve's as-of own-history rank in its own
+        ``kernel_rank_<dim>`` column, ``_kernel.fetch``) — EVERY registry
+        dim of the security type, not only the kernel's live dims (the
+        trigger UI renders the reference reading per dim, 2026-12-15);
+        otherwise the frame passes through and no source query runs. A
+        blend reads the columns the kernel's live dims name, so an extra
+        fetched dim costs nothing to it — the forecast's trigger stamps
+        them (``forecast_next_day.decision``)."""
         cfg = self._kernel_sources_cfg
-        self._kernel_sources = None
-        if cfg is None or not (
-                cfg.valuation.weight > 0.0 or cfg.risk.weight > 0.0):
+        if cfg is None:
             return df
-        sources = KernelSources.resolve(cfg, sec_type)
-        ranks = await KernelSourceFetcher().fetch(conn, sec_type, codes, sources)
-        self._kernel_sources = sources
-        return KernelSourceFetcher.attach(df, ranks)
+        specs: List[ContinuousDimSpec] = [
+            spec for spec in CONTINUOUS_DIMS
+            if spec.rank_col is not None and sec_type in spec.sec_types]
+        if not specs:
+            return df
+        ranks = await KernelSourceFetcher().fetch(conn, sec_type, codes, specs)
+        return KernelSourceFetcher.attach(
+            df, ranks, [spec.rank_col for spec in specs])
+
+    # ------------------------------------------------------------------
+    # The compounding dims — the families' co-fire signals
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _derive_compounding_dims(
+        df: pd.DataFrame, algo_names: List[str],
+    ) -> pd.DataFrame:
+        """Write the COMPOUNDING dims' signal columns on the merged frame
+        (the gate's ``compounding:<family>`` dims, ``_kernel.gate_dims``):
+        each accumulated family's signal on the (code, date) day-sides
+        where at least ``MIN_FAMILIES`` detection families fire the SAME
+        side (the co-fire twin's population — the partners are the
+        selected detection families ∪ the custom family's netted fires),
+        else 0. Whole-frame where-chains (cudf-dtypes: elementwise ops
+        run on GPU); NaN signals compare False, so a family that carried
+        no row that day co-fires nothing."""
+        partners = [f for f in algo_names if is_detection_family(f)]
+        bearers = [f for f in partners if f not in TODAY_ONLY_FAMILIES]
+        if len(partners) < 2 or not bearers:
+            return df
+        cnt_buy = 0.0
+        cnt_sell = 0.0
+        for name in partners:
+            s = df[f"sig_{name}"]
+            cnt_buy = cnt_buy + (s > 0.0).astype(np.float64)
+            cnt_sell = cnt_sell + (s < 0.0).astype(np.float64)
+        for name in bearers:
+            s = df[f"sig_{name}"]
+            cond = (
+                ((s > 0.0) & (cnt_buy >= MIN_FAMILIES))
+                | ((s < 0.0) & (cnt_sell >= MIN_FAMILIES))
+            )
+            df[f"sig_compounding_{name}"] = s.where(cond, 0.0).fillna(0.0)
+        return df
 
     # ------------------------------------------------------------------
     # Apply + consolidate — weight the per-algo signal_confidence
@@ -376,10 +518,11 @@ class AlgoSignalCollector:
         matching keys from ``params`` (so trading-layer overrides propagate
         if the algo reads them). The per-algo signals are merged on
         (code, date) into the unified OHLC df, then the kernel comb
-        (``KernelPipeline``: gate + five lag kernels + amplify / nullify)
-        writes ``signal_confidence`` (clipped to [-100, 100]). With the
-        kernel disabled the plain equal-weight blend runs (the neutral
-        fallback — same as the default kernel's gate).
+        (``KernelPipeline``: the gate kernel + the history descriptor
+        tensor + amplify / nullify) writes ``signal_confidence``
+        (clipped to [-100, 100]). With the kernel disabled the plain
+        equal-weight blend runs (the neutral fallback — same as the
+        default kernel's gate).
         """
         if df.empty or not self._mixed_dfs:
             # No per-algo data (all algos returned empty) — emit zero signal.
@@ -413,6 +556,18 @@ class AlgoSignalCollector:
                          algo_params=algo_params, algo_name=algo_name):
                 df_algo = algo.apply_signals(df_algo.copy(), algo_params)
                 col = f"sig_{algo_name}"
+                data = {
+                    "code": host_array(df_algo["code"]),
+                    "date": host_array(df_algo["date"]),
+                    col: host_array(df_algo["signal_confidence"]),
+                }
+                # The algo's own GATE DIM columns (the custom rules'
+                # ``sig_custom_<sub_type>`` — the gate's
+                # ``custom:<sub_type>`` dims, ``_kernel.gate_dims``)
+                # ride the same sig frame.
+                for dim_col in getattr(algo, "SIGNAL_DIM_OUTPUTS", ()):
+                    if dim_col in safe_columns(df_algo):
+                        data[dim_col] = host_array(df_algo[dim_col])
                 # The sig frame materializes through the REAL pandas ctor
                 # (host boundary — the rows_to_df convention). The former
                 # slice+rename kept a cudf.pandas proxy whose axes re-unwrap
@@ -422,11 +577,7 @@ class AlgoSignalCollector:
                 # A real-pandas sig keeps the merge on the host fast path for
                 # both real-pandas and proxy left sides (3 columns, one host
                 # pass per family — negligible next to the backtest compute).
-                return pd.DataFrame._fsproxy_slow({
-                    "code": host_array(df_algo["code"]),
-                    "date": host_array(df_algo["date"]),
-                    col: host_array(df_algo["signal_confidence"]),
-                })
+                return pd.DataFrame._fsproxy_slow(data)
 
             sig = (cache.get(algo_name, overrides, _compute)
                    if cache is not None else _compute())
@@ -443,21 +594,22 @@ class AlgoSignalCollector:
             df = df.merge(sig, on=["code", "date"], how="left")
 
         # The kernel comb (2026-12-12, user-directed): the gate kernel +
-        # the five history 1-D kernels + amplify / nullify — the ONLY
-        # combiner. ``coerce_kernel`` tolerates a stale/missing block
-        # (the neutral kernel: the naive gate, history off). The TODAY
-        # kernels (valuation / risk / position, 2026-12-13) scale the
-        # result at weight > 0 — inert at the default 0. The blend reads
-        # the engine's own gates (the blend dust threshold + the SELL
-        # holding gate): the position kernel's book mirrors them.
+        # the history descriptor tensor + amplify / nullify — the
+        # ONLY combiner. ``coerce_kernel`` tolerates a stale/missing
+        # block (the neutral kernel: the naive gate, history off). The
+        # CONTINUOUS kernels (valuation / risk / position, 2026-12-13)
+        # scale the result at weight > 0 — inert at the default 0. The
+        # blend reads the engine's own gates (the blend dust threshold +
+        # the SELL holding gate): the position kernel's book mirrors them.
         kernel: KernelParams = coerce_kernel(params.get("kernel"))
         if kernel.enabled:
+            df = self._derive_compounding_dims(df, list(algo_names))
             threshold = float(
                 params.get("conf_threshold", SIGNAL_CONFIDENCE_THRESHOLD)
                 or SIGNAL_CONFIDENCE_THRESHOLD
             )
             min_hp = params.get("min_holding_period")
-            df = KernelPipeline(kernel, self._kernel_sources).blend(
+            df = KernelPipeline(kernel).blend(
                 df, algo_names,
                 conf_threshold=threshold,
                 min_holding_period=(
@@ -522,8 +674,18 @@ class AlgoSignalCollector:
         # by the comb pipeline) when present, falling back to the static
         # normalized weights — so the __MIX__ contributions always sum to
         # the actual blended signal_confidence.
+        # A RULE_DIM_FAMILIES member (custom — "remove custom (netted)",
+        # 2026-12-15) rides the kernel gate ONLY through its individual
+        # rule dims (the loop below): under the kernel comb its netted
+        # signal has no gate share, so it gets no family entry here.
+        kernel_raw = params.get("kernel")
+        kernel_on = (
+            bool((kernel_raw or {}).get("enabled", True))
+            if isinstance(kernel_raw, dict) else kernel_raw is not None)
         contributions = []
         for algo_name in sorted(self._active):
+            if kernel_on and not is_gate_family(algo_name):
+                continue
             weight = self._norm_weights.get(algo_name, 0.0)
             raw_w = row.get(f"algo_w_{algo_name}") if hasattr(row, "get") else None
             try:
@@ -544,13 +706,60 @@ class AlgoSignalCollector:
             if raw_c != raw_c:  # NaN guard
                 raw_c = 0.0
             contrib = weight * raw_c
-            contributions.append({
+            entry = {
                 "a": short_name(algo_name),   # abbreviation (macd)
                 "algo": algo_name,              # full name
                 "w": round(weight, 4),
                 "c": round(raw_c, 2),
                 "n": round(contrib, 2),
-            })
+            }
+            # The signal normalization's evidence: the own-history
+            # percentile rank the family's event was sized by (``c`` is
+            # the rank mapped onto the band) — only for a family the
+            # fetch normalized, and only on a bar it fired.
+            if algo_name in self._normalized_families and raw_c != 0.0:
+                rank = self._normalizer.rank_of(abs(raw_c))
+                if rank is not None:
+                    entry["r"] = round(min(max(rank, 0.0), 1.0), 4)
+            contributions.append(entry)
+
+        # The gate's DIM contributions (2026-12-15): the dim keys the
+        # kernel's gate map names — the individual custom rules
+        # (``custom:<sub_type>``) and the co-fire dims
+        # (``compounding:<family>``) — beside the families', same entry
+        # shape (``algo`` the dim key, ``a`` its display label). The
+        # shares ride the blend's per-dim ``algo_w_<safe>`` columns, the
+        # raw signal the dim's own ``sig_`` column; with them the
+        # contributions sum to the gate score exactly as the families'
+        # alone did.
+        gate_map = (
+            params.get("kernel").get("gate")
+            if isinstance(params.get("kernel"), dict) else None)
+        if isinstance(gate_map, dict):
+            for key in sorted(gate_map):
+                if ":" not in key:
+                    continue
+                dim = parse_gate_dim(key)
+                if dim is None:
+                    continue
+
+                def _row_float(col: str) -> float:
+                    raw_v = row.get(col) if hasattr(row, "get") else None
+                    try:
+                        v = float(raw_v) if raw_v is not None else 0.0
+                    except (TypeError, ValueError):
+                        v = 0.0
+                    return v if v == v else 0.0
+
+                w_val = _row_float(dim_share_col(dim))
+                raw_c = _row_float(dim_signal_col(dim))
+                contributions.append({
+                    "a": dim.label,
+                    "algo": key,
+                    "w": round(w_val, 4),
+                    "c": round(raw_c, 2),
+                    "n": round(w_val * raw_c, 2),
+                })
 
         blended = round(sum(c["n"] for c in contributions), 2)
         # Netting: some algos BUY (c>0) and some SELL (c<0) on this bar.
@@ -597,6 +806,19 @@ class AlgoSignalCollector:
                     v = _ev_opt(col)
                     return 0.0 if v is None else round(v, 2)
 
+                def _weight(raw) -> float:
+                    """A stored kernel weight — 0.0 when absent / invalid
+                    (an inert kernel carries no block on a neutral
+                    payload)."""
+                    try:
+                        w = float(raw)
+                    except (TypeError, ValueError):
+                        return 0.0
+                    return w if w == w else 0.0
+
+                def _fmt_pot(v) -> str:
+                    return "–" if v is None else f"{v:.1f}"
+
                 gate_v = _ev("kernel_gate")
                 hist_v = _ev("kernel_hist")
                 kernel_data = {
@@ -608,28 +830,107 @@ class AlgoSignalCollector:
                 kernel_note = (
                     f" | gate {gate_v:+.1f} · hist {hist_v:+.1f} → "
                     f"{_STATE_LABELS[state_code]}")
-                # The today kernels' evidence (written only when the
-                # blend ran its today stage): the three scores, their
-                # weighted tilt and the factor it applied to this
-                # decision's confidence. ``kernel_scale`` is the factor
-                # ACTUALLY applied (after the gate-control clamp kept
-                # the fired decision inside [threshold, 100]); the
-                # 1 ± tilt form is the fallback for a frame blended
-                # before that column existed.
+                # The history kernel's cell-by-cell evidence: the lagged
+                # readings it read (written only when the history is on)
+                # with the tensor's weights — one entry per cell that
+                # carries weight, ``[lag, desc, buy_reading, w_buy,
+                # sell_reading, w_sell]``. A stored row that names no
+                # descriptor is the ``total`` one (the former day
+                # potential); a stored legacy per-family row (no ``buy``
+                # key) blends through its projection onto it — the
+                # evidence shows THAT weight, never the absent key's 0.
+                raw_cells = (
+                    k_raw.get("history") if isinstance(k_raw, dict) else None) or []
+                cells = [
+                    c for c in raw_cells
+                    if isinstance(c, dict) and isinstance(c.get("lag"), int)
+                    and 1 <= c["lag"] <= max(HISTORY_LAGS)
+                ]
+                pot_entries = []
+                for cell in cells:
+                    lag = cell["lag"]
+                    desc = (cell.get("desc")
+                            if isinstance(cell.get("desc"), str)
+                            else DEFAULT_HISTORY_DESCRIPTOR)
+                    buy_pot = _ev_opt(pot_col("buy", lag, desc))
+                    sell_pot = _ev_opt(pot_col("sell", lag, desc))
+                    if buy_pot is None and sell_pot is None:
+                        continue
+                    if "weights" in cell and "buy" not in cell:
+                        w_buy = w_sell = legacy_day_mean(cell.get("weights"))
+                    else:
+                        w_buy = _weight(cell.get("buy"))
+                        w_sell = _weight(cell.get("sell"))
+                    pot_entries.append([
+                        lag,
+                        desc,
+                        None if buy_pot is None else round(buy_pot, 1),
+                        w_buy,
+                        None if sell_pot is None else round(sell_pot, 1),
+                        w_sell,
+                    ])
+                if pot_entries:
+                    kernel_data["pot"] = pot_entries
+                    kernel_note += " · pot " + " ".join(
+                        f"t-{lag}:{desc}[b {_fmt_pot(b)}×{wb:g} · s "
+                        f"{_fmt_pot(s)}×{ws:g}]"
+                        for lag, desc, b, wb, s, ws in pot_entries)
+                # The continuous dims' evidence (written only when the
+                # blend ran its continuous stage): one explicit entry per
+                # LIVE dim — its score at the bar, its weight and the tilt
+                # it added — then their weighted tilt and the factor it
+                # applied to this decision's confidence. The dim list and
+                # the weights come off the run's resolved kernel (the
+                # config sourcing wrote it whole), the tilt off the dim's
+                # OWN rule (``continuous.dim_tilt``: a curve dim
+                # ``direction × weight × score``, the position dim its
+                # LIGHT side only — ``weight × min(level, 0)``, a heavy
+                # book adds nothing); the rounded score feeds both the
+                # entry's score and its tilt — the evidence stays
+                # self-consistent. The position dim's score is its level
+                # at the fired bar only (None elsewhere); a curve dim with
+                # no reading scores 0.
+                # ``kernel_scale`` is the factor ACTUALLY applied (after
+                # the gate-control clamp kept the fired decision inside
+                # [threshold, 100]); the 1 ± tilt form is the fallback
+                # for a frame blended before that column existed.
                 tilt = _ev_opt("kernel_tilt")
                 if tilt is not None:
                     scale = _ev_opt("kernel_scale")
                     if scale is None:
                         scale = 1.0 + (tilt if side == "BUY" else -tilt)
-                    pos_v = _ev_opt("kernel_pos")
-                    kernel_data["today"] = {
-                        "val": _ev("kernel_val"),
-                        "risk": _ev("kernel_risk"),
-                        "pos": None if pos_v is None else round(pos_v, 2),
-                        "tilt": round(tilt, 2),
-                        "scale": round(scale, 4),
-                    }
-                    kernel_note += f" · today tilt {tilt:+.2f} ×{scale:.2f}"
+                    dims_raw = (
+                        k_raw.get("continuous") if isinstance(k_raw, dict)
+                        else None)
+                    entries = []
+                    if isinstance(dims_raw, list):
+                        for dim in dims_raw:
+                            if not isinstance(dim, dict) or not isinstance(
+                                    dim.get("name"), str):
+                                continue
+                            spec = dim_of(dim["name"])
+                            weight = _weight(dim.get("weight"))
+                            if spec is None or weight <= 0.0:
+                                continue
+                            score = _ev_opt(score_col(dim["name"]))
+                            no_reading = (
+                                score is None and spec.rank_col is None)
+                            shown = 0.0 if score is None else round(score, 2)
+                            entries.append({
+                                "name": dim["name"],
+                                "score": None if no_reading else shown,
+                                "weight": weight,
+                                "tilt": (None if no_reading else round(
+                                    dim_tilt(spec, weight, shown), 4)),
+                            })
+                    if entries:
+                        kernel_data["continuous"] = entries
+                    # The factor ACTUALLY applied to this decision's
+                    # confidence — the evidence's own key since the
+                    # per-dim entries replaced the former `today` face.
+                    kernel_data["scale"] = round(scale, 4)
+                    kernel_note += (f" · continuous tilt {tilt:+.2f} "
+                                    f"×{scale:.2f}")
 
         mix_data = {
             "algos": contributions,

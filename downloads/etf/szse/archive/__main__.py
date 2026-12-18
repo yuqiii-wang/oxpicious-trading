@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import argparse
 
-from downloads._common import DownloadJob
+from downloads._common import DEFAULT_START_DATE, DownloadJob
 
 from _common.log_setup import setup_logging  # noqa: E402
 logger = setup_logging("archive")
@@ -54,8 +54,8 @@ class SzseEtfArchiveDownload(DownloadJob):
             help="Sub-command to run (default: market).",
         )
         # Market sub-command options
-        parser.add_argument("--start-date", type=str, default="2020-01-01",
-                        help="Market: start date (default: 2020-01-01)")
+        parser.add_argument("--start-date", type=str, default=DEFAULT_START_DATE,
+                        help="Market: start date (default: the global backfill horizon)")
         parser.add_argument("--end-date", type=str, default=None,
                         help="Market: end date (default: today)")
         parser.add_argument("--out-root", type=str, default=None,

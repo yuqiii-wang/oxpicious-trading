@@ -13,6 +13,7 @@ import {
   getMovAveSpreadChartExtras,
   getMovAveSpreadRsiPeriods,
   getMarketRegimeSpans,
+  getMarketRegimeWaitAudit,
   listMovAveSpreadThemes,
   listMovAveSpreadStrategyThemes,
 } from "../../services/analysis/index.js";
@@ -114,6 +115,20 @@ router.get("/market-regimes", wrapAsync(async (req: Request, res: Response) => {
   const code = parseCode(req);
   if (!code) throw HttpError.missingParam("code");
   res.json(await getMarketRegimeSpans(code, parseSecType(req)));
+}));
+
+// GET /api/analysis/market-regimes/wait-audit?sec_type=&code=
+//   The same spans' 100% / 80%-train / 20%-test WAIT AUDIT
+//   (getMarketRegimeWaitAudit): the change-wait cells (regime x
+//   maturity, train medians + the test split's realization), the
+//   per-day transition matrix, the target-event waits (alarm /
+//   de-escalation) and the live span's reading - the MA-Spread Market
+//   Regimes row's "how long until the regime changes" numbers.
+//   Read-time fold off the spans table; no storage.
+router.get("/market-regimes/wait-audit", wrapAsync(async (req: Request, res: Response) => {
+  const code = parseCode(req);
+  if (!code) throw HttpError.missingParam("code");
+  res.json(await getMarketRegimeWaitAudit(code, parseSecType(req)));
 }));
 
 // ---- MA-Spread themes tree (L1 sector → L2 industry → items)

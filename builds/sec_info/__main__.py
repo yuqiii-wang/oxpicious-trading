@@ -42,6 +42,20 @@ Usage:
   python -m builds.sec_info --date 2025-12-31  # force one report quarter-end (upsert refresh, no truncate)
   python -m builds.sec_info --no-issuers  # skip sec_issuers rebuild
   python -m builds.sec_info --no-composition  # skip top10 → sec_composition injection
+  python -m builds.sec_info --archive    # full staged-vs-DB repair
+
+With --archive (user-directed 2026-12-16, _common.archive_compare): the
+staged report csvs' row assembly is key-compared against the DB over
+the FULL history — (code, report_date) pairs vs stats.sec_reports, the
+top10 (code, snapshot_date) pairs vs stats.sec_composition — and the
+plans' missing pairs are re-upserted through the normal write paths;
+DB-only rows are reported, never deleted. stats.sec_issuers is an
+ALWAYS truncate+rebuild registry (its source is the curated JSON, not
+a dated dataset) — archive is a natural no-op for it and the rebuild is
+skipped (archive never purges). stats.sec_info is a per-code
+latest-value snapshot (PK (code)) — its own staged-latest-vs-stored
+skip IS the code-grain comparison, so it keeps its existing guard.
+Mutually exclusive with --force / --date (validated centrally).
 
 The :class:`SecInfoBuild` entry class (a :class:`DataBuild` subclass)
 owns the runtime lifecycle + common argparse; the CSV-scanning pipeline
@@ -170,6 +184,10 @@ class SecInfoBuild(DataBuild):
                             help="Skip top10_holdings → sec_composition injection")
         self.add_force_arg(parser)
         self.add_date_arg(parser)
+        # --archive (user-directed 2026-12-16): the repair run mode — its
+        # --force/--date conflicts are validated centrally in
+        # DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         # --date mode: mutual exclusion + parse (SystemExit 2 on bad input).
@@ -183,7 +201,8 @@ class SecInfoBuild(DataBuild):
         from _common.build_commons import TODAY_STR
 
         mode = ("FORCE (truncate + reload)" if self.args.force else
-                f"DATE MODE (single-date refresh: {self.forced_date})"
+                "ARCHIVE (full staged-vs-DB comparison)" if self.args.archive
+                else f"DATE MODE (single-date refresh: {self.forced_date})"
                 if self.forced_date is not None else
                 "incremental (missing data)")
         return {
@@ -236,9 +255,81 @@ class SecInfoBuild(DataBuild):
         upsert = SecInfoUpsert(conn)
 
         try:
+            # --- 2b. --archive planning (user-directed 2026-12-16) ---
+            # The staged row assembly is key-compared against the two dated
+            # targets over the FULL history; the plans' missing pairs are
+            # what step 4 writes (existing-pair skips bypassed — the plan
+            # already decided). DB-only rows are reported, never deleted.
+            archive_reports: set = set()
+            archive_comp: set = set()
+            if self.args.archive:
+                import pandas as pd
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+
+                for label, frame, target, out_set in (
+                    ("staged ETF report csvs",
+                     pd.DataFrame({
+                         "report_date": [r["report_date"] for r in report_rows],
+                         "code": [r["code"] for r in report_rows],
+                     }),
+                     "stats.sec_reports", None),
+                    ("staged top10_holdings csvs",
+                     pd.DataFrame({
+                         "snapshot_date": [s["snapshot_date"]
+                                           for s in top10_snapshots],
+                         "code": [s["etf_code"] for s in top10_snapshots],
+                     }),
+                     "stats.sec_composition", None),
+                ):
+                    logger.info(f"\n[2b] Archive comparison: {label} vs "
+                                f"{target} over the FULL history …")
+                    comparison = ArchiveComparison(
+                        source=CallableSourceAdapter(
+                            loader=lambda f=frame: f,
+                            key_cols=(frame.columns[0], "code"),
+                            value_cols=(),
+                            label=label,
+                        ),
+                        target_table=target,
+                        conn=conn,
+                        logger=logger,
+                    )
+                    await comparison.run()
+                    pairs = {
+                        (code, d)
+                        for code, dates
+                        in comparison.missing_dates_by_scope().items()
+                        for d in dates
+                    }
+                    if target == "stats.sec_reports":
+                        archive_reports = pairs
+                    else:
+                        archive_comp = pairs
+                # The plans narrow the parsed collections — step 4 writes
+                # exactly the missing pairs (upsert only, no purge).
+                report_rows = [r for r in report_rows
+                               if (r["code"], r["report_date"])
+                               in archive_reports]
+                top10_snapshots = [s for s in top10_snapshots
+                                   if (s["etf_code"], s["snapshot_date"])
+                                   in archive_comp]
+                logger.info(f"[archive] plan → {len(report_rows)} report "
+                      f"row(s) + {len(top10_snapshots)} top10 snapshot(s) "
+                      "to restate")
+
             # --- 3. sec_issuers (truncate + rebuild) ---
             if self.args.no_issuers:
                 logger.info("\n[3/4] sec_issuers: --no-issuers, skipping")
+            elif self.args.archive:
+                # sec_issuers is an ALWAYS truncate+rebuild registry rebuilt
+                # from the curated sec_issuers.json — no dated source the
+                # comparison could judge, and archive never purges. No-op.
+                logger.info("\n[3/4] sec_issuers: ARCHIVE mode, skipping "
+                      "(always-rebuilt registry — run without --archive "
+                      "to refresh it)")
             elif self.forced_date is not None:
                 logger.info(f"\n[3/4] sec_issuers: DATE MODE {self.forced_date}, "
                       f"skipping (date-independent registry rebuild — run "
@@ -258,12 +349,23 @@ class SecInfoBuild(DataBuild):
             if bypass:
                 logger.info("    [DB] DATE MODE: sec_info/sec_reports missing-data "
                       "skips bypassed — forced-date rows re-upserted")
+            if self.args.archive:
+                logger.info("    [DB] ARCHIVE mode: sec_info keeps its "
+                      "latest-value skip (a per-code snapshot — its "
+                      "staged-latest-vs-stored check IS the code-grain "
+                      "compare); sec_reports rides the plan above")
+            # ARCHIVE mode note: sec_info is a per-code LATEST-VALUE
+            # snapshot (PK (code)) — no dated history the pair-grain plan
+            # could narrow; its own staged-latest-vs-stored skip is the
+            # code-grain comparison and stays authoritative here.
             existing_info = {} if bypass else await upsert.fetch_existing_sec_info()
             info_rows = build_sec_info_rows(latest_per_code, existing_info, self.args.force)
             await upsert.upsert_sec_info(info_rows, self.args.force)
 
-            # --- sec_reports (missing-data unless --force / --date) ---
-            existing_reports = set() if bypass else await upsert.fetch_existing_sec_reports()
+            # --- sec_reports (missing-data unless --force / --date; the
+            #     --archive plan already pair-filtered report_rows) ---
+            existing_reports = set() if (bypass or self.args.archive) \
+                else await upsert.fetch_existing_sec_reports()
             report_rows_to_write = build_sec_reports_rows(report_rows, existing_reports, self.args.force)
             await upsert.upsert_sec_reports(report_rows_to_write, self.args.force)
 

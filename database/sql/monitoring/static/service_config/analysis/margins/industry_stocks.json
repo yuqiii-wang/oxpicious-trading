@@ -7,11 +7,11 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "builds_daily"
+    "builds.stock"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after builds_daily and analysis.margins in the 21:00 nightly chain (analysis_daily step 28)",
+  "schedule": "every A-share trading date, after builds.stock (stock_liquidity_margin + classification/composition) in the 21:00 nightly chain (analysis_daily step 28)",
   "notes": "The COMPOSITION-UNION industry STOCK margin build (analysis.margin_industry_stock_composition; 2026-12-12): each industry's stock-side RONGZI margin aggregated over its ASSIGNED-INDEX COMPOSITIONS (the stats.industry_basic_stats membership pattern — DISTINCT (industry_id, stock_code) union of member indices' sec_composition snapshots, temporal extrapolation), intersected with the active-rongzi universe, member series interpolated (the analysis-layer smoothing pass), then SUM rz_* + the *_norm member AVERAGE per (date, industry_id) — VRAM-fit batched along industry edges. A stock in several member indices counts once per industry; a stock spanning several industries contributes to each (unlike analysis.margins' per-stock primary-industry stock side). Serves the Margin Trends 'industry' attribution Stock category beside the ETF category and the combined SUM(stock+etf) All curve (both from margin_industry_stats). Incremental missing-date + trailing-rewrite window (the 6 most recent source dates); --force truncate-then-recompute.",
   "source_ref": "scripts/orchestration/analysis_daily.json",
-  "updated_at": "2026-12-13T03:30:07.264168+00:00"
+  "updated_at": "2026-12-14T10:49:35.222061+00:00"
 }

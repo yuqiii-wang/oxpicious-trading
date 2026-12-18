@@ -18,6 +18,7 @@ import type {
   MarketCrowdednessChartResponse,
   MarketCrowdednessHotTechResponse,
   MarketCrowdednessHotYearsResponse,
+  SmallCapRotationResponse,
 } from "@shared/types";
 
 /** Themes tree (L1 sector → L2 industry → items) for SecClassificationNav
@@ -109,5 +110,33 @@ export function fetchMarketCrowdednessHotTech(
   params.set("sec_type", secType);
   return fetchJson<MarketCrowdednessHotTechResponse>(
     `/api/analysis/market-crowdedness/hot-tech?${params.toString()}`,
+  );
+}
+
+/** The small-cap rotation study series (analysis.smallcap_rotation) —
+ *  the 中小盘 theme composite vs BOTH its comparators (2026-12-17 study:
+ *  user-directed "should study small cap vs large cap, and small cap vs
+ *  broadmarket index" — the large-cap 沪深300 AND the broad-market 上证
+ *  指数) beside the large-cap crowd gauge, with the crowd x shock
+ *  comparison. The page's 中小盘 mode panel data. `industry` (optional)
+ *  names the pair's picked broadmarket leg — a 宽基/BROAD classification
+ *  id whose equal-weight member-return composite rides back as leg_ret
+ *  (the SEED family BROAD_SSE sends NO override — its flagship 000001
+ *  上证指数 IS the stored comparator). `subjectCode` / `benchmarkCode`
+ *  (optional digit index codes) override the subject / broadmarket leg
+ *  with one index's own daily returns — the nav's L3 index pick renders
+ *  the corresponding index. */
+export function fetchMarketCrowdednessSmallCap(
+  industry?: string,
+  subjectCode?: string,
+  benchmarkCode?: string,
+): Promise<SmallCapRotationResponse> {
+  const params = new URLSearchParams();
+  if (industry) params.set("industry", industry);
+  if (subjectCode) params.set("subject_code", subjectCode);
+  if (benchmarkCode) params.set("benchmark_code", benchmarkCode);
+  const qs = params.toString();
+  return fetchJson<SmallCapRotationResponse>(
+    `/api/analysis/market-crowdedness/small-cap${qs ? `?${qs}` : ""}`,
   );
 }

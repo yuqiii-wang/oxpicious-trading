@@ -10,6 +10,13 @@ from _common.data_build import DataBuild
 class UsMacroBuild(DataBuild):
     allow_unknown_args = True  # pipeline parses sys.argv itself
 
+    def add_arguments(self, parser) -> None:
+        # --archive is declared here so --help shows it; the pipeline
+        # re-parses sys.argv on its OWN parser (which validates the
+        # --archive vs --force/--date contract) — this outer parse never
+        # consumes a flag the pipeline does not see again.
+        self.add_archive_arg(parser)
+
     async def run(self) -> None:
         from builds.us_macro.pipeline import UsMacroPipeline
 

@@ -3,21 +3,41 @@
  *
  *   [ ▶ Train Model | ▼ ]
  *
- *   - Main button: runs the kernel trainer — the HIERARCHICAL staged
- *     coordinate sweep (Stage A gate · families incl. custom → Stage B
- *     history → Stage C amplify → Stage D today kernels: valuation / risk /
- *     position) → out-of-sample grade → train gate (winner vs gate-only
- *     baseline on untouched OOS span + block-bootstrap CI) → final strategy
+ *   - Main button: runs the selection's OWN trainer —
+ *       signals mode: the kernel trainer — the HIERARCHICAL staged
+ *         coordinate sweep (Stage A gate · the family dims, the
+ *         individual custom rules and the co-fire dims → Stage B
+ *         history · the descriptor tensor, 10 lag days × count / total /
+ *         max × buy / sell → Stage C scaling: the amplification + the
+ *         continuous dims — every dim a rule) → the WALK-FORWARD test
+ *         (4 test blocks of 60 rows over the last 240 trading rows,
+ *         each decided by the fold trained on the code's trailing
+ *         lookback before its boundary — min 5y / max 8y, earlier rows
+ *         forgotten — `--protocol split` the single-holdout rollback) →
+ *         the decay-weighted walk grade → train gate (winner vs
+ *         gate-only baseline on the stitched test book + the
+ *         stationary-bootstrap CI over the test blocks — ADVISORY since
+ *         2026-12-16: every completed training ships its kernels, the
+ *         verdict rides as evidence);
+ *       Oracle mode: the oracle's OWN trainer (`_oracle.train`, isolated
+ *         from the kernel trainer and the signal families) — every model
+ *         of the oracle's closed confidence space replayed once for the
+ *         HIGHEST PNL / return (the compounding swing account is the
+ *         production default) → test grade → strict test ship gate vs the
+ *         default (Oracle mode keeps the single-holdout test — the
+ *         walk-forward is the kernel trainer's protocol);
+ *     then the final strategy
  *     run through the code trend with the finished active model config
- *     params (newly shipped trained kernels on PASS, retained active config
- *     on FAIL).
+ *     params (the newly shipped trained kernels — a no-op winner equal to
+ *     the default kernel keeps the active config).
  *   - Side down-triangle button: opens a menu with
  *       "Model Configs (DB)…"   → TrainConfigsDialog (the active
- *                                 convolution kernels, the choices, the
+ *                                 convolution kernels — the oracle's swing
+ *                                 account in Oracle mode —, the choices, the
  *                                 training steps; the default + trained
  *                                 algo_configs rows).
  *       "Training Logs…"        → TrainLogsDialog (runs + each run's
- *                                 evaluated kernels).
+ *                                 evaluated models).
  */
 import { useRef, useState } from "react";
 import {
@@ -41,9 +61,13 @@ export interface TrainSplitButtonProps {
   training: boolean;
   disabled: boolean;
   /** Optional extra disable guard for the main Train button only (e.g.
-   *  oracle mode or <2 signal families); the ▼ menu stays clickable. */
+   *  <2 signal families); the ▼ menu stays clickable. */
   trainDisabled?: boolean;
   trainDisabledReason?: string;
+  /** The main button's hover title — what its trainer does. Omitted, the
+   *  kernel trainer's (signals mode); Oracle mode passes its own trainer's
+   *  words. */
+  trainTitle?: string;
   onTrainClick: () => void;
   /** Context the dropdown dialogs query the DB with. */
   code: string;
@@ -52,7 +76,7 @@ export interface TrainSplitButtonProps {
 }
 
 const DEFAULT_TRAIN_TITLE =
-  "Train convolution kernels (Stage A gate incl. custom → Stage B history → Stage C amplify → Stage D valuation/risk/position today kernels → OOS grade & ship gate), then run the code trend with the finished model config params";
+  "Train convolution kernels (Stage A gate · the family dims, the individual custom rules and the co-fire dims → Stage B history · the descriptor tensor: 10 lag days × count / total / max × buy / sell → Stage C scaling: amplification + the continuous dims, every dim a rule → walk-forward test: 4 test blocks of 60 rows over the last 240 trading rows, each decided by the fold trained on the trailing lookback before its boundary — min 5y / max 8y, earlier rows forgotten → decay-weighted walk grade & ship gate), then run the code trend with the finished model config params";
 
 export function TrainSplitButton(props: TrainSplitButtonProps) {
   const {
@@ -60,6 +84,7 @@ export function TrainSplitButton(props: TrainSplitButtonProps) {
     disabled,
     trainDisabled = false,
     trainDisabledReason,
+    trainTitle,
     onTrainClick,
     code,
     secType,
@@ -73,7 +98,7 @@ export function TrainSplitButton(props: TrainSplitButtonProps) {
   const tooltipTitle =
     trainDisabled && trainDisabledReason
       ? trainDisabledReason
-      : DEFAULT_TRAIN_TITLE;
+      : trainTitle ?? DEFAULT_TRAIN_TITLE;
 
   return (
     <>

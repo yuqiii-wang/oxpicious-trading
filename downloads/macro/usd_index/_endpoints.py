@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Optional
 import requests
 
 from downloads._common import (
+    DEFAULT_START_DATE,
     AntiBotProxy,
     antibot_config_for,
     build_headers_with_referer,
@@ -84,7 +85,9 @@ DXY_CONSTANT: float = 50.14348112  # the March-1973 base scaling
 # Uniform CSV schema the builds.us_macro pipeline reads.
 CSV_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
-DEFAULT_START_YEAR = 2020  # the repo-wide backfill horizon
+# The repo-wide backfill horizon (the static.download_range 'archive'
+# row's start; code fallback downloads._common.DEFAULT_START_DATE).
+DEFAULT_START_YEAR = date.fromisoformat(DEFAULT_START_DATE).year
 DEFAULT_DAILY_DAYS = 14    # recent-window span for daily fallback
 
 

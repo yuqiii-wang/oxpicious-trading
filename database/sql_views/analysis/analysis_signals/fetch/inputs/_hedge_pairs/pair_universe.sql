@@ -22,6 +22,7 @@
             SELECT DISTINCT industry_id
             FROM {{industry_stats_table}}
             WHERE pool_size = {{pool_size}}
+              AND aggregation_src = 3
               AND mean_close IS NOT NULL
         ),
         freshest AS (

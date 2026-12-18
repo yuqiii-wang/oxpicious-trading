@@ -206,7 +206,9 @@ def total_buy_cost(
 
     where ``max_total_qty_after`` is the peak position size reached during
     the run and ``mean_buy_price`` is the cost basis at that decision.
-    Total Return = final_cash / total_buy_cost.
+    Stored on strategy_results as the risk score's loss_fraction denominator
+    and the Portfolio list's return_pct basis (the UI's return metric is the
+    annualized return on an assumed start cash of 100, computed by the API).
     """
     return (max_total_qty_after / SHARES_PER_QTY) * mean_buy_price
 

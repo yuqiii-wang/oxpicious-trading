@@ -248,10 +248,11 @@ type DebtStockBondSeesawRolling = {
     | `beta_${DebtSeesawTenor}_${DebtSeesawWindow}`]: number | null;
 };
 
-/** Expanding corr since the index's first row (>= 120 pairs) and the
+/** The 5y cap window's corr (trailing 1260 rows — the 2026-12-15
+ *  lookback cap; was EXPANDING since the index's first row) and the
  *  corr inside the calendar year through the row (>= 20 pairs). */
 type DebtStockBondSeesawCumulative = {
-  [K in `exp_corr_${DebtSeesawTenor}` | `ytd_corr_${DebtSeesawTenor}`]: number | null;
+  [K in `corr_${DebtSeesawTenor}_1260` | `ytd_corr_${DebtSeesawTenor}`]: number | null;
 };
 
 /** analysis.debt_stock_bond_seesaw — one index's stock-bond see-saw
@@ -330,20 +331,20 @@ export interface MacroOvernightPassthroughRow {
   corr_intraday_60: number | null;
   corr_intraday_120: number | null;
   corr_intraday_250: number | null;
-  exp_corr_gap: number | null;
-  exp_beta_gap: number | null;
-  exp_corr_close: number | null;
-  exp_corr_intraday: number | null;
-  exp_corr_close_ixic: number | null;
-  exp_corr_close_dxy: number | null;
-  exp_corr_close_us10: number | null;
-  exp_corr_close_gc: number | null;
-  exp_corr_close_btc: number | null;
+  corr_gap_1260: number | null;
+  beta_gap_1260: number | null;
+  corr_close_1260: number | null;
+  corr_intraday_1260: number | null;
+  corr_close_ixic_1260: number | null;
+  corr_close_dxy_1260: number | null;
+  corr_close_us10_1260: number | null;
+  corr_close_gc_1260: number | null;
+  corr_close_btc_1260: number | null;
   ytd_corr_gap: number | null;
   ytd_corr_close: number | null;
   d2s10s_20d_bp: number | null;
   lead_corr_250: number | null;
-  exp_lead_corr: number | null;
+  lead_corr_1260: number | null;
 }
 
 export interface MacroOvernightPassthroughResponse {
@@ -595,10 +596,10 @@ export interface MacroStateDependenceResponse {
 export interface MacroCrossSectionRow {
   code: string;
   date: string;
-  exp_corr_gap: number;
-  exp_beta_gap: number | null;
-  exp_corr_close: number;
-  exp_corr_intraday: number | null;
+  corr_gap_1260: number;
+  beta_gap_1260: number | null;
+  corr_close_1260: number;
+  corr_intraday_1260: number | null;
   name: string | null;
   sector_label: string | null;
   is_broad_market: boolean;
@@ -916,9 +917,11 @@ export type DebtRfLineWindow = 60 | 120 | 252 | 504 | 756 | 1260;
  *  the roof/floor lines table's rule columns + the read-time in-high-
  *  streak flag): the trailing-year range position and bp extreme
  *  distances, and per Wilder RSI window (30 primary / 25 secondary /
- *  6 fastest) the yield-RSI, its shifted top-2% bar and the recent-high
+ *  6 fastest / 60 + 90 the long windows) the yield-RSI, its shifted
+ *  top-2% bar and the recent-high
  *  state (1 = the yield recently high = the bond at its year-low price =
- *  BUY the bond) — NULL / 0 before their windows warm up. */
+ *  BUY the bond), plus the MA trend block — NULL / 0 before their
+ *  windows warm up. */
 export type DebtRoofFloorLinesRow = {
   date: string;
   yield_pct: number;
@@ -934,13 +937,45 @@ export type DebtRoofFloorLinesRow = {
   yrsi_6: number | null;
   yrsi_bar_6: number | null;
   recent_high_6: number | null;
-  /** Ordinal history rank of yrsi_30 / yrsi_25 / yrsi_6 within the
-   *  series' own full non-null RSI history (analysis.debt_rsi_ranks —
-   *  1 = highest, N = lowest, dense 1..N; NULL where yrsi_<w> is
-   *  NULL). */
+  /** The LONG RSI windows (2026-12-16, the debt-window study — the
+   *  same triple at 60 / 90). */
+  yrsi_60: number | null;
+  yrsi_bar_60: number | null;
+  recent_high_60: number | null;
+  yrsi_90: number | null;
+  yrsi_bar_90: number | null;
+  recent_high_90: number | null;
+  /** The MA TREND block (2026-12-16, the same study): the yield's SMA
+   *  at the debt-sized windows 20/60/120, its above/below state and
+   *  cross edges, and the debt-sized alignment chain
+   *  y>ma20>ma60>ma120's 0..3 leg score (NULL until warm; 0 is a
+   *  meaningful score) + the full-stack entry/exit edges. */
+  yma_20: number | null;
+  yma_state_20: number | null;
+  yma_cross_up_20: number | null;
+  yma_cross_dn_20: number | null;
+  yma_60: number | null;
+  yma_state_60: number | null;
+  yma_cross_up_60: number | null;
+  yma_cross_dn_60: number | null;
+  yma_120: number | null;
+  yma_state_120: number | null;
+  yma_cross_up_120: number | null;
+  yma_cross_dn_120: number | null;
+  ma_align_score: number | null;
+  ma_stack_ent: number | null;
+  ma_stack_exit: number | null;
+  ma_bear_stack_ent: number | null;
+  ma_bear_stack_exit: number | null;
+  /** Ordinal history rank of yrsi_30 / yrsi_25 / yrsi_6 / yrsi_60 /
+   *  yrsi_90 within the series' own trailing 1260-row window
+   *  (analysis.debt_rsi_ranks — 1 = highest, N = lowest, dense 1..N;
+   *  NULL where yrsi_<w> is NULL). */
   rank_yrsi_30: number | null;
   rank_yrsi_25: number | null;
   rank_yrsi_6: number | null;
+  rank_yrsi_60: number | null;
+  rank_yrsi_90: number | null;
   /** 1 when the session sits inside a (252, 1) band-break HIGH streak
    *  episode of the curve's own yield-streaks registry (derived at
    *  read time — the flag always agrees with the episodes). */
@@ -1770,7 +1805,12 @@ export interface StrikeProfileRow {
 
 export interface StrikeProfileResponse {
   underlying_code: string | null;
+  /** The session whose rows are served — the requested date when written,
+   *  else the newest written session at or before it (the pipeline writes
+   *  settled sessions only; SSE's settle publishes with a one-day lag). */
   date: string | null;
+  /** The date the request asked for (equal to `date` when not clamped). */
+  requested_date: string | null;
   rows: StrikeProfileRow[];
 }
 
@@ -3099,6 +3139,90 @@ export interface MarketRegimeSpansResponse {
   spans: Partial<MarketRegimeSpans>;
 }
 
+// --- Market Regimes WAIT AUDIT (the MA-Spread Market Regimes row's
+// --- 100% / 80%-train / 20%-test change-wait tables; 2026-12-16) -------
+
+/** One (regime × maturity) wait-for-change cell: the TRAIN split's
+ *  wait distribution (median / mean / quartiles, in the code's traded
+ *  rows) and the TEST split's realized median — the 80/20 honesty
+ *  read. maturity = the day's elapsed rows within its span below
+ *  (young) vs at/above (mature) the regime's train mean span length. */
+export interface MarketRegimeWaitCell {
+  regime: MarketRegime;
+  maturity: "young" | "mature";
+  n: number;
+  median_days: number;
+  mean_days: number;
+  p25_days: number;
+  p75_days: number;
+  test_n: number;
+  test_median_days: number | null;
+}
+
+/** One regime's per-day exit likelihoods off the train spans:
+ *  P(the next span is TO | currently in regime). */
+export interface MarketRegimeTransitionRow {
+  regime: MarketRegime;
+  /** Train days in the regime (the denominators). */
+  n_days: number;
+  /** to-regime → percent of those days whose next day flipped to it. */
+  exits: Partial<Record<MarketRegime, number>>;
+}
+
+/** One target-event wait (train medians): from a quiet regime the next
+ *  {hot, panic} span (kind "alarm" — the risk event arrives); from an
+ *  excited regime the next calm span (kind "calm" — de-escalation). */
+export interface MarketRegimeTargetWait {
+  regime: MarketRegime;
+  kind: "alarm" | "calm";
+  n: number;
+  median_days: number;
+  p25_days: number;
+  p75_days: number;
+}
+
+/** The 100%/80%/20% WAIT AUDIT of one (sec_type, code)'s regime spans:
+ *  the trailing-window (MAX_LOOKBACK_DAYS) spans split temporally —
+ *  the first 80% TRAIN, the last 20% TEST (a span follows its start
+ *  date; the LIVE span, holding the newest date, sits out of every
+ *  fit) — the change-wait cells fitted on train and realized on test,
+ *  the train transition matrix, the target-event waits, and the live
+ *  span's reading. Computed at read time off the spans table
+ *  (regimes.ts; mirrors the metadata duration audit's import-only
+ *  discipline). Waits are in the code's own traded rows. */
+export interface MarketRegimeWaitAudit {
+  window_days: number;
+  train_frac: number;
+  train_spans: number;
+  test_spans: number;
+  /** Train mean span days per regime (the maturity reference). */
+  mean_span_days: Partial<Record<MarketRegime, number>>;
+  cells: MarketRegimeWaitCell[];
+  global_median_days: number;
+  transitions: MarketRegimeTransitionRow[];
+  targets: MarketRegimeTargetWait[];
+  /** The span holding the registry's newest date (excluded from every
+   *  fit) and its own cell's train reading; null = no spans. */
+  live: {
+    regime: MarketRegime;
+    start_date: string;
+    days: number;
+    mature: boolean;
+    median_wait_days: number | null;
+    p25_days: number | null;
+    p75_days: number | null;
+  } | null;
+}
+
+/** Response for GET /api/analysis/market-regimes/wait-audit — the wait
+ *  audit of one (sec_type, code); audit null when the store holds no
+ *  spans for it. */
+export interface MarketRegimeWaitAuditResponse {
+  secType: MaSpreadSecType;
+  code: string;
+  audit: MarketRegimeWaitAudit | null;
+}
+
 /** One band-BREAK excursion streak from
  *  analysis.mov_ave_high_low_pct_streaks: a maximal run of trading days
  *  whose adjusted close stayed outside the (period, pctType) high/low
@@ -4247,6 +4371,13 @@ export interface RiskCurvesResponse {
   code: string;
   risk_type: string;
   curves: RiskCurve[];
+  /** The SECOND chart's curves — the two exchanges' own margin balance
+   *  curves (the exchange scope's balance rule at codes SS / SZ), a
+   *  chart of their own below the industry margin plot; null on every
+   *  other scope / type (2026-12-17, user-directed "revert to plot as
+   *  two exchange curve, no mean curve; then migrate to set up a 2nd
+   *  plot chart not in the same plot as the industry margin"). */
+  exchange_curves?: RiskCurve[] | null;
   last_date: string | null;
   source_last_date: string | null;
 }
@@ -4257,6 +4388,250 @@ export interface RiskPerformanceResponse {
   code: string;
   risk_type: string;
   rows: RiskPerformanceRow[];
+}
+
+// ----------------------------------------------------------------------------
+//  Analysis Signals — Trends & Regimes
+//    (analysis_signals.trend_regimes_rules; 2026-12-14, the tier renamed
+//    from "metadata" 2026-12-16)
+//    The page DESCRIBES THE DAY SIGNAL META — the per-(security, day)
+//    CONTEXT states the signal rules split on: the price trend, the market
+//    regime and the MA-chain alignment. Modelled on Valuation: the
+//    trend-regime TYPE pick → the RULES panel ABOVE the chart → one
+//    day-state SERIES per rule → the STATE-RUN HISTORY BELOW the chart. A
+//    rule is a (trend_regime_type, trend_regime_sub_type) pair whose
+//    document names its UNDERLYING — an EXISTING store imported as the
+//    display's source and never recomputed (no substrate table, no
+//    forecast, no trigger: a state is a day context). The rules ship no
+//    params.
+//    Field names are snake_case (data_viz/api/CONTRACTS.md §3).
+// ----------------------------------------------------------------------------
+/** The sec_types the Trends & Regimes page exposes — the equity scopes
+ *  plus the industry composites (the underlying stores' scopes). */
+export type TrendRegimesSecType = "etf" | "index" | "stock" | "industry";
+
+/** One companion column of a rule's underlying shown beside the state —
+ *  the evidence the state was classified from (the regime's vol_z / amt_z
+ *  z-scores; the alignment's 0..5 score). */
+export interface TrendRegimesEvidenceColumn {
+  column: string;
+  label: string;
+  unit: string;
+  note: string;
+}
+
+/** One day STATE of a rule's underlying column: its static.label_dim code,
+ *  its label word and what the state means. */
+export interface TrendRegimesStateSpec {
+  code: number;
+  label: string;
+  meaning: string;
+}
+
+/** One rule document (analysis_signals.trend_regimes_rules.rules of the GENERAL
+ *  row, written by analysis.analysis_signals.trend_regimes): a (trend_regime_type,
+ *  trend_regime_sub_type) pair with its underlying, its day states and how the
+ *  rule is read. */
+export interface TrendRegimesRuleDocument {
+  trend_regime_type: string;
+  trend_regime_sub_type: string;
+  /** The one-sentence knowledge line (the rules panel's meaning). */
+  meaning: string;
+  /** THE UNDERLYING the rule displays — the EXISTING store, imported
+   *  verbatim: the table and state column the API's sql views read, the
+   *  static.label_dim domain the state code decodes through, the pipeline
+   *  that writes it, and the companion evidence columns. */
+  underlying: {
+    table: string;
+    column: string;
+    label_domain: string;
+    owner: string;
+    /** The chart series name (the lane / legend title). */
+    label: string;
+    evidence: TrendRegimesEvidenceColumn[];
+    note: string;
+  };
+  /** The day STATES the column takes, each with its meaning; what a
+   *  missing / NULL state reads as. A state is a day CONTEXT, never a
+   *  trigger — the trend-regime rules fire nothing. */
+  reading: {
+    states: TrendRegimesStateSpec[];
+    null_state: string;
+    note: string;
+  };
+  /** How the rule is READ — the stored states themselves (imported, never
+   *  recomputed): the latest day's state, its run, each state's share of
+   *  the days, and the history as contiguous same-state runs. No forecast,
+   *  no measured performance. */
+  evaluation: {
+    kind: "imported_states";
+    recomputed: false;
+    stride: "day";
+    measures: string[];
+    history: "state_runs";
+    expectation: Record<string, string>;
+    note: string;
+  };
+  note: string;
+}
+
+/** One state's share of the underlying's days on record. */
+export interface TrendRegimesStateShare {
+  state: string;
+  days: number;
+  /** days / the underlying's total days (0..1). */
+  share: number;
+}
+
+/** The latest day's state and how long it has held. */
+export interface TrendRegimesLatest {
+  date: string;
+  /** The state's label word; null = the underlying's NULL state (the
+   *  alignment's insufficient MA history). */
+  state: string | null;
+  /** The underlying rows the latest state has held — the length of the
+   *  current same-state run. */
+  run_days: number;
+}
+
+/** One trend-regime RULE — a (trend_regime_type, trend_regime_sub_type) pair of one
+ *  security: the general document, the general params overlaid by the
+ *  security's own, and the evidence read off the underlying's stored day
+ *  states (nothing computed). */
+export interface TrendRegimesRule {
+  trend_regime_type: string;
+  trend_regime_sub_type: string;
+  /** The rule's class name (TrendRegimeRule). */
+  rule_entry: string;
+  /** The GENERAL rule document (JSON); null when the pipeline has not
+   *  built the rule yet. */
+  document: TrendRegimesRuleDocument | null;
+  /** The params in force — the general's overlaid with the security's
+   *  own. Never typed from the page; {} = none. */
+  params: Record<string, unknown>;
+  /** Whether the security carries its own params row. */
+  has_code_params: boolean;
+  /** The underlying's newest date for this security — the rule's series
+   *  exists through this date; null = the security carries no rows of the
+   *  underlying (outside the owning pipeline's scope). The page's type
+   *  pick lands on the first type with a series. */
+  series_last_date: string | null;
+  /** The latest day's state + its run; null = no underlying rows. */
+  latest: TrendRegimesLatest | null;
+  /** Each state's days and share of the days on record — the document's
+   *  state order (a state with no day reads 0). */
+  states: TrendRegimesStateShare[];
+  /** Each state's run-duration audit (the trailing-5y completed runs:
+   *  mean / std / median / top-20% cutoff + the live run's reading), in
+   *  the document's state order. */
+  duration_audit: TrendRegimesDurationStat[];
+  /** The audit window's calendar length (the 5y lookback cap). */
+  audit_window_days: number;
+  /** The newest write of either row (ISO). */
+  updated_at: string | null;
+}
+
+/** Response for GET /api/analysis/signals/trend-regimes/rules — every rule of
+ *  one (sec_type, code), all trend-regime types (server-ordered). */
+export interface TrendRegimesRulesResponse {
+  sec_type: TrendRegimesSecType;
+  code: string;
+  rules: TrendRegimesRule[];
+}
+
+/** One day of a rule's underlying: its state (the decoded label; null =
+ *  the underlying's NULL state) and the companion evidence values, in the
+ *  document's evidence-column order. */
+export interface TrendRegimesSeriesPoint {
+  date: string;
+  state: string | null;
+  evidence: Array<number | null>;
+}
+
+/** One contiguous same-state RUN of a rule's series. */
+export interface TrendRegimesStateRun {
+  state: string | null;
+  start_date: string;
+  end_date: string;
+  /** The underlying rows in the run (traded days). */
+  days: number;
+  /** The run's length percentile vs its state's other audit-window runs
+   *  (share strictly shorter, 0..1, the run itself left out); null = no
+   *  reference runs or the NULL state. */
+  pct: number | null;
+  /** (days - state mean) / state std of the audit window; null when the
+   *  state's std is undefined (fewer than two runs). */
+  z: number | null;
+  /** The run is at least as long as the state's top-20% cutoff (and the
+   *  state carries >= TOP20_MIN_RUNS reference runs). */
+  top20: boolean;
+}
+
+/** ONE STATE's run-duration audit — how long the state typically holds
+ *  before it ends, read off the completed same-state runs inside the
+ *  audit window (the trailing five years of the series' own rows, the
+ *  5y lookback cap; the live run is never in its own reference
+ *  population). */
+export interface TrendRegimesDurationStat {
+  state: string;
+  /** Completed (ended) runs of the state in the window. */
+  n_runs: number;
+  mean_days: number | null;
+  /** Sample std over the completed runs (ddof 1); null under two runs. */
+  std_days: number | null;
+  median_days: number | null;
+  /** The top-20% cutoff — the empirical q80 of the completed runs'
+   *  lengths; a run at or past it sits in the longest fifth. */
+  top20_min_days: number | null;
+  max_days: number | null;
+  /** The CURRENT (live) run of the state: its length, its percentile vs
+   *  the completed runs (share strictly shorter, 0..1; null with no
+   *  reference) and the top-20% flag. */
+  live_days: number | null;
+  live_pct: number | null;
+  live_top20: boolean;
+}
+
+/** ONE RULE's day-state series — what the chart draws for the rule: its
+ *  points oldest first, and its same-state runs NEWEST first (the history
+ *  below the chart), each annotated with its duration audit. */
+export interface TrendRegimesSeries {
+  /** The rule the series belongs to (the trend-regime sub type). */
+  trend_regime_sub_type: string;
+  /** The lane / legend title (the document's underlying.label). */
+  label: string;
+  /** The static.label_dim domain the state labels come from. */
+  label_domain: string;
+  /** The evidence columns' display labels, in point.evidence order. */
+  evidence_labels: string[];
+  points: TrendRegimesSeriesPoint[];
+  runs: TrendRegimesStateRun[];
+  /** The run-duration audit per state, in the document's state order. */
+  duration_audit: TrendRegimesDurationStat[];
+  /** The audit window's length in calendar days (the 5y lookback cap).
+   *  The window ends at the series' own newest row. */
+  audit_window_days: number;
+  /** The underlying's newest date; null = no rows for this security. */
+  last_date: string | null;
+}
+
+/** One daily close of the security's bars source — the day-states chart's
+ *  close lane (dates oldest first; the industry composite carries its
+ *  rebased-to-100 mean close). */
+export interface TrendRegimesClosePoint {
+  date: string;
+  close: number;
+}
+
+/** Response for GET /api/analysis/signals/trend-regimes/series — one series
+ *  per rule of the picked trend-regime type + the security's close series
+ *  (the chart's close lane; empty = the bars source holds none). */
+export interface TrendRegimesSeriesResponse {
+  sec_type: TrendRegimesSecType;
+  code: string;
+  trend_regime_type: string;
+  series: TrendRegimesSeries[];
+  closes: TrendRegimesClosePoint[];
 }
 
 // ----------------------------------------------------------------------------
@@ -4837,6 +5212,154 @@ export interface MarketCrowdednessChartResponse {
   rows: MarketCrowdednessChartRow[];
 }
 
+/** One row of the small-cap rotation study series
+ *  (analysis.smallcap_rotation — built by analysis.smallcap_rotation):
+ *  the 中小盘 strategy theme's equal-weight composite against BOTH its
+ *  comparators — the large-cap index 沪深300 (also the crowd gauge pool)
+ *  and the broad-market index 上证指数 (2026-12-17, user-directed
+ *  "should study small cap vs large cap, and small cap vs broadmarket
+ *  index") — beside the large-cap crowd gauge. The rotation is a SIZE
+ *  rotation: after a crowd event (the gauge at >= the 80th pct of its
+ *  own trailing 1260-row history) the theme beats the LARGE-CAP index
+ *  over the following weeks (win 65-68%) but NOT the whole market (the
+ *  60-row excess inverts, win 23%) — both comparators stored per row.
+ *  Serves the Market Crowdedness page's 中小盘 mode. */
+export interface SmallCapRotationRow {
+  /** Trading date (YYYY-MM-DD). */
+  date: string;
+  /** 中小盘 composite daily return (equal-weight member mean). */
+  theme_ret: number | null;
+  /** Composite 20-row realized annualized vol (the fluctuation lens). */
+  theme_vol_20: number | null;
+  /** How many theme members contributed that day's composite return. */
+  theme_n: number | null;
+  /** Comma-joined codes of the contributing members (tooltip evidence). */
+  theme_members: string | null;
+  /** Large-cap comparator (沪深300 — also the crowd gauge pool) daily
+   *  close return. */
+  large_ret: number | null;
+  /** theme_ret - large_ret — the daily excess vs the large-cap index. */
+  rel_ret_large: number | null;
+  /** 沪深300 20-row realized annualized vol. */
+  large_vol_20: number | null;
+  /** The 沪深300 day's return z vs its trailing 250-row (1y) sigma —
+   *  the shock gauge the crowd x shock matrix conditions on; SIGNIFICANT
+   *  at |z| ≥ 2.0. NULL below the 60-obs warm-up. */
+  large_z: number | null;
+  /** Broad-market comparator (上证指数) daily close return — the
+   *  whole-market read the size rotation is distinguished from (the
+   *  2026-12-17 study: the crowd-event excess INVERTS vs it at long
+   *  horizons). */
+  market_ret: number | null;
+  /** theme_ret - market_ret — the daily excess vs the broad-market index. */
+  rel_ret_market: number | null;
+  /** 上证指数 20-row realized annualized vol. */
+  market_vol_20: number | null;
+  /** The 上证指数 day's return z vs its trailing 250-row sigma. */
+  market_z: number | null;
+  /** The BROADMARKET leg override (2026-12-17 pair selection): the picked
+   *  宽基/BROAD family's equal-weight member-return composite — the same
+   *  construction theme_ret uses, computed read-time for the family the
+   *  request named (NULL when no family leg exists). The UI falls back to
+   *  market_ret (the stored 上证指数 — the seed pick sends no override). */
+  leg_ret: number | null;
+  /** How many leg members contributed that day's composite (0 family =
+   *  NULL — the UI falls back to market_ret). */
+  leg_n: number | null;
+  /** The large-cap crowd gauge: the 沪深300 pool's crowdedness_score_ma5.
+   *  NULL on dates with no defined crowdedness row. */
+  crowd_large: number | null;
+  /** crowd_large's trailing-1260-row percentile rank (0..1, the house
+   *  5y lookback cap). NULL below the 60-obs warm-up. */
+  crowd_large_pct: number | null;
+  /** crowd_large_pct >= 0.80 — a large-cap crowd event (the rotation
+   *  trigger). NULL where crowd_large_pct is NULL. */
+  is_crowd_event: boolean | null;
+  /** Forward cumulative theme-vs-comparator excess over the next 5 /
+   *  10 / 20 / 60 trading rows; NULL until the horizon has realized.
+   *  large_* = vs 沪深300 (the rotation study's primary read — holds);
+   *  market_* = vs 上证指数 (the size-rotation contrast — inverts at
+   *  60 rows). */
+  fwd_excess_large_5: number | null;
+  fwd_excess_large_10: number | null;
+  fwd_excess_large_20: number | null;
+  fwd_excess_large_60: number | null;
+  fwd_excess_market_5: number | null;
+  fwd_excess_market_10: number | null;
+  fwd_excess_market_20: number | null;
+  fwd_excess_market_60: number | null;
+  /** THE TWO CURVES' GAP, ROLLING (2026-12-17, user-directed "the
+   *  spread should be rolling days not aggregated"): theme curve −
+   *  comparator curve, both rebased to 100 at the start of the trailing
+   *  120-row window — exp of the trailing log-return sums, in the same
+   *  units the panel chart draws. Two-sided and responsive; NULL for
+   *  the first 119 rows. */
+  spread_large: number | null;
+  spread_market: number | null;
+  /** The trailing 20-row cumulated per-comparator excess (the
+   *  rotation-strength metric). NULL for the first 19 rows. */
+  rot20_large: number | null;
+  rot20_market: number | null;
+  /** The comparator's own forward cumulative return over the next 5 /
+   *  20 rows (the shock table's absolute leg); NULL until realized. */
+  fwd_large_5: number | null;
+  fwd_large_20: number | null;
+  fwd_market_5: number | null;
+  fwd_market_20: number | null;
+}
+
+/** One cell of the small-cap CROWD x SHOCK study (2026-12-17,
+ *  user-directed "study on large cap crowdedness and broadmarket
+ *  significant rise or fall how small cap index would perform"): the
+ *  中小盘 composite's forward performance conditioned on the LARGE-CAP
+ *  day being SIGNIFICANT (|large_z| ≥ 2.0 — the crowd gauge pool's own
+ *  index, where the crowd-conditioned story holds) and the crowd state,
+ *  read-time pooled over the trailing 1260 rows. Measured 5y: the
+ *  crowd-ON sig-fall cell cushions vs large cap (+0.4% fwd20 excess),
+ *  the crowd-OFF sig-rise cell runs (+0.8%), and the crowd-ON baseline
+ *  doubles the crowd-OFF one vs large cap (+0.5% vs +0.2%) — while vs
+ *  the broad market the ON baseline inverts (−0.1% vs −0.1%): the size
+ *  rotation read. */
+export interface SmallCapShockCell {
+  /** The large-cap day was a significant rise (large_z ≥ +2.0). */
+  sig_rise: boolean;
+  /** The large-cap day was a significant fall (large_z ≤ −2.0). */
+  sig_fall: boolean;
+  /** The large-cap crowd event was ON (the gauge ≥ its 80th pct). */
+  crowd: boolean;
+  n: number;
+  /** Forward theme-vs-comparator excess (the rotation answer), mean
+   *  over the cell's realized rows — per comparator. */
+  fwd_excess_large_5_mean: number | null;
+  fwd_excess_large_20_mean: number | null;
+  fwd_excess_market_5_mean: number | null;
+  fwd_excess_market_20_mean: number | null;
+  /** The comparator's own forward cumulative return (the absolute
+   *  leg; the theme's absolute forward ≈ excess + comparator). */
+  fwd_large_20_mean: number | null;
+  fwd_market_20_mean: number | null;
+}
+
+/** Response for GET /api/analysis/market-crowdedness/small-cap. */
+export interface SmallCapRotationResponse {
+  /** The composite's theme label (中小盘) — the strategy theme the
+   *  composite is built from. */
+  theme: string;
+  /** The large-cap comparator code + label (沪深300 — also the gauge
+   *  pool). */
+  large: string;
+  largeLabel: string;
+  /** The broad-market comparator code + label (上证指数) — the DEFAULT
+   *  broadmarket leg; a picked 宽基 family/index overrides it read-time
+   *  (the row's leg_ret; the page overrides the display label). */
+  market: string;
+  marketLabel: string;
+  rows: SmallCapRotationRow[];
+  /** The crowd x shock study cells (sig-rise / sig-fall / normal x
+   *  crowd ON / OFF), excess vs BOTH comparators per cell. */
+  shock: SmallCapShockCell[];
+}
+
 /** One row of the News Text States chart (text.news_text_daily — built
  *  by text.news_text_daily): one source class's daily news mood about the
  *  market, with the index close read live from stats. A COINCIDENT
@@ -5170,6 +5693,121 @@ export interface NewsTopicUnderlyingsResponse {
   n_stocks: number | null;
   date: string | null;
   rows: NewsTopicUnderlying[];
+}
+
+/** One horizon of the implications read: the topic's trending days'
+ *  forward return beside the same underlying's all-days forward return
+ *  (the no-trending reference). Returns are decimals. */
+export interface NewsTopicHorizonStat {
+  /** Trading days forward (20 / 60 / 120 / 252). */
+  horizon: number;
+  /** Trending days with a full forward window. */
+  n_events: number;
+  /** All-days anchors with a full forward window. */
+  n_baseline: number;
+  mean_event_ret: number | null;
+  median_event_ret: number | null;
+  /** Share of the horizon's events whose forward return is positive. */
+  hit_up_event: number | null;
+  mean_baseline_ret: number | null;
+  hit_up_baseline: number | null;
+  /** mean_event_ret − mean_baseline_ret (the excess). */
+  excess: number | null;
+}
+
+/** One trending day of the implications read: the panel row beside the
+ *  close's position inside its rolling ranges (analysis.mov_ave_high_low
+ *  — 0 at the window low, 1 at its high; NULL until the window holds W
+ *  valid bars, and for the fallback-basis industries that have no row)
+ *  and its forward return to each horizon (NULL when fewer trading days
+ *  remain than the horizon). */
+export interface NewsTopicImplicationEvent {
+  date: string;
+  n_articles: number;
+  base_articles: number | null;
+  z: number | null;
+  /** 'news_trend_level' code: 0 none, 1 elevated, 2 burst, 3 strong. */
+  trend_level: number;
+  streak_days: number;
+  n_up_articles: number | null;
+  n_dn_articles: number | null;
+  range_pos_20d: number | null;
+  range_pos_60d: number | null;
+  range_pos_120d: number | null;
+  range_pos_252d: number | null;
+  fwd_20d: number | null;
+  fwd_60d: number | null;
+  fwd_120d: number | null;
+  fwd_252d: number | null;
+}
+
+/** The underlying's own close TREND — the code-trend curve of the
+ *  implications read (its chart's lower panel under the event-aligned
+ *  paths), one point per trading day of the curves' shared axis, from
+ *  the topic's first measured day to the underlying's latest close. */
+export interface NewsTopicTrend {
+  /** Trading days, ascending "YYYY-MM-DD". */
+  dates: string[];
+  /** The underlying's close per day (NULL where no curve has a bar) —
+   *  index-aligned with `dates`. */
+  close: Array<number | null>;
+  /** How many close curves the underlying reads (1 for a composite or the
+   *  market index; the mapped securities' count for a fallback industry). */
+  n_curves: number;
+  /** FALSE = `close` is a price (one curve, its own close). TRUE = not a
+   *  price: several curves averaged as the mean of each curve's close
+   *  over its own close on the trend's first day (×100 — the trend opens
+   *  at 100) — one level across securities that price on different
+   *  scales. */
+  rebased: boolean;
+}
+
+/** Response for GET /api/text/news-topics/implications — the
+ *  event-aligned price paths around one topic's trending days: the
+ *  underlying's CLOSE CURVE rebased to 100 at each trending day (a path
+ *  value is the curve's close on the offset day over its close on the
+ *  trending day — never a chain of daily changes; a mapped-fallback
+ *  industry averages its securities' curves, each rebased first),
+ *  averaged over the topic's events, beside the same rebasing anchored
+ *  at every measured day (the baseline). A path is a READING of what
+ *  trending days were followed by, never a forecast — the studies found
+ *  no reliable forward drift either way. */
+export interface NewsTopicImplicationsResponse {
+  topic_kind: number;
+  industry_id: string | null;
+  category_code: number | null;
+  label: string;
+  /** NULL = the topic has no priced underlying (no composite, no mapped
+   *  security) — the paths stay empty. */
+  underlying_basis: NewsTopicBasis | null;
+  /** Trading days of run-up shown before each trending day (the read's
+   *  fixed lookback, 60). */
+  lookback: number;
+  /** The forward horizons the read carries (fixed 20/60/120/252). */
+  horizons: number[];
+  /** The underlying's latest close on the curve (past the panel's last
+   *  day when the bars arrived first). */
+  last_date: string | null;
+  /** The aligned trending days (ascending) — only days the underlying
+   *  has a close for. */
+  events: NewsTopicImplicationEvent[];
+  /** Trading-day offsets, −lookback … 0 … +252. */
+  offsets: number[];
+  /** Mean event path per offset (100 = the trending day); NULL where
+   *  no event reaches. */
+  average: Array<number | null>;
+  /** The all-days baseline path, the same rebasing anchored at every
+   *  measured day (the topic's presence days). */
+  baseline: Array<number | null>;
+  /** Events contributing per offset. */
+  n_at_offset: number[];
+  /** The most recent episodes' individual paths (a service-side cap;
+   *  the average, baseline and stats span EVERY event). */
+  episodes: Array<{ date: string; values: Array<number | null> }>;
+  stats: NewsTopicHorizonStat[];
+  /** The underlying's own close trend the paths read off — empty when
+   *  the topic has no priced underlying. */
+  trend: NewsTopicTrend;
 }
 
 /** One row of the Market Crowdedness codes list (full universe). */
@@ -6028,7 +6666,10 @@ export interface LinkedEtfName {
 //  (member index values rebased-to-100 client-side + server-side mean/var
 //   per pool_size slice, anchored at history start)
 //
-//    stats.industry_basic_stats (PK: industry_id, date, pool_size) — renamed
+//    stats.industry_basic_stats (PK: industry_id, date, pool_size,
+//    aggregation_src — since 2026-12-18 one row per source: composite
+//    OHLC/PE on aggregation_src=3, per-source margin turnover on 1/2;
+//    composite readers pin aggregation_src=3) — renamed
 //    from analysis.industry_sentiments (2026-08-24), now built by builds.industry.
 //
 //    Each industry's plot shows its member INDEX VALUES directly, rebased to
@@ -6399,6 +7040,198 @@ export interface IndustryCorrOffsetIndustry {
 /** Response for GET /api/analysis/industry-corr-offsets/industries */
 export interface IndustryCorrOffsetIndustriesResponse {
   industries: IndustryCorrOffsetIndustry[];
+}
+
+// ----------------------------------------------------------------------------
+//  Rise/Fall Asymmetry (composite analysis) — how fast a security RISES
+//  vs how fast it FALLS, and how many relief rallies the falls carry.
+//  The close path is segmented into alternating zigzag legs (pivot
+//  confirmed on a >=5% close reversal); per-day trailing-252-row gauges
+//  over the legs confirmed in-window plus the daily-move shape and the
+//  gap/jump asymmetry, each with its own trailing-1260-row history
+//  percentile and write-time state classifications. The A-share pattern
+//  the card surfaces: sharp rises, slow grinding falls with multiple
+//  rebound rallies sold into (anti-leverage + retail herding + T+1
+//  price limits).
+//
+//  Sources: analysis_composites.rise_fall_daily / rise_fall_legs /
+//  rise_fall_reliefs (built by python -m analysis.analysis_composites
+//  --rf-only). Drives the Composites → "Rise/Fall Asymmetry" page.
+// ----------------------------------------------------------------------------
+/** The composite's sec_type scope (industry/macro composite curves
+ *  excluded — no meaningful leg asymmetry on a rebased series). */
+export type RiseFallSecType = "etf" | "index" | "stock";
+
+/** One per-day gauge row of analysis_composites.rise_fall_daily. The
+ *  gauge columns are NULL under evidence minimums (120 window rows, 2
+ *  legs/side, 30 returns for the skew). */
+export interface RiseFallDailyRow {
+  date: string;
+  /** The window's daily row count (evidence). */
+  n_rows: number | null;
+  n_rise_legs: number | null;
+  n_fall_legs: number | null;
+  /** Median rise-leg speed / median |fall-leg speed| (bp/trading day)
+   *  over the window's legs — the headline (>1 = sharp-rise/slow-fall,
+   *  the A-share shape). */
+  speed_ratio: number | null;
+  /** Median fall days / median rise days (>1 = falls drag longer). */
+  dur_ratio: number | null;
+  /** Relief moves >=2% per fall leg (the multiple-rebound density). */
+  relief_rate: number | null;
+  /** Mean per-fall retracement: relief moves / |fall %| (0 = one-way). */
+  retracement_frac: number | null;
+  /** Share of reliefs originating in the parent fall's FIRST half. */
+  relief_early_share: number | null;
+  med_rise_speed_bp: number | null;
+  med_fall_speed_bp: number | null;
+  med_rise_days: number | null;
+  med_fall_days: number | null;
+  /** Mean up-day move / mean |down-day move| (close-to-close). */
+  updown_ratio: number | null;
+  /** Up days / directional days. */
+  up_day_share: number | null;
+  /** Share of return variance contributed by up days (0.5 = symmetric). */
+  var_up_share: number | null;
+  /** Fisher-Pearson g1 skew of the window's daily returns. */
+  skew: number | null;
+  /** Up-gap days / down-gap days (|open vs prev close| > 30bp). */
+  gap_ratio: number | null;
+  gap_up_bp: number | null;
+  gap_dn_bp: number | null;
+  /** Up-jump / down-jump days (|close-to-close| > 2%). */
+  jump_ratio: number | null;
+  /** Sum overnight returns / sum |daily returns| ([-1,1]; the T+1
+   *  untradeable leg's share of the total move). */
+  onr_net_share: number | null;
+  /** Own-history percentile ranks (trailing 1260 rows, 0..1). */
+  speed_ratio_pct_rank: number | null;
+  dur_ratio_pct_rank: number | null;
+  relief_rate_pct_rank: number | null;
+  retracement_frac_pct_rank: number | null;
+  gap_ratio_pct_rank: number | null;
+  var_up_share_pct_rank: number | null;
+  /** static.label_dim 'rf_speed_state' code + its label. */
+  speed_state: number | null;
+  speed_state_label: string | null;
+  /** static.label_dim 'rf_relief_state' code + its label. */
+  relief_state: number | null;
+  relief_state_label: string | null;
+}
+
+/** Response for GET /api/analysis/rise-fall/daily */
+export interface RiseFallDailyResponse {
+  sec_type: RiseFallSecType;
+  code: string;
+  date_from: string;
+  daily: RiseFallDailyRow[];
+}
+
+/** One confirmed zigzag leg of analysis_composites.rise_fall_legs. */
+export interface RiseFallLegRow {
+  start_date: string;
+  /** The leg's pivot date (rise: highest close; fall: lowest). */
+  end_date: string;
+  /** The >=5% reversal's confirmation date; NULL = the provisional tail
+   *  leg (its pivot can still move). */
+  confirm_date: string | null;
+  /** static.label_dim 'rf_leg_side' code + label (0 rise / 1 fall). */
+  side: number;
+  side_label: string;
+  /** Leg total change %, signed. */
+  chg_pct: number | null;
+  days: number;
+  /** bp per trading day, signed — the rise-vs-fall sharpness read. */
+  speed_bp: number | null;
+  relief_count: number;
+  relief_total_pct: number | null;
+  relief_max_pct: number | null;
+  relief_med_days: number | null;
+  relief_early_share: number | null;
+  /** relief_total_pct / |chg_pct| (0 = one-way leg). */
+  retracement_frac: number | null;
+  /** Max adverse excursion within the leg (magnitude %). */
+  mae_pct: number | null;
+}
+
+/** Response for GET /api/analysis/rise-fall/legs */
+export interface RiseFallLegsResponse {
+  sec_type: RiseFallSecType;
+  code: string;
+  date_from: string;
+  legs: RiseFallLegRow[];
+}
+
+/** One relief move inside a leg of analysis_composites.rise_fall_reliefs
+ *  (fall leg: rebound rally low->peak; rise leg: pullback high->trough). */
+export interface RiseFallReliefRow {
+  leg_start_date: string;
+  /** Parent leg's rf_leg_side code + label. */
+  side: number;
+  side_label: string;
+  /** The relief's origin (fall: local low; rise: local high). */
+  start_date: string;
+  /** The relief's extreme (fall: rebound peak; rise: pullback trough). */
+  end_date: string;
+  /** |Relief move| %. */
+  size_pct: number;
+  days: number;
+  /** Origin in the parent leg's FIRST half. */
+  first_half: boolean;
+}
+
+/** Response for GET /api/analysis/rise-fall/reliefs */
+export interface RiseFallReliefsResponse {
+  sec_type: RiseFallSecType;
+  code: string;
+  date_from: string;
+  reliefs: RiseFallReliefRow[];
+}
+
+/** One close point of the legs chart's price line (ETF adjusted close,
+ *  index/stock raw — the ma-spread source convention). */
+export interface RiseFallClosePoint {
+  date: string;
+  close: number;
+}
+
+/** One cross-code snapshot row — the code's LATEST gauge row of the
+ *  sec_type (GET /api/analysis/rise-fall/codes, server-paginated). */
+export interface RiseFallCodeRow {
+  code: string;
+  sec_name: string | null;
+  date: string;
+  n_rows: number | null;
+  n_rise_legs: number | null;
+  n_fall_legs: number | null;
+  speed_ratio: number | null;
+  dur_ratio: number | null;
+  relief_rate: number | null;
+  retracement_frac: number | null;
+  relief_early_share: number | null;
+  updown_ratio: number | null;
+  up_day_share: number | null;
+  var_up_share: number | null;
+  skew: number | null;
+  gap_ratio: number | null;
+  gap_up_bp: number | null;
+  gap_dn_bp: number | null;
+  jump_ratio: number | null;
+  speed_ratio_pct_rank: number | null;
+  gap_ratio_pct_rank: number | null;
+  speed_state: number | null;
+  speed_state_label: string | null;
+  relief_state: number | null;
+  relief_state_label: string | null;
+}
+
+/** Response for GET /api/analysis/rise-fall/codes */
+export interface RiseFallCodesPage {
+  sec_type: RiseFallSecType;
+  page: number;
+  page_size: number;
+  total: number;
+  codes: RiseFallCodeRow[];
 }
 
 // ----------------------------------------------------------------------------
@@ -7163,6 +7996,13 @@ export interface StrategyDecision {
   side: "BUY" | "SELL";
   exec_date: string;
   qty: number;
+  /** The MODEL's own 0-100 confidence of this decision, set only when the
+   *  engine's BUY confidence is a quantity rather than a confidence: the
+   *  oracle's compounding account sizes a BUY as the whole current wealth,
+   *  so its `qty` is the all-in quantity (above 100 as the account grows).
+   *  null / absent on every other run — there a BUY's confidence IS its
+   *  qty, and a SELL's is qty / total_qty_before. */
+  confidence?: number | null;
   fill_price: number;
   /** fill_price rebased to 100 at the first BUY fill (= fill_price /
    *  summary.first_buy_fill_price * 100). First BUY = 100; later fills read
@@ -7214,6 +8054,38 @@ export interface StrategyOhlcRow {
   ma60: number | null;
 }
 
+/** One SIGNAL MARK the strategy plot overlays beside its executed
+ *  decisions — derived read-side from the run's stored config + the
+ *  analysis_signals rows (no run writes). The chart renders the
+ *  three-state marker vocabulary on the confidence sign:
+ *  confidence 0 (state "off") = the light buy/sell triangle — the
+ *  signal FIRED but the run's TRAINED kernel turned its gate dim off
+ *  (the family / individual custom rule at resolved weight 0; the
+ *  blend already treats these as zero confidence);
+ *  confidence < 0 (state "no_action") = the veto ✕ — the explicit
+ *  NO BUY / NO SELL mark of the negative-confidence tier (the
+ *  no-action rule sub types + the reject rows), in the declined
+ *  action's own hue. */
+export interface StrategySignalMark {
+  date: string;
+  /** The event's own side / the mark's DECLINED action. */
+  action: "buy" | "sell";
+  /** "off" — fired but turned off by the trained kernel (confidence 0);
+   *  "no_action" — the negative-confidence mark. Derived from the
+   *  confidence sign; carried explicitly for the render switch. */
+  state: "off" | "no_action";
+  /** The signal_type label (mov_rsi, macd, …; "custom" for a custom-rule
+   *  fire). */
+  family: string;
+  /** The decoded signal_sub_type label — the fired / marking rule's name
+   *  (rsi_quiet_sell, open_close_gap, …); null when the mark carries no
+   *  rule identity (the admitted custom marks ride the day-side
+   *  admission view, which returns flags only). */
+  sub_label: string | null;
+  /** 0 for "off"; the recorded negative bp confidence for "no_action". */
+  confidence: number;
+}
+
 /** Daily portfolio state (one row per trading day from first BUY to end).
  *  unrealized_pnl = (total_qty/100) * (normalized_close - cost_basis_norm)
  *  — P&L if all remaining position were sold at the day's close.
@@ -7256,8 +8128,9 @@ export interface StrategyBacktestResponse {
     n_sells: number;
     realized_pnl: number;
     final_cash: number;
-    total_return_pct: number;
-    total_buy_cost: number;
+    /** Annualized return % — equity rebased to an assumed start cash of 100,
+     *  compounded over the run's trading-day span at 252 days/year. */
+    annualized_return_pct: number;
     /** exec_date of the FIRST BUY decision — the normalization anchor date
      *  (null if no BUY). */
     first_buy_date: string | null;
@@ -7276,6 +8149,11 @@ export interface StrategyBacktestResponse {
   /** The displayed run's stored config (params JSONB: trading keys + the
    *  comb block + params_version on portfolio runs). null = no run found. */
   params: Record<string, unknown> | null;
+  /** The fired-but-turned-off signals (confidence 0) + the no-action marks
+   *  (negative confidence) of the displayed run, derived read-side — see
+   *  StrategySignalMark. Empty for debt (no kernel, no marks) and for runs
+   *  whose families carry neither. */
+  signal_marks: StrategySignalMark[];
 }
 
 // ----------------------------------------------------------------------------
@@ -8008,14 +8886,84 @@ export interface SecBoardMapResponse {
 //  page's σ-ladder scenario register
 // ---------------------------------------------------------------------------
 
+/** One gate family of a forecast decision's model config: its kernel
+ *  weight, its share of the gate's weight total, and whether the
+ *  forecast can evaluate the family on a synthetic day (a family whose
+ *  trigger does not derive from the close never fires in a scenario). */
+export interface ForecastFamilyWeight {
+  name: string;
+  weight: number;
+  share: number;
+  evaluable: boolean;
+}
+
+/** The model config a forecast decision was made under (the decision
+ *  row's model_config JSONB — the code's RESOLVED run config at the
+ *  time of the decision; the page shows it beside the action). */
+export interface ForecastModelConfig {
+  strategy_name: string;
+  /** The resolved kernel as a run's params carry it (the `kernel` block
+   *  the strategy page's kernels.ts parses: gate, history, amplify, the
+   *  continuous dims, the normalization). */
+  kernel: Record<string, unknown>;
+  /** The engine's dust threshold a gate must reach to fire. */
+  conf_threshold: number;
+  /** Bars a SELL must wait past the last BUY. */
+  min_holding_period: number;
+  params_version: number | null;
+  /** The algo_configs row the kernel resolved from (null = the neutral
+   *  default kernel). */
+  config_source: Record<string, unknown> | null;
+  /** The gate's families with their weights / shares. */
+  families: ForecastFamilyWeight[];
+  /** The DECISION LOGIC version the forecast ran under (stamped in the
+   *  row; absent on the first refactor's rows) — part of the decision
+   *  identity the incremental skip compares. */
+  logic?: number;
+  /** THE INPUTS HORIZON (ISO date): the last bar whose family events +
+   *  trend the analysis_signals step had recorded for the code when the
+   *  decision was made — never past the row's anchor. Behind the anchor =
+   *  the decision was made while the tier lagged a bar (a run between the
+   *  bar's landing and the tier's nightly pass: the strategy's frame then
+   *  carries no event for the anchor bar yet); the next pass after the
+   *  tier catches up re-registers it. Absent on the first refactor's
+   *  rows. */
+  inputs_through?: string | null;
+  /** THE TRIGGER READINGS of the decision's synthetic bar (the
+   *  Model-config-trigger columns' data; absent on rows registered
+   *  before logic v5): the history kernel's lag-day readings — per
+   *  descriptor, per lag day (stringified t-k), the buy / sell reading
+   *  the kernel read there (empty when the history is off). */
+  history_readings?: Record<string, Record<string, { buy: number; sell: number }>> | null;
+  /** The continuous dims' reference readings at the decision — the
+   *  analysis valuation / risk curves' as-of own-history rank, under the
+   *  dotted registry names (valuation.pe, risk.roof_floor_gap.…). */
+  dim_readings?: Record<string, number> | null;
+  /** The position level entering the synthetic bar — the simplified
+   *  walk: since the last sell (a full exit, the book resets to zero)
+   *  the buys accumulated on the 100 base (one full-confidence BUY =
+   *  100). Not the kernel's reference walk — the trigger display's
+   *  reading. */
+  position_level?: number | null;
+}
+
 /** One strategy.forecast_next_day row (labels decoded SQL-side through
- *  static.label_dim). trigger_no 0 is the scenario SUMMARY row (no
- *  signal fired — the signal columns null); 1..n carry one fired rule
- *  cell each, with the scenario constants denormalized on every row. */
+ *  static.label_dim). trigger_no 0 is the scenario DECISION row — what
+ *  the singleton strategy would decide under the σ scenario (its
+ *  kernel-blended action; null action = no action), with the model
+ *  config it was made under; 1..n carry ONE CONSTITUENT FAMILY EVENT
+ *  each (a picked-up signal that fed the gate that day, with its breach
+ *  evidence and its gate share). The scenario constants are
+ *  denormalized on every row. Rows of the retired rule-cell logic
+ *  (before 2026-12-14) carry model_config null — the page flags them
+ *  as legacy. */
 export interface ForecastNextDayRow {
   /** The real bar date the forecast is anchored on. */
   anchor_date: string;
   code: string;
+  /** The code is on the reader's watch list (strategy.watch_list — the
+   *  shared Portfolio / Forecast curation). */
+  watched: boolean;
   /** Display name from the sec_type's stats identity table (latest row
    *  per code); null when no identity row is available. */
   code_name: string | null;
@@ -8029,23 +8977,54 @@ export interface ForecastNextDayRow {
   sigma_20d_pct: number;
   forecast_close: number;
   forecast_change_pct: number;
-  /** The fired cell's family (null on the summary row). */
+  /** "buy" | "sell" — on the decision row the STRATEGY's consolidated
+   *  action under the scenario (null = no action); on a constituent row
+   *  the event's own action. */
+  action: string | null;
+  /** Decision row: the strategy's consolidated |signal_confidence| (the
+   *  BUY size / SELL fraction the engine would trade); constituent row:
+   *  the event's NORMALIZED replay magnitude (the own-history rank
+   *  mapped onto the band). */
+  confidence: number | null;
+  /** Decision row: "inactive" | "gate" | "amplify" | "nullify" — the
+   *  kernel blend's decision state at the synthetic bar. */
+  kernel_state: string | null;
+  /** Decision row: the gate kernel's raw score (the families'
+   *  gate-weighted average signal — the ONLY action source). */
+  gate_score: number | null;
+  /** Decision row: the history kernel's raw day-potential score. */
+  hist_score: number | null;
+  /** Decision row: the factor the continuous kernels applied to a
+   *  fired decision (null when none is live / the gate did not fire). */
+  kernel_scale: number | null;
+  /** Decision row: the strategy's own __MIX__ evidence of the synthetic
+   *  bar (the same text the trade_decision rows carry). */
+  signal_reason: string | null;
+  /** Decision row: the model config the decision was made under (null on
+   *  constituent rows and on legacy rows of the retired logic). */
+  model_config: ForecastModelConfig | null;
+  /** The constituent event's family (null on the decision row). */
   signal_type: string | null;
   signal_sub_type: string | null;
-  /** "buy" | "sell" — the fired cell's own action. */
-  action: string | null;
   signal_value: number | null;
   signal_threshold: number | null;
   signal_excess_pct: number | null;
-  /** The projected confidence (the live tier's breach formula), bp. */
+  /** The projected breach confidence (the live tier's breach formula), bp. */
   confidence_bp: number | null;
+  /** Constituent row: the family's gate share at the synthetic bar. */
+  gate_weight: number | null;
+  /** Constituent row: gate share × the event's signed magnitude — what
+   *  it added to the gate score. */
+  contribution: number | null;
   trend_state: string | null;
   regime_state: string | null;
-  /** The strategy pickup reading's inputs (sell executes only with a
-   *  position open past min_holding_period). */
+  /** Decision row: the engine's book ENTERING the synthetic day holds a
+   *  position (after the anchor bar's own pending decision). */
   position_open: boolean | null;
+  /** Decision row: the engine's execution reading — a BUY always fills;
+   *  a SELL only into a position held min_holding_period bars. */
   would_execute: boolean | null;
-  /** The strategy the reading applies to (the nightly portfolio). */
+  /** The strategy the decision applies to (the nightly portfolio). */
   strategy_name: string;
   /** The forecast run's write time (the writer stamps it on every
    *  registration — the page's "run at" display). */
@@ -8286,3 +9265,118 @@ export interface SignalSideBalanceResponse {
   sec_type: string;
   rows: SignalSideBalanceRow[];
 }
+
+/** One family's COMPOUNDING axis census (current state — the 2026-12-16
+ *  audit widening): its co-fire twins beside the plain bearer cells,
+ *  the twins' latest measured snapshots and the pair-rule aggregates. */
+export interface SignalCompoundingAuditRow {
+  signal_type: number;
+  signal_type_label: string | null;
+  /** The family's plain trading cells (the twin bearers). */
+  n_plain_cells: number;
+  /** Mean dir_ave_pct of the bearers' latest snapshots. */
+  plain_dir_ave_pct: number | null;
+  /** The family's co-fire twins (is_compounding TRUE). */
+  n_twin_cells: number;
+  /** Twins whose OWN verdict passed. */
+  n_twin_valid: number;
+  twin_dir_ave_pct: number | null;
+  twin_hit_rate: number | null;
+  /** Pair rules carried by the family's twins. */
+  n_pairs: number;
+  n_pairs_valid: number;
+  /** Mean (with − without) dir_ave_pct over the VALID pairs. */
+  pair_lift_pct: number | null;
+  /** Share of VALID pairs where "with" beats "without". */
+  pair_beat_share: number | null;
+  /** Pairs riding the options co-fire window (window_rows > 0). */
+  n_option_pairs: number;
+  /** The twins' compounding evidence as-of. */
+  as_of: string | null;
+  computed_at: string;
+}
+
+/** Response for GET /api/analysis/signals-audit/compounding?sec_type= */
+export interface SignalCompoundingAuditResponse {
+  sec_type: string;
+  rows: SignalCompoundingAuditRow[];
+}
+
+/** One ORDERED pair's compounding census (current state) — the pair
+ *  rules "<signal-1> + <signal-2>" a bearer family's twins carry for
+ *  one partner family, with their with/without populations. */
+export interface SignalCompoundingPairRow {
+  signal_type: number;
+  signal_type_label: string | null;
+  partner_signal_type: number;
+  partner_signal_type_label: string | null;
+  n_pairs: number;
+  n_pairs_valid: number;
+  mean_with_dir_ave_pct: number | null;
+  mean_without_dir_ave_pct: number | null;
+  mean_lift_pct: number | null;
+  beat_share: number | null;
+  n_option_pairs: number;
+  computed_at: string;
+}
+
+/** Response for GET /api/analysis/signals-audit/compounding-pairs?sec_type= */
+export interface SignalCompoundingPairsResponse {
+  sec_type: string;
+  rows: SignalCompoundingPairRow[];
+}
+
+/** One continuous rule's per-year audit row — a (target × horizon) leg
+ *  of one valuation / risk rule (type × sub type). The census block is
+ *  repeated across the rule's target/horizon rows by construction; the
+ *  separation block is per leg (complete windows on both sides only). */
+export interface SignalContinuousAuditRow {
+  period: number;
+  period_start: string;
+  period_end: string;
+  rule_type: number;
+  rule_type_label: string | null;
+  rule_sub_type: number;
+  rule_sub_type_label: string | null;
+  /** 0 curve | 1 underlying. */
+  target: number;
+  target_label: string | null;
+  /** 0 1y | 1 2y | 2 3y | 3 5y. */
+  horizon: number;
+  horizon_label: string | null;
+  // ---- census (repeated across target/horizon rows) ----
+  n_curves: number;
+  n_runs: number;
+  /** Runs with the primary side in force (cheap | high). */
+  n_pos: number;
+  /** Runs with the opposite side in force (expensive | low). */
+  n_neg: number;
+  /** Runs with neither side in force. */
+  n_side_null: number;
+  // ---- separation (per leg) ----
+  /** Codes with complete windows on BOTH sides. */
+  n_sep_codes: number;
+  /** Share of separable codes where the primary side's mean fwd_high
+   *  beats the opposite side's (cheap wins the high | high wins). */
+  sep_pos_share: number | null;
+  /** Share where the opposite side's mean fwd_low sits below the
+   *  primary side's (expensive wins the low | low wins). */
+  sep_neg_share: number | null;
+  mean_high_pos: number | null;
+  mean_high_neg: number | null;
+  mean_low_pos: number | null;
+  mean_low_neg: number | null;
+  computed_at: string;
+}
+
+/** Response for GET /api/analysis/signals-audit/continuous?sec_type=&kind=&period=
+ *  — `kind` is "valuation" | "risks"; the period is the run-date year
+ *  (the panel is period-scoped: "all" resolves to the newest year). */
+export interface SignalContinuousAuditResponse {
+  sec_type: string;
+  kind: "valuation" | "risks";
+  /** The resolved calendar year (the newest when the request said all). */
+  period: number;
+  rows: SignalContinuousAuditRow[];
+}
+

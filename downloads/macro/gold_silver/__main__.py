@@ -99,6 +99,51 @@ class GoldSilverDownload(DownloadJob):
                             help="Sleep seconds between requests "
                                  f"(default: external_request_config JSON for {SERVICE})")
 
+    def download_instrument(
+        self,
+        job: Dict[str, str],
+        out_dir,
+        session,
+        endpoints: GoldSilverEndpoints,
+        proxy,
+    ) -> Optional[object]:
+        """One instrument's fetch + full-history CSV write — the unit the
+        daily loop and the once archive
+        (``downloads.macro.gold_silver.archive``) share. Returns the
+        written path, or None when the source gave no rows (logged).
+
+        The sources serve the FULL inception-to-date series per request
+        (no date params), so the file stays the full-history CSV the
+        ``builds.macro`` upsert consumes — both halves write the same
+        contract; the archive is the once-grind seed, the daily the
+        tail refresher."""
+        code, stem = job["code"], job["csv_stem"]
+        if job["source"] == "sge":
+            payload = endpoints.fetch_sge_daily(
+                session, proxy, code, SERVICE, logger=logger)
+            rows = sge_rows_to_csv_rows(payload) if payload else []
+        elif job["source"] == "sina":
+            text = endpoints.fetch_sina_kline(
+                session, proxy, code, SERVICE, logger=logger)
+            rows = sina_kline_text_to_csv_rows(text) if text else []
+        else:
+            pages = endpoints.fetch_binance_klines(
+                session, proxy, job["symbol"], SERVICE, logger=logger)
+            rows = binance_klines_to_csv_rows(pages) if pages else []
+
+        if not rows:
+            logger.warning("[%s] no rows parsed — %s not written",
+                           code, stem)
+            return None
+
+        out_path = out_dir / f"{stem}.csv"
+        frame = pd.DataFrame(rows, columns=CSV_COLUMNS)
+        frame.to_csv(out_path, index=False, encoding=CSV_ENCODING)
+        logger.info("[%s] saved %s (%d rows, %s → %s)", code,
+                    out_path.name, len(rows), rows[0]["date"],
+                    rows[-1]["date"])
+        return out_path
+
     def download_gold_silver(
         self,
         *,
@@ -115,34 +160,13 @@ class GoldSilverDownload(DownloadJob):
             + [dict(job) for job in SINA_SYMBOLS] \
             + [dict(job) for job in BINANCE_SYMBOLS]
         for job in jobs:
-            code, stem = job["code"], job["csv_stem"]
-            if job["source"] == "sge":
-                payload = endpoints.fetch_sge_daily(
-                    session, proxy, code, SERVICE, logger=logger)
-                rows = sge_rows_to_csv_rows(payload) if payload else []
-            elif job["source"] == "sina":
-                text = endpoints.fetch_sina_kline(
-                    session, proxy, code, SERVICE, logger=logger)
-                rows = sina_kline_text_to_csv_rows(text) if text else []
-            else:
-                pages = endpoints.fetch_binance_klines(
-                    session, proxy, job["symbol"], SERVICE, logger=logger)
-                rows = binance_klines_to_csv_rows(pages) if pages else []
-
-            if not rows:
-                logger.warning("[%s] no rows parsed — %s not written",
-                               code, stem)
+            out_path = self.download_instrument(
+                job, out_dir, session, endpoints, proxy)
+            if out_path is None:
                 stats.empty += 1
                 continue
-
-            out_path = out_dir / f"{stem}.csv"
-            frame = pd.DataFrame(rows, columns=CSV_COLUMNS)
-            frame.to_csv(out_path, index=False, encoding=CSV_ENCODING)
             stats.downloaded += 1
             stats.files.append(str(out_path))
-            logger.info("[%s] saved %s (%d rows, %s → %s)", code,
-                        out_path.name, len(rows), rows[0]["date"],
-                        rows[-1]["date"])
 
         if stats.empty:
             logger.warning("[gold_silver] %d instrument(s) produced no rows",

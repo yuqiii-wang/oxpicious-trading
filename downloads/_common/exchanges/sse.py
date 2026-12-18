@@ -134,14 +134,30 @@ def _write_rows(
     *,
     write_header: bool,
 ) -> None:
-    """Write rows to CSV file."""
-    mode = "a" if out_file.exists() and not write_header else "w"
-    with open(out_file, mode, encoding=CSV_ENCODING, newline="") as f:
+    """Write rows to CSV file.
+
+    Whole-file writes are ATOMIC: the frame lands in a sibling temp file
+    renamed over the target in one step, so a concurrent reader (the
+    stock build reading ``temps/sse_archive/{code}_trend.csv`` while this
+    tree rewrites it) never sees a truncated file — a partial read
+    surfaced as NaN identity columns and a DataError upsert failure
+    (2026-12-17). The temp file lives in the target's own directory, so
+    the rename stays on one filesystem and replaces atomically.
+    """
+    if out_file.exists() and not write_header:
+        # Append path: short increments, no rename needed.
+        with open(out_file, "a", encoding=CSV_ENCODING, newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction="ignore")
+            for r in rows:
+                writer.writerow(r)
+        return
+    tmp_file = out_file.with_name(out_file.name + ".tmp")
+    with open(tmp_file, "w", encoding=CSV_ENCODING, newline="") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction="ignore")
-        if write_header:
-            writer.writeheader()
+        writer.writeheader()
         for r in rows:
             writer.writerow(r)
+    tmp_file.replace(out_file)
 
 
 # ---------------------------------------------------------------------------

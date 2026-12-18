@@ -6,7 +6,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { HttpError, intParam, wrapAsync } from "../../lib/http.js";
-import { getReadPool } from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView, sqlFrag } from "@api/lib/sql-views";
 import {
   encodeLabelParam,
@@ -104,7 +104,6 @@ router.get("/cautions", wrapAsync(async (req: Request, res: Response) => {
       "query param 'date' must be today | all | YYYY-MM-DD");
   }
   const limit = intParam(req, "limit", { default: 200, clamp: [1, 500] });
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/caution_rows",
     {
@@ -117,7 +116,7 @@ router.get("/cautions", wrapAsync(async (req: Request, res: Response) => {
       severity_label: sqlFrag(labelDecodeSql("caution_severity", "severity_level")),
     },
   );
-  const agg = await pool.query<CautionRow>(sql, params);
+  const agg = await query<CautionRow>(sql, params);
   const rows: CautionEntry[] = agg.rows.map((r) => ({
     id: Number(r.id),
     service: r.service,

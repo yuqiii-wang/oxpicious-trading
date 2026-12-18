@@ -50,3 +50,11 @@ COMMENT ON COLUMN stats.etf_intraday_5min.change_pct   IS 'Percentage change fro
 CREATE INDEX IF NOT EXISTS idx_etf_intraday_5min_date
     ON stats.etf_intraday_5min (date);
 
+
+-- The stream-progress read path (date + time window probes, exchange
+-- filter): date-first with time next keeps both the per-date MAX(time)
+-- tail probe and the closed-bar window scan index-only (code in the key,
+-- exchange in the INCLUDE — no heap fetch per bar row; the slow-SQL
+-- audit 2026-12-14).
+CREATE INDEX IF NOT EXISTS idx_etf_intraday_5min_date_time
+    ON stats.etf_intraday_5min (date, "time", code) INCLUDE (exchange);

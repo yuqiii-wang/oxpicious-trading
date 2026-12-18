@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from _common.db_commons import get_read_db_connection
 from _common.labels import SEC_TYPE_CODE, SEC_TYPE_LABEL
+from _common.lookback import MAX_LOOKBACK
 
 TABLE = "analysis_insight_metrics.insight_templates"
 
@@ -59,15 +60,16 @@ MAX_BARS = 400
 # The rarity rank (pct_rank): the value's percentile within its PRIOR
 # trailing history — the share of the metric's own prior observations
 # (same scope filters, one row per date) at or below the value, over a
-# trailing 10y window ending at the value's own date. 0.95 = the top 5%
-# tail. Mirrored by the Express fast path (analysis-insights.service.ts).
-RANK_WINDOW_YEARS = 10
+# trailing 5y window ending at the value's own date (the 2026-12-15
+# lookback cap; was 10y). 0.95 = the top 5% tail. Mirrored by the
+# Express fast path (analysis-insights.service.ts).
+RANK_WINDOW_YEARS = MAX_LOOKBACK.years
 # Prior observations below this don't make a percentile (the ohlc-gap
 # flags' ≥120 convention) — a thin history would make every value look
 # extreme. pct_rank_n rides along so readers can discount further.
 RANK_MIN_N = 120
-# Close-history cap for the python-side ranks (≈10y of sessions).
-RANK_MAX_BARS = 2520
+# Close-history cap for the python-side ranks (≈5y of sessions).
+RANK_MAX_BARS = MAX_LOOKBACK.rows
 
 # The past-60d window stats (win_open / win_max / win_min / win_n + the
 # delta_60d_* family): the metric's own prior series — same scope

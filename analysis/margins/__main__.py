@@ -62,6 +62,24 @@ Incremental mode rationale
   interpolation smooths what remains. The first run after this change
   must be --force to heal the stored historical holes.
 
+With --archive (user-directed 2026-12-16): the archive repair mode —
+the FULL-HISTORY source-vs-DB comparison per the plan's own
+source→target mappings (etf: stats.etf_liquidity_margin →
+margin_tech_stats[etf]; stock: stats.stock_liquidity_margin →
+margin_tech_stats[stock]; index: both raw tables → margin_index_series
+(tech_stats[index] rides); industry: both raw tables →
+margin_industry_stats (tech_stats[industry] rides)) — computing
+EXACTLY the missing dates: the trailing-rewrite window is the
+incremental staleness hedge for the T+1 CSV repair lag, not a missing
+key, and is dropped in this mode. Rows stored on dates the sources no
+longer hold are REPORTED (db-only), never deleted. The rendered
+comparison views are not substituted: the plan's targets are
+sec_type-filtered slices of shared tables (margin_tech_stats) or
+fed by internal analysis tables for index/industry, neither of which
+the shared views can express. The margin_changes wholesale rebuild is
+the step's own every-mode behavior (trend boundaries shift on new
+dates) and is unchanged. Mutually exclusive with --force / --date.
+
 Testing
   ``python -m analysis.margins --sec-type etf`` runs the pipeline with
   ETF data only (smaller dataset, ~1K rows vs ~600K for stocks).
@@ -86,6 +104,9 @@ from analysis.margins.config import (
     TABLE_INDUSTRY_STATS,
     TABLE_INDEX_SERIES,
     SEC_TYPES,
+    SEC_TYPE_SOURCE_TABLES,
+    SRC_TABLE_ETF,
+    SRC_TABLE_STOCK,
     TECH_STATS_DESCRIPTION,
     INDEX_SERIES_DESCRIPTION,
     INDUSTRY_STATS_DESCRIPTION,
@@ -94,6 +115,7 @@ from analysis.margins.config import (
 # Now safe to import modules that use pandas
 import pandas as pd
 
+from _common.labels import SEC_TYPE_CODE
 from _common.log_setup import setup_logging
 from _common.data_analysis import DataAnalysis
 
@@ -110,6 +132,36 @@ from analysis.margins.compute import compute_industry_stats
 from analysis.margins.changes import run_margin_changes
 
 logger = setup_logging("margins")
+
+
+async def _report_db_only_dates(
+    conn, read_conn, *, table: str, source_tables: list[str],
+    sec_code=None, tag: str,
+) -> None:
+    """--archive db-only report (user-directed 2026-12-16): the DISTINCT
+    dates ``table`` holds (sec_type-scoped when ``sec_code`` is given)
+    that its source-of-record tables no longer carry — REPORT ONLY,
+    never deleted. Date-grain, matching the plan's own source→target
+    mapping (the same DISTINCT-date reads the missing-date planner
+    pays)."""
+    source_dates: set = set()
+    for t in source_tables:
+        for r in await read_conn.fetch(f"SELECT DISTINCT date FROM {t}"):
+            if r["date"] is not None:
+                source_dates.add(r["date"])
+    if sec_code is not None:
+        rows = await conn.fetch(
+            f"SELECT DISTINCT date FROM {table} WHERE sec_type = $1",
+            sec_code)
+    else:
+        rows = await conn.fetch(f"SELECT DISTINCT date FROM {table}")
+    db_only = sorted({r["date"] for r in rows} - source_dates)
+    if db_only:
+        logger.info(
+            "    -> [archive] %s: %d date(s) stored but not in %s "
+            "(db-only, report-only): %s .. %s",
+            tag, len(db_only), " + ".join(source_tables),
+            db_only[0], db_only[-1])
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +198,7 @@ class MarginsAnalysis(DataAnalysis):
                  "index-series build in isolation).",
         )
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         self.sec_types = tuple(
@@ -166,6 +219,8 @@ class MarginsAnalysis(DataAnalysis):
             "index_table": TABLE_TECH_STATS,
             "sec_type": self.args.sec_type,
             "mode": "FORCE (full recompute)" if self.args.force
+                    else "archive (full source-vs-DB comparison)"
+                    if self.args.archive
                     else "incremental (missing dates only)",
         }
 
@@ -185,7 +240,10 @@ class MarginsAnalysis(DataAnalysis):
         logger.info(f"    -> ref_date = {ref_date}")
 
         if not force:
-            logger.info("\n    Detecting missing dates per table (incremental mode)...")
+            logger.info("\n    Detecting missing dates per table "
+                        "(%s)...",
+                        "archive mode — exactly the missing dates"
+                        if self.args.archive else "incremental mode")
         (
             target_dates_tech, target_dates_index_series,
             target_dates_index_tech, target_dates_industry,
@@ -193,7 +251,34 @@ class MarginsAnalysis(DataAnalysis):
         ) = await detect_missing_dates(
             conn, sec_types, run_index, is_index_only, force,
             run_industry=run_industry,
+            archive=bool(self.args.archive),
         )
+
+        # --archive db-only reports (user-directed 2026-12-16): the
+        # plan's source→target mappings, REPORT ONLY — never deleted.
+        if not force and self.args.archive:
+            for st in sec_types:
+                await _report_db_only_dates(
+                    conn, self.read_conn,
+                    table=TABLE_TECH_STATS,
+                    source_tables=SEC_TYPE_SOURCE_TABLES[st],
+                    sec_code=SEC_TYPE_CODE[st],
+                    tag=f"tech_stats[{st}]",
+                )
+            if run_index:
+                await _report_db_only_dates(
+                    conn, self.read_conn,
+                    table=TABLE_INDEX_SERIES,
+                    source_tables=[SRC_TABLE_ETF, SRC_TABLE_STOCK],
+                    tag="index_series",
+                )
+            if run_industry and not is_index_only:
+                await _report_db_only_dates(
+                    conn, self.read_conn,
+                    table=TABLE_INDUSTRY_STATS,
+                    source_tables=[SRC_TABLE_ETF, SRC_TABLE_STOCK],
+                    tag="industry_stats",
+                )
 
         # Early exit if everything is up to date (incremental mode only).
         if not force:

@@ -8,6 +8,12 @@
  * statement text or the hash prefix. A row CLICK expands it in place
  * (the alerts panel's expand-row pattern) to the full statement, shown
  * through the shared CodeView (highlighted, copyable).
+ *
+ * The PAGE's window selector (1h / 6h / 24h / archive) filters the rows
+ * here too: `hours` (0 = archive) narrows to statements whose
+ * last_active_at falls inside the trailing window — the displayed
+ * call/time/row totals stay cumulative since first seen (the audit
+ * table's grain is one row per distinct statement, not per execution).
  */
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -52,7 +58,7 @@ function shortTime(iso: string | null): string {
   return fmtStamp(iso.slice(0, 19));
 }
 
-export default function SqlAuditPanel() {
+export default function SqlAuditPanel({ hours = 24 }: { hours?: number }) {
   const [order, setOrder] = useState<SqlOrder>("total_ms");
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
@@ -63,8 +69,8 @@ export default function SqlAuditPanel() {
   }, [search]);
 
   const { data, loading, error } = useChartData(
-    () => fetchDbSql(order, 100, q),
-    [order, q],
+    () => fetchDbSql(order, 100, q, hours),
+    [order, q, hours],
   );
   const rows = data?.rows ?? [];
 
@@ -90,7 +96,8 @@ export default function SqlAuditPanel() {
       </Typography>
       <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: "block" }}>
         monitor.sql_audit · one row per DISTINCT statement (sha256 of the normalized
-        text, literals → $n) · calls / time / rows cumulative since first seen ·
+        text, literals → $n) · {hours > 0 ? `active within the last ${hours}h · ` : "active anytime (archive — lifetime) · "}
+        calls / time / rows cumulative since first seen ·
         write vs read kind from the statement's leading keyword ·
         sampled on both instances from pg_stat_statements · click a row to
         expand the full statement

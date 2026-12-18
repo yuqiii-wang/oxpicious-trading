@@ -7,9 +7,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { HttpError, strParam, wrapAsync } from "../../lib/http.js";
-import {
-  getReadPool,
-} from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView } from "@api/lib/sql-views";
 import {
   isPythonProcessRunning,
@@ -69,12 +67,11 @@ async function evaluateFreqGuard(service: string): Promise<FreqGuard> {
   const period = cfg.freq == null ? null : FREQ_PERIOD_MS[cfg.freq] ?? null;
   const skipRule: FreqGuard["skipRule"] =
     period === null ? "never" : period === SKIP_ANY_SUCCESS ? "any_success" : "within";
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/freq_guard_last_success",
     { service },
   );
-  const rows = await pool.query<{ last_success_at: Date | null }>(sql, params);
+  const rows = await query<{ last_success_at: Date | null }>(sql, params);
   const lastSuccess = rows.rows[0]?.last_success_at ?? null;
   const ageMs = lastSuccess == null ? null : Date.now() - lastSuccess.getTime();
   const wouldSkip =
@@ -183,12 +180,11 @@ async function evaluateParallelGuard(service: string): Promise<ParallelGuard> {
   let running: string[] = [];
   let dbError: string | null = null;
   try {
-    const pool = getReadPool();
     const { sql, params } = renderSqlView(
       "data_viz/api/routes/monitor/parallel_guard_running",
       { service, stale_after_s: STALE_AFTER_S },
     );
-    const rows = await pool.query<{ service: string }>(sql, params);
+    const rows = await query<{ service: string }>(sql, params);
     running = rows.rows.map((r) => r.service);
   } catch (err) {
     dbError = String(err);

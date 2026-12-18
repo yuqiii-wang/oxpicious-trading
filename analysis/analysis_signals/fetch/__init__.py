@@ -34,6 +34,7 @@ from .inputs import (
     fetch_rsi_inputs,
     resolve_crowdedness_universe,
     resolve_money_flow_universe,
+    resolve_options_universe,
     resolve_volatility_universe,
     resolve_seesaw_universe,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "fetch_market_regimes",
     "resolve_crowdedness_universe",
     "resolve_money_flow_universe",
+    "resolve_options_universe",
     "resolve_volatility_universe",
     "resolve_seesaw_universe",
 ]

@@ -382,7 +382,7 @@ def _attach_spread(df: pd.DataFrame) -> pd.DataFrame:
     (the _attach_pair_value pattern verbatim). Leg A outperforming leg
     B lifts the curve. Then per RSI window the spread's OWN Wilder RSI
     (per pair code) + its adaptive percentile bars per tail (the
-    mov_rsi convention: trailing 2520d, min 252, one-row-shifted) + the
+    mov_rsi convention: trailing 1260d (5y cap), min 252, one-row-shifted) + the
     bottom/top breach bools the spread sub's candidates carve on. The
     NO-BENCHMARK trigger axis: the market curve enters nothing here."""
     keys = ["code"]

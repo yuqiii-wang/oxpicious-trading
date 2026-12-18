@@ -1,0 +1,19 @@
+{
+  "service": "analysis.pe_and_dividends.pe",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "weekly",
+  "dependent_prev_task": [
+    "builds.index",
+    "builds.etf",
+    "builds.stock",
+    "builds.industry"
+  ],
+  "priority": 60,
+  "schedule": "weekly — due 7 days after its last normal exit; runs in the nightly chain's NON-DAILY pass (the non_daily lane, trading nights, once the daily pass has ended) as the analysis_weekly tier, after builds.index / etf / stock / industry land (the four builds its stages read). 2026-12-17, user-directed 'split analysis.pe_and_dividends to two main processes to pe and dividends, pe is a weekly analysis task, dividend is a monthly analysis task' — the 'pe' stage left the former nightly analysis.pe_and_dividends process (removed from analysis_daily).",
+  "notes": "The WEEKLY PE process: analysis.pe raw PE (per-key incremental — the caution-19708 probe) + the pe_pct bands / pe_pct_streaks / pe_ratio internal steps + the pe_codes summary refresh, over index / etf / stock / industry. Index/industry pe still self-gates on NEW source pe (fetch.pe_stage_due — their only pe source is the weekly CSIndex peg merge via downloads.index.csindex.pe -> builds.index -> builds.industry; the gate protects a weekly run fired before/after a failed merge from a full fetch that writes nothing), so pe:index / pe:industry trail the frontier up to ~8 days by design (the daily_data_check carries a 10-day slack on every pe row for the weekly cadence); etf/stock pe are daily-sourced builds — a weekly run fills the week's missing keys in one pass (10-day slack likewise). The dividend-side stages are the MONTHLY analysis.pe_and_dividends.dividends process.",
+  "source_ref": "scripts/orchestration/analysis_weekly.json",
+  "updated_at": "2026-12-17T00:00:00+00:00"
+}

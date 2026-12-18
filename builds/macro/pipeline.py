@@ -38,10 +38,22 @@ missing-pair skip — the date is (re)built even if already present
 (existing rows refresh through the normal upsert path). Mutually
 exclusive with --force.
 
+With --archive: the archive repair mode (_common.archive_compare) — the
+source CSVs are compared against stats.macro_basic_stats over the FULL
+history, not just the newest dates: every (code, date) pair missing from
+the DB anywhere in history AND every shared pair whose OHLCV values
+diverged from the stored rows (beyond the 6-dp tolerance — e.g. a
+newest-bar intraday freeze the next night's CSV settled) is recomputed
+and upserted. DB-only rows (no source record) are reported, never
+deleted. Mutually exclusive with --force / --date; the newest-row
+refresh branch is subsumed (the divergence comparison revisits exactly
+those pairs once the CSV carries the settled values).
+
 Usage:
   python -m builds.macro
   python -m builds.macro --date 2026-11-20
   python -m builds.macro --force
+  python -m builds.macro --archive
 
 Prerequisite:
   Run `python -m downloads.macro.gold_silver` first to (re)generate the
@@ -101,7 +113,16 @@ class MacroPipeline:
         if args is None:
             ap = argparse.ArgumentParser()
             add_common_build_args(ap)
+            # --archive (the repair run mode) lives on the INNER parser —
+            # the MacroBuild delegate parses leniently (allow_unknown_args);
+            # its usage contract is validated here, right after the parse.
+            from _common.archive_compare import add_archive_arg
+
+            add_archive_arg(ap)
             args = ap.parse_args()
+            from _common.archive_compare import validate_archive_mode
+
+            validate_archive_mode(args)
         self.args: argparse.Namespace = args
 
     async def insert_rows(self, conn, table: str, rows, pk_cols: list) -> None:
@@ -210,6 +231,40 @@ class MacroPipeline:
             await truncate_table_async(conn, "stats.macro_identity")
             existing_pairs = set()
             missing_pairs = available_pairs
+        elif self.args.archive:
+            # --archive: the FULL source-vs-DB comparison decides the plan
+            # (the _common.archive_compare contract) — every pair missing
+            # from stats.macro_basic_stats anywhere in history plus every
+            # shared pair whose OHLCV diverged from the stored rows.
+            # db-only rows are reported by the plan, never deleted; the
+            # newest-row refresh is subsumed (a settled-over freeze shows
+            # up as divergence the night its CSV settles).
+            from _common.archive_compare import (
+                ArchiveComparison,
+                CallableSourceAdapter,
+            )
+
+            basic_frame = host_df[list(BASIC_COLS)]
+            comparison = ArchiveComparison(
+                source=CallableSourceAdapter(
+                    loader=lambda: basic_frame,
+                    key_cols=("date", "code"),
+                    value_cols=("open", "high", "low", "close", "volume"),
+                    label="temps/gold_silver CSVs",
+                ),
+                target_table="stats.macro_basic_stats",
+                conn=conn,
+                logger=logger,
+            )
+            plan = await comparison.run()
+            recompute_pairs = {
+                (code, d)
+                for code, dates in comparison.missing_dates_by_scope().items()
+                for d in dates
+            }
+            existing_pairs = available_pairs - recompute_pairs
+            missing_pairs = recompute_pairs
+            refresh_pairs = set()
         else:
             existing_rows = await conn.fetch(
                 "SELECT code, date FROM stats.macro_identity")

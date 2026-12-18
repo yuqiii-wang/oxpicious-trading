@@ -1,0 +1,17 @@
+{
+  "service": "analysis.smallcap_rotation",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "21:00",
+  "dependent_prev_task": [
+    "analysis.market_crowdedness"
+  ],
+  "priority": 70,
+  "schedule": "every A-share trading date, after analysis.market_crowdedness in the 21:00 nightly chain (analysis_daily loop order)",
+  "notes": "Large-cap-crowdedness vs 中小盘 rotation study series (analysis.smallcap_rotation, ONE row per trading date): the 中小盘 strategy theme's equal-weight composite (active index members resolved from stats.sec_classification industry_id='STRAT_MID_SMALL' at run time) vs TWO comparators (2026-12-17, user-directed \"should study small cap vs large cap, and small cap vs broadmarket index\") — the large-cap index 沪深300 (config.LARGE_CAP_CODE, also the crowd gauge pool) and the broad-market index 上证指数 (config.BROADMARKET_CODE): per-comparator daily returns + excess + 20-row realized vols, the large-cap crowd gauge (crowdedness_score_ma5 of the 沪深300 pool) + its trailing-1260-row percentile rank + the >= 0.80 crowd-event flag, and the forward cumulative theme-vs-comparator excess over the next 5/10/20/60 rows per comparator. Study 2026-12-16: after crowd events the theme beats the LARGE-CAP index (win 65-68%) with higher absolute fluctuation and a 10-20-row build lag. Study 2026-12-17: the rotation is a SIZE rotation — vs the broad-market index the same events invert at long horizons (win 23% at 60 rows), so both comparators are stored. Serves the Market Crowdedness page's 中小盘 mode (/api/analysis/market-crowdedness/small-cap). Incremental: missing dates + a 70-row trailing refresh (the fwd_excess_*_60 columns mature); --force truncates + regenerates; --archive runs the pipeline's own full-history anti-join (finer admission predicate than the archive engine). Reads stats.sec_classification / stats.index_basic_stats / analysis.market_crowdedness — dependent on the crowdedness pass landing first.",
+  "source_ref": "scripts/orchestration/analysis_daily.json",
+  "updated_at": "2026-12-17T00:00:00+00:00"
+}

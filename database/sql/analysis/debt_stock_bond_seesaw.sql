@@ -47,8 +47,10 @@
 --                       long end carries the relation.
 --    beta_T_W         = cov / var(ret_pct) over the same window — the
 --                       yield change in bp per 1% of index return.
---    exp_corr_T       = EXPANDING corr since the index's first row,
---                       >= 120 pairs (the "since 2020" reading).
+--    corr_T_1260       = corr over the TRAILING 1260-row (5y lookback cap,
+--                       2026-12-15; was EXPANDING since the first row) window
+--                       ending at the date,
+--                       >= 630 pairs (the trailing-5y reading).
 --    ytd_corr_T       = corr inside the calendar year through the row
 --                       (reset every January), >= 20 pairs. A year's
 --                       LAST row carries its full-year value; the current
@@ -57,13 +59,13 @@
 --    Every column is point-in-time — a row only reads rows up to its own
 --    date. Rows exist only where the index close and the 10Y yield are
 --    both published (inner join on date; cb_10y NOT NULL). The rolling /
---    expanding columns count ROWS of this table per index, so an index
+--    rolling columns count ROWS of this table per index, so an index
 --    whose history starts late starts its own history at its first row.
 --    Lead/lag is deliberately absent: the 2026-11-29 study found the
 --    same-day pair to be the correlation peak, with no ±5-session edge.
 --  ============================================================================
 -- kg entity (ns0 db_semantics_tables reads the payload below):
--- description: The stock-bond see-saw (股债跷跷板) per index per trading day — the same-day relation between the index's return and the China treasury yield's change: rolling correlations and betas over 20 / 60 / 120 sessions at 1Y / 5Y / 10Y / 30Y, plus the expanding and year-to-date correlations.
+-- description: The stock-bond see-saw (股债跷跷板) per index per trading day — the same-day relation between the index's return and the China treasury yield's change: rolling correlations and betas over 20 / 60 / 120 sessions at 1Y / 5Y / 10Y / 30Y, plus the 5y cap window's and the year-to-date correlations.
 -- tags: debt, 债券, stock bond seesaw, 股债跷跷板, stock bond correlation, 股债相关性, correlation, 相关性, beta, regression slope, 回归系数, risk appetite, 风险偏好, regime, treasury yield, 国债收益率, index return, 指数涨跌幅, asset allocation, 大类资产配置
 
 
@@ -110,11 +112,11 @@ CREATE TABLE IF NOT EXISTS analysis.debt_stock_bond_seesaw (
     beta_30y_60               NUMERIC(10,6),
     beta_30y_120              NUMERIC(10,6),
 
-    -- expanding corr since the index's first row (>= 120 pairs)
-    exp_corr_1y               NUMERIC(8,6),
-    exp_corr_5y               NUMERIC(8,6),
-    exp_corr_10y              NUMERIC(8,6),
-    exp_corr_30y              NUMERIC(8,6),
+    -- the 5y cap window's corr (trailing 1260 rows, >= 630 pairs)
+    corr_1y_1260               NUMERIC(8,6),
+    corr_5y_1260               NUMERIC(8,6),
+    corr_10y_1260              NUMERIC(8,6),
+    corr_30y_1260              NUMERIC(8,6),
 
     -- corr inside the calendar year through the row (>= 20 pairs)
     ytd_corr_1y               NUMERIC(8,6),
@@ -128,7 +130,7 @@ CREATE TABLE IF NOT EXISTS analysis.debt_stock_bond_seesaw (
 CREATE INDEX IF NOT EXISTS idx_debt_stock_bond_seesaw_date
     ON analysis.debt_stock_bond_seesaw (date);
 
-COMMENT ON TABLE  analysis.debt_stock_bond_seesaw IS 'Stock-bond see-saw (股债跷跷板) per index per trading day: the same-day relation between the index return and the ChinaBond treasury yield change (1Y / 5Y / 10Y / 30Y) — rolling Pearson correlations and regression betas over the trailing 20 / 60 / 120 rows, the expanding correlation since the index''s first row, and the calendar-year (year-to-date) correlation. POSITIVE correlation = the see-saw (stocks up → yields up → bonds down); NEGATIVE = stocks and bonds rallying together. Built nightly for every index code (the pipeline''s passed --codes scope, the sec_type''s universe — the 10 study indices before 2026-11-29); --code builds one index on demand from the Stock-Bond See-Saw page. Built by analysis.debt_analytics; all INSERTs in Python per project rule.';
+COMMENT ON TABLE  analysis.debt_stock_bond_seesaw IS 'Stock-bond see-saw (股债跷跷板) per index per trading day: the same-day relation between the index return and the ChinaBond treasury yield change (1Y / 5Y / 10Y / 30Y) — rolling Pearson correlations and regression betas over the trailing 20 / 60 / 120 rows, the correlation over the trailing 1260-row (5y lookback cap) window, and the calendar-year (year-to-date) correlation. POSITIVE correlation = the see-saw (stocks up → yields up → bonds down); NEGATIVE = stocks and bonds rallying together. Built nightly for every index code (the pipeline''s passed --codes scope, the sec_type''s universe — the 10 study indices before 2026-11-29); --code builds one index on demand from the Stock-Bond See-Saw page. Built by analysis.debt_analytics; all INSERTs in Python per project rule.';
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.code       IS 'Index code (stats.index_identity.code) — any index of the nightly run''s scope (every index code since 2026-11-29) or one built on demand (--code).';
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.date       IS 'Trading date (one row per index per day where both the index close and the 10Y CGB yield are published).';
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.close      IS 'Index close on the date (stats.index_basic_stats.close).';
@@ -165,10 +167,10 @@ COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.beta_10y_120 IS 'Rolling regre
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.beta_30y_20  IS 'Rolling regression slope of dy_30y_bp on ret_pct over the trailing 20 rows: bp of 30Y yield change per 1% of index return.';
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.beta_30y_60  IS 'Rolling regression slope of dy_30y_bp on ret_pct over the trailing 60 rows: bp of 30Y yield change per 1% of index return.';
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.beta_30y_120 IS 'Rolling regression slope of dy_30y_bp on ret_pct over the trailing 120 rows: bp of 30Y yield change per 1% of index return.';
-COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.exp_corr_1y  IS 'EXPANDING Pearson corr of (ret_pct, dy_1y_bp) since the index''s first row through the date, >= 120 pairs — the "since 2020" reading in point-in-time form.';
-COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.exp_corr_5y  IS 'EXPANDING Pearson corr of (ret_pct, dy_5y_bp) since the index''s first row through the date, >= 120 pairs.';
-COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.exp_corr_10y IS 'EXPANDING Pearson corr of (ret_pct, dy_10y_bp) since the index''s first row through the date, >= 120 pairs — the full-sample headline (+0.21 for 上证指数 at the 2026-11-29 study; it drifts as history extends).';
-COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.exp_corr_30y IS 'EXPANDING Pearson corr of (ret_pct, dy_30y_bp) since the index''s first row through the date, >= 120 pairs.';
+COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.corr_1y_1260  IS 'Pearson corr of (ret_pct, dy_1y_bp) over the trailing 1260 rows (5y lookback cap, 2026-12-15) ending at the date, >= 630 pairs — the "since 2020" reading in point-in-time form.';
+COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.corr_5y_1260  IS 'Pearson corr of (ret_pct, dy_5y_bp) over the trailing 1260 rows (5y lookback cap, 2026-12-15) ending at the date, >= 630 pairs.';
+COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.corr_10y_1260 IS 'Pearson corr of (ret_pct, dy_10y_bp) over the trailing 1260 rows (5y lookback cap, 2026-12-15) ending at the date, >= 630 pairs — the full-sample headline (+0.21 for 上证指数 at the 2026-11-29 study; it drifts as history extends).';
+COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.corr_30y_1260 IS 'Pearson corr of (ret_pct, dy_30y_bp) over the trailing 1260 rows (5y lookback cap, 2026-12-15) ending at the date, >= 630 pairs.';
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.ytd_corr_1y  IS 'Pearson corr of (ret_pct, dy_1y_bp) inside the CALENDAR YEAR through the date (reset every January), >= 20 pairs. A year''s last row carries its full-year value; the current year''s is year-to-date.';
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.ytd_corr_5y  IS 'Pearson corr of (ret_pct, dy_5y_bp) inside the calendar year through the date, >= 20 pairs (a year''s last row = the full-year value).';
 COMMENT ON COLUMN analysis.debt_stock_bond_seesaw.ytd_corr_10y IS 'Pearson corr of (ret_pct, dy_10y_bp) inside the calendar year through the date, >= 20 pairs (a year''s last row = the full-year value) — the per-year regime reading (strong in 2020 / 2023-2025, near zero in 2021-22 and 2026 YTD for the study indices).';

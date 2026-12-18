@@ -7,6 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 
+from _common.lookback import MAX_LOOKBACK
+
 # --- output tables (database/sql/analysis/macro_*.sql) ---------------------
 OVERNIGHT_PASSTHROUGH_TABLE = "analysis.macro_overnight_passthrough"
 MARKET_REGIME_TABLE = "analysis.macro_market_regime"
@@ -52,28 +54,30 @@ US_TREASURY_SERIES: dict[str, str] = {
 PASSTHROUGH_HEADLINE: str = "spx"
 PASSTHROUGH_DRIVERS: tuple[str, ...] = ("spx", "ixic", "dxy", "gc", "btc")
 PASSTHROUGH_YIELD_DRIVERS: tuple[str, ...] = ("us10",)
-# The drivers whose expanding corr with the index day return rides the
-# per-index table (the S&P 500 has its own columns).
+# The drivers whose 5y-cap-window corr with the index day return rides
+# the per-index table (the S&P 500 has its own columns).
 PASSTHROUGH_EXPANDING_DRIVERS: tuple[str, ...] = ("ixic", "dxy", "us10", "gc", "btc")
-# Rolling windows in the index's own rows; a rolling window needs half
-# its pairs, the expanding corr PASSTHROUGH_MIN_EXPANDING pairs, a
-# calendar year's YTD corr PASSTHROUGH_MIN_YTD pairs.
+# Rolling windows in the index's own rows — the short ladder plus the
+# 5y lookback cap window (2026-12-15; the long corr used to be EXPANDING
+# since the index's first row, >= PASSTHROUGH_MIN_EXPANDING = 120 pairs).
+# A rolling window needs half its pairs, a calendar year's YTD corr
+# PASSTHROUGH_MIN_YTD pairs.
 PASSTHROUGH_WINDOWS: tuple[int, ...] = (60, 120, 250)
-PASSTHROUGH_MIN_EXPANDING: int = 120
+PASSTHROUGH_CAP_WINDOW: int = MAX_LOOKBACK.rows
 PASSTHROUGH_MIN_YTD: int = 20
 
 # --- the 2s10s curve lead (per index) ---------------------------------------
 # The 2s10s term spread's series key (US_TREASURY_SERIES) and the
 # trailing CURVE_LEAD_CHANGE_ROWS change of it,
 # against the index return over the CURVE_LEAD_HORIZON rows after the
-# change is 20 rows old (closed windows only): trailing
-# CURVE_LEAD_WINDOW rows (>= half the pairs) and expanding (>=
-# CURVE_LEAD_MIN_EXPANDING pairs).
+# change is 20 rows old (closed windows only): trailing CURVE_LEAD_WINDOW
+# rows (>= half the pairs) and the 5y cap window (was EXPANDING, >=
+# CURVE_LEAD_MIN_EXPANDING = 250 pairs).
 CURVE_LEAD_SERIES: str = "d2s10s"
 CURVE_LEAD_CHANGE_ROWS: int = 20
 CURVE_LEAD_HORIZON: int = 20
 CURVE_LEAD_WINDOW: int = 250
-CURVE_LEAD_MIN_EXPANDING: int = 250
+CURVE_LEAD_CAP_WINDOW: int = MAX_LOOKBACK.rows
 
 # --- the market daily table (per ChinaBond curve date) ----------------------
 # The overnight drivers carried on each market day.
@@ -126,7 +130,7 @@ class MacroAnalyticsConfig:
     passthrough_yield_drivers: tuple[str, ...] = PASSTHROUGH_YIELD_DRIVERS
     passthrough_expanding_drivers: tuple[str, ...] = PASSTHROUGH_EXPANDING_DRIVERS
     passthrough_windows: tuple[int, ...] = PASSTHROUGH_WINDOWS
-    passthrough_min_expanding: int = PASSTHROUGH_MIN_EXPANDING
+    passthrough_cap_window: int = PASSTHROUGH_CAP_WINDOW
     passthrough_min_ytd: int = PASSTHROUGH_MIN_YTD
 
     # --- 2s10s curve lead ------------------------------------------------
@@ -134,7 +138,7 @@ class MacroAnalyticsConfig:
     curve_lead_change_rows: int = CURVE_LEAD_CHANGE_ROWS
     curve_lead_horizon: int = CURVE_LEAD_HORIZON
     curve_lead_window: int = CURVE_LEAD_WINDOW
-    curve_lead_min_expanding: int = CURVE_LEAD_MIN_EXPANDING
+    curve_lead_cap_window: int = CURVE_LEAD_CAP_WINDOW
 
     # --- market daily ----------------------------------------------------
     market_daily_drivers: tuple[str, ...] = MARKET_DAILY_DRIVERS

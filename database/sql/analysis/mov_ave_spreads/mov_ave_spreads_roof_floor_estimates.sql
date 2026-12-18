@@ -132,3 +132,33 @@ COMMENT ON COLUMN analysis.mov_ave_spreads_roof_floor_estimates.today_close IS '
 COMMENT ON COLUMN analysis.mov_ave_spreads_roof_floor_estimates.roof_estimate IS 'The estimated RESISTANCE (roof) price level at `date` under this row''s method — see the method codes in the table comment. NULL when the method cannot determine a level for this window (e.g. trendline with no 2nd anchor, channel with < 3 valid closes).';
 COMMENT ON COLUMN analysis.mov_ave_spreads_roof_floor_estimates.floor_estimate IS 'The estimated SUPPORT (floor) price level at `date` under this row''s method — see the method codes in the table comment. NULL when the method cannot determine a level for this window.';
 COMMENT ON COLUMN analysis.mov_ave_spreads_roof_floor_estimates.is_recently_breached IS 'Level-breach state of the estimate LINE AS IT STOOD 5 trading days ago: TRUE when ALL of the row''s LAST 5 trading days (the span ending at `date`, inclusive) closed BEYOND that fixed d−5 level — roof side: today_close > the same (code, period, method) row''s roof_estimate 5 trading days earlier on every one of the 5 days, OR floor side: today_close < that floor_estimate on every one of the 5 days. FALSE (the default) otherwise: fewer than 5 rows of history for the code, a NULL d−5 level (no line to breach), or any non-breach day inside the span. The span is measured against the FIXED d−5 level — not the daily-moving estimate — so a rolling line that merely tracks price does not self-breach; a TRUE row marks a persistent 5-day breakout beyond (roof) / breakdown below (floor) the level as it stood when the span began.';
+
+-- Per-partition autovacuum/analyze tuning: the defaults (vacuum_scale_factor
+-- 0.2, analyze 0.1) on ~10M-row partitions mean autovacuum fires only after
+-- millions of changed rows — the daily COPY delta (~200K stock + 76K etf +
+-- 19K index rows/day) NEVER reaches it, so every partition shows
+-- last_autovacuum/last_autoanalyze = NULL with n_live_tup stale by orders of
+-- magnitude, the visibility map stays dirty (index-only scans degrade to
+-- heap fetches — the rf_break covering-index reads and the date-scan
+-- planners), and the planner works from garbage row counts (the slow-SQL
+-- audit 2026-12-14). 0.02/0.01 of a ~10M-row partition ≈ one trading day of
+-- deltas, with row floors so young partitions still collect.
+DO $$
+DECLARE part text;
+BEGIN
+  FOR part IN
+    SELECT c.relname FROM pg_inherits i
+    JOIN pg_class c ON c.oid = i.inhrelid
+    JOIN pg_class p ON p.oid = i.inhparent
+    JOIN pg_namespace n ON n.oid = p.relnamespace
+    WHERE n.nspname = 'analysis'
+      AND p.relname = 'mov_ave_spreads_roof_floor_estimates'
+  LOOP
+    EXECUTE format(
+      'ALTER TABLE analysis.%I SET (autovacuum_vacuum_scale_factor = 0.02,
+                                    autovacuum_vacuum_threshold = 50000,
+                                    autovacuum_analyze_scale_factor = 0.01,
+                                    autovacuum_analyze_threshold = 10000)',
+      part);
+  END LOOP;
+END $$;

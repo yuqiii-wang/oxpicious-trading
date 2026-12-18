@@ -42,7 +42,7 @@ function toBasis(raw: string | null): NewsTopicBasis | null {
 /** The topic's display name for a response header: the industry's
  *  stats.sec_classification label (one small query), else the kw_market
  *  / kw_theme label from the label-code mirror. */
-async function topicName(ref: TopicRef): Promise<string> {
+export async function topicName(ref: TopicRef): Promise<string> {
   let industryLabel: string | null = null;
   if (ref.topic_kind === NEWS_TOPIC_KIND.industry) {
     const rows = await querySqlView<{ label: string | null }>(

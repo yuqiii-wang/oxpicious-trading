@@ -16,7 +16,8 @@
 --                             valuation_type / valuation_sub_type /
 --                             valuation_horizon / valuation_side /
 --                             risk_type / risk_sub_type / risk_horizon /
---                             risk_side / risk_target
+--                             risk_side / risk_target /
+--                             trend_regime_type / trend_regime_sub_type
 --    20_signal_detection      signal_type / signal_sub_type / action /
 --                             oracle_action / no_action_reason /
 --                             analysis_cache_kind /

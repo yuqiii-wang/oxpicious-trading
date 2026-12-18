@@ -31,7 +31,11 @@ export {
   TREND_TYPE_LABELS,
   TREND_ACCENTS,
   TREND_SHADES,
+  TREND_SPAN_FILTERS,
+  TREND_TOP_PCT_CUTOFF,
+  filterTrendSpans,
   type TrendSpansRecord,
+  type TrendSpanFilter,
   type TrendType,
 } from "./trendBands";
 

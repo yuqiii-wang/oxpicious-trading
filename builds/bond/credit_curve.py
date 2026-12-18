@@ -40,6 +40,7 @@ from _common.labels import (
     CREDIT_CURVE_CODE,
 )
 from builds._commons.row_emission import records_from_frame
+from builds.bond.chinabond_day import is_day_csv_name, read_day_csv_long
 from builds.bond.paths import CHINABOND_DIR
 
 import logging
@@ -57,6 +58,11 @@ TREASURY_PREFIX = "chinabond_bzqx_treasury_bond"
 # under the WRONG curve code). The parse is exact: strip the fixed prefix,
 # the label is everything before the final _YYYY.
 RE_CREDIT_CSV = re.compile(r"^chinabond_bzqx_([a-z0-9_]+)_(\d{4})\.csv$")
+# The DAY-file twin (user-directed 2026-12-17 deep-history crawl — the year
+# export serves only the current year, so 2018–2019 arrives per-date):
+# chinabond_bzqx_<credit_curve>_<YYYYMMDD>.csv — same label parse, the
+# suffix is the session date.
+RE_CREDIT_DAY_CSV = re.compile(r"^chinabond_bzqx_([a-z0-9_]+)_(\d{8})\.csv$")
 
 # Legacy 标准期限说明 token shapes found in the older year files (2020-2022
 # era; full inventory over all 91 source CSVs 2026-11-28) → the canonical
@@ -75,9 +81,21 @@ TENOR_ALIASES: dict[str, str] = {
 
 
 def parse_credit_csv_name(basename: str) -> tuple[str, int] | None:
-    """`chinabond_bzqx_<label>_<YYYY>.csv` → (label, year), else None."""
+    """`chinabond_bzqx_<label>_<YYYY>.csv` → (label, year), else None.
+
+    The DAY-file twin (`..._<YYYYMMDD>.csv`, the deep-history crawl's
+    per-date files) parses the same way — the label is what every caller
+    keys on; the year comes from the date's year."""
     m = RE_CREDIT_CSV.match(basename)
-    return (m.group(1), int(m.group(2))) if m else None
+    if m:
+        return (m.group(1), int(m.group(2)))
+    m = RE_CREDIT_DAY_CSV.match(basename)
+    if m:
+        try:
+            return (m.group(1), int(m.group(2)[:4]))
+        except ValueError:
+            return None
+    return None
 
 # The real DataFrame ctor — under cudf.pandas the proxy ctor cannot take
 # raw host ndarrays; `_fsproxy_slow` is the unwrapped class (missing when
@@ -170,11 +188,19 @@ class CreditCurveBuilder:
         unmapped tokens (a token outside the registered vocabulary) drop the
         row — the vocabulary IS the verified site union, so an unknown token
         means the site changed and the row must not silently mis-tenor.
+
+        The DAY-file schema (user-directed 2026-12-17 deep-history crawl)
+        normalizes to the same three columns before this tail runs —
+        date from the filename, tokens from the numeric 标准期限(年)
+        (builds.bond.chinabond_day).
         """
-        try:
-            df = read_build_csv(path, dtype={"日期": str, "标准期限说明": str})
-        except Exception:
-            return None
+        if is_day_csv_name(os.path.basename(path)):
+            df = read_day_csv_long(path)
+        else:
+            try:
+                df = read_build_csv(path, dtype={"日期": str, "标准期限说明": str})
+            except Exception:
+                return None
         if df is None or len(df) == 0:
             return None
         needed = ["日期", "标准期限说明", "收益率(%)"]
@@ -322,6 +348,17 @@ class CreditCurveBuilder:
         if not credit_chunks:
             return pd.DataFrame()
         credit = _real_concat(credit_chunks, ignore_index=True)
+        # Cross-FILE dedupe (keep LAST — the same rule the per-file pivot's
+        # aggfunc='last' applies within one file): the site's year endpoint
+        # answers out-of-range years with the CURRENT year's workbook
+        # (2026-12-15: year=2018/2019 each returned 2026 rows, so three
+        # yearly files carried the same dates), and the batch write path
+        # assumes one row per (date, credit_curve, tenor) — a duplicate
+        # violates pk_debt_credit_curve mid-COPY. Files are sorted paths,
+        # so keep='last' is the newest-named file's row.
+        credit = credit.drop_duplicates(
+            subset=["date", "credit_curve", "tenor"], keep="last",
+        ).reset_index(drop=True)
 
         treas_chunks = []
         for path in treasury_files:
@@ -331,6 +368,14 @@ class CreditCurveBuilder:
             treas_chunks.append(self._pivot_to_long(tchunk))
         if treas_chunks:
             treas = _real_concat(treas_chunks, ignore_index=True)
+            # Same cross-file dedupe as the credit side — the treasury
+            # yearly files ride the same endpoint (2026-12-15: the 2018/
+            # 2019 treasury files came back carrying 2026 rows), and a
+            # duplicate (date, tenor) right key would MULTIPLY the merge's
+            # left rows.
+            treas = treas.drop_duplicates(
+                subset=["date", "tenor"], keep="last",
+            ).reset_index(drop=True)
             treas = treas.rename(columns={"yield_pct": "treasury_yield"})
             credit = credit.merge(treas, on=["date", "tenor"], how="left")
             credit["spread_pct"] = credit["yield_pct"] - credit["treasury_yield"]

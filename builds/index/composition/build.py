@@ -312,6 +312,58 @@ def _build_rows_from_df(combined: pd.DataFrame, label: str,
     return rows
 
 
+async def archive_recompute_pairs(conn, all_rows: list, *, logger,
+                                  label: str = "index composition") -> set:
+    """The --archive comparison for the index composition family
+    (user-directed 2026-12-16): the caller's FULL source rows (both trees,
+    no missing-pair filter) are compared against stats.sec_composition at
+    the (snapshot_date, code, stock_code) grain — every constituent row
+    missing from the DB anywhere in history plus every stored row whose
+    weight_pct diverged (the table stores per-constituent weights, so the
+    key/value contract follows the DDL's (code, snapshot_date, rank) PK via
+    the stock-level natural key) — and the RECOMPUTE pairs (missing ∪
+    divergent, collapsed to the writer's (code, snapshot_date) pair grain)
+    are returned. db-only rows are reported by the plan, never deleted.
+
+    An empty set is the plan's no-op. ``conn`` is the task's own-target
+    write connection (the comparison's target fetch rides it).
+    """
+    if not all_rows:
+        logger.info(f"    [{label}] no source rows — nothing to compare")
+        return set()
+
+    from _common.archive_compare import (
+        ArchiveComparison, CallableSourceAdapter,
+    )
+
+    frame = pd.DataFrame(all_rows)
+    comparison = ArchiveComparison(
+        source=CallableSourceAdapter(
+            loader=lambda: frame,
+            key_cols=("snapshot_date", "code", "stock_code"),
+            date_col="snapshot_date",
+            value_cols=("weight_pct",),
+            label=f"{label} closeweight CSVs (full history)",
+        ),
+        target_table="stats.sec_composition",
+        conn=conn,
+        logger=logger,
+    )
+    plan = await comparison.run()
+    if plan.is_noop:
+        logger.info(f"    [{label}] archive plan is a no-op — "
+                    "stats.sec_composition matches the source")
+        return set()
+    pairs = {
+        (code, d)
+        for code, dates in comparison.missing_dates_by_scope().items()
+        for d in dates
+    }
+    logger.info(f"    [{label}] archive plan: {len(pairs):,} (code, "
+                f"snapshot_date) pair(s) to recompute")
+    return pairs
+
+
 async def build_index_composition_rows(conn=None, force: bool = False,
                                        code_filter: Optional[str] = None,
                                        forced_date: Optional[datetime.date] = None) -> list:

@@ -33,6 +33,20 @@ Fail-soft by contract: any per-image failure (download, gate read, OCR)
 leaves the content unmodified and counts into the stats — the build
 never fails on this phase (the host being down warns once, like the jev
 digestion side task).
+
+Stage shape (2026-12-14, the batch study ``temp_scripts/
+text_gpu_study/jev_ocr``): images, not rows, are the unit of
+concurrency — a gate pool keeps the jev lane's queue fed, an OCR lead
+lets the gate read ahead while OCR is busy, and an OCR pool holds
+exactly the ocr lane's session capacity (4), so the gate of the next
+images overlaps the OCR of the previous ones. Neither lane's BATCH mode
+is the lever here: OCR's continuous session already decodes 4 images
+together (2.6x), and the jev gate is kept a single-item read (see
+``ImageTextConfig``). ACROSS runs the stage is incremental through
+``NewsImageStore`` (``text.news_images``): a settled image skips the
+gate and the OCR and its fence rebuilds from the stored reading — the
+nightly stage's ~7.5 minutes of re-OCR collapse to the seconds the
+changed images need.
 """
 from __future__ import annotations
 
@@ -45,11 +59,14 @@ import json
 import logging
 import re
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from PIL import Image
 from pydantic import BaseModel, Field, ValidationError, field_validator
+
+from _common.labels import NEWS_IMAGE_STATE_CODE
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +207,16 @@ class ChartComprehension(BaseModel):
         return value if value in allowed else "mixed"
 
 
+class ImageReading(BaseModel):
+    """What one image's read produced, before it is tied to any row —
+    shared by every row that carries the same bytes (see
+    ``NewsImageTextEnricher._block_for``): a text screenshot's
+    transcription, or a stats chart's comprehension."""
+
+    text: Optional[OcrReading] = None
+    chart: Optional[ChartComprehension] = None
+
+
 def parse_chart_comprehension(text: str) -> Optional[ChartComprehension]:
     """The LLM answer → ChartComprehension, the news_digestions
     strict-JSON recipe: strip ``` fences, take the outermost {...}
@@ -209,7 +236,22 @@ def parse_chart_comprehension(text: str) -> Optional[ChartComprehension]:
 
 
 class ImageTextConfig(BaseModel):
-    """Typed knobs of the image → text enrichment."""
+    """Typed knobs of the image → text enrichment.
+
+    Two things here are deliberately NOT batched (the 2026-12-14 batch
+    study, ``temp_scripts/text_gpu_study/jev_ocr``):
+
+    * OCR stays ONE image per request.  One request carrying several
+      images is one static batch in which every image waits for the
+      longest and none joins a running decode: 1.43x against 2.04-2.62x
+      for the same images sent as concurrent single-image requests into
+      the lane's continuous session.
+    * The jev gate stays a single-item read (the host's
+      ``systemone.max_batch = 1``).  Its two vision forwards over a
+      4-5 MP screenshot are compute-bound, so batching buys them
+      nothing measured, and a batched forward is not bit-identical —
+      the gate's 0.60 / 0.50 floors were calibrated on single reads.
+    """
 
     gate_threshold: float = Field(
         default=0.6, ge=0.0, le=1.0,
@@ -234,10 +276,36 @@ class ImageTextConfig(BaseModel):
         "minutes under the host's 8192-token ceiling; the 2026-11-21 "
         "backfill measured 25 timeouts at 120s, zero at 300s.")
     download_timeout_s: float = Field(default=20.0, gt=0.0)
-    concurrency: int = Field(
+    gate_concurrency: int = Field(
+        default=8, ge=1,
+        description="Images in flight in the GATE phase (download + the "
+        "jev read). The host runs the jev lane one forward at a time, so "
+        "this does not speed a read up — it keeps that lane's queue fed "
+        "while other images sit in OCR (the 2026-12-14 batch study: with "
+        "the old 4-row pool all four slots sat in OCR together and the "
+        "gate idled through 459 s of a 601 s stage). A gated image keeps "
+        "its slot only until it holds an OCR lead permit "
+        "(``ocr_lead``).")
+    ocr_concurrency: int = Field(
         default=4, ge=1,
-        description="Rows processed concurrently (the model hosts "
-        "serialize behind their own locks anyway).")
+        description="Second-stage reads in flight — OCR, plus the rare "
+        "cloud chart comprehension. 4 is the host ocr lane's max_batch: "
+        "its continuous session decodes up to 4 images together at 2.6x "
+        "the one-by-one throughput (measured 2026-12-14 on real "
+        "screenshots: 117 s -> 45 s for 8). More OCR requests than this "
+        "only queue behind the session; fewer leave the lane under-filled.")
+    ocr_lead: int = Field(
+        default=16, ge=1,
+        description="Gated images (text or chart) that may WAIT for an "
+        "OCR slot at most. A gated image takes a lead permit before it "
+        "gives its gate slot back, so this is how far the gate may run "
+        "ahead of the OCR lane: while the 4 OCR slots are busy the gate "
+        "keeps reading the next images through its free slots and queues "
+        "their screenshots here, instead of stalling until an OCR slot "
+        "frees. (The 2026-12-14 verification run, with the lead equal to "
+        "the gate pool: the gate stalled 30-50 s at a stretch whenever "
+        "all eight slots held gated screenshots, and OCR then ran short "
+        "of work.) Only downloaded bytes wait — at most 16 MiB each.")
     max_images_per_content: int = Field(
         default=4, ge=1,
         description="At most this many images embedded per content "
@@ -274,18 +342,124 @@ class ImageTextConfig(BaseModel):
         "on any side is an icon/thumbnail/sticker — skipped.")
 
 
+class ImagePools:
+    """The image stage's three bounds, built from ``ImageTextConfig``:
+
+    * ``gate``  — images in flight in the gate phase (download + read);
+    * ``lead``  — gated images waiting for an OCR slot at most (how far
+      the gate may run ahead of the OCR lane);
+    * ``ocr``   — second-stage reads in flight (the host ocr lane's
+      session capacity).
+
+    One instance per ``enrich_rows`` call, shared by every row."""
+
+    def __init__(self, config: ImageTextConfig) -> None:
+        self.gate = asyncio.Semaphore(max(1, config.gate_concurrency))
+        self.lead = asyncio.Semaphore(max(1, config.ocr_lead))
+        self.ocr = asyncio.Semaphore(max(1, config.ocr_concurrency))
+
+
+class NewsImageStore:
+    """``text.news_images`` — the image stage's cross-run memory.
+
+    One row per DISTINCT image, keyed by sha256 of the BYTES (gov.cn
+    serves one poster under many URLs — 2026-12-14: 221 candidates were
+    169 distinct images). ``is_ocr_done`` carries the settled outcome
+    (the ``news_image_state`` code) and ``reading`` the payload a later
+    run rebuilds a row's fence from — a NEW article arriving after its
+    image was read still gets its block, with its own anchor URL (the
+    blocks are per row, the readings per image). ``enrich_rows`` loads
+    the table once at its start and flushes the newly settled images as
+    ONE upsert at its end. A FAILED read records NOTHING — a transient
+    host outage, a failed download or a failed cloud chart
+    comprehension retries on the next run, the same contract as the
+    in-run sha cache, which never caches failures either.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+        #: sha → (state code, reading payload dict-or-None); payload is
+        #: the OcrReading / ChartComprehension dump for the two done
+        #: states, None for gate_other / ocr_unusable
+        self._settled: Dict[str, Tuple[int, Optional[Dict[str, Any]]]] = {}
+        self._new_rows: List[Dict[str, Any]] = []
+
+    async def load(self) -> int:
+        """Every settled image so far (the table is small — ~60 rows a
+        night at most). Returns the loaded count."""
+        rows = await self._conn.fetch(
+            "SELECT sha256, is_ocr_done, reading FROM text.news_images")
+        self._settled = {
+            row["sha256"]: (int(row["is_ocr_done"]),
+                            self._payload(row["reading"]))
+            for row in rows}
+        return len(self._settled)
+
+    @staticmethod
+    def _payload(raw: Any) -> Optional[Dict[str, Any]]:
+        """The JSONB cell → dict (asyncpg hands the raw string back;
+        the writer side is ``json.dumps`` — the codec takes strings
+        only, a dict input is a DataError)."""
+        if raw is None:
+            return None
+        return raw if isinstance(raw, dict) else json.loads(raw)
+
+    def settled(self, sha: str
+                ) -> Optional[Tuple[int, Optional[Dict[str, Any]]]]:
+        """(state code, reading payload) for these bytes, or None when
+        the stage must read them (absent = never settled)."""
+        return self._settled.get(sha)
+
+    def record(self, sha: str, state_label: str, first_url: str,
+               verdict: Dict[str, float],
+               payload: Optional[Dict[str, Any]]) -> None:
+        """One freshly settled image (buffered; ``flush`` writes)."""
+        self._new_rows.append({
+            "sha256": sha,
+            "is_ocr_done": NEWS_IMAGE_STATE_CODE[state_label],
+            "first_url": first_url,
+            "verdict": json.dumps(verdict),
+            "reading": None if payload is None else json.dumps(payload),
+            "updated_at": datetime.now(timezone.utc),
+        })
+
+    async def flush(self) -> int:
+        """The buffered rows as ONE upsert (idempotent — a re-read of
+        the same bytes overwrites with the fresh reading). Returns the
+        upserted count."""
+        if not self._new_rows:
+            return 0
+        from _common.build_commons import bulk_upsert_async
+
+        rows, self._new_rows = self._new_rows, []
+        return await bulk_upsert_async(self._conn, "text.news_images",
+                                       rows, key_columns=["sha256"])
+
+
 class NewsImageTextEnricher:
     """Content images → jev gate → OCR → the ````ocr fenced block.
 
     One instance per build run: the sha256 cache spans the run's rows
     (the same bytes gate/OCR once), the counters reset per enrich_rows
     call (asyncio increments them synchronously — no preemption between
-    awaits, no lock needed).
+    awaits, no lock needed). What is shared between rows is each image's
+    READ, never its block: a row builds its block from the shared
+    reading with its own URL (``_block_for``). Images — not rows — are
+    the unit of concurrency: every image of every row flows gate → OCR
+    through the stage's three bounds (``ImagePools``), so the jev gate
+    of the next images overlaps the OCR of the previous ones instead of
+    waiting for a row slot (see ``enrich_rows``).
     """
 
     def __init__(self, config: Optional[ImageTextConfig] = None):
         self.config = config or ImageTextConfig()
-        self._seen_sha: Dict[str, Optional[str]] = {}
+        #: each image's read by sha — None for a gate-no / unusable /
+        #: failed read; the same bytes are read once per run
+        self._seen_sha: Dict[str, Optional[ImageReading]] = {}
+        #: the gate+OCR read in flight per sha — the first caller of a
+        #: not-yet-seen image runs it, every later caller awaits the same
+        #: task (rows and images no longer wait on each other)
+        self._reading: Dict[str, asyncio.Task[Optional[ImageReading]]] = {}
         self.counters: Dict[str, int] = defaultdict(int)
 
     # ------------------------------------------------------- extraction
@@ -521,11 +695,10 @@ class NewsImageTextEnricher:
             return None
         return f"data:image/{mime};base64,{encoded}"
 
-    async def _chart_block(self, ref: ImageRef, raw: bytes
-                           ) -> Optional[str]:
-        """A chart-kind image → the fenced comprehension block (info
-        string gains the ``chart`` kind token, body is the JSON); None
-        (anchor kept) when comprehension is off/failed/too slow."""
+    async def _comprehend_chart(self, ref: ImageRef, raw: bytes
+                                ) -> Optional[ChartComprehension]:
+        """A chart-kind image → the cloud comprehension; None (anchor
+        kept) when comprehension is off/failed/too slow."""
         if not self.config.comprehension_enabled:
             return None
         try:
@@ -547,14 +720,40 @@ class NewsImageTextEnricher:
             self.counters["comprehension_failed"] += 1
             return None
         self.counters["charts"] += 1
-        body = comprehension.model_dump_json(exclude_none=True)
-        return f"{FENCE_OPEN} {ref.url} chart\n{body}\n{FENCE_CLOSE}"
+        return comprehension
 
-    async def _process_image(self, ref: ImageRef) -> Optional[str]:
-        """One image → the fenced block, or None (gate no / any
-        failure — the anchor stays). Raises nothing."""
+    def _block_for(self, ref: ImageRef, reading: ImageReading) -> str:
+        """The fenced block of one image AS THIS ROW CARRIES IT: the
+        row's own anchor URL rides the info string, whichever row's
+        call read the image. Several rows often carry one image under
+        different URLs (2026-12-14: 17 rows over four gov.cn posters,
+        byte-identical) — the reading is shared, the block is not, so
+        the content of a row never depends on which copy reached the
+        gate first (a race under the stage's concurrency). The chart
+        block's info string gains the ``chart`` kind token, its body is
+        the comprehension JSON."""
+        if reading.chart is not None:
+            return (f"{FENCE_OPEN} {ref.url} chart\n"
+                    f"{reading.chart.model_dump_json(exclude_none=True)}\n"
+                    f"{FENCE_CLOSE}")
+        assert reading.text is not None
+        return self._build_block(ref, reading.text)
+
+    async def _process_image(self, ref: ImageRef,
+                             pools: ImagePools,
+                             store: Optional[NewsImageStore] = None
+                             ) -> Optional[str]:
+        """One image AS THIS ROW CARRIES IT → the fenced block (the
+        row's own URL in it), or None (gate no / any failure — the
+        anchor stays). Raises nothing. The download shares the gate
+        pool's bound; the read itself is one task per sha (see
+        ``_read_image``) that every caller of the same bytes awaits,
+        and each caller builds its own block from the shared reading.
+        Bytes the store already settled skip the reads entirely — the
+        block rebuilds from the stored reading."""
         try:
-            raw = await asyncio.to_thread(self._download_sync, ref.url)
+            async with pools.gate:
+                raw = await asyncio.to_thread(self._download_sync, ref.url)
         except Exception as exc:  # noqa: BLE001 — per-image fail-soft
             self.counters["failed"] += 1
             logger.warning("    [image-text] download failed %s: %s: %s",
@@ -562,40 +761,118 @@ class NewsImageTextEnricher:
             return None
         sha = hashlib.sha256(raw).hexdigest()
         if sha in self._seen_sha:
-            return self._seen_sha[sha]
-        block: Optional[str] = None
+            seen = self._seen_sha[sha]
+            return None if seen is None else self._block_for(ref, seen)
+        if store is not None:
+            hit = store.settled(sha)
+            if hit is not None:
+                # settled on an earlier run — no gate, no OCR: the
+                # fence rebuilds from the stored reading (None stays
+                # None: gate-other / unusable keep their anchor)
+                state_code, payload = hit
+                self.counters["store_hits"] += 1
+                reading = self._store_reading(state_code, payload)
+                self._seen_sha[sha] = reading
+                return None if reading is None else self._block_for(ref, reading)
+        task = self._reading.get(sha)
+        if task is None:
+            task = asyncio.ensure_future(
+                self._read_image(ref, raw, sha, pools, store))
+            self._reading[sha] = task
+        # shield: one caller going away must not cancel the read the
+        # other callers of these bytes are awaiting
+        reading = await asyncio.shield(task)
+        return None if reading is None else self._block_for(ref, reading)
+
+    def _store_reading(self, state_code: int,
+                       payload: Optional[Dict[str, Any]]
+                       ) -> Optional[ImageReading]:
+        """A stored image → the shared reading. None for the two
+        anchor-keeping states (gate_other / ocr_unusable — their
+        payload is None by construction); a done state validates its
+        payload back into the model it was dumped from."""
+        if payload is None:
+            return None
+        if state_code == NEWS_IMAGE_STATE_CODE["text_ocr_done"]:
+            return ImageReading(text=OcrReading.model_validate(payload))
+        if state_code == NEWS_IMAGE_STATE_CODE["chart_done"]:
+            return ImageReading(chart=ChartComprehension.model_validate(payload))
+        return None
+
+    async def _read_image(self, ref: ImageRef, raw: bytes, sha: str,
+                          pools: ImagePools,
+                          store: Optional[NewsImageStore] = None
+                          ) -> Optional[ImageReading]:
+        """The gate → OCR read of one not-yet-seen image → what the
+        image says (shared by every row carrying these bytes); the
+        FIRST caller of its sha runs it. Caches the reading by sha —
+        except a transient failure, which is never cached (a host outage
+        must not poison the dedupe for later rows) — and records it on
+        the store (``record`` buffers, ``flush`` upserts) when it
+        SETTLES: gate_other / unusable / a done read yes, a failed read
+        or a failed cloud comprehension no (the next run retries them).
+
+        The bounds are taken in order: gate slot → (gated images only)
+        OCR lead permit → OCR slot. A gated image takes its lead permit
+        BEFORE it gives its gate slot back, so the lead — not the gate
+        pool — is what bounds how far the gate runs ahead of the OCR
+        lane: while OCR is busy the gate keeps reading the next images
+        through its free slots."""
         try:
             self.counters["downloaded"] += 1
-            verdict = await asyncio.to_thread(self._gate_sync, raw, ref)
-            kind = self._classify_gate(verdict)
-            if kind == "other":
-                self.counters["gate_no"] += 1
-                logger.info("    [image-text] gate other (text=%.3f "
-                            "chart=%.3f) %s",
-                            verdict["text"], verdict["chart"], ref.url)
-                self._seen_sha[sha] = None
-                return None
-            if kind == "chart":
-                # stats chart → the cloud comprehension read; a failed
-                # comprehension keeps the anchor (no half-blocks).
-                self.counters["gate_chart"] += 1
-                block = await self._chart_block(ref, raw)
-                if block is None:
+            async with pools.gate:
+                verdict = await asyncio.to_thread(
+                    self._gate_sync, raw, ref)
+                kind = self._classify_gate(verdict)
+                if kind == "other":
+                    self.counters["gate_no"] += 1
+                    logger.info("    [image-text] gate other (text=%.3f "
+                                "chart=%.3f) %s",
+                                verdict["text"], verdict["chart"], ref.url)
+                    if store is not None:
+                        store.record(sha, "gate_other", ref.url, verdict, None)
                     self._seen_sha[sha] = None
                     return None
-                self.counters["blocks"] += 1
-                self._seen_sha[sha] = block
-                return block
-            self.counters["gate_yes"] += 1
-            reading = await asyncio.to_thread(self._ocr_sync, raw)
-            if not self._transcription_usable(reading.text):
-                self.counters["ocr_empty"] += 1
-                logger.info("    [image-text] unusable transcription %s",
-                            ref.url)
-                self._seen_sha[sha] = None
-                return None
+                chart = kind == "chart"
+                self.counters["gate_chart" if chart else "gate_yes"] += 1
+                await pools.lead.acquire()
+            result: Optional[ImageReading]
+            try:
+                # the second-stage read — OCR, or the cloud chart
+                # comprehension (a failed comprehension keeps the anchor:
+                # no half-blocks, and it records nothing — the next run
+                # retries it)
+                async with pools.ocr:
+                    if chart:
+                        comprehension = await self._comprehend_chart(ref, raw)
+                        if comprehension is None:
+                            self._seen_sha[sha] = None
+                            return None
+                        if store is not None:
+                            store.record(sha, "chart_done", ref.url, verdict,
+                                         comprehension.model_dump())
+                        result = ImageReading(chart=comprehension)
+                    else:
+                        ocr = await asyncio.to_thread(self._ocr_sync, raw)
+                        if not self._transcription_usable(ocr.text):
+                            self.counters["ocr_empty"] += 1
+                            logger.info(
+                                "    [image-text] unusable transcription %s",
+                                ref.url)
+                            if store is not None:
+                                store.record(sha, "ocr_unusable", ref.url,
+                                             verdict, None)
+                            self._seen_sha[sha] = None
+                            return None
+                        if store is not None:
+                            store.record(sha, "text_ocr_done", ref.url,
+                                         verdict, ocr.model_dump())
+                        result = ImageReading(text=ocr)
+            finally:
+                pools.lead.release()
             self.counters["blocks"] += 1
-            block = self._build_block(ref, reading)
+            self._seen_sha[sha] = result
+            return result
         except Exception as exc:  # noqa: BLE001 — per-image fail-soft
             self.counters["failed"] += 1
             logger.warning("    [image-text] read failed %s: %s: %s",
@@ -603,8 +880,8 @@ class NewsImageTextEnricher:
             # NOT cached by sha — a transient host outage must not
             # poison the dedupe for later rows.
             return None
-        self._seen_sha[sha] = block
-        return block
+        finally:
+            self._reading.pop(sha, None)
 
     def _transcription_usable(self, text: str) -> bool:
         """The junk guard: a real transcription carries a varied
@@ -665,36 +942,68 @@ class NewsImageTextEnricher:
         return lines
 
     # -------------------------------------------------------- enrichment
-    async def enrich_content(self, content: str) -> str:
+    async def enrich_content(self, content: str,
+                             pools: Optional[ImagePools] = None,
+                             store: Optional[NewsImageStore] = None) -> str:
         """One content string → enriched (parsed anchors removed, the
-        blocks appended) or unchanged. Fail-soft per image."""
+        blocks appended) or unchanged. Fail-soft per image. The images
+        of the content are read CONCURRENTLY through the stage's bounds
+        (a caller enriching many strings passes the same ``pools`` —
+        and the same ``store`` — to all of them, ``enrich_rows``); the
+        blocks still land in anchor order. A lone call gets its own
+        pools."""
         refs, skipped = self.extract_image_refs(content)
         self.counters["candidates"] += len(refs)
         self.counters["prefilter_skipped"] += skipped
         if not refs:
             return content
-        blocks: List[str] = []
-        parsed_spans: List[str] = []
-        for ref in refs[:self.config.max_images_per_content]:
-            block = await self._process_image(ref)
-            if block:
-                blocks.append(block)
-                parsed_spans.append(ref.span)
-        if not blocks:
+        if pools is None:
+            pools = ImagePools(self.config)
+        wanted = refs[:self.config.max_images_per_content]
+        blocks = await asyncio.gather(
+            *(self._process_image(ref, pools, store) for ref in wanted))
+        parsed_spans = [ref.span for ref, block in zip(wanted, blocks)
+                        if block]
+        if not parsed_spans:
             return content
+        blocks = [block for block in blocks if block]
         for span in parsed_spans:
             content = content.replace(span, "", 1)
         return content.rstrip() + "\n" + "\n".join(blocks)
 
     async def enrich_rows(self, rows: List[Dict[str, Any]],
-                          *, key: str = "content") -> Dict[str, int]:
+                          *, key: str = "content",
+                          store: Optional[NewsImageStore] = None
+                          ) -> Dict[str, int]:
         """Enrich the given rows in place (rows whose content carries
         images only). Returns the phase stats — counters reset per
-        call, the sha dedupe cache spans the run."""
+        call, the sha dedupe cache spans the run.
+
+        There is no row pool. Rows used to be taken 4 at a time with
+        each row reading its images one after the other, so whenever
+        the in-flight rows sat in OCR (about 20 s per screenshot) the
+        jev gate had nothing to do — 459 s of the 601 s stage of
+        2026-12-13/14. Every row now starts at once and its images flow
+        through ``ImagePools``: the gate pool keeps the jev lane's queue
+        fed, the OCR lead lets the gate read ahead while OCR is busy,
+        and the OCR pool holds exactly the ocr lane's session capacity.
+        A row is rewritten when its own images are done; rows finish in
+        any order (the output does not depend on it).
+
+        With a ``store`` (``NewsImageStore`` over text.news_images) the
+        stage is incremental ACROSS runs: the table loads once up
+        front, bytes it already settled skip the gate and the OCR
+        entirely (their fences rebuild from the stored reading — a
+        ``store_hits`` stat, and the remaining gate/OCR work is only
+        the images that changed), and the run's freshly settled images
+        flush as one upsert at the end."""
         stats = {"rows": len(rows), "rows_scanned": 0,
                  "rows_changed": 0}
         self.counters = defaultdict(int)
-        sem = asyncio.Semaphore(max(1, self.config.concurrency))
+        self._reading = {}
+        pools = ImagePools(self.config)
+        if store is not None:
+            stats["store_loaded"] = await store.load()
 
         async def run_one(row: Dict[str, Any]) -> None:
             content = row.get(key)
@@ -703,19 +1012,20 @@ class NewsImageTextEnricher:
             if "comment_img" not in content and "<img" not in content:
                 return  # fast reject — no image markup at all
             stats["rows_scanned"] += 1
-            async with sem:
-                try:
-                    enriched = await self.enrich_content(content)
-                except Exception as exc:  # noqa: BLE001 — fail-soft
-                    stats["rows_failed"] = stats.get("rows_failed", 0) + 1
-                    logger.warning("    [image-text] row enrichment "
-                                   "failed: %s: %s",
-                                   type(exc).__name__, exc)
-                    return
-                if enriched != content:
-                    row[key] = enriched
-                    stats["rows_changed"] += 1
+            try:
+                enriched = await self.enrich_content(content, pools, store)
+            except Exception as exc:  # noqa: BLE001 — fail-soft
+                stats["rows_failed"] = stats.get("rows_failed", 0) + 1
+                logger.warning("    [image-text] row enrichment "
+                               "failed: %s: %s",
+                               type(exc).__name__, exc)
+                return
+            if enriched != content:
+                row[key] = enriched
+                stats["rows_changed"] += 1
 
         await asyncio.gather(*(run_one(row) for row in rows))
+        if store is not None:
+            stats["store_saved"] = await store.flush()
         stats.update(self.counters)
         return dict(stats)

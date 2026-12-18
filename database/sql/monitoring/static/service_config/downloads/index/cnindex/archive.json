@@ -4,12 +4,12 @@
   "included_parallel_services": [],
   "excluded_parallel_services": [],
   "is_resident": false,
-  "freq": "daily",
-  "start_time": "17:00",
+  "freq": "once",
   "dependent_prev_task": [],
-  "priority": 170,
-  "schedule": "every A-share trading date, in the 21:00 nightly chain after downloads_daily, before builds_daily",
-  "notes": null,
-  "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-12-13T03:30:07.899992+00:00"
+  "eod_hour": 16,
+  "priority": 120,
+  "schedule": "one-time history seed; no recurring schedule (re-run on demand — the --force rewrite is the temps-backfill repair path)",
+  "notes": "One-time CNI index history seed (temps/cnindex_archive; trend/archive split 2026-12-17, user-directed 'let split archive vs trend as two processes'): the hq.cnindex.com.cn API always returns the full series (399303 / 399310 / 399311 — the only source covering them), so the seed is the same 3-request walk and its once window closed on the first normal exit; the daily downloads.index.cnindex keeps each session's final row landing.",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-17T00:00:00.000000+00:00"
 }

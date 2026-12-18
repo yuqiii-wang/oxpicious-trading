@@ -91,8 +91,8 @@
 --                    computation).
 --  ============================================================================
 -- kg entity (ns0 db_semantics_tables reads the payload below):
--- description: Structural roof/floor anchor lines plus the short-term signal rule of the ChinaBond yield series (treasury + credit) — per series per session per window (60-1260 published sessions), the window's top + 2nd yield highs (the roof trendline's two points, with its slope) and the mirror lows (the floor), the move and session distance from each side's last anchor, and the period-invariant rule columns: the yield's position between its trailing-year low and high, the bp distance to each extreme, and the recent-high determination lattice per Wilder RSI window (30 primary / 25 secondary / 6 fastest, over shifted rank-bar tails 2%/5% both sides — the bars, the recently-high/low states and their entry edges the hedge_pairs debt rules read — recently high = buy the bond, otherwise sell); every level is a YIELD level (a yield roof = rates stretched high = the bond at its year-low price).
--- tags: debt, 债券, roof, 压力位, floor, 支撑位, trendline, 趋势线, support, resistance, anchor, 锚点, yield, 收益率, cgb, 国债, credit curve, 信用债, donchian, channel, 通道, rates, 利率, bond tenor, 期限, range position, 区间位置, yield high, 收益率高位, yield low, 收益率低位, recent high, 近期高位, recent low, 近期低位, wilder rsi, rsi6, signal rule, 信号规则, short term, 短期
+-- description: Structural roof/floor anchor lines plus the short-term signal rule of the ChinaBond yield series (treasury + credit) — per series per session per window (60-1260 published sessions), the window's top + 2nd yield highs (the roof trendline's two points, with its slope) and the mirror lows (the floor), the move and session distance from each side's last anchor, and the period-invariant rule columns: the yield's position between its trailing-year low and high, the bp distance to each extreme, and the recent-high determination lattice per Wilder RSI window (30 primary / 25 secondary / 6 fastest / 60 and 90 the long windows, over shifted rank-bar tails 2%/5% both sides — the bars, the recently-high/low states and their entry edges the hedge_pairs debt rules read — recently high = buy the bond, otherwise sell), plus the MA trend block (the yield's SMA at the debt-sized windows 20/60/120 with its above/below state and cross edges, and the debt-sized alignment chain y>ma20>ma60>ma120's 0..3 leg score with the full-stack entry/exit edges — the stack break = the studied bond-buy timing stat); every level is a YIELD level (a yield roof = rates stretched high = the bond at its year-low price).
+-- tags: debt, 债券, roof, 压力位, floor, 支撑位, trendline, 趋势线, support, resistance, anchor, 锚点, yield, 收益率, cgb, 国债, credit curve, 信用债, donchian, channel, 通道, rates, 利率, bond tenor, 期限, range position, 区间位置, yield high, 收益率高位, yield low, 收益率低位, recent high, 近期高位, recent low, 近期低位, wilder rsi, rsi6, signal rule, 信号规则, short term, 短期, moving average, 均线, ma trend, 均线趋势, alignment, 排列
 
 CREATE TABLE IF NOT EXISTS analysis.debt_roof_floor_lines (
     curve               TEXT          NOT NULL,  -- static.debt_classification.code ('cgb' + the 12 credit keys)
@@ -169,6 +169,69 @@ CREATE TABLE IF NOT EXISTS analysis.debt_roof_floor_lines (
     recent_low5_6       SMALLINT,                -- 1 = yrsi_6 <= yrsi_bar_l5_6, 0 = otherwise
     recent_high_ent5_6  SMALLINT,                -- the recent_high5_6 state's 0→1 entry edge
     recent_low_ent5_6   SMALLINT,                -- the recent_low5_6 state's 0→1 entry edge
+    -- The LONG RSI windows (2026-12-16, user-directed "study ma spread
+    -- stats audit such as rsi and trend etc … re-adjust the time … for
+    -- debt is less volatile" — the debt-window study
+    -- temp_scripts/debt_stm_stats_study_2026-12-16.py: the recent-high
+    -- entries at RSI(60)/(90) measure +13.3/+15.6 bp above carry on
+    -- credit >=1Y, hit 73-75%, vs the equity grid's +7.6-8.4 — the long
+    -- windows carry the debt edge; same triple + lattice shape).
+    yrsi_60             NUMERIC(8,4),            -- Wilder RSI(60) of the yield level (the study's LONG window — the debt edge)
+    yrsi_bar_60         NUMERIC(8,4),            -- the RSI(60)'s shifted top-2% bar
+    recent_high_60      SMALLINT,                -- 1 = yrsi_60 >= yrsi_bar_60, 0 = otherwise; 0 before the bar warms up
+    yrsi_bar_h2_60      NUMERIC(8,4),
+    yrsi_bar_l2_60      NUMERIC(8,4),
+    recent_high2_60     SMALLINT,
+    recent_low2_60      SMALLINT,
+    recent_high_ent2_60 SMALLINT,
+    recent_low_ent2_60  SMALLINT,
+    yrsi_bar_h5_60      NUMERIC(8,4),
+    yrsi_bar_l5_60      NUMERIC(8,4),
+    recent_high5_60     SMALLINT,
+    recent_low5_60      SMALLINT,
+    recent_high_ent5_60 SMALLINT,
+    recent_low_ent5_60  SMALLINT,
+    yrsi_90             NUMERIC(8,4),            -- Wilder RSI(90) of the yield level (the study's LONGEST window)
+    yrsi_bar_90         NUMERIC(8,4),            -- the RSI(90)'s shifted top-2% bar
+    recent_high_90      SMALLINT,                -- 1 = yrsi_90 >= yrsi_bar_90, 0 = otherwise; 0 before the bar warms up
+    yrsi_bar_h2_90      NUMERIC(8,4),
+    yrsi_bar_l2_90      NUMERIC(8,4),
+    recent_high2_90     SMALLINT,
+    recent_low2_90      SMALLINT,
+    recent_high_ent2_90 SMALLINT,
+    recent_low_ent2_90  SMALLINT,
+    yrsi_bar_h5_90      NUMERIC(8,4),
+    yrsi_bar_l5_90      NUMERIC(8,4),
+    recent_high5_90     SMALLINT,
+    recent_low5_90      SMALLINT,
+    recent_high_ent5_90 SMALLINT,
+    recent_low_ent5_90  SMALLINT,
+    -- The MA TREND block (2026-12-16, the same study — "for debt ma20
+    -- can be more useful than ma5 for debt is less volatile"): the
+    -- yield's SMA at the DEBT-SIZED windows 20/60/120 with its
+    -- above/below state + cross edges, and the DEBT-SIZED ALIGNMENT
+    -- CHAIN y>ma20>ma60>ma120 (the study's winning chain vs the equity
+    -- chain y>ma5>ma20>ma60): the 0..3 leg score and the full-stack
+    -- entry/exit edges (the stack BREAK on credit >=1Y measured +24.1 bp
+    -- hit 86.3% t 27.7 7/7 positive years; the score-0 bear mirror is a
+    -- definitional gauge).
+    yma_20              NUMERIC(8,4),            -- the yield's SMA(20) (min_periods 20; NULL in the warm-up)
+    yma_state_20        SMALLINT,                -- 1 = yield >= SMA(20) (the rising-yield arrangement), 0 = below; 0 in the warm-up
+    yma_cross_up_20     SMALLINT,                -- the state's 0→1 edge via a cross UP (both sessions' SMA known)
+    yma_cross_dn_20     SMALLINT,                -- the cross-DOWN edge
+    yma_60              NUMERIC(8,4),
+    yma_state_60        SMALLINT,
+    yma_cross_up_60     SMALLINT,
+    yma_cross_dn_60     SMALLINT,
+    yma_120             NUMERIC(8,4),
+    yma_state_120       SMALLINT,
+    yma_cross_up_120    SMALLINT,
+    yma_cross_dn_120    SMALLINT,
+    ma_align_score      NUMERIC(8,4),            -- the chain's positive legs 0..3 (y>ma20, ma20>ma60, ma60>ma120); NULL until every leg warms — 0 IS a meaningful score
+    ma_stack_ent        SMALLINT,                -- the score's 0→1 edge INTO 3 (the full bull-yield stack forms)
+    ma_stack_exit       SMALLINT,                -- the score's exit from 3 (the studied stack BREAK — the yield spike ending)
+    ma_bear_stack_ent   SMALLINT,                -- the score-0 mirror's entry (the full falling-yield arrangement forms)
+    ma_bear_stack_exit  SMALLINT,                -- the score-0 mirror's exit
 
     CONSTRAINT pk_debt_roof_floor_lines PRIMARY KEY (curve, tenor, date, period)
 );
@@ -176,7 +239,7 @@ CREATE TABLE IF NOT EXISTS analysis.debt_roof_floor_lines (
 CREATE INDEX IF NOT EXISTS idx_debt_roof_floor_lines_series
     ON analysis.debt_roof_floor_lines (curve, tenor, date, period);
 
-COMMENT ON TABLE  analysis.debt_roof_floor_lines IS 'Structural roof/floor anchor lines + the short-term signal rule of the ChinaBond yield series (the treasury curve at every bond tenor cb_1y..cb_30y + the 12 credit curves at every (curve, tenor) pair the source publishes — the registry derives its ladder from the sources, never a pinned list): per series per published session per window period in {60, 120, 252, 504, 756, 1260}, the window''s top + 2nd yield highs (the roof trendline''s two points) and mirror lows (the floor), each line''s per-session slope, and the move/session distance from each side''s LAST anchor — plus the PERIOD-INVARIANT rule columns (repeated per window row like yield_pct): the trailing-252 range position and bp extreme distances, and the recent-high determination per Wilder RSI window (30 primary / 25 secondary / 6 fastest) — the legacy triple (the yield-RSI, its shifted top-2% bar, the recent-high state: recently high = BUY the bond, otherwise SELL) plus the determination lattice per (window x rank tail 2%/5%): the shifted top/bottom bars both sides, the recently-high/low states and their 0→1 entry edges — the vocabulary the hedge_pairs debt rules read from these rows (the analysis layer owns the computation). A yield has no intraday range — every level is a YIELD level (%); the roof is resistance on the YIELD (rates stretched high = the bond at its year-low price). Half-split 1st anchors + constructive-gap 2nd anchors (the mov_ave_spreads_roof_and_floor_lines rule: 1st = the window 1st half''s extreme yield, 2nd searched from gap = ceil(0.20*period) sessions later with a 20-session floor, ties earliest; slope NULL when the anchors do not determine a line). Point-in-time rows maintained by missing date; rows start at a series'' FIRST published session (partial windows are legitimate — the UI captions the true length; the rule columns NULL until their windows warm up). Built by analysis.debt_analytics; all INSERTs in Python per project rule.';
+COMMENT ON TABLE  analysis.debt_roof_floor_lines IS 'Structural roof/floor anchor lines + the short-term signal rule of the ChinaBond yield series (the treasury curve at every bond tenor cb_1y..cb_30y + the 12 credit curves at every (curve, tenor) pair the source publishes — the registry derives its ladder from the sources, never a pinned list): per series per published session per window period in {60, 120, 252, 504, 756, 1260}, the window''s top + 2nd yield highs (the roof trendline''s two points) and mirror lows (the floor), each line''s per-session slope, and the move/session distance from each side''s LAST anchor — plus the PERIOD-INVARIANT rule columns (repeated per window row like yield_pct): the trailing-252 range position and bp extreme distances, the recent-high determination per Wilder RSI window (30 primary / 25 secondary / 6 fastest / 60 + 90 the long windows of the 2026-12-16 debt-window study) — the legacy triple (the yield-RSI, its shifted top-2% bar, the recent-high state: recently high = BUY the bond, otherwise SELL) plus the determination lattice per (window x rank tail 2%/5%): the shifted top/bottom bars both sides, the recently-high/low states and their 0→1 entry edges — the vocabulary the hedge_pairs debt rules read from these rows (the analysis layer owns the computation) — and the MA TREND block (the same 2026-12-16 study, user-directed "for debt ma20 can be more useful than ma5 for debt is less volatile"): the yield''s SMA at 20/60/120 with its above/below state + cross edges, and the debt-sized alignment chain y>ma20>ma60>ma120''s 0..3 score with the full-stack entry/exit edges (the stack break measured +24.1 bp hit 86% on credit >=1Y, 7/7 years). A yield has no intraday range — every level is a YIELD level (%); the roof is resistance on the YIELD (rates stretched high = the bond at its year-low price). Half-split 1st anchors + constructive-gap 2nd anchors (the mov_ave_spreads_roof_and_floor_lines rule: 1st = the window 1st half''s extreme yield, 2nd searched from gap = ceil(0.20*period) sessions later with a 20-session floor, ties earliest; slope NULL when the anchors do not determine a line). Point-in-time rows maintained by missing date; rows start at a series'' FIRST published session (partial windows are legitimate — the UI captions the true length; the rule columns NULL until their windows warm up). Built by analysis.debt_analytics; all INSERTs in Python per project rule.';
 COMMENT ON COLUMN analysis.debt_roof_floor_lines.curve               IS 'The yield series'' curve — static.debt_classification.code: ''cgb'' (treasury, stats.debt_treasury) or a ChinaBond credit-curve key (stats.debt_credit_curve via its classification row).';
 COMMENT ON COLUMN analysis.debt_roof_floor_lines.tenor               IS 'The series'' tenor — the ''bond_tenor'' label code (static.label_dim; ascending maturity 0..31 plus composite mean buckets 32 all / 33 short (<= 1y) / 34 long (> 1y)).';
 COMMENT ON COLUMN analysis.debt_roof_floor_lines.date                IS 'The published interbank session (the debt curves publish per real session — incl. make-up weekend sessions).';
@@ -244,3 +307,57 @@ COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high5_6        IS 'PERIO
 COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low5_6         IS 'PERIOD-INVARIANT — the lattice: 1 = the RSI(6) at/under its bottom-5% bar, 0 = otherwise (mapped to ylo5_w6).';
 COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high_ent5_6    IS 'PERIOD-INVARIANT — the lattice: the recent_high5_6 state''s 0→1 entry edge (read as yhie5_w6).';
 COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low_ent5_6     IS 'PERIOD-INVARIANT — the lattice: the recent_low5_6 state''s 0→1 entry edge (read as yloe5_w6).';
+
+-- The LONG RSI windows (2026-12-16, the debt-window study
+-- temp_scripts/debt_stm_stats_study_2026-12-16.py — same shapes as the
+-- 30/25/6 blocks; only the window differs).
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_60               IS 'PERIOD-INVARIANT — Wilder RSI(60) of the YIELD LEVEL per session, the LONG window (2026-12-16, user-directed "study ma spread stats audit … re-adjust the time … for debt is less volatile" — the debt-window study: the recent-high entries here measure +13.3 bp above carry on credit >=1Y, hit 73%, vs the equity grid''s +7.6-8.4).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_60           IS 'PERIOD-INVARIANT — the RSI(60)''s own trailing-252-row 98th-percentile bar SHIFTED one row (min 120) — point-in-time.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high_60        IS 'PERIOD-INVARIANT — the RSI(60)''s recent-high state (the mirror of recent_high_30 at the LONG window). 0 before the bar warms up.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_h2_60        IS 'PERIOD-INVARIANT — the lattice at (60, 2): the RSI(60)''s shifted top-2% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_l2_60        IS 'PERIOD-INVARIANT — the lattice at (60, 2): the shifted bottom-2% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high2_60       IS 'PERIOD-INVARIANT — the lattice at (60, 2): 1 = the RSI(60) at/over its top-2% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low2_60        IS 'PERIOD-INVARIANT — the lattice at (60, 2): 1 = the RSI(60) at/under its bottom-2% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high_ent2_60   IS 'PERIOD-INVARIANT — the lattice at (60, 2): the recent_high2_60 state''s 0→1 entry edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low_ent2_60    IS 'PERIOD-INVARIANT — the lattice at (60, 2): the recent_low2_60 state''s 0→1 entry edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_h5_60        IS 'PERIOD-INVARIANT — the lattice at (60, 5): the RSI(60)''s shifted top-5% bar (the study''s debt-optimal cut: hit 72.8-77.3%).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_l5_60        IS 'PERIOD-INVARIANT — the lattice at (60, 5): the shifted bottom-5% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high5_60       IS 'PERIOD-INVARIANT — the lattice at (60, 5): 1 = the RSI(60) at/over its top-5% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low5_60        IS 'PERIOD-INVARIANT — the lattice at (60, 5): 1 = the RSI(60) at/under its bottom-5% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high_ent5_60   IS 'PERIOD-INVARIANT — the lattice at (60, 5): the recent_high5_60 state''s 0→1 entry edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low_ent5_60    IS 'PERIOD-INVARIANT — the lattice at (60, 5): the recent_low5_60 state''s 0→1 entry edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_90               IS 'PERIOD-INVARIANT — Wilder RSI(90) of the YIELD LEVEL per session, the LONGEST window (the same 2026-12-16 study: +15.6 bp above carry on credit >=1Y at tail 2, hit 75.1%).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_90           IS 'PERIOD-INVARIANT — the RSI(90)''s own trailing-252-row 98th-percentile bar SHIFTED one row (min 120).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high_90        IS 'PERIOD-INVARIANT — the RSI(90)''s recent-high state. 0 before the bar warms up.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_h2_90        IS 'PERIOD-INVARIANT — the lattice at (90, 2): the RSI(90)''s shifted top-2% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_l2_90        IS 'PERIOD-INVARIANT — the lattice at (90, 2): the shifted bottom-2% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high2_90       IS 'PERIOD-INVARIANT — the lattice at (90, 2): 1 = the RSI(90) at/over its top-2% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low2_90        IS 'PERIOD-INVARIANT — the lattice at (90, 2): 1 = the RSI(90) at/under its bottom-2% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high_ent2_90   IS 'PERIOD-INVARIANT — the lattice at (90, 2): the recent_high2_90 state''s 0→1 entry edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low_ent2_90    IS 'PERIOD-INVARIANT — the lattice at (90, 2): the recent_low2_90 state''s 0→1 entry edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_h5_90        IS 'PERIOD-INVARIANT — the lattice at (90, 5): the RSI(90)''s shifted top-5% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yrsi_bar_l5_90        IS 'PERIOD-INVARIANT — the lattice at (90, 5): the shifted bottom-5% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high5_90       IS 'PERIOD-INVARIANT — the lattice at (90, 5): 1 = the RSI(90) at/over its top-5% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low5_90        IS 'PERIOD-INVARIANT — the lattice at (90, 5): 1 = the RSI(90) at/under its bottom-5% bar.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_high_ent5_90   IS 'PERIOD-INVARIANT — the lattice at (90, 5): the recent_high5_90 state''s 0→1 entry edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.recent_low_ent5_90    IS 'PERIOD-INVARIANT — the lattice at (90, 5): the recent_low5_90 state''s 0→1 entry edge.';
+-- The MA TREND block (2026-12-16, the same study — "for debt ma20 can be
+-- more useful than ma5 for debt is less volatile"; the debt chain
+-- y>ma20>ma60>ma120 beat the equity chain y>ma5>ma20>ma60 on every read).
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_20                IS 'PERIOD-INVARIANT — the yield''s SMA(20) per session (min_periods 20; NULL in the warm-up). The 2026-12-16 study''s MA-trend windows 20/60/120 — the debt-sized set (ma5 crosses ~6.3x/series/yr on CGB: whipsaw).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_state_20          IS 'PERIOD-INVARIANT — 1 = the yield at/above its SMA(20) (the rising-yield arrangement — bond-unfriendly context), 0 = below (the yield downtrend the bond rides); 0 in the warm-up. The plain trend STATE never beat buy&hold on the CGB legs (0/9 series at every window) — context, never a shipped rule.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_cross_up_20       IS 'PERIOD-INVARIANT — the state''s 0→1 edge via a yield cross UP through the SMA(20) (both sessions'' SMA known).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_cross_dn_20       IS 'PERIOD-INVARIANT — the cross-DOWN edge (the yield leg turning down — the bond-friendly side).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_60                IS 'PERIOD-INVARIANT — the yield''s SMA(60).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_state_60          IS 'PERIOD-INVARIANT — the yield-vs-SMA(60) state (1 = at/above).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_cross_up_60       IS 'PERIOD-INVARIANT — the SMA(60) cross-up edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_cross_dn_60       IS 'PERIOD-INVARIANT — the SMA(60) cross-down edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_120               IS 'PERIOD-INVARIANT — the yield''s SMA(120).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_state_120         IS 'PERIOD-INVARIANT — the yield-vs-SMA(120) state (1 = at/above).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_cross_up_120      IS 'PERIOD-INVARIANT — the SMA(120) cross-up edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.yma_cross_dn_120      IS 'PERIOD-INVARIANT — the SMA(120) cross-down edge.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.ma_align_score        IS 'PERIOD-INVARIANT — the DEBT-SIZED ALIGNMENT CHAIN y>SMA(20)>SMA(60)>SMA(120)''s positive legs, 0..3 (y>ma20, ma20>ma60, ma60>ma120); NULL until every leg''s window warms up — 0 IS a meaningful score (the full falling-yield arrangement).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.ma_stack_ent          IS 'PERIOD-INVARIANT — the score''s 0→1 edge INTO 3 (the full bull-yield stack forms).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.ma_stack_exit         IS 'PERIOD-INVARIANT — the score''s exit from 3 — THE STUDIED TIMING STAT (the 2026-12-16 debt-window study: the stack BREAK on credit >=1Y +24.1 bp forward blend hit 86.3% t 27.7 7/7 positive years at ~2.0 flips/series/yr; the yield spike ending = the bond resuming its rally).';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.ma_bear_stack_ent     IS 'PERIOD-INVARIANT — the score-0 mirror''s entry (the full falling-yield arrangement forms — the bond bull''s own stack); a definitional gauge, unmeasured.';
+COMMENT ON COLUMN analysis.debt_roof_floor_lines.ma_bear_stack_exit    IS 'PERIOD-INVARIANT — the score-0 mirror''s exit (definitional gauge).';

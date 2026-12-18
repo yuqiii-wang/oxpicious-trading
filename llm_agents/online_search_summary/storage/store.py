@@ -139,6 +139,7 @@ class OnlineSearchSummaryStore:
         rows = [{c: r.get(c) for c in self._NEWS_COLUMNS} for r in rows]
         await bulk_upsert_async(self._conn, self.NEWS_TABLE, rows,
                                 ["title_hash", "source", "date"])
+        await self._index_news_rows(rows)
         id_by_key = await self._news_ids_by_key(rows)
         out = []
         for h in hits:
@@ -212,6 +213,7 @@ class OnlineSearchSummaryStore:
         row = {c: rows[0].get(c) for c in self._NEWS_COLUMNS}
         await bulk_upsert_async(self._conn, self.NEWS_TABLE, [row],
                                 ["title_hash", "source", "date"])
+        await self._index_news_rows([row])
         view = render_sql_view(
             "llm_agents/online_search_summary/storage/store/news/id_by_natural_key",
             title_hash=row["title_hash"], source=row["source"],
@@ -221,6 +223,21 @@ class OnlineSearchSummaryStore:
             logger.error("    [DB] %s: news row re-find failed for %r",
                          type(self).__name__, hit.title[:60])
         return nid
+
+    async def _index_news_rows(self, rows: Sequence[Dict[str, Any]]) -> None:
+        """Populate search_tsv on just-upserted text.news rows (fail-soft:
+        builds.text's missing-search_tsv pass heals any missed row)."""
+        if not rows:
+            return
+        try:
+            from _common.tokenization import SearchIndexer
+            await SearchIndexer.get().set_search_tsv_async(
+                self._conn, self.NEWS_TABLE, rows, only_missing=False)
+        except Exception as exc:  # noqa: BLE001 — never fail a Q&A save on segmenter hiccup
+            logger.warning(
+                "    [DB] %s: search_tsv index skipped for %d row(s) (%s: %s) — "
+                "builds.text heals missing vectors",
+                type(self).__name__, len(rows), type(exc).__name__, exc)
 
     # -- llm.llm_qa + llm.llm_qa_refs --------------------------------------
     async def store_summary(

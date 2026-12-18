@@ -3,6 +3,16 @@ layer of the Signals Risks page, mirroring analysis_signals.valuation
 (analysis_signals.risk_rules carries ``rule_entry`` + a JSON document +
 params per rule cell).
 
+THE SHARED RULE GRAMMAR (2026-12-14, user-directed "refactor and
+simplify analysis signals risks to reference valuation rules"): the
+curve / underlying / evaluation SPECS are valuation's hosted models
+(analysis.analysis_signals.valuation.rules — CurveSpec /
+UnderlyingSpec / EvaluationSpec, their Literals the superset of both
+families' vocabularies); this module declares only what is genuinely
+risks': the READING spec (the leveraged-end anchor + the per-rule side
+words) and the RiskRule document itself (+ ``window_days``). Field
+names are the stored JSON contract — never renamed.
+
 A risk RULE is a (risk_type, risk_sub_type) pair — the page's TYPE pick
 selects the family, the SUB TYPES under it are its rules — and EVERY
 RULE HAS A RISK CURVE: the document's ``curve`` names the series the
@@ -15,10 +25,12 @@ IS THE RULE GRAIN: analysis_signals.risk keys its rows by
 own curve + own-history rank under its risk type.
 
   risk_type      — static.label_dim 'risk_type' (0 margin /
-                   1 roof_floor_gap): WHICH risk measure the rule reads.
+                   1 roof_floor_gap / 2 trend): WHICH risk measure the
+                   rule reads.
   risk_sub_type  — static.label_dim 'risk_sub_type' (0 balance /
                    6..9 the range_position day ranges / 2..5 the slope
-                   day ranges): WHICH RULE under the type.
+                   day ranges / 10 leg_monotone): WHICH RULE under the
+                   type.
                    ``balance`` is the margin type's margin financing
                    balance (融资余额) curve; the ``range_position_60d``
                    / ``range_position_120d`` / ``range_position_252d``
@@ -74,7 +86,7 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from _common.labels import (
     RISK_HORIZON_CODE,
@@ -86,11 +98,14 @@ from _common.log_setup import setup_logging
 from _common.sql_writes import render_sql_write
 from analysis.analysis_signals.risks import config
 from analysis.analysis_signals.valuation.rules import (
+    CurveSpec,
+    EvaluationSpec,
     GENERAL_CODE,
     HORIZON_ROWS,
     MEASURES,
     MIN_ROWS,
     NO_PARAMS,
+    UnderlyingSpec,
     ZONE_FRAC,
 )
 
@@ -207,20 +222,6 @@ _MARGIN_STUDY_NOTE = (
 #       population and its LOW decile the steepest-fall (broken) one.
 
 
-class RiskCurveSpec(BaseModel):
-    """THE RISK CURVE of a rule — the series the chart draws for it.
-
-    ``source`` is the analysis_signals.risk column the curve reads
-    (``value`` = the raw level, ``pct_rank`` = the own-history trailing
-    percentile); ``unit`` / ``axis`` place the curve on the chart;
-    ``label`` is the chart series name (the legend)."""
-
-    source: Literal["value", "pct_rank"]
-    unit: Literal["yuan", "ratio", "bp", "percentile", "percent"]
-    axis: Literal["left", "right"]
-    label: str
-
-
 class RiskReadingSpec(BaseModel):
     """How the curve's two ends read — the SIDES are the generic
     positional pair HIGH / LOW (the outer zones of the own-history
@@ -240,38 +241,6 @@ class RiskReadingSpec(BaseModel):
     side_words: dict[str, str] | None = None
 
 
-class RiskUnderlyingSpec(BaseModel):
-    """The forecast's SECOND target dim: the security's UNDERLYING
-    movement curve, measured with the same horizons and month-end stride
-    as the curve target with NO benchmark."""
-
-    target: Literal["underlying"] = "underlying"
-    benchmark: None = None
-    change_unit: Literal["pct", "bp"]
-    note: str
-
-
-class RiskEvaluationSpec(BaseModel):
-    """How the reading is EVALUATED — the DATED FORECAST RUNS behind
-    analysis_signals.risk_performance: a run stands on a month end and
-    states, per horizon and TARGET, the HIGH and the LOW the target
-    curve reaches after it."""
-
-    kind: Literal["forward_extremes"] = "forward_extremes"
-    target: Literal["curve"] = "curve"
-    benchmark: None = None
-    change_unit: Literal["pct", "bp", "pp"]
-    stride: Literal["month_end"] = "month_end"
-    horizons_rows: dict[str, int] = Field(
-        default_factory=lambda: dict(HORIZON_ROWS), min_length=1)
-    zone_frac: float = Field(default=ZONE_FRAC, gt=0.0, lt=0.5)
-    min_rows: int = Field(default=MIN_ROWS, ge=1)
-    underlying: RiskUnderlyingSpec
-    expectation: dict[str, str]
-    measures: list[str]
-    note: str
-
-
 class RiskRule(BaseModel):
     """One risk rule document (JSON) — a (risk_type, risk_sub_type) pair
     with its curve, its reading and its evaluation.
@@ -285,9 +254,9 @@ class RiskRule(BaseModel):
     risk_sub_type: str
     # the one-sentence knowledge line (the rules panel's meaning)
     meaning: str
-    curve: RiskCurveSpec
+    curve: CurveSpec
     reading: RiskReadingSpec
-    evaluation: RiskEvaluationSpec
+    evaluation: EvaluationSpec
     note: str
     window_days: int | None = None
 
@@ -313,11 +282,11 @@ class RiskRule(BaseModel):
         return self.risk_sub_type
 
 
-def _margin_evaluation() -> RiskEvaluationSpec:
-    return RiskEvaluationSpec(
+def _margin_evaluation() -> EvaluationSpec:
+    return EvaluationSpec(
         benchmark=None,
         change_unit="pct",
-        underlying=RiskUnderlyingSpec(
+        underlying=UnderlyingSpec(
             change_unit="pct",
             note=_UNDERLYING_CLAUSE,
         ),
@@ -344,46 +313,23 @@ def _margin_rule(sec_type: str) -> RiskRule:
     membership, so the EMA6 walk excludes null-curve dates only)."""
     if sec_type == "exchange":
         meaning = (
-            "The margin financing balance (融资余额 — the exchange "
-            "scope's OFFICIAL market-wide total, "
-            "analysis.exchange_margin_summary's rz_balance — the "
-            "venue-published 汇总 that covers securities absent from "
-            "the public detail export), as its EMA6 (2026-12-12, "
-            "user-directed \"use ema6 margin rather than pure margin, "
-            "do replacement\"): the page's own ema6 overlay — span 6, "
-            "adjust=False recursion, null-curve dates excluded; the "
-            "venue totals carry no contributing-membership, so there "
-            "is no member-change exclusion; rongzi only): the market's "
-            "leveraged risk appetite on the venue, denoised. Elevated "
-            "leverage into rising returns signals a crowded trend "
-            "fragile under forced unwinds; drained leverage marks "
-            "cleared-out positioning."
+            "The exchange's market-wide margin financing balance "
+            "(融资余额): HIGH = crowded leverage fragile under forced "
+            "unwinds, LOW = cleared-out positioning."
         )
         curve_label = "Margin balance (EMA6)"
     else:
         meaning = (
-            "The margin financing balance (融资余额 — the industry "
-            "scope's per-member-NORMALIZED STOCK balance from the "
-            "margins analytics (analysis.margin_industry_stats' "
-            "stock *_norm side — the industry's stock margin members "
-            "only; 2026-12-12, user-directed \"for industry, let use "
-            "stock margin, not etf\" — the ETF side stays out), as its "
-            "EMA6 (2026-12-12, user-directed \"use ema6 margin rather "
-            "than pure margin, do replacement\"): the page's own ema6 "
-            "overlay — span 6, adjust=False recursion, stock "
-            "member-change and null-curve dates excluded — replacing "
-            "the raw balance; rongzi only): the stock of leveraged "
-            "longs in the industry's cash market, denoised. Elevated "
-            "leverage into rising returns signals a crowded trend "
-            "fragile under forced unwinds; drained leverage marks "
-            "cleared-out positioning."
+            "The industry's stock margin financing balance (融资余额): "
+            "HIGH = crowded leverage fragile under forced unwinds, "
+            "LOW = cleared-out positioning."
         )
         curve_label = "Stock margin balance (EMA6)"
     return RiskRule(
         risk_type="margin",
         risk_sub_type="balance",
         meaning=meaning,
-        curve=RiskCurveSpec(
+        curve=CurveSpec(
             source="value", unit="yuan", axis="left",
             label=curve_label,
         ),
@@ -401,15 +347,15 @@ def _margin_rule(sec_type: str) -> RiskRule:
     )
 
 
-def _gap_evaluation() -> RiskEvaluationSpec:
-    return RiskEvaluationSpec(
+def _gap_evaluation() -> EvaluationSpec:
+    return EvaluationSpec(
         benchmark=None,
         # the curve target is the range position in PERCENT (0..100) —
         # its forward extremes read as percentage-point moves of the
         # position (a ratio % change would explode off a near-floor
         # base); the underlying target stays a % price move
         change_unit="pp",
-        underlying=RiskUnderlyingSpec(
+        underlying=UnderlyingSpec(
             change_unit="pct",
             note=_UNDERLYING_CLAUSE,
         ),
@@ -460,22 +406,11 @@ def _position_rule(sub_label: str, window: int) -> RiskRule:
         risk_type="roof_floor_gap",
         risk_sub_type=sub_label,
         meaning=(
-            f"The Roof/Floor Gaps range-position gauge over the {word} "
-            "roof/floor range (imported from the MA-Spread page's "
-            "Roof/Floor Gaps read; one rule per day range, 2026-12-13, "
-            "mapping the slope family's windows): where the close sits "
-            "inside its trailing roof/floor CLOSE range — that "
-            "section's two gap lines (close − the window's lowest "
-            "close, the distance off the floor; close − its highest, "
-            "the distance off the roof) folded into one bounded gauge, "
-            "the floor gap as a share of the whole range in percent. "
-            "0 = the close sits on the window floor, 100 = it presses "
-            "the window roof; mid-range sits between. A HIGH "
-            "own-history rank is the roof-pressed (stretched, "
-            "reversal-prone) side; a LOW rank the floor-tested "
-            "(washed-out, breakdown-zone) side."
+            f"Where the close sits inside its {word} roof/floor close "
+            "range, 0 = on the floor / 100 = pressing the roof: HIGH "
+            "= roof-pressed (reversal-prone), LOW = floor-tested."
         ),
-        curve=RiskCurveSpec(
+        curve=CurveSpec(
             source="value", unit="percent", axis="left",
             label=f"Range position ({window}d)",
         ),
@@ -539,15 +474,15 @@ _SLOPE_STUDY_NOTE = (
     "roof/floor lines grow).")
 
 
-def _slope_evaluation() -> RiskEvaluationSpec:
-    return RiskEvaluationSpec(
+def _slope_evaluation() -> EvaluationSpec:
+    return EvaluationSpec(
         benchmark=None,
         # the curve target is the signed slope in PERCENT PER SESSION —
         # its forward extremes read as percentage-point moves of the
         # pace (a ratio % change is meaningless on a signed, zero-
         # crossing gauge); the underlying target stays a % price move
         change_unit="pp",
-        underlying=RiskUnderlyingSpec(
+        underlying=UnderlyingSpec(
             change_unit="pct",
             note=_UNDERLYING_CLAUSE,
         ),
@@ -583,28 +518,12 @@ def _slope_rule(sub_label: str, window: int) -> RiskRule:
         risk_type="roof_floor_gap",
         risk_sub_type=sub_label,
         meaning=(
-            f"The Roof/Floor Gaps SLOPE gauge over the {word} roof/floor "
-            "range (2026-12-12, the same MA-Spread source as the "
-            "range-position rule; one rule per day range): how FAST the "
-            "security moves off the extreme its range-half faces, in "
-            "percent per session. In the upper half of its range the "
-            "reading is the climb off the window floor (positive — the "
-            "gap since the floor divided by the sessions it took); in "
-            "the lower half the fall off the window roof, negated. "
-            "Positive = climbing, negative = falling, magnitude = "
-            "steepness, 0 = sitting at the extreme. Shorter windows "
-            "read the fast swing off the recent swing extreme, longer "
-            "windows the leg off the year-scale anchor. The outer "
-            "deciles of the gauge's own history are the extension "
-            "states of the Roof/Floor Gaps risk reading: a HIGH rank "
-            "the steepest-climb (stretched, reversal-prone) side, a "
-            "LOW rank the steepest-fall (broken, continuation-prone) "
-            "side. Chart placement (2026-12-12, user-directed): the "
-            "slope curves draw on a RIGHT axis squeezed into the "
-            "lower band of the plot, so the family's steepness "
-            "gauges never crowd the main range-position curve."
+            f"The close's pace off the active extreme of its {word} "
+            "roof/floor range, % per session (positive = climbing, "
+            "negative = falling): HIGH = steepest climb, LOW = "
+            "steepest fall."
         ),
-        curve=RiskCurveSpec(
+        curve=CurveSpec(
             source="value", unit="percent", axis="right",
             label=f"Slope since extreme ({window}d)",
         ),
@@ -629,6 +548,115 @@ def _slope_rule(sub_label: str, window: int) -> RiskRule:
     )
 
 
+# --- the trend type (2026-12-16) --------------------------------------------
+# The TREND-STRUCTURE reading (user-directed "study and implement the
+# trending in continuous kernel for the top 20% percentile, that getting
+# strong monotone as approaching to max"): the current rise/fall leg's
+# Kaufman-efficiency monotonicity off analysis.trend_days (the equity
+# scopes — the ones the signals tier classifies). ONE sub type
+# (leg_monotone). It is the continuous kernel's trending dim's curve —
+# the dim registers at weight 0 (the trainer's Stage-C coordinate), per
+# the measured record below.
+
+_TREND_PROMISE: dict[str, str] = {
+    "high": (
+        "the HIGH side (a long, strongly monotone leg — top decile of "
+        "the curve's own history, the trend-extended reading): the "
+        "forward LOW of the curve measures how far the monotonicity "
+        "decays toward the leg's break, the forward HIGH the remaining "
+        "extension; the UNDERLYING target answers the risk question "
+        "directly — how far the price travels over the horizons from a "
+        "trend-extended month end"),
+    "low": (
+        "the LOW side (a young / choppy leg — bottom decile, the "
+        "unextended reading): the forward HIGH of the curve measures "
+        "the leg's strengthening room, the forward LOW its fizzling; "
+        "the underlying target the price path from a young or choppy "
+        "trend"),
+}
+
+#: THE MEASURED RECORD (temp_scripts/trend_monotone_dim_study_2026-12-16
+#. py, 522 index codes, each code's trailing five years, the user's
+#: 80/20 protocol): the curve's TOP-20% zone (rank >= 0.8) marks an
+#: ERA-STABLE UNDERLYING TREND CONTINUATION — rise-HIGH beat rise-rest
+#: on the realized 20d blend in BOTH eras (+0.51% vs +0.27% train,
+#: +0.17% vs −0.05% test) and fall-HIGH fell harder than fall-rest in
+#: both (test −1.22% vs −0.27%; train +0.43% vs +0.33%, the train era
+#: a rising market) — but the FIRED-EVENT scaler direction FLIPS
+#: between eras (buy spread HIGH−rest +0.89pp train → −0.38pp test,
+#: the shifted placebo ≈ 0 on train) — the singleton-strategy-tuning
+#: skill's Part 34 noise signature. So the curve ships as substrate
+#: and the kernel dim (risk.trend.leg_monotone) as a trainer
+#: coordinate AT WEIGHT 0 — never a shipped default; a weight the
+#: trainer commits is its own per-code OOS-gated decision.
+_TREND_STUDY_NOTE = (
+    "The pooled separation study is frozen "
+    "(temp_scripts/trend_monotone_dim_study_2026-12-16.py + .out.txt): "
+    "the top-20% zone's underlying trend continuation is era-stable "
+    "while the fired-event scaler direction is era-unstable (the "
+    "kernel's Part 34 noise signature) — the curve is substrate and the "
+    "kernel dim a weight-0 trainer coordinate. The dated month-end "
+    "forecast runs in analysis_signals.risk_performance are the live "
+    "measured record on each security's own history.")
+
+
+def _trend_evaluation() -> EvaluationSpec:
+    return EvaluationSpec(
+        benchmark=None,
+        # the curve target is the monotonicity RATIO (0..1) — its
+        # forward extremes read as ratio-point (pp) moves (a % change
+        # would explode off a near-zero base); the underlying target
+        # stays a % price move
+        change_unit="pp",
+        underlying=UnderlyingSpec(
+            change_unit="pct",
+            note=_UNDERLYING_CLAUSE,
+        ),
+        expectation={
+            **_EXPECTATION_COMMON,
+            "high": _TREND_PROMISE["high"],
+            "low": _TREND_PROMISE["low"],
+            "benchmark": (
+                "no benchmark on either target: the curve target is the "
+                "security's own monotonicity gauge, the UNDERLYING "
+                "target its own price movement curve with no benchmark"),
+            "underlying": _UNDERLYING_CLAUSE,
+        },
+        measures=list(MEASURES),
+        note=_TREND_STUDY_NOTE,
+    )
+
+
+_TREND_RULE = RiskRule(
+    risk_type="trend",
+    risk_sub_type="leg_monotone",
+    meaning=(
+        "How monotonic the security's current rise/fall trend leg is "
+        "(Kaufman efficiency 0..1, from the leg's 3rd day), own-history "
+        "rank: HIGH = a long, strongly monotone (trend-extended) leg."
+    ),
+    curve=CurveSpec(
+        source="value", unit="ratio", axis="right",
+        label="Trend leg monotone",
+    ),
+    reading=RiskReadingSpec(
+        leveraged_end="high",
+        side_words={"high": "trend-extended", "low": "young / choppy"},
+        note=(
+            "The curve reads only on days inside a rise/fall leg "
+            "(analysis.trend_days' directional states; a leg carries "
+            "its first reading on its 3rd day — a 1-2-day leg is "
+            "trivially perfect). A HIGH rank (top decile) is the "
+            "TREND-EXTENDED side — the leg has run long AND clean, the "
+            "monotone-into-max reading; a LOW rank a YOUNG or CHOPPY "
+            "leg. A side is a reading, never a trigger."
+        ),
+    ),
+    evaluation=_trend_evaluation(),
+    note=_NO_PARAMS_NOTE,
+)
+
+
 # The registry — one rule per (risk_type, risk_sub_type); the rules a
 # type carries, in sub-type order (the page's rules table order): the
 # position day ranges 60..504 first, then the slope day ranges 60..504
@@ -642,6 +670,7 @@ _RULES: dict[tuple[str, str], RiskRule] = {
        for label, window in config.POSITION_RULES},
     **{("roof_floor_gap", label): _slope_rule(label, window)
        for label, window in config.SLOPE_RULES},
+    ("trend", "leg_monotone"): _TREND_RULE,
 }
 
 # The risk types each sec_type carries rules for (2026-12-12,
@@ -655,11 +684,14 @@ _RULES: dict[tuple[str, str], RiskRule] = {
 # NO other scope. The roof_floor_gap family (the ma-spread roof/floor
 # lines cover its universes) rides the equity scopes AND the industry
 # scope, whose margin curves stay: industry carries BOTH types,
-# exchange MARGIN ONLY.
+# exchange MARGIN ONLY. The trend type (2026-12-16) rides the EQUITY
+# scopes only — the scopes analysis.trend_days classifies (the
+# signals tier's important-codes stock scope stamps exactly those
+# rows).
 _TYPES_BY_SEC_TYPE: dict[str, tuple[str, ...]] = {
-    "etf": ("roof_floor_gap",),
-    "index": ("roof_floor_gap",),
-    "stock": ("roof_floor_gap",),
+    "etf": ("roof_floor_gap", "trend"),
+    "index": ("roof_floor_gap", "trend"),
+    "stock": ("roof_floor_gap", "trend"),
     "industry": ("margin", "roof_floor_gap"),
     "exchange": ("margin",),
 }

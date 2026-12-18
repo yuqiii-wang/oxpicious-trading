@@ -35,6 +35,16 @@ consumes the FINISHED events:
     the whole position — so the backtest measures exactly the recorded
     signal timing. The bp evidence rides the reason text +
     ``signal_value`` instead;
+  - ``hist_norm_conf`` — THE SIGNAL NORMALIZATION (2026-12-14,
+    user-directed "signal need to reference itself to normalize
+    confidence"): in a MIXED (kernel) run the collector's fetch sizes
+    each event by its bp confidence's own-history percentile rank
+    within the family, side and code
+    (:mod:`strategy.factors_and_algos._kernel.normalize`) and carries
+    the engine-scale magnitude on the event rows; :meth:`apply_signals`
+    replays THAT magnitude. A frame without the column — a BINARY run's
+    fetch, a family that records no evidence (the debt roof/floor
+    algos), the stage switched off — replays flat;
   - ``signal`` / ``signal_reference`` — the day's indicator value and
     the crossed cell bar (family-local meaning; carried through as
     ``signal_value`` + reason text);
@@ -54,6 +64,7 @@ from typing import Optional
 
 import pandas as pd
 
+from _common.df_utils import safe_columns
 from _common.labels import (
     ACTION_CODE,
     SEC_TYPE_CODE,
@@ -64,6 +75,9 @@ from strategy.factors_and_algos._algo.base import AlgoBase
 from strategy.factors_and_algos._algo.fetch_base import (
     basic_stats_table,
     rows_to_df,
+)
+from strategy.factors_and_algos._kernel.data_definitions import (
+    NORMALIZED_CONF_COL,
 )
 
 __all__ = ["AnalysisSignalAlgoBase", "FamilySignalAlgo", "family_algo"]
@@ -120,7 +134,10 @@ class AnalysisSignalAlgoBase(AlgoBase):
     # would dust-filter everything below SIGNAL_CONFIDENCE_THRESHOLD.
     # BUY adds EVENT_CONFIDENCE units; SELL liquidates EVENT_CONFIDENCE
     # percent of the position (100 = full exit — the recorded SELL
-    # events are exit-timing by family design).
+    # events are exit-timing by family design). A frame the collector's
+    # fetch normalized (a MIXED run: ``hist_norm_conf`` on the event
+    # rows — the evidence's own-history rank inside the band,
+    # ``_kernel.normalize``) replays that magnitude instead.
     EVENT_CONFIDENCE: float = 100.0
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -274,7 +291,11 @@ class AnalysisSignalAlgoBase(AlgoBase):
             full-size replay), signed by the event's action: BUY
             positive, SELL negative. Non-event bars → 0 (no signal).
             The recorded bp evidence is NOT used for sizing (see
-            :attr:`EVENT_CONFIDENCE`).
+            :attr:`EVENT_CONFIDENCE`). A frame the fetch NORMALIZED
+            (``hist_norm_conf`` on the event rows — the MIXED run's
+            kernel input stage, ``_kernel.normalize``) replays the
+            event's own normalized magnitude instead; a missing reading
+            on an event row falls back to the flat size.
           - SIGN-SAFETY (2026-11-18): an event row replays ONLY when
             its recorded confidence is non-negative — a REJECT row
             (negative confidence, "do NOT take this action at this
@@ -307,13 +328,21 @@ class AnalysisSignalAlgoBase(AlgoBase):
         # is_buy/is_sell — the mask is about REJECT rows).
         is_replayable = df["hist_confidence"].fillna(-1.0) >= 0
         conf = float(self.EVENT_CONFIDENCE)
+        # The size an event replays at: its own normalized magnitude when
+        # the fetch wrote one (the MIXED run's signal normalization),
+        # else the flat constant. A magnitude column with no reading on
+        # an event row (a NaN confidence the stage skipped) replays flat.
+        if NORMALIZED_CONF_COL in safe_columns(df):
+            magnitude = df[NORMALIZED_CONF_COL].fillna(conf)
+        else:
+            magnitude = conf
         # Derive signed from the existing boolean masks (no fresh
         # pd.Series(..., index=df.index)): when df is a real pandas
         # DataFrame with a non-zero or gapped index (e.g. a sliced
         # segment from rows_to_df), a cudf.pandas proxy Series fails
         # real-pandas index alignment on df[...] = signed and shifts or
         # NaN-fills out-of-range labels.
-        signed = (is_buy.astype(float) - is_sell.astype(float)) * conf
+        signed = (is_buy.astype(float) - is_sell.astype(float)) * magnitude
         signed = (
             signed.where((is_buy | is_sell) & is_replayable, 0.0)
             .fillna(0.0)

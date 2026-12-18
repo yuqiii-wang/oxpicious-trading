@@ -15,13 +15,20 @@
 --     mode too) — per side COALESCE(ROUND(balance/NULLIF(norm,0))::int, 0):
 --     a NULL/0 norm or NULL balance contributes 0 (norms are averages of
 --     non-negative balances).
--- close/trading_amount come from the industry composite in
--- stats.industry_basic_stats (pool_size = 3 'all' slice); regime joins
--- stats.market_regimes sec_type=3 (the composite's own regime labels).
+-- close/trading_amount come from stats.industry_basic_stats' composite
+-- slice at the category's own aggregation source (pool_size = 3 'all' +
+-- the agg_src slot: 'all' category = aggregation_src 3, the blended
+-- composite row whose turnover is stock+ETF combined; 'etf' category =
+-- aggregation_src 1, the member-ETF turnover row — since 2026-12-18 the
+-- table carries one row per source, so the category picks its row and
+-- the lateral keeps its PK seek); regime joins stats.market_regimes
+-- sec_type=3 (the composite's own regime labels).
 -- Serves GET /api/analysis/margin-trends/industry-series
 -- (?attribution=industry, ?normalize=1|true)
 -- args:
 --   industry_id: value text — the industry whose own curve to fetch
+--   agg_src: value smallint — the category's 'aggregation_src' code
+--     (3 all / 1 etf; the stock category renders industry_stock_series)
 --   regime_decode: fragment — labelDecodeSql("regime", "r.regime")
   SELECT mi.industry_id, mi.date,
          mi.stock_margin_balance, mi.etf_margin_balance,
@@ -34,9 +41,11 @@
   LEFT JOIN LATERAL (
     SELECT mean_close, total_trading_amount
     FROM stats.industry_basic_stats b
-    -- pool_size = 3 is the 'all' slice (static.label_dim 'pool_size')
+    -- pool_size = 3 is the 'all' slice (static.label_dim 'pool_size');
+    -- agg_src is the category's 'aggregation_src' code (3 all / 1 etf)
     WHERE b.industry_id = mi.industry_id AND b.date = mi.date
       AND b.pool_size = 3
+      AND b.aggregation_src = {{agg_src}}::smallint
     LIMIT 1
   ) ib ON TRUE
   LEFT JOIN LATERAL (

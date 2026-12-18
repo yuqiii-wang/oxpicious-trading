@@ -78,16 +78,23 @@ _CONNECT_TIMEOUT_S = 5
 
 # Statement timeout on the vitals query — the sampler answers to no one;
 # a hung statement must fail the pass, not wedge the loop (the 2026-12-07
-# check incident ran an unbounded statement 7.8h).
+# check incident ran an unbounded statement 7.8h). Cache passes keep this
+# tight cap; refresh passes run the bind-mount size walk (4-7s typical,
+# with an I/O-stall tail past 15s) and get _VITALS_REFRESH_TIMEOUT_S
+# instead — a slow size walk must not cancel the whole sample and mark a
+# healthy instance down (a size-walk cancel used to record healthy=false
+# with an error: a false liveness alarm).
 _VITALS_STATEMENT_TIMEOUT_S = 15
+_VITALS_REFRESH_TIMEOUT_S = 45
 
 # pg_database_size() walks the whole data directory through the Docker
 # Desktop bind mount (~4-7s per call — monitor.sql_audit: the vitals
 # query spent 2.6-2.8h/day on this single leg). It is sampled every
 # _SIZE_REFRESH_PASSES-th pass; the cached value rides the rows in
-# between (a quarter-hour-old figure stays honest for a health series —
-# DB size moves slowly). All other legs stay per-pass.
-_SIZE_REFRESH_PASSES = 15
+# between (an hour-old figure stays honest for a health series — DB size
+# moves GB/day, and the trend chart already steps between refreshes).
+# All other legs stay per-pass.
+_SIZE_REFRESH_PASSES = 60
 
 _DOCKER_STATS_TIMEOUT_S = 30
 
@@ -226,7 +233,6 @@ def sample_instance(instance: str, containers: dict[str, dict]) -> tuple | None:
     try:
         conn = _connect(params)
         try:
-            conn.execute(f"SET statement_timeout = '{_VITALS_STATEMENT_TIMEOUT_S}s'")
             cached = _db_size_cache.get(instance)
             if cached and cached[1] > 0:
                 size_sql = "NULL::bigint"  # cache pass — the leg is skipped
@@ -234,6 +240,12 @@ def sample_instance(instance: str, containers: dict[str, dict]) -> tuple | None:
             else:
                 size_sql = "pg_database_size(current_database())"
                 used_cache = False
+            # The statement timeout rides the pass kind (see the constants
+            # above): cache passes stay tight, refresh passes buy the size
+            # walk headroom.
+            timeout_s = _VITALS_STATEMENT_TIMEOUT_S if used_cache \
+                else _VITALS_REFRESH_TIMEOUT_S
+            conn.execute(f"SET statement_timeout = '{timeout_s}s'")
             with conn.cursor() as cur:
                 cur.execute(_VITALS_SQL.format(
                     size_sql=size_sql,

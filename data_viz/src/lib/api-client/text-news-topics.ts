@@ -9,6 +9,7 @@
 import { fetchJson } from "./_cache";
 import type {
   NewsTopicCalendarResponse,
+  NewsTopicImplicationsResponse,
   NewsTopicKeywordsResponse,
   NewsTopicLadderResponse,
   NewsTopicsResponse,
@@ -114,6 +115,22 @@ export function fetchNewsTopicLadder(
   return fetchJson<NewsTopicLadderResponse>(withParams("ladder", {
     ...(ref ?? {}),
     big_move: bigMove,
+  }));
+}
+
+/** One topic's implications read — its trending days aligned into
+ *  rebased price paths (100 at the day) over −60 … +252 trading days,
+ *  beside the all-days baseline, the rolling-range positions, the
+ *  per-horizon forward-return stats and the underlying's own close
+ *  trend. minLevel = the minimum 'news_trend_level' code (omitted =
+ *  burst); the 60-day lookback is the read's fixed one. */
+export function fetchNewsTopicImplications(
+  ref: NewsTopicRef,
+  minLevel?: number | null,
+): Promise<NewsTopicImplicationsResponse> {
+  return fetchJson<NewsTopicImplicationsResponse>(withParams("implications", {
+    ...ref,
+    min_level: minLevel,
   }));
 }
 

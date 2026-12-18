@@ -4,7 +4,10 @@
 -- this view mirrors step by step and is A/B-validated against — the
 -- MA-Spread extras/rsi_periods view's twin over analysis.debt_rsi_ranks).
 --
---   base      the series' business-day count N (the ranks table's rows).
+--   base      the series' business-day count N (the ranks table's rows
+--             within the trailing 5y of the series' latest session — the
+--             2026-12-15 lookback cap; N moves with max(rk) ≈ the
+--             trailing rank distribution's count).
 --   unit      ONE period = ONE unit against N: "10%" asks for
 --             ceil(5% x N) rise + ceil(5% x N) drop periods.
 --   ladder    start at the chip's own DAY threshold t = pct (the date
@@ -39,10 +42,21 @@
              count(*)     OVER (PARTITION BY r.curve, r.tenor) AS biz_days,
              r.rank_yrsi_30,
              r.rank_yrsi_25,
-             r.rank_yrsi_6
+             r.rank_yrsi_6,
+             -- the LONG windows (2026-12-16, the debt-window study — the
+             -- unpivot fragment names any picked window's rank column,
+             -- so seq must carry every registry column)
+             r.rank_yrsi_60,
+             r.rank_yrsi_90
       FROM analysis.debt_rsi_ranks r
       WHERE r.curve = {{code}}::text
         AND r.tenor = {{tenor}}::smallint
+        -- the 5y lookback cap (2026-12-15): the pooled periods count
+        -- only the trailing 5y of the series' own latest session
+        AND r.date >= (SELECT max(r2.date) - interval '5 years'
+                       FROM analysis.debt_rsi_ranks r2
+                       WHERE r2.curve = {{code}}::text
+                         AND r2.tenor = {{tenor}}::smallint)
     ),
     unp AS (
       {{unpivot}}

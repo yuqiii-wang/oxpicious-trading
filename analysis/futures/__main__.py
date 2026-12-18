@@ -23,6 +23,14 @@ Incremental mode rationale:
   The gap metrics (basis) for past dates are historical facts — futures
   close prices and index/treasury data don't change retroactively. So
   existing rows are valid; only new (date, code) pairs need computation.
+
+With --archive: the archive repair mode (_common.archive_compare) — the
+source-of-record (stats.futures_identity — this task's inputs are
+computed data, so its source is the upstream DB table) is compared
+against analysis.futures_ext over the FULL history and exactly the
+missing (date, code) pairs are computed; rows present in the target but
+absent from the identity are reported (db-only), never deleted.
+Mutually exclusive with --force / --date.
 """
 from __future__ import annotations
 
@@ -233,14 +241,18 @@ class FuturesExtAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
 
     def header_fields(self) -> dict:
+        mode = ("FORCE (full recompute)" if self.args.force
+                else "archive (full source-vs-DB comparison)"
+                if self.args.archive
+                else "incremental (missing dates only)")
         return {
             "table": TABLE_NAME,
             "bond_products": ", ".join(BOND_PRODUCT_TENOR.keys()),
             "index_products": ", ".join(INDEX_PRODUCT_UNDERLYING.keys()),
-            "mode": "FORCE (full recompute)" if self.args.force
-                    else "incremental (missing dates only)",
+            "mode": mode,
         }
 
     async def run(self) -> None:
@@ -250,10 +262,49 @@ class FuturesExtAnalysis(DataAnalysis):
         # ---- Detect missing dates (incremental mode) --------------------
         target_pairs: set | None = None
         if not force:
-            logger.info("\n  Detecting missing (date, code) pairs...")
-            missing_list = await _find_missing_dates(conn)
-            target_pairs = set(missing_list)
-            logger.info(f"    -> {len(target_pairs):,} missing (date, code) pairs")
+            if self.args.archive:
+                # --archive: the FULL source-vs-DB comparison decides the
+                # plan — stats.futures_identity (the source-of-record this
+                # task computes from) vs analysis.futures_ext over the
+                # whole history; db-only rows are reported, never deleted.
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    DbSourceAdapter,
+                )
+
+                logger.info(
+                    "\n  [archive] comparing stats.futures_identity vs "
+                    f"{TABLE_NAME} over the FULL history..."
+                )
+                comparison = ArchiveComparison(
+                    source=DbSourceAdapter(
+                        "stats.futures_identity", ("date", "code"),
+                        read_conn=self.read_conn,
+                    ),
+                    target_table=TABLE_NAME,
+                    conn=conn,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                if plan.is_noop:
+                    logger.info(
+                        "    -> archive plan is a no-op; nothing to do.")
+                    return
+                target_pairs = {
+                    (d, code)
+                    for code, dates in
+                    comparison.missing_dates_by_scope().items()
+                    for d in dates
+                }
+                logger.info(
+                    f"    -> archive plan: {len(target_pairs):,} recompute "
+                    f"pairs")
+            else:
+                logger.info("\n  Detecting missing (date, code) pairs...")
+                missing_list = await _find_missing_dates(conn)
+                target_pairs = set(missing_list)
+                logger.info(
+                    f"    -> {len(target_pairs):,} missing (date, code) pairs")
             if len(target_pairs) == 0:
                 logger.info("    -> DB is up to date; nothing to do.")
                 return

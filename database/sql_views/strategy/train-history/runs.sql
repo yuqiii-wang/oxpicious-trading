@@ -9,10 +9,10 @@
 --   sec_type: value text — 'index' | 'etf' | 'stock' | 'debt'
 --   sec_code: value text — the traded security code
 --   strategy_name: value text — algo name (binary) or portfolio name (mixed)
-  SELECT r.run_id, r.status, r.trials, r.seed, r.oos_frac,
+  SELECT r.run_id, r.status, r.trials, r.seed, r.test_frac,
          r.started_at, r.finished_at, r.winner_trial_no,
          r.space_size, r.best_params, r.winner_kernel, r.search_metrics,
-         r.oos_metrics, r.error_text, r.report, r.statics,
+         r.test_metrics, r.error_text, r.report, r.statics,
          (SELECT count(*) FROM strategy.training_trials t
           WHERE t.run_id = r.run_id) AS n_trials
   FROM strategy.training_runs r

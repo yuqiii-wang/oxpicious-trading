@@ -32,11 +32,15 @@
  *     transitions (lazily fetched family-filtered from
  *     /api/monitor/db/alerts?schema=&table=).
  *
- *   • SQL AUDIT — the statement-level half (monitor.sql_audit via
- *     /api/monitor/db/sql): one row per DISTINCT statement executed on
- *     the cluster (pg_stat_statements, sha256-of-normalized-text
- *     identity), sortable by total time / calls / recency / avg and
- *     searchable by text or hash prefix.
+   *   • SQL AUDIT — the statement-level half (monitor.sql_audit via
+   *     /api/monitor/db/sql): one row per DISTINCT statement executed on
+   *     the cluster (pg_stat_statements, sha256-of-normalized-text
+   *     identity), sortable by total time / calls / recency / avg and
+   *     searchable by text or hash prefix. The page's window selector
+   *     filters it too — hours narrows to statements whose last_active_at
+   *     falls inside the trailing window (0 = archive / lifetime); the
+   *     call/time/row totals stay cumulative since first seen (the
+   *     audit table's grain).
  *
  *   • INSTANCE VITALS — the latest monitor.db_health row per instance
  *     plus the trailing connections / replay-backlog trend — data the
@@ -251,7 +255,7 @@ export default function DbAuditPage() {
         </>
       )}
 
-      {view === "sql" && <SqlAuditPanel />}
+      {view === "sql" && <SqlAuditPanel hours={hours} />}
 
       {view === "instance" && <InstanceVitalsPanel hours={hours} />}
     </Box>

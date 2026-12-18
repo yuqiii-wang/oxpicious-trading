@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS monitor.non_daily_task_state (
     run_state      SMALLINT   NOT NULL DEFAULT 0,   -- label code (static.label_dim 'non_daily_run_state'): 0=idle 1=running 2=interrupted 3=done 4=failed
     run_started_at TIMESTAMPTZ,                     -- when the current chunk set was opened (kept across resumes)
     run_updated_at TIMESTAMPTZ,                     -- the last chunk-boundary write (the progress bar's freshness)
-    chunk_kind     TEXT,                            -- what a non_daily_progress.chunk_key is: code | month | file | source | run
+    chunk_kind     TEXT,                            -- what a non_daily_progress.chunk_key is: code | month | file | source | run | year | date | instrument
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     CONSTRAINT pk_non_daily_task_state PRIMARY KEY (service)
@@ -92,7 +92,7 @@ COMMENT ON COLUMN monitor.non_daily_task_state.next_check_at  IS 'The backfill''
 COMMENT ON COLUMN monitor.non_daily_task_state.run_state      IS 'The chunked-run header — SMALLINT label code, domain ''non_daily_run_state'' (static.label_dim): 0 = idle (no chunked run recorded), 1 = running (a live child holds the repair set; the backfill''s due scan skips it), 2 = interrupted (the child died / was preempted — the reaper flips this when the heartbeat is dead; the next begin or re-run resumes the ledger), 3 = done (every chunk done), 4 = failed (the run ended with failed chunks).';
 COMMENT ON COLUMN monitor.non_daily_task_state.run_started_at IS 'When the current chunk set was opened (ChunkProgress.begin on a fresh run; KEPT across resumes so the repair''s age stays visible).';
 COMMENT ON COLUMN monitor.non_daily_task_state.run_updated_at IS 'The last chunk-boundary write (chunk started/done/failed) — the progress bar''s freshness signal; a stale value under run_state=1 means a wedged child.';
-COMMENT ON COLUMN monitor.non_daily_task_state.chunk_kind     IS 'What a monitor.non_daily_progress.chunk_key means for this task''s current run: code | month | file | source | run (single-bulk-op). NULL = never chunked.';
+COMMENT ON COLUMN monitor.non_daily_task_state.chunk_kind     IS 'What a monitor.non_daily_progress.chunk_key means for this task''s current run: code | month | file | source | run (single-bulk-op) | year (one calendar year of an archive window) | date (one business day of it) | instrument (one market instrument series). NULL = never chunked.';
 
 -- The backfill's due scan: missing rows whose next_check has arrived.
 CREATE INDEX IF NOT EXISTS idx_non_daily_task_state_next_check

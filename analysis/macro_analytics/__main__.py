@@ -55,6 +55,25 @@ a constant here (_common.code_scope.CodeScope):
   upserted; the market-level tables are left to the nightly run.
   --sec-type is accepted solely because the UI's shared run route
   addresses every analysis main as ``--sec-type <st> --code <code>``.
+
+--archive mode (user-directed 2026-12-16, _common.archive_compare):
+  The primary source-vs-DB key compare over the FULL history, run as a
+  REPORT before the compute: analysis.macro_overnight_passthrough
+  (key (code, date), the ONE key-diff'd table) against the fetched
+  index bars' real-open records (stats.index_basic_stats of the run's
+  --codes scope, is_ohl_estimated excluded — the step's admission);
+  db-only rows are reported, never deleted. The three market-level
+  tables (macro_market_regime / macro_market_daily /
+  macro_policy_events) are the writer's REPLACE_TABLES — deleted +
+  COPY-rebuilt on EVERY run (incremental included) — so no comparison
+  can decide anything for them and none is run. The comparisons do NOT
+  narrow the compute and a no-op plan does NOT skip the run: the
+  writer's own diff already computes exactly the missing keys over the
+  full history (restating an interior backfill forward), and the
+  REPLACE tables respond to value changes a key-grain compare cannot
+  see. Mutually exclusive with --force / --date (central validation)
+  and --code (the single-index run already upserts the code's every
+  row); --codes narrows the comparison's scope.
 """
 from _common.data_pipeline import bootstrap_runtime
 
@@ -133,6 +152,7 @@ class MacroAnalytics(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         # --sec-type is accepted only so the UI's shared run route can
         # address the module (see the module docstring) — no scoping.
         self.add_sec_type_arg(parser, choices=["index"])
@@ -150,6 +170,15 @@ class MacroAnalytics(DataAnalysis):
         self.scope = CodeScope.parse(self.args.codes)
         if self.args.code and self.args.force:
             logger.error("ERROR: --code and --force are mutually exclusive.")
+            sys.exit(2)
+        if self.args.code and self.args.archive:
+            # --archive vs --code is not centrally validated (only
+            # --force / --date are): the single-index run already upserts
+            # the code's EVERY row, so the archive plan would decide
+            # nothing extra.
+            logger.error("ERROR: --code and --archive are mutually "
+                         "exclusive (--code already upserts the index's "
+                         "every row).")
             sys.exit(2)
         if self.args.code and self.scope.is_narrowed:
             logger.error("ERROR: --code and --codes are mutually exclusive "
@@ -174,6 +203,8 @@ class MacroAnalytics(DataAnalysis):
                 if code
                 else "FORCE (truncate + full recompute)"
                 if self.args.force
+                else "ARCHIVE (per-table source-vs-DB key compare)"
+                if self.args.archive
                 else "incremental (missing keys only)"),
         }
 
@@ -221,6 +252,37 @@ class MacroAnalytics(DataAnalysis):
             logger.warning("[ma1/4] no ChinaBond curve rows — nothing to "
                            "build the market tables from.")
             return
+
+        # ---- [archive] the per-table primary source-vs-DB comparison ---
+        # A REPORT before the compute (the module docstring's --archive
+        # section): the compute below is NOT narrowed by the plan — the
+        # writer's own diff already computes exactly the missing keys
+        # over the full history, and the three market-level REPLACE
+        # tables rebuild wholesale on every run regardless.
+        if self.args.archive:
+            from _common.archive_compare import (
+                ArchiveComparison,
+                CallableSourceAdapter,
+            )
+
+            comparison = ArchiveComparison(
+                source=CallableSourceAdapter(
+                    (lambda: bars[~bars["is_ohl_estimated"]]
+                     [["code", "date"]]),
+                    ("code", "date"),
+                    label="stats.index_basic_stats real-open bars "
+                          "(is_ohl_estimated excluded)"),
+                target_table=config.OVERNIGHT_PASSTHROUGH_TABLE,
+                conn=self.conn, scope_values=codes, logger=logger,
+            )
+            await comparison.run()
+            # macro_market_regime / macro_market_daily /
+            # macro_policy_events: the writer's REPLACE_TABLES — deleted
+            # + COPY-rebuilt on EVERY run (incremental included), so no
+            # source comparison can decide anything for them; no plan.
+            logger.info("[archive] passthrough plan done (the three "
+                        "market-level tables are REPLACE_TABLES — "
+                        "wholesale every run, no plan)")
 
         # ---- [ma2/4] compute (point-in-time over the full history) -----
         calendars = MacroCalendars(

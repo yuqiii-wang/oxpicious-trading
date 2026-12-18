@@ -1,5 +1,7 @@
 -- The hedge_pairs legs' composite closes (stats.industry_basic_stats
--- mean_close, pool 'all') — one row per (industry, date).
+-- mean_close, pool 'all', aggregation_src 'all' = 3 — the composite
+-- row; the per-source margin rows carry NULL mean_close) — one row per
+-- (industry, date).
 -- args:
 --   industry_stats_table: fragment — stats.industry_basic_stats
 --   pool_size: value int — the offsets pool_size ('all' = 3)
@@ -9,6 +11,7 @@
                mean_close::float8 AS price
         FROM {{industry_stats_table}}
         WHERE pool_size = {{pool_size}}
+          AND aggregation_src = 3
           AND industry_id = ANY({{codes}})
           AND mean_close IS NOT NULL
         ORDER BY industry_id, date ASC

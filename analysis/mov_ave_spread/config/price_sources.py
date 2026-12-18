@@ -43,7 +43,8 @@ PRICE_SOURCE = {
         " mean_close AS close, mean_open AS open, mean_high AS high, "
         " mean_low AS low, total_trading_amount AS trading_amount, "
         " FALSE AS is_ohl_estimated "
-        " FROM stats.industry_basic_stats WHERE pool_size = 3) b",
+        " FROM stats.industry_basic_stats WHERE pool_size = 3"
+        " AND aggregation_src = 3) b",
         "b.close",
     ),
     # Macro: the union of the backing stats tables — the global macro

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 
-from downloads._common import DownloadJob
+from downloads._common import DEFAULT_START_DATE, DownloadJob
 
 from _common.log_setup import setup_logging  # noqa: E402
 logger = setup_logging("szse_etf_reports")
@@ -52,8 +52,8 @@ class SzseEtfReportsDownload(DownloadJob):
             help="Limit to N ETFs (dev/testing).",
         )
         parser.add_argument(
-            "--start-date", type=str, default="2020-01-01",
-            help="Only reports at/after this date (default 2020-01-01).",
+            "--start-date", type=str, default=DEFAULT_START_DATE,
+            help="Only reports at/after this date (default: the global backfill horizon).",
         )
         parser.add_argument(
             "--sleep-sec", type=float, default=None,

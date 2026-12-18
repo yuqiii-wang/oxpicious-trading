@@ -1,0 +1,14 @@
+{
+  "service": "downloads.options.sse.risk.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-shot deep-history backfill [range.start, today - recent_years] (the static.download_range 'archive' row is the source of record, currently 2018-01-01 → today−1y); the nightly chain re-runs it each pass (the monitor.non_daily_progress ledger resumes past done chunks) until a normal exit satisfies the once window",
+  "notes": "SSE options risk deep-history archive seed (temps/sse_options_risk): the daily downloads.options.sse.risk keeps the trend window; one 'year' chunk per calendar year; reuses the daily's cycle per year slice (SSE identity gate + the listing-CSV bound inherited).",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-15T00:00:00.000000+00:00"
+}

@@ -119,8 +119,9 @@ def aggregate_by_pool(df: pd.DataFrame) -> pd.DataFrame:
       mean_pe    = AVG(pe) — raw PE (NULL excluded by pandas mean)
       index_count = nunique(code) — close-based count
 
-    total_trading_amount is NOT computed here — it comes from a separate
-    SQL union-set aggregation over stocks (see __main__ Step 5).
+    total_trading_amount is NOT computed here — it comes from separate SQL
+    union-set aggregations over stocks / ETFs per aggregation_src (see
+    __main__ Step 5); these rows carry ONLY that column.
 
     industry_label is filled from a per-industry cache (first non-empty
     label seen in df) via a merge (GPU-native; no .map(lambda) UDF).

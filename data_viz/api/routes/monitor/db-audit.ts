@@ -11,7 +11,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { HttpError, intParam, wrapAsync } from "../../lib/http.js";
-import { getReadPool } from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView, sqlFrag } from "@api/lib/sql-views";
 import { decodeLabel } from "../../services/infra/label-codes.js";
 
@@ -178,7 +178,6 @@ router.get("/db/tables", wrapAsync(async (req: Request, res: Response) => {
     throw new HttpError(400, "INVALID_PARAM", `order must be one of ${Object.keys(TABLE_ORDER_EXPR).join("|")}`);
   }
   const limit = intParam(req, "limit", { default: 500, clamp: [1, 2000] });
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     source === "archive"
       ? "data_viz/api/routes/monitor/db_tables_archive"
@@ -188,7 +187,7 @@ router.get("/db/tables", wrapAsync(async (req: Request, res: Response) => {
       ? { order_expr: sqlFrag(orderExpr), limit }
       : { hours, order_expr: sqlFrag(orderExpr), limit },
   );
-  const agg = await pool.query<DbTableRow>(sql, params);
+  const agg = await query<DbTableRow>(sql, params);
   const rows: DbTableEntry[] = agg.rows.map(toDbTableEntry);
   const body: DbTablesResponse = {
     success: true,
@@ -224,7 +223,6 @@ router.get("/db/partitions", wrapAsync(async (req: Request, res: Response) => {
   if (!/^[a-z_][a-z0-9_]*$/.test(schema) || !/^[a-z_][a-z0-9_]*$/.test(table)) {
     throw new HttpError(400, "INVALID_PARAM", "bad schema or table name");
   }
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     source === "archive"
       ? "data_viz/api/routes/monitor/db_table_partitions_archive"
@@ -232,7 +230,7 @@ router.get("/db/partitions", wrapAsync(async (req: Request, res: Response) => {
     // the archive view has no hours slot (no window semantics)
     source === "archive" ? { schema, table } : { schema, table, hours },
   );
-  const agg = await pool.query<DbTableRow>(sql, params);
+  const agg = await query<DbTableRow>(sql, params);
   const rows: DbTableEntry[] = agg.rows.map(toDbTableEntry);
   const body: DbPartitionsResponse = {
     success: true,
@@ -316,7 +314,6 @@ router.get("/db/trend", wrapAsync(async (req: Request, res: Response) => {
   if (!/^[a-z_][a-z0-9_]*$/.test(schema) || !/^[a-z_][a-z0-9_]*$/.test(table)) {
     throw new HttpError(400, "INVALID_PARAM", "bad schema or table name");
   }
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     source === "archive"
       ? "data_viz/api/routes/monitor/db_table_trend_archive"
@@ -324,7 +321,7 @@ router.get("/db/trend", wrapAsync(async (req: Request, res: Response) => {
     // the archive view has no hours slot (no window semantics)
     source === "archive" ? { schema, table } : { schema, table, hours },
   );
-  const agg = await pool.query<DbTrendRow>(sql, params);
+  const agg = await query<DbTrendRow>(sql, params);
   const points: DbTrendPoint[] = agg.rows.map((r) => ({
     at: r.checked_at.toISOString(),
     date: r.date ?? null,
@@ -421,7 +418,6 @@ router.get("/db/alerts", wrapAsync(async (req: Request, res: Response) => {
   const limit = intParam(req, "limit", { default: 50, clamp: [1, 500] });
   const schema = String(req.query.schema ?? "");
   const table = String(req.query.table ?? "");
-  const pool = getReadPool();
   if (schema !== "" || table !== "") {
     // family-filtered mode: both names required, identifier-shaped
     if (!/^[a-z_][a-z0-9_]*$/.test(schema) || !/^[a-z_][a-z0-9_]*$/.test(table)) {
@@ -432,7 +428,7 @@ router.get("/db/alerts", wrapAsync(async (req: Request, res: Response) => {
       "data_viz/api/routes/monitor/db_alerts_family",
       { schema, table, hours, limit },
     );
-    const agg = await pool.query<DbAlertRow>(sql, params);
+    const agg = await query<DbAlertRow>(sql, params);
     const body: DbAlertsFamilyResponse = {
       success: true,
       generatedAt: new Date().toISOString(),
@@ -448,7 +444,7 @@ router.get("/db/alerts", wrapAsync(async (req: Request, res: Response) => {
     "data_viz/api/routes/monitor/db_alerts",
     { limit },
   );
-  const agg = await pool.query<DbAlertRow>(sql, params);
+  const agg = await query<DbAlertRow>(sql, params);
   const body: DbAlertsResponse = {
     success: true,
     generatedAt: new Date().toISOString(),
@@ -511,12 +507,11 @@ export interface DbAlertsTopResponse {
 router.get("/db/alerts/top", wrapAsync(async (req: Request, res: Response) => {
   const hours = intParam(req, "hours", { default: 24, clamp: [0, 168] });
   const limit = intParam(req, "limit", { default: 50, clamp: [1, 500] });
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/db_alerts_top",
     { hours, limit },
   );
-  const agg = await pool.query<DbAlertTopRow>(sql, params);
+  const agg = await query<DbAlertTopRow>(sql, params);
   const rows: DbAlertTopEntry[] = agg.rows.map((r) => ({
     schema: r.top_schema,
     table: r.top_name,
@@ -538,7 +533,7 @@ router.get("/db/alerts/top", wrapAsync(async (req: Request, res: Response) => {
 }));
 
 // ---------------------------------------------------------------------------
-//  SQL audit — GET /db/sql?order=total_ms&limit=100&q=
+//  SQL audit — GET /db/sql?order=total_ms&limit=100&q=&hours=24
 //  The statement-level half of the DB tab: monitor.sql_audit rows — one
 //  per DISTINCT statement executed on the cluster (primary + replica,
 //  every client), keyed by sha256 of pg_stat_statements' normalized text
@@ -548,7 +543,9 @@ router.get("/db/alerts/top", wrapAsync(async (req: Request, res: Response) => {
 //  classified from the normalized text's leading keyword). order maps
 //  through a strict whitelist to the ORDER BY fragment (values only,
 //  never user text verbatim); q narrows to a text substring or a hash
-//  prefix.
+//  prefix; hours filters to statements ACTIVE within the trailing window
+//  (last_active_at; the totals stay cumulative since first seen — the
+//  table's grain), 0 = archive / lifetime.
 // ---------------------------------------------------------------------------
 
 /** order param -> ORDER BY fragment (whitelist; anything else 400s). */
@@ -599,6 +596,9 @@ export interface DbSqlResponse {
   success: true;
   generatedAt: string;
   order: string;
+  /** The trailing active window applied to last_active_at (hours; 0 =
+   *  archive — the audit's lifetime). */
+  hours: number;
   rows: DbSqlEntry[];
 }
 
@@ -609,13 +609,13 @@ router.get("/db/sql", wrapAsync(async (req: Request, res: Response) => {
     throw new HttpError(400, "INVALID_PARAM", `order must be one of ${Object.keys(SQL_ORDER_EXPR).join("|")}`);
   }
   const limit = intParam(req, "limit", { default: 100, clamp: [1, 500] });
+  const hours = intParam(req, "hours", { default: 24, clamp: [0, 168] });
   const q = String(req.query.q ?? "");
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/db_sql_rows",
-    { q, order_expr: sqlFrag(expr), limit },
+    { q, hours, order_expr: sqlFrag(expr), limit },
   );
-  const agg = await pool.query<DbSqlRow>(sql, params);
+  const agg = await query<DbSqlRow>(sql, params);
   const rows: DbSqlEntry[] = agg.rows.map((r) => ({
     sqlHash: r.sql_hash,
     sqlText: r.sql_text,
@@ -636,6 +636,7 @@ router.get("/db/sql", wrapAsync(async (req: Request, res: Response) => {
     success: true,
     generatedAt: new Date().toISOString(),
     order,
+    hours,
     rows,
   };
   res.json(body);
@@ -718,7 +719,6 @@ export interface DbInstancesResponse {
 router.get("/db/instances", wrapAsync(async (req: Request, res: Response) => {
   // hours=0 = archive (full retained db_health history), like /db/tables
   const hours = intParam(req, "hours", { default: 24, clamp: [0, 168] });
-  const pool = getReadPool();
   const latestView = renderSqlView(
     "data_viz/api/routes/monitor/db_instances_latest",
     {},
@@ -728,8 +728,8 @@ router.get("/db/instances", wrapAsync(async (req: Request, res: Response) => {
     { hours },
   );
   const [latestAgg, trendAgg] = await Promise.all([
-    pool.query<DbInstanceRow>(latestView.sql, latestView.params),
-    pool.query<DbInstanceTrendRow>(trendView.sql, trendView.params),
+    query<DbInstanceRow>(latestView.sql, latestView.params),
+    query<DbInstanceTrendRow>(trendView.sql, trendView.params),
   ]);
   const latest: DbInstanceVitals[] = latestAgg.rows.map((r) => ({
     instance: r.instance,

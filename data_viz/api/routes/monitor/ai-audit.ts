@@ -6,9 +6,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { HttpError, intParam, wrapAsync } from "../../lib/http.js";
-import {
-  getReadPool,
-} from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView } from "@api/lib/sql-views";
 import { getKgChain, isKgNamespace } from "../../services/knowledge/kg.service.js";
 
@@ -70,12 +68,11 @@ export interface AiUsageResponse {
 
 router.get("/ai/usage", wrapAsync(async (req: Request, res: Response) => {
   const days = intParam(req, "days", { default: 30, clamp: [1, 365] });
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/ai_usage_agg",
     { days },
   );
-  const agg = await pool.query<AiUsageRow>(sql, params);
+  const agg = await query<AiUsageRow>(sql, params);
   const rows: AiUsageEntry[] = agg.rows.map((r) => ({
     service: r.service,
     model: r.model,
@@ -142,12 +139,11 @@ export interface AiKgQueriesResponse {
 
 router.get("/ai/kg-queries", wrapAsync(async (req: Request, res: Response) => {
   const limit = intParam(req, "limit", { default: 50, clamp: [1, 500] });
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/ai_kg_queries",
     { limit },
   );
-  const agg = await pool.query<AiKgQueryRow>(sql, params);
+  const agg = await query<AiKgQueryRow>(sql, params);
   const rows: AiKgQueryEntry[] = agg.rows.map((r) => ({
     query: r.query,
     namespace: r.namespace,

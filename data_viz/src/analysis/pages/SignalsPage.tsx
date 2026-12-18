@@ -72,6 +72,15 @@ export const SIGNALS_ANALYSES: SignalItem[] = [
     tags: ["custom rules", "cell grammar", "events"],
   },
   {
+    slug: "trend-regimes",
+    title: "Trends & Regimes",
+    description:
+      "The day signal meta — the trend / regime day context and the " +
+      "MA-chain alignment as rules above the chart, a day-state lane per " +
+      "rule, the same-state runs below (imported, never recomputed).",
+    tags: ["day context", "trend regime", "MA alignment"],
+  },
+  {
     slug: "signal-rules-audit",
     title: "Signal Rules Audit (信号规则审计)",
     description:

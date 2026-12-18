@@ -51,3 +51,11 @@ COMMENT ON COLUMN stats.options_intraday_5min.exchange IS 'Venue of the contract
 -- Cross-contract date scans (the code-first PK only serves per-contract paths)
 CREATE INDEX IF NOT EXISTS idx_options_intraday_5min_date
     ON stats.options_intraday_5min (date);
+
+-- The options stream's completeness verdict (SELECT MAX(time) WHERE
+-- date = $1 AND exchange = $2, ~75k calls/day): (date, exchange, time)
+-- turns the day-wide (date)-index scan with heap fetches into a
+-- per-partition backward Limit-1 index-only probe (the slow-SQL audit
+-- 2026-12-14).
+CREATE INDEX IF NOT EXISTS idx_options_intraday_5min_date_exchange_time
+    ON stats.options_intraday_5min (date, exchange, "time");

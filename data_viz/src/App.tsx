@@ -21,6 +21,7 @@ import DerivativesPage from "@/analysis/pages/DerivativesPage";
 import CompositesPage from "@/analysis/pages/CompositesPage";
 import TextPage from "@/analysis/pages/TextPage";
 import OppositeIndustryCorrelationsPage from "@/analysis/pages/Composites/OppositeIndustryCorrelations/OppositeIndustryCorrelationsPage";
+import RiseFallAsymmetryPage from "@/analysis/pages/Composites/RiseFallAsymmetry/RiseFallAsymmetryPage";
 import AiMarketQaPage from "@/analysis/pages/Text/AiMarketQa/AiMarketQaPage";
 import MarketSentimentNewsPage from "@/analysis/pages/Text/MarketSentimentNews/MarketSentimentNewsPage";
 import NewsTextStatesPage from "@/analysis/pages/Text/NewsTextStates/NewsTextStatesPage";
@@ -50,6 +51,7 @@ import DebtSignalsPage from "@/analysis/pages/DebtSignals";
 import ValuationPage from "@/analysis/pages/Signals/Valuation";
 import RisksPage from "@/analysis/pages/Signals/Risks";
 import CustomSignalsPage from "@/analysis/pages/Signals/Custom";
+import TrendRegimesPage from "@/analysis/pages/Signals/TrendRegimes";
 import DebtLandingPage from "@/analysis/pages/Debt";
 import DebtYieldCurvesPage from "@/analysis/pages/Debt/YieldCurvesPage";
 import DebtEquityPremiumPage from "@/analysis/pages/Debt/EquityPremiumPage";
@@ -145,6 +147,10 @@ export default function App() {
             path="/analysis/composites/opposite-industry-correlations"
             element={<OppositeIndustryCorrelationsPage />}
           />
+          <Route
+            path="/analysis/composites/rise-fall-asymmetry"
+            element={<RiseFallAsymmetryPage />}
+          />
           {/* The AI / news-corposites items moved to the Text tab
               (2026-11-29); the old /analysis/composites/<slug> deep links
               redirect to their new /analysis/text/<slug> homes. */}
@@ -182,6 +188,7 @@ export default function App() {
           <Route path="/analysis/signals/valuation" element={<ValuationPage />} />
           <Route path="/analysis/signals/risks" element={<RisksPage />} />
           <Route path="/analysis/signals/custom" element={<CustomSignalsPage />} />
+          <Route path="/analysis/signals/trend-regimes" element={<TrendRegimesPage />} />
           {/* The Signal Rules Audit moved here from the Composites tab
               (2026-12-13); the old /analysis/composites/signal-rules-audit
               deep link redirects to its new /analysis/signals home. */}

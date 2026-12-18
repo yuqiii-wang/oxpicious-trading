@@ -23,7 +23,11 @@ universe and writes the tables of the redesigned tier:
                   per-run wipes)
   history_signals force: the scope is purged then COPY'd (conflict
                   free); incremental: copy-or-upsert split past the
-                  table's max date (idempotent re-emission)
+                  table's max date (idempotent re-emission); the run's
+                  OWN batch is PK-deduped before either write (the
+                  2026-12-15 net — a COPY has no ON CONFLICT, so two
+                  batch rows of one identity crashed the 2026-12-13
+                  nightly mid-family)
   trend_days      the prepared frame's per-(code, date) TREND
                   classification into analysis.trend_days (the
                   consolidated analysis.trends component's store,
@@ -69,6 +73,7 @@ primary keys).
 """
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import math
@@ -117,12 +122,16 @@ PORTFOLIO_HISTORY_TABLE = "analysis_signals.portfolio_history_signals"
 RULE_ID_SEQ = "analysis_signals.signal_rule_id_seq"
 RULES_PK = ["code", "sec_type", "signal_type", "signal_sub_type",
             "trend", "regime_state", "action", "is_in_portfolio",
-            "is_valid"]  # is_valid joined 2026-11-18: the REJECT verdict
+            "is_valid",  # is_valid joined 2026-11-18: the REJECT verdict
+            # is_compounding joined 2026-12-15: the CO-FIRE TWIN of a
+            # valid plain cell registers under its own identity
+            "is_compounding"]
 # row (FALSE, real action) registers independently of the positive row
 HISTORY_PK = ["code", "sec_type", "signal_type", "signal_sub_type",
               "date", "time", "is_in_portfolio"]
 PERF_PK = ["code", "sec_type", "signal_type", "signal_sub_type",
-           "trend", "regime_state", "action", "date"]
+           "trend", "regime_state", "action", "date",
+           "is_compounding"]  # the snapshot key carries the cell's axis
 # the no-action marks' sub-type codes (the 7000+ block) — how the run
 # identifies its own emitted marks among the history rows (the audit +
 # the conservatism log); NO_ACTION_SUB_TYPE_LABELS derives the words
@@ -200,6 +209,22 @@ def _source_horizon_sql(label: str, sec_type: str) -> tuple[str, tuple]:
                 "analysis.volatility "
                 "WHERE sec_type = $1 AND code = ANY($2) GROUP BY code",
                 (SEC_TYPE_CODE[sec_type],))
+    if label in cfg.OPTIONS_FAMILIES:
+        # the families' value sources: the options substrate — the vol
+        # index AND the strike-wall stats (ANY growth forces the
+        # rebuild) over the requested underlyings; the base close rows
+        # the frame needs for a new options session arrive by their own
+        # table (a session the base table lacks yet reads as a stale
+        # history horizon, so the family re-runs once it lands)
+        return ("SELECT code, max(latest) AS latest FROM ("
+                "SELECT underlying_code AS code, max(date) AS latest "
+                " FROM analysis.options_vol_index "
+                " WHERE underlying_code = ANY($1) GROUP BY 1 "
+                "UNION ALL "
+                "SELECT underlying_code AS code, max(date) AS latest "
+                " FROM analysis.options_wall_gex_stats "
+                " WHERE underlying_code = ANY($1) GROUP BY 1"
+                ") t GROUP BY code", ())
     if label in cfg.MONEY_FLOW_FAMILIES:
         # the families' value source: the ma-spread money_flow table
         # (analysis.mov_ave_money_flow — over the rows that carry the
@@ -236,7 +261,7 @@ def _source_horizon_sql(label: str, sec_type: str) -> tuple[str, tuple]:
         # positionally)
         return ("SELECT 'pairs' AS code, greatest("
                 "(SELECT max(date) FROM stats.industry_basic_stats "
-                " WHERE pool_size = 3),"
+                " WHERE pool_size = 3 AND aggregation_src = 3),"
                 "(SELECT max(date) FROM stats.index_basic_stats "
                 " WHERE code = '000300' AND close IS NOT NULL),"
                 "(SELECT max(start_date) FROM "
@@ -470,6 +495,56 @@ def _drop_non_finite_history_rows(history_rows: list[dict], label: str,
     return kept
 
 
+def _drop_duplicate_history_rows(history_rows: list[dict], label: str,
+                                 sec_type: str) -> list[dict]:
+    """The history write's intra-batch dedupe (2026-12-15, after the
+    2026-12-13 05:07/05:29 UniqueViolation crashes): BOTH history write
+    branches' fast path is a PLAIN COPY — the force branch after the
+    scope purge, the incremental branch's copy-or-upsert split routing
+    only rows past the table's MAX(date) into it — and a COPY carries
+    no ON CONFLICT, so TWO rows of the run's own batch sharing a
+    history_signals PK kill the whole write mid-family (the crashes:
+    the no-action tier emitted one mark PER MATCHING FIRED TWIN and two
+    same-family+action twins on one code-day — rsi10_1pct + rsi6_1pct —
+    produced two identical (code, sub_type, date, time, tier) rows;
+    fixed at the engine the same day with the one-mark-per-day
+    seen_day dedupe in engines/no_action). This net drops the LATER
+    twin at the write boundary for ANY emitter — keeping the FIRST
+    (the deterministic run_cells emission order the no-action
+    materialize order follows) — with a WARNING naming the duplicated
+    identities: an engine-emission bug signal, never data to repair by
+    hand."""
+    kept: list[dict] = []
+    seen: set[tuple] = set()
+    dropped: list[str] = []
+    for row in history_rows:
+        d = row.get("date")
+        if isinstance(d, datetime.datetime):  # pd.Timestamp subclass
+            d = d.date()
+        t = row.get("time")
+        if isinstance(t, datetime.datetime):
+            t = t.time()
+        key = (str(row.get("code")), row.get("sec_type"),
+               row.get("signal_type"), row.get("signal_sub_type"),
+               d, t, bool(row.get("is_in_portfolio")))
+        if key in seen:
+            if len(dropped) < 6:
+                dropped.append(str(key))
+            continue
+        seen.add(key)
+        kept.append(row)
+    if dropped:
+        logger.warning(
+            "[%s] %s: dropped %d duplicate history row(s) at the write "
+            "boundary — two batch rows shared a history_signals PK "
+            "(code, sec_type, signal_type, signal_sub_type, date, time, "
+            "is_in_portfolio); kept the first of each: %s",
+            label, sec_type, len(history_rows) - len(kept),
+            "; ".join(dropped),
+        )
+    return kept
+
+
 async def fetch_cell_births(conn, entry) -> dict[tuple, dict[tuple, date]]:
     """The SIGNAL-CLUSTER PROBATION's cell-birth map (2026-11-18,
     engines/reject.py): each measured cell's FIRST-EVER
@@ -498,7 +573,8 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
                      force: bool = False, boost: bool | None = None,
                      no_action: bool = True,
                      debt_only: bool = False,
-                     read_conn=None) -> tuple[int, int]:
+                     read_conn=None,
+                     skip_freshness: bool = False) -> tuple[int, int]:
     """Run one family's entries over the shared prepared frame and
     write both tables. Returns (n_rules, n_history) rows written.
     ``boost`` (None = each entry's class default) forces the ohlcv
@@ -523,14 +599,21 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
     (family_is_current vs signal_rules / history_signal_performance),
     the cell births, the trend_days frontier, the nextval draw, every
     DELETE / COPY / upsert, the post-write orphan audit — stays on
-    ``conn`` so a replica read here would never see stale rows."""
+    ``conn`` so a replica read here would never see stale rows.
+    ``skip_freshness`` — the --archive mode's plan-driven bypass
+    (user-directed 2026-12-16): the caller's archive comparison found
+    missing keys for exactly these codes, so the freshness gate must
+    not re-skip them; only those caller-derived codes ride the bypass
+    (never wider), and the write path stays the incremental upsert —
+    an archive run never purges."""
     st = SEC_TYPE_CODE[sec_type]
     if debt_only and label != "hedge_pairs":
         raise ValueError(f"--debt-only is a hedge_pairs mode, not {label}")
     if not codes:
         logger.info(f"[{label}] no codes for sec_type={sec_type} — skip")
         return 0, 0
-    if not force and await family_is_current(conn, sec_type, label, codes):
+    if not force and not skip_freshness and await family_is_current(
+            conn, sec_type, label, codes):
         logger.info(f"[{label}] {sec_type}: all {len(codes)} codes at the "
                     f"data horizon with a live rules scope — skip")
         return 0, 0
@@ -667,6 +750,10 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
         )
         for row, rid in zip(rules_rows, ids):
             row["signal_rule_id"] = rid["id"]
+            # every row a family engine emits is a PLAIN cell (the
+            # compounding pass writes the TRUE twins after the family
+            # loop — stamped here so the scope's rows share one shape)
+            row["is_compounding"] = False
             perf = row.pop("_performance", None)
             if perf is not None:
                 perf_by_id[int(rid["id"])] = perf
@@ -697,6 +784,10 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
     # not kill the whole batch at the NUMERIC write (see the helper)
     history_rows = _drop_non_finite_history_rows(history_rows, label,
                                                  sec_type)
+    # the intra-batch PK dedupe (the 2026-12-13 crash net) — BEFORE the
+    # portfolio-events peel so a dropped twin's members never register
+    history_rows = _drop_duplicate_history_rows(history_rows, label,
+                                                sec_type)
     portfolio_events: list[dict] = []
     for row in history_rows:
         members = row.pop("_portfolio_event_members", None)
@@ -760,7 +851,8 @@ async def run_family(conn, label: str, sec_type: str, codes: list[str],
          "dir_std_pct": perf["dir_std_pct"],
          "t_stat": perf["t_stat"],
          "hit_rate": perf["hit_rate"],
-         "is_in_portfolio": row["is_in_portfolio"]}
+         "is_in_portfolio": row["is_in_portfolio"],
+         "is_compounding": row["is_compounding"]}
         for row in rules_rows
         if (perf := perf_by_id.get(row["signal_rule_id"])) is not None
     ]

@@ -38,6 +38,12 @@ export interface OhlcTradeSignal {
    *  options_wall's VRP-rejected put breaches): the day draws the
    *  grey diamond INSTEAD of any triangle. Default false. */
   is_rejection?: boolean;
+  /** TRUE = the signal fired but the run's TRAINED kernel turned its
+   *  gate dim off (resolved weight 0 → confidence 0): the day draws the
+   *  action's own triangle at the faded OFF_MARKER_OPACITY instead of
+   *  the solid one — the same marker gone faint, never an action.
+   *  Default false. Checked BEFORE the negative-confidence branch. */
+  turned_off?: boolean;
 }
 
 /** The clicked forecast bucket's registered signal action (the Recent
@@ -183,6 +189,12 @@ export interface OhlcChartProps {
    *  without extra info. Identity-stable upstream — it rides the option
    *  memo deps. */
   tooltipExtraRows?: (date: string) => React.ReactNode | null;
+  /** OHLCV-ONLY axis tooltip (the singleton code trend): every built-in
+   *  block but the date header, the O/H/L/C rows and the Amount row is
+   *  skipped (no MAs, no Total P&L / PE / margin series rows, no EPS /
+   *  dividends / trade-signal rows) — the tooltip carries the day's
+   *  OHLCV and the caller's extraRows, nothing else. */
+  ohlcVOnly?: boolean;
   /** Historical trade signals to mark: green up-triangle (buy) below the
    *  low / red down-triangle (sell) above the high, and a per-day signal
    *  block in the axis tooltip. Same (date, action) pairs share a marker. */

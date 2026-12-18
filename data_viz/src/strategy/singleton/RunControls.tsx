@@ -6,9 +6,11 @@
  *  - SignalTagsInput (data-driven analysis signal-family TAG selector;
  *    signals mode only)
  *  - RunHistorySelect (active/historical run selector)
- *  - Train Model SPLIT button (main = train convolution kernels + final
- *    run through the code trend with the finished model config params;
- *    side down-triangle opens Model Configs (DB) / Training Logs)
+ *  - Train Model SPLIT button (main = train + final run through the code
+ *    trend with the finished model config params; signals mode trains the
+ *    convolution kernels, Oracle mode replays every oracle model for the
+ *    highest PNL / return — the oracle's OWN trainer; side down-triangle
+ *    opens Model Configs (DB) / Training Logs)
  *  - Refresh button right after Train Model (reuses shared RefreshButton) —
  *    triggers the incremental strategy run (force=false, extending the
  *    live run in place for missing / changed dates)
@@ -34,9 +36,13 @@ import { RunHistorySelect } from "./RunHistorySelect";
 
 /** The strategy page's mode: the analysis signal families, or the
  *  hindsight oracle (strategy.factors_and_algos._oracle — only
- *  oracle pivot actions at the oracle's own 20d favorable-move
- *  grade, both legs). */
+ *  oracle pivot actions, replayed as a compounding swing account:
+ *  all-in at a run's lowest-priced BUY pivot, all-out at its sell
+ *  pivot, the net-negative swings skipped). */
 export type StrategyMode = "signals" | "oracle";
+
+const ORACLE_TRAIN_TITLE =
+  "Replay every oracle model for the HIGHEST PNL / return (the oracle's own trainer — never the kernel trainer, never the signal families): the production default first — the compounding swing account, all-in of the whole wealth at a run's lowest-priced BUY pivot, all-out at its sell pivot, net-negative swings not taken — then every other model of the closed space (the account's variants, the positive fixed lots, the 192-point fixed-lot grade curve) → test grade → strict test ship gate vs the default (the default winning writes nothing), then run the code trend with the active model";
 
 export interface RunControlsProps {
   searchCode: string;
@@ -96,12 +102,12 @@ export function RunControls(props: RunControlsProps) {
   const busy = running || training;
   const actionsDisabled = busy || runDisabled;
   const oracle = mode === "oracle";
-  const trainNotApplicable = oracle || selection.length < 2;
-  const trainNotApplicableReason = oracle
-    ? "Oracle mode is a hindsight reference replay and cannot be trained; use Refresh to update it incrementally"
-    : selection.length < 2
-      ? "Select at least 2 signal families to train convolution kernels; use Refresh to run a single family"
-      : undefined;
+  // Oracle mode HAS its own trainer (2026-12-15) — Train Model replays
+  // every oracle model; only a single signal family has nothing to train.
+  const trainNotApplicable = !oracle && selection.length < 2;
+  const trainNotApplicableReason = trainNotApplicable
+    ? "Select at least 2 signal families to train convolution kernels; use Refresh to run a single family"
+    : undefined;
 
   return (
     <Box sx={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
@@ -120,13 +126,13 @@ export function RunControls(props: RunControlsProps) {
       </ToggleButtonGroup>
       {oracle ? (
         <Tooltip
-          title="Hindsight mode — replays ONLY the oracle's graded local min/max pivots (analysis.oracle_signals): buy at a local minimum, sell at a local maximum (one per side per 5-day window); each side speaks only at a GENUINE extreme of its own horizon — a buy passing the genuine-deep-min test (drawdown into the pivot from the prior 20 rows' high 5%+ — a genuine deep min always buys, even with a deeper min coming within 20d; a shallower min omits only when a materially deeper level is imminent), a sell only at a genuine high (no 5%+ fall from the prior 20 rows' ceiling, no close 5%+ above within the next 20 rows — a weak bounce or a soon-exceeded waypoint is not a high); each surviving pivot is graded 0-100 by its favorable move on EITHER side — 0.3 x the move into it + 0.7 x the move after it (each leg ramped 2% no-action floor / 10% full; both legs below the floor = not in the table); a NULL grade (unrealized frontier window) replays full size. Perfect-foresight reference, not a tradable signal."
+          title="Hindsight mode — replays ONLY the oracle's graded local min/max pivots (analysis.oracle_signals): buy at a local minimum, sell at a local maximum (one per side per 5-day window); each side speaks only at a GENUINE extreme of its own horizon — a buy passing the genuine-deep-min test (drawdown into the pivot from the prior 20 rows' high 5%+ — a genuine deep min always buys, even with a deeper min coming within 20d; a shallower min omits only when a materially deeper level is imminent), a sell only at a genuine high (no 5%+ fall from the prior 20 rows' ceiling, no close 5%+ above within the next 20 rows — a weak bounce or a soon-exceeded waypoint is not a high); each surviving pivot is graded 0-100 by its favorable move on EITHER side — 0.3 x the move into it + 0.7 x the move after it (each leg ramped 2% no-action floor / 10% full; both legs below the floor = not in the table); a NULL grade (unrealized frontier window) replays full size. The pivots are replayed as a COMPOUNDING SWING ACCOUNT (since 2026-12-15): an account starting at the start cash 100 goes all-in of its whole wealth at a run's lowest-priced buy pivot and all-out at its sell pivot — the profit compounds swing over swing — and a swing that loses after the fills and the fee is not taken, so the Annualized card is the account's true CAGR. Train Model replays every oracle model for the highest PNL / return (the oracle's own trainer). Perfect-foresight reference, not a tradable signal."
         >
           <Chip
             size="small"
             color="secondary"
             variant="outlined"
-            label="oracle — hindsight pivots (favorable-move graded)"
+            label="oracle — hindsight pivots (compounding swing account)"
           />
         </Tooltip>
       ) : (
@@ -142,6 +148,7 @@ export function RunControls(props: RunControlsProps) {
         selectedSeqId={selectedSeqId}
         onSelect={onSelectRun}
         disabled={busy}
+        secType={secType}
       />
       <TrainSplitButton
         training={training}
@@ -149,6 +156,7 @@ export function RunControls(props: RunControlsProps) {
         trainDisabled={trainNotApplicable}
         trainDisabledReason={trainNotApplicableReason}
         onTrainClick={onTrainClick}
+        trainTitle={oracle ? ORACLE_TRAIN_TITLE : undefined}
         code={searchCode}
         secType={secType}
         strategyName={selectionToStrategyName(oracle ? ["oracle"] : selection)}

@@ -21,7 +21,8 @@
  *  on demand). */
 export type RunnableAnalysisModule =
   | "mov_ave_spread"
-  | "pe_and_dividends"
+  | "pe_and_dividends.pe"
+  | "pe_and_dividends.dividends"
   | "debt_analytics"
   | "macro_analytics"
   | "analysis_signals.valuation"

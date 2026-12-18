@@ -7,11 +7,11 @@
  *                         slider chart, the only one that keeps the
  *                         commonDataZoom time slider
  *   buildRollingOption    the rolling corr of the picked response over the
- *                         picked window, with its expanding and
+ *                         picked window (plus the 5y cap window), with its
  *                         calendar-year lines — no slider of its own (the
  *                         page strips it, the broadcast carries it)
  *   buildYearOption       the calendar-year corr (open gap / day return,
- *                         bars) with the expanding day-return corr (line)
+ *                         bars) with the 5y-window day-return corr (line)
  *                         — a static bar chart, outside the sync group
  *
  * The transmission chain's other charts live in their own builders over
@@ -47,11 +47,11 @@ import {
 export const OVERNIGHT_SPX_SERIES = "S&P 500 overnight (log %)";
 export const OVERNIGHT_GAP_SERIES = "Open gap (log %)";
 export const ROLLING_SERIES = "Rolling corr";
-export const EXPANDING_SERIES = "Expanding corr";
+export const CAP_SERIES = "5y corr";
 export const YTD_SERIES = "Calendar-year corr";
 export const YEAR_GAP_SERIES = "Open gap corr (YTD)";
 export const YEAR_CLOSE_SERIES = "Day return corr (YTD)";
-export const YEAR_EXPANDING_SERIES = "Expanding day-return corr";
+export const YEAR_CAP_SERIES = "5y day-return corr";
 
 function line(
   name: string,
@@ -148,7 +148,7 @@ export function buildOvernightOption(
 }
 
 /** The rolling pass-through gauge of one response over one
- *  window, with its expanding and calendar-year lines. */
+ *  window, with its 5y-cap-window and calendar-year lines. */
 export function buildRollingOption(
   axisDates: string[],
   rows: MacroOvernightPassthroughRow[],
@@ -159,13 +159,13 @@ export function buildRollingOption(
   const c = axisColors(mode);
   const meta = PASSTHROUGH_RESPONSES.find((r) => r.id === response) ?? PASSTHROUGH_RESPONSES[0];
   const rollCol = passthroughRollingColumn(response, window);
-  const expCol = passthroughExpandingColumn(response);
+  const capCol = passthroughExpandingColumn(response);
   const ytdCol = passthroughYtdColumn(response);
   const rollVals = rows.map((r) => r[rollCol] ?? null);
-  const expVals = rows.map((r) => r[expCol] ?? null);
+  const capVals = rows.map((r) => r[capCol] ?? null);
   const ytdVals = ytdCol == null ? [] : rows.map((r) => r[ytdCol] ?? null);
-  const bound = corrBound([...rollVals, ...expVals, ...ytdVals]);
-  const legend = [`${ROLLING_SERIES} (${window})`, EXPANDING_SERIES];
+  const bound = corrBound([...rollVals, ...capVals, ...ytdVals]);
+  const legend = [`${ROLLING_SERIES} (${window})`, CAP_SERIES];
   if (ytdCol != null) legend.push(YTD_SERIES);
   const series: LineSeriesOption[] = [
     {
@@ -176,7 +176,7 @@ export function buildRollingOption(
       }),
       markLine: zeroLine(c.axisLineColor),
     },
-    line(EXPANDING_SERIES, expVals, {
+    line(CAP_SERIES, capVals, {
       lineStyle: { width: 1.4, type: "dashed", color: MA120_COLOR },
       itemStyle: { color: MA120_COLOR },
     }),
@@ -212,7 +212,7 @@ export function buildRollingOption(
 }
 
 /** Each calendar year's corr of the overnight move with the open
- *  gap and the day return (the last year to date) as bars, the expanding
+ *  gap and the day return (the last year to date) as bars, the 5y-window
  *  day-return corr as a line. */
 export function buildYearOption(
   rows: MacroOvernightPassthroughRow[],
@@ -230,8 +230,8 @@ export function buildYearOption(
     (y === finalYear && !lastDate.endsWith("-12-31") ? `${y} YTD` : y));
   const gapVals = years.map((y) => lastOfYear.get(y)?.ytd_corr_gap ?? null);
   const closeVals = years.map((y) => lastOfYear.get(y)?.ytd_corr_close ?? null);
-  const expVals = years.map((y) => lastOfYear.get(y)?.exp_corr_close ?? null);
-  const bound = corrBound([...gapVals, ...closeVals, ...expVals]);
+  const capVals = years.map((y) => lastOfYear.get(y)?.corr_close_1260 ?? null);
+  const bound = corrBound([...gapVals, ...closeVals, ...capVals]);
 
   const bar = (name: string, data: (number | null)[], color: string): BarSeriesOption => ({
     type: "bar",
@@ -248,7 +248,7 @@ export function buildYearOption(
       axisPointer: { type: "shadow" },
       valueFormatter: fmtCorr,
     }),
-    legend: { data: [YEAR_GAP_SERIES, YEAR_CLOSE_SERIES, YEAR_EXPANDING_SERIES], right: 64 },
+    legend: { data: [YEAR_GAP_SERIES, YEAR_CLOSE_SERIES, YEAR_CAP_SERIES], right: 64 },
     xAxis: {
       type: "category",
       data: labels,
@@ -272,8 +272,8 @@ export function buildYearOption(
       bar(YEAR_CLOSE_SERIES, closeVals, MUTED_PALETTE[1]),
       {
         type: "line",
-        name: YEAR_EXPANDING_SERIES,
-        data: expVals,
+        name: YEAR_CAP_SERIES,
+        data: capVals,
         showSymbol: true,
         symbolSize: 6,
         connectNulls: true,

@@ -16,22 +16,22 @@
         SELECT DISTINCT p.code
         FROM analysis.macro_overnight_passthrough p
     ), latest AS (
-        SELECT p.code, p.date, p.exp_corr_gap, p.exp_beta_gap, p.exp_corr_close, p.exp_corr_intraday
+        SELECT p.code, p.date, p.corr_gap_1260, p.beta_gap_1260, p.corr_close_1260, p.corr_intraday_1260
         FROM codes c
         CROSS JOIN LATERAL (
-            SELECT q.code, q.date, q.exp_corr_gap, q.exp_beta_gap, q.exp_corr_close, q.exp_corr_intraday
+            SELECT q.code, q.date, q.corr_gap_1260, q.beta_gap_1260, q.corr_close_1260, q.corr_intraday_1260
             FROM analysis.macro_overnight_passthrough q
-            WHERE q.code = c.code AND q.exp_corr_gap IS NOT NULL
+            WHERE q.code = c.code AND q.corr_gap_1260 IS NOT NULL
             ORDER BY q.date DESC
             LIMIT 1
         ) p
     )
     SELECT l.code,
            l.date,
-           l.exp_corr_gap,
-           l.exp_beta_gap,
-           l.exp_corr_close,
-           l.exp_corr_intraday,
+           l.corr_gap_1260,
+           l.beta_gap_1260,
+           l.corr_close_1260,
+           l.corr_intraday_1260,
            c.name,
            c.sector_label,
            EXISTS (SELECT 1 FROM stats.sec_index_tags t

@@ -1,0 +1,26 @@
+[
+  {
+    "service": "downloads.margin.szse.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 5,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 60,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "show_report": "https://www.szse.cn/api/report/ShowReport",
+      "referer_margin": "https://www.szse.cn/disclosure/margin/margin/index.html"
+    },
+    "notes": "SZSE margin trend/archive split (2026-12-15): the once archive's own pacing row — mirrors downloads.margin.szse (same ShowReport endpoint via run_szse_download's service= resolution); the deep-history grind [range.start, today - recent_years] while the daily keeps the recent window.",
+    "source_ref": "downloads/margin/szse/archive.py",
+    "updated_at": "2026-12-15T00:00:00.000000+00:00"
+  }
+]

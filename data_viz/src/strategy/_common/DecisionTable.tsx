@@ -7,12 +7,16 @@
  *   #, Side, Date, Conf, Qty, Norm, Mean Buy, Position, Cash After, P&L, Slip, Fee, Reason
  *
  * "Conf" is the confidence score (0-100). For BUY it equals qty (qty is
- * stored as confidence on BUYs). For SELL it is derived as
+ * stored as confidence on BUYs) — unless the row carries the MODEL's own
+ * confidence (the oracle's swing models since 2026-12-15: a BUY's engine
+ * confidence is the ALL-IN quantity of a compounding account, not a score,
+ * so the API hands the model's 0-100 beside it). For SELL it is derived as
  * (qty / total_qty_before) * 100 (the stored qty on a SELL is the actual
  * quantity sold, not the confidence). Displayed as an integer with a colored
- * bar so weak vs strong signals are visually distinguishable.
+ * bar so weak vs strong signals are distinguishable.
  *
- * "Qty" is the actual quantity traded. For BUY: equals confidence (0-100).
+ * "Qty" is the actual quantity traded. For BUY: equals confidence (0-100)
+ * — the swing-account rows excepted (the whole account at the fill).
  * For SELL: quantity sold = (confidence/100) * total_qty_before (can exceed
  * 100 when total_qty_before > 100). Displayed as a decimal.
  *
@@ -50,18 +54,18 @@
  * window (e.g. "slider window 2024-11-20 → 2026-11-18 · 5 of 23") and
  * the count chips read as a window filter rather than a data loss.
  *
- * Reason column + mixed-mode tooltip
- * -----------------------------------
- * For BINARY runs (single algo), signal_reason is the algo's own reason text
- * (e.g. "MA5 crossed above MA60 by 2.1%").
- *
- * For MIXED runs (portfolio:bb*0.5+macd*0.5), signal_reason carries a JSON
- * prefix ``__MIX__<json>__<human-readable>``. The JSON encodes each algo's
- * weight (w), raw signal_confidence (c), and net contribution (n = w × c),
- * plus the blended total and whether netting occurred (algos disagreed on
- * direction). The cell shows the human-readable part; a structured tooltip
- * renders per-algo contribution bars so the user can audit how the composite
- * signal was netted.
+ * Reason column + tooltip (user-directed 2026-12-17)
+ * ---------------------------------------------------
+ * Every decision row's tooltip is THE SHARED SingletonSignalTooltip
+ * (strategy/_common/SingletonSignalTooltip.tsx) — the day's OHLCV (O /
+ * H / L / C + Amount, from the optional `ohlc` prop — the run's own
+ * ohlc rows; debt runs pass none and show the trigger only), the exact
+ * config trigger imported from the run's own kernel params (`params` →
+ * exactKernelOf — the gate dims with their exact trained weights, the
+ * config's threshold, the history cells, the continuous dims; a binary
+ * decision renders its own reason rows), and the FT stress section when
+ * the run carries fault tolerance — the detail behind the cell's FT
+ * dot (graded by the same ftStressColors the section renders).
  *
  * Works with any StrategyDecision[] that follows the shared type.
  */
@@ -69,106 +73,14 @@ import {
   Accordion, AccordionDetails, AccordionSummary,
   Box, Chip, Tooltip, Typography, useTheme,
 } from "@mui/material";
-import type { Theme } from "@mui/material";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useMemo } from "react";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
-import type { StrategyDecision } from "@shared/types";
+import type { StrategyDecision, StrategyOhlcRow } from "@shared/types";
 import { SignalActionChip } from "@/shared/components/signal-action";
 import { fmtDate } from "@/shared/datetime";
-import { fmtTodayEvidence, parseMixReason, type MixData } from "./mixReason";
-
-/** Build a structured tooltip ReactNode for a mixed-mode decision. Shows
- *  each algo's weight, raw signal_confidence, and net contribution as
- *  colored bars. Buy/sell hues come from the theme palette — the same
- *  source the shared SignalActionChip uses. */
-function renderMixTooltip(mix: MixData, theme: Theme): ReactNode {
-  const buyColor = theme.palette.success.main;
-  const sellColor = theme.palette.error.main;
-  const maxAbs = Math.max(100, ...mix.algos.map((a) => Math.abs(a.c)));
-  return (
-    <Box sx={{ p: 1, minWidth: 280, maxWidth: 360 }}>
-      <Typography variant="caption" sx={{ fontWeight: 700, display: "block", mb: 1 }}>
-        {mix.side} Composite Signal {mix.netted ? "(netted — algos disagreed)" : ""}
-      </Typography>
-      {mix.algos.map((a) => {
-        // Bar width = |contribution| / maxAbs * 100%.
-        const barWidth = Math.min(100, (Math.abs(a.n) / maxAbs) * 100);
-        const isBuy = a.c > 0;
-        const isSell = a.c < 0;
-        const barColor = isBuy ? buyColor : isSell ? sellColor : "#9e9e9e";
-        return (
-          <Box key={a.algo} sx={{ mb: 0.75 }}>
-            <Box sx={{ display: "flex", justifyContent: "space-between", fontSize: "0.7rem", mb: 0.25 }}>
-              <span style={{ fontWeight: 600 }}>{a.a}</span>
-              <span style={{ color: "#9e9e9e" }}>
-                w={Math.round(a.w * 100)}%
-              </span>
-            </Box>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, fontSize: "0.68rem" }}>
-              <span style={{ width: 32, color: isBuy ? buyColor : isSell ? sellColor : "#9e9e9e", fontWeight: 600 }}>
-                {isBuy ? "BUY" : isSell ? "SELL" : "—"}
-              </span>
-              <Box sx={{ flex: 1, height: 8, bgcolor: "rgba(0,0,0,0.08)", borderRadius: 0.5, position: "relative" }}>
-                <Box
-                  sx={{
-                    position: "absolute",
-                    left: 0,
-                    top: 0,
-                    height: "100%",
-                    width: `${barWidth}%`,
-                    bgcolor: barColor,
-                    borderRadius: 0.5,
-                    opacity: 0.7,
-                  }}
-                />
-              </Box>
-              <span style={{ width: 48, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                {a.c >= 0 ? "+" : ""}{a.c.toFixed(1)}
-              </span>
-              <span style={{ width: 48, textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-                {a.n >= 0 ? "+" : ""}{a.n.toFixed(1)}
-              </span>
-            </Box>
-          </Box>
-        );
-      })}
-      <Box sx={{ mt: 1, pt: 0.5, borderTop: 1, borderColor: "divider", display: "flex", justifyContent: "space-between", fontSize: "0.7rem" }}>
-        <span style={{ fontWeight: 700 }}>Blended Σ</span>
-        <span style={{ fontWeight: 700, color: mix.blended >= 0 ? buyColor : sellColor }}>
-          {mix.blended >= 0 ? "+" : ""}{mix.blended.toFixed(1)}
-        </span>
-      </Box>
-      {mix.kernel && (
-        <Box sx={{ mt: 0.5, pt: 0.5, borderTop: 1, borderColor: "divider", display: "flex", justifyContent: "space-between", fontSize: "0.7rem" }}>
-          <span style={{ fontWeight: 700 }}>
-            kernel {mix.kernel.state}
-          </span>
-          <span style={{ fontFamily: "monospace", color: "text.secondary" }}>
-            gate {mix.kernel.gate >= 0 ? "+" : ""}{mix.kernel.gate.toFixed(1)}
-            {" · hist "}{mix.kernel.hist >= 0 ? "+" : ""}{mix.kernel.hist.toFixed(1)}
-            {" · amp "}{mix.kernel.amplify.toFixed(1)}
-          </span>
-        </Box>
-      )}
-      {mix.kernel?.today && (
-        <Box sx={{ mt: 0.5, display: "flex", justifyContent: "space-between", gap: 1.5, fontSize: "0.7rem" }}>
-          <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>today kernels</span>
-          <span style={{ fontFamily: "monospace", color: "text.secondary", textAlign: "right" }}>
-            {fmtTodayEvidence(mix.kernel.today)}
-          </span>
-        </Box>
-      )}
-      <Typography variant="caption" sx={{ display: "block", mt: 0.5, color: "text.secondary", fontSize: "0.62rem" }}>
-        c = raw signal_confidence (−100..+100); n = gate share × c (net contribution)
-        {mix.kernel ? "; the gate alone fires the action (a gate under the dust threshold fires nothing) — an agreeing history amplifies it, a disagreeing gate nullifies it" : ""}
-        {mix.kernel?.today
-          ? "; the today kernels scale a fired decision (× the applied scale, kept within [threshold, 100] on its side) — valuation, risk, position; they never fire a trade and never cancel one"
-          : ""}
-      </Typography>
-    </Box>
-  );
-}
+import { exactKernelOf, ftStressColors, parseMixReason } from "./mixReason";
+import { SingletonSignalTooltip } from "./SingletonSignalTooltip";
 
 /** Time-slider mirror context (see the doc comment's "Time-slider
  *  mirror" section): the [start, end] dates of the chart's dataZoom
@@ -200,6 +112,15 @@ interface DecisionTableProps {
    *  selected row is clicked again (toggle-off). Omitted = rows are not
    *  clickable. */
   onSelectDecision?: (decisionNo: number | null) => void;
+  /** The run's OHLC rows (StrategyBacktestResponse.ohlc) — feeds the
+   *  decision tooltips' OHLCV block (date → bar). Omitted (debt runs —
+   *  yield curves carry no OHLCV) = the tooltips show the trigger only. */
+  ohlc?: StrategyOhlcRow[];
+  /** The run's stored config params (StrategyBacktestResponse.params) —
+   *  the tooltips' trigger block imports the EXACT kernel config from it
+   *  (exactKernelOf: the gate dims' trained weights + the confidence
+   *  threshold). Omitted = the neutral gate (every family ×1). */
+  params?: Record<string, unknown> | null;
 }
 
 /** Light purple accent for the last-day sell (final liquidation at the
@@ -217,9 +138,16 @@ export default function DecisionTable({
   windowInfo,
   selectedDecisionNo = null,
   onSelectDecision,
+  ohlc,
+  params = null,
 }: DecisionTableProps) {
   // Before the early return — hooks must run unconditionally.
   const theme = useTheme();
+  const ohlcByDate = useMemo(
+    () => (ohlc && ohlc.length > 0 ? new Map(ohlc.map((r) => [r.date, r])) : null),
+    [ohlc],
+  );
+  const kernel = useMemo(() => exactKernelOf(params), [params]);
   if (decisions.length === 0) return null;
 
   const nBuys = decisions.filter((d) => d.side === "BUY").length;
@@ -337,10 +265,13 @@ export default function DecisionTable({
                     ? "#c62828"
                     : "#9e9e9e";
                 // Confidence (0-100): for BUY it equals qty (stored as
-                // confidence); for SELL it is reverse-derived from the
-                // actual qty sold and the pre-SELL total_qty.
+                // confidence) unless the row carries the MODEL's own (an
+                // oracle swing model's BUY stores the all-in quantity as
+                // qty); for SELL it is reverse-derived from the actual qty
+                // sold and the pre-SELL total_qty.
+                const modelConfidence = d.side === "BUY" ? d.confidence : null;
                 const confidence = d.side === "BUY"
-                  ? d.qty
+                  ? modelConfidence ?? d.qty
                   : d.total_qty_before > 0
                     ? (d.qty / d.total_qty_before) * 100
                     : 0;
@@ -387,7 +318,9 @@ export default function DecisionTable({
                       <td>
                         <span
                           title={d.side === "BUY"
-                            ? `Confidence: ${d.qty.toFixed(2)} / 100`
+                            ? modelConfidence !== null
+                              ? `Model confidence: ${modelConfidence} / 100 — an oracle swing model's BUY is ALL-IN of the whole account, so its quantity is not its confidence`
+                              : `Confidence: ${d.qty.toFixed(2)} / 100`
                             : `Confidence: ${confidence.toFixed(2)} / 100 (derived from qty / total_qty_before)`}
                           style={{
                             display: "inline-block",
@@ -407,7 +340,9 @@ export default function DecisionTable({
                       <td>
                         <span
                           title={d.side === "BUY"
-                            ? `Quantity traded (= confidence): ${d.qty.toFixed(2)}`
+                            ? modelConfidence !== null
+                              ? `Quantity bought: ${d.qty.toFixed(2)} (the swing account's whole wealth at the worst-case fill — the model's confidence is ${modelConfidence}, not this quantity)`
+                              : `Quantity traded (= confidence): ${d.qty.toFixed(2)}`
                             : `Quantity sold: ${d.qty.toFixed(2)} (= (conf/100) * total_qty_before=${d.total_qty_before.toFixed(2)})`}
                           style={{
                             display: "inline-block",
@@ -500,58 +435,20 @@ export default function DecisionTable({
                           );
                           const ftUp = d.ft_stressed_conf_up ?? 0;
                           const ftDown = d.ft_stressed_conf_down ?? 0;
-                          // % change relative to baseline confidence (guarded
-                          // against div-by-zero). Negative = confidence cut.
-                          const baseDenom = confidence > 0 ? confidence : 1;
-                          const pctUp = (ftUp - confidence) / baseDenom * 100;
-                          const pctDown = (ftDown - confidence) / baseDenom * 100;
-                          // Worst-case (most negative) % change across both
-                          // directions — drives the dot color.
-                          const worstPct = Math.min(pctUp, pctDown);
-                          const upGone = ftUp === 0;
-                          const downGone = ftDown === 0;
-                          const anyGone = upGone || downGone;
-                          // Per-direction color: dark red (signal disappeared),
-                          // red (>60% cut), amber (>30% cut), else inherit.
-                          const dirColor = (gone: boolean, pct: number): string | undefined => {
-                            if (gone) return "#8b0000";
-                            if (pct <= -60) return "#f44336";
-                            if (pct <= -30) return "#ed6c02";
-                            return undefined;
-                          };
-                          const upColor = dirColor(upGone, pctUp);
-                          const downColor = dirColor(downGone, pctDown);
-                          // Dot color: dark red (any signal disappeared) >
-                          // red (>60% cut) > amber (>30% cut) > gray.
-                          const dotColor = anyGone
-                            ? "#8b0000"
-                            : worstPct <= -60
-                              ? "#f44336"
-                              : worstPct <= -30
-                                ? "#ed6c02"
-                                : "#9e9e9e";
-                          const ftBlock = hasFt ? (
-                            <Box sx={{ mt: mix ? 1 : 0.5, pt: mix ? 1 : 0.5, borderTop: mix ? "1px dashed rgba(0,0,0,0.2)" : "none" }}>
-                              <Typography variant="caption" sx={{ fontWeight: 700, color: "#7b1fa2", display: "block" }}>
-                                ── FT{Math.round(faultTolerance)}% Stress (bidirectional) ──
-                              </Typography>
-                              <Typography variant="caption" sx={{ display: "block", color: upColor, fontWeight: upGone ? 600 : undefined }}>
-                                OHLC ↑: {ftUp > 0 ? `${ftUp.toFixed(1)}%` : "REMOVED"}
-                                {" "}({pctUp >= 0 ? "+" : ""}{pctUp.toFixed(0)}%)
-                              </Typography>
-                              <Typography variant="caption" sx={{ display: "block", color: downColor, fontWeight: downGone ? 600 : undefined }}>
-                                OHLC ↓: {ftDown > 0 ? `${ftDown.toFixed(1)}%` : "REMOVED"}
-                                {" "}({pctDown >= 0 ? "+" : ""}{pctDown.toFixed(0)}%)
-                              </Typography>
-                              {anyGone && (
-                                <Typography variant="caption" sx={{ display: "block", color: "#8b0000", fontWeight: 600 }}>
-                                  ⚠ Trade would be REMOVED under {upGone ? "UP" : "DOWN"} stress
-                                </Typography>
-                              )}
-                            </Box>
-                          ) : null;
-                          // FT dot indicator next to the reason text.
-                          const ftDot = hasFt ? (
+                          // The shared singleton-signal tooltip's FT stress
+                          // (its section renders the per-direction grades;
+                          // the dot reuses the same grading).
+                          const ftStress = hasFt
+                            ? {
+                                tolerance: faultTolerance,
+                                up: ftUp,
+                                down: ftDown,
+                                baselineConfidence: confidence,
+                              }
+                            : null;
+                          // FT dot indicator next to the reason text — the
+                          // stress grading's worst direction.
+                          const ftDot = ftStress ? (
                             <Box
                               component="span"
                               sx={{
@@ -560,62 +457,40 @@ export default function DecisionTable({
                                 height: 6,
                                 borderRadius: "50%",
                                 mr: 0.5,
-                                bgcolor: dotColor,
+                                bgcolor: ftStressColors(ftStress).dotColor,
                                 verticalAlign: "middle",
                               }}
                             />
                           ) : null;
 
-                          if (mix) {
-                            // Mixed mode: combine mix tooltip + FT block.
-                            const combinedTitle = (
-                              <Box>
-                                {renderMixTooltip(mix, theme)}
-                                {ftBlock}
-                              </Box>
-                            );
-                            return (
-                              <Tooltip
-                                title={combinedTitle}
-                                arrow
-                                placement="left"
-                                enterTouchDelay={0}
-                              >
-                                <span style={{ cursor: "help", borderBottom: mix.netted ? "1px dashed #ed6c02" : "1px dotted rgba(0,0,0,0.3)" }}>
-                                  {ftDot}
-                                  {human}
-                                </span>
-                              </Tooltip>
-                            );
-                          }
-                          // Binary mode: wrap reason in a tooltip when FT is
-                          // active; otherwise show plain text (no tooltip).
-                          // ``human`` === the raw reason for prefix-less
-                          // (binary) rows; __ADHOC__ rows show their parsed
-                          // human tail instead of the JSON payload.
-                          if (hasFt) {
-                            return (
-                              <Tooltip
-                                title={(
-                                  <Box>
-                                    <Typography variant="caption" sx={{ display: "block", whiteSpace: "pre-wrap" }}>
-                                      {human}
-                                    </Typography>
-                                    {ftBlock}
-                                  </Box>
-                                )}
-                                arrow
-                                placement="left"
-                                enterTouchDelay={0}
-                              >
-                                <span style={{ cursor: "help", borderBottom: "1px dotted rgba(0,0,0,0.3)" }}>
-                                  {ftDot}
-                                  {human}
-                                </span>
-                              </Tooltip>
-                            );
-                          }
-                          return human;
+                          // Every decision row's tooltip (user-directed
+                          // 2026-12-17): THE SHARED singleton-signal
+                          // tooltip — the day's OHLCV + the exact model
+                          // config trigger + the FT stress when the run
+                          // carries it. The cell keeps the human reason
+                          // text; a netted MIXED row keeps its dashed
+                          // underline affordance.
+                          const tooltipTitle = (
+                            <SingletonSignalTooltip
+                              decision={d}
+                              kernel={kernel}
+                              ohlcRow={ohlcByDate?.get(d.exec_date) ?? null}
+                              ft={ftStress}
+                            />
+                          );
+                          return (
+                            <Tooltip
+                              title={tooltipTitle}
+                              arrow
+                              placement="left"
+                              enterTouchDelay={0}
+                            >
+                              <span style={{ cursor: "help", borderBottom: mix?.netted ? "1px dashed #ed6c02" : "1px dotted rgba(0,0,0,0.3)" }}>
+                                {ftDot}
+                                {human}
+                              </span>
+                            </Tooltip>
+                          );
                         })()}
                       </td>
                     </tr>

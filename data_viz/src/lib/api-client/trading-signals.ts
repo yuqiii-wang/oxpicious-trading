@@ -439,11 +439,98 @@ export interface SignalRuleParams {
    *  defensively): gap_pct/cross_excess/rolling_quantile/fixed_sigma/
    *  wall_dist_pct/corr-slope interactions carry their own keys.
    *  (The variant-axes stamps pe_boosted / ohlcv_boosted and the
-   *  bar_def.pe_gate / bar_def.ohlcv_gate fragments left the rows
-   *  with the 2026-11-01 variant-axes unlink.) */
+   *  bar_def.pe_gate / bar_def.ohlcv_gate fragments left the rows with
+   *  the 2026-11-01 variant-axes unlink.) */
   bar_def?: Record<string, unknown>;
+  /** Present on a CO-FIRE TWIN row only (is_compounding true, 2026-12-15):
+   *  the twin's definition + measured evidence. */
+  compounding?: SignalCompounding;
   /** Family extras (window, kind, side policy, VRP gate def...). */
   [key: string]: unknown;
+}
+
+/** One population's size and sign-aligned mean forward blend of a
+ *  co-fire twin's evidence block (PERCENT). */
+export interface SignalCompoundingPopulation {
+  n: number;
+  dir_ave_pct: number;
+}
+
+/** rule_params.compounding of a CO-FIRE TWIN (analysis.analysis_signals
+ *  compounding/ — the pipeline's post-family pass): the SAME rule as its
+ *  plain cell, restricted to the triggers on the (code, date) day-sides
+ *  where at least `min_families` detection families fire the SAME side.
+ *  plain = every measurable trigger (re-measured on the pass's frame);
+ *  cofire = the twin's own population; lone = the complement (plain
+ *  minus co-fire); conflict = the plain triggers that met an
+ *  opposite-side signal the same day (the cancel side — a descriptor);
+ *  partners = what the co-fire days fired with; gate = the twin's own
+ *  cell-gate verdict; pooled = the pooled evidence tier over the sub
+ *  type's co-fire population (the buy-side safety net);
+ *  pairs = the PAIR RULES (version 2+) — one per partner family whose
+ *  pair population clears the side's sample floor, the "<signal-1> +
+ *  <signal-2>" rules the compounding filter lists. */
+export interface SignalCompounding {
+  version: number;
+  definition: string;
+  /** The OPTIONS CO-FIRE WINDOW (2026-12-16): present on an options
+   *  cell's OWN twin — its population is the day-sides where another
+   *  family fired the same side within this many prior traded rows (the
+   *  same-day co-fire is empty for the options cells). Absent / null =
+   *  the same-day co-fire. */
+  window_rows?: number | null;
+  min_families: number;
+  as_of: string;
+  plain: SignalCompoundingPopulation;
+  cofire: SignalCompoundingPopulation;
+  cofire_share: number;
+  lone?: SignalCompoundingPopulation | null;
+  conflict?: SignalCompoundingPopulation | null;
+  partners: {
+    mean_families: number;
+    top_family?: string | null;
+    top_share?: number | null;
+  };
+  gate: { passed: boolean; sample_scale: number };
+  pooled?: {
+    n: number;
+    dir_ave_pct: number;
+    t_stat?: number | null;
+    hit_rate: number;
+    passed: boolean;
+    starved: boolean;
+    conf_scale: number;
+  } | null;
+  pairs?: SignalCompoundingPair[];
+}
+
+/** One PAIR RULE of a co-fire twin — "<signal-1> (the cell) + <signal-2>
+ *  (this partner family)": the cell's triggers on the day-sides THIS
+ *  family fired the same side, whatever else fired (2026-12-15). The
+ *  verdict is the twin's own rule at the pair grain: the cell's dir_ave
+ *  bar on the pair's population, a buy additionally the pooled tier
+ *  over the sub type's pair population; rest = the cell's triggers
+ *  WITHOUT the family (plain minus the pair) — the comparison the
+ *  compounding claim reads against. */
+export interface SignalCompoundingPair {
+  /** The partner family's signal_type code label (signal-2). */
+  family: string;
+  /** 0 / absent = the partner fired the same side the SAME day; > 0 =
+   *  the OPTIONS CO-FIRE WINDOW (2026-12-16 — the bearer or the partner
+   *  is an options family): the partner's same-side signal lies within
+   *  this many prior traded rows of the code's own grid. */
+  window_rows?: number;
+  n: number;
+  dir_ave_pct: number;
+  dir_std_pct?: number | null;
+  t_stat?: number | null;
+  hit_rate: number;
+  rest?: SignalCompoundingPopulation | null;
+  passed: boolean;
+  sample_scale: number;
+  pooled?: SignalCompounding["pooled"] | null;
+  /** passed and (sell | pooled passed). */
+  valid: boolean;
 }
 
 /** The family knowledge document (static.signal_rules_docs —
@@ -497,6 +584,17 @@ export interface SignalRule {
    *  stays the unified dir_ave gate; the portfolio tier's combined
    *  audit lives in history_portfolio_signal_performance. */
   is_in_portfolio: boolean;
+  /** The COMPOUNDING axis (a signal_rules PK member since 2026-12-15):
+   *  true = the CO-FIRE TWIN of a standalone trading cell — the SAME
+   *  rule (same key) whose population is the plain cell's triggers on
+   *  the (code, date) day-sides where at least one OTHER detection
+   *  family fires the SAME side (its evidence rides
+   *  rule_params.compounding and its own latest snapshot). false = the
+   *  plain cell. An EVIDENCE variant: no history events, never in the
+   *  trading set. The rules panel folds each twin into its plain
+   *  cell's row (the Evidence column's "co-fire" fragment + the
+   *  expansion's compounding table). */
+  is_compounding: boolean;
   /** The engine entry class that runs the rule. */
   rule_entry: string;
   rule_params: SignalRuleParams;
@@ -695,6 +793,11 @@ export interface TrendSpan {
   start_date: string;
   end_date: string;
   span_days: number;
+  /** The span's continuation-period percentile within the code's own
+   *  same-phase spans of the window (cume_dist over span_days; ties ride
+   *  together) — the MaSpread Trend section's 20% top / 80% regular
+   *  filter reads it (top-20% = >= 0.8). */
+  rank_pct: number;
 }
 
 export interface TrendSpansResponse {

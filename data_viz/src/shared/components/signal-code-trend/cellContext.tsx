@@ -52,11 +52,28 @@ export function withAlpha(color: string, alpha: number): string {
   return color;
 }
 
+/** `accent` — a caller-supplied CSS color replacing the trend palette
+ *  slot, for a day-STATE chip outside the trend vocabulary (the Metadata
+ *  page's regime / alignment states ride this chip — one chip grammar for
+ *  every day-context state); absent = the TREND_COLOR slot of `trend`
+ *  (every existing call site). `shadeAlpha` overrides the background
+ *  shade's alpha (absent = TREND_SHADE_ALPHA of `trend`). */
+export interface TrendChipProps {
+  trend: string;
+  accent?: string;
+  shadeAlpha?: number;
+}
+
 /** The trend state chip (outlined, palette-tinted, shade-graded) — the
- *  cell's trend axis (top/bottom/rise/fall/all/unknown). */
-export function TrendChip({ trend }: { trend: string }): ReactNode {
+ *  cell's trend axis (top/bottom/rise/fall/all/unknown); with `accent`,
+ *  any labeled day state (regime / alignment). */
+export function TrendChip({
+  trend,
+  accent,
+  shadeAlpha,
+}: TrendChipProps): ReactNode {
   const theme = useTheme();
-  const main = theme.palette[TREND_COLOR[trend] ?? "secondary"].main;
+  const main = accent ?? theme.palette[TREND_COLOR[trend] ?? "secondary"].main;
   return (
     <Chip
       size="small"
@@ -66,7 +83,7 @@ export function TrendChip({ trend }: { trend: string }): ReactNode {
         fontSize: "0.65rem",
         color: main,
         borderColor: main,
-        bgcolor: withAlpha(main, TREND_SHADE_ALPHA[trend] ?? 0.06),
+        bgcolor: withAlpha(main, shadeAlpha ?? TREND_SHADE_ALPHA[trend] ?? 0.06),
       }}
     />
   );

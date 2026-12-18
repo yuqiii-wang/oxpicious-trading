@@ -7,11 +7,16 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "downloads_daily"
+    "builds.etf",
+    "downloads.index.bse",
+    "downloads.index.cnindex",
+    "downloads.index.csindex.price",
+    "downloads.index.sse.trend",
+    "downloads.index.szse.trend"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 21:00 nightly chain (builds_daily loop order)",
+  "schedule": "every A-share trading date, after builds.etf (etf_liquidity_margin + etf classification rows) + its own daily downloads (index trend sse/szse, csindex price, cnindex/bse trend) in the 21:00 nightly chain (builds_daily loop order)",
   "notes": "Three sequential phases — composition (CSI+SZSE) → baseline (CSIndex daily) → exts (stats.index_exts + ETF/exchange trading amt + sec similars); composition before baseline, exts after baseline.",
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.484489+00:00"
+  "updated_at": "2026-12-17T00:00:00.000000+00:00"
 }

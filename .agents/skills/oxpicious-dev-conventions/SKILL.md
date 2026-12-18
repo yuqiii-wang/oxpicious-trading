@@ -258,6 +258,29 @@ build archive; for builds only implement missing date data builds"):
   3-5) became the daily missing-date builds
   `builds.text.{debt,industry,macro}_news` (news_daily steps 5-7) on the
   shared engine `builds.text.qa_news_base`.
+- **2026-12-16, user-directed — the `--archive` RUN MODE (a different
+  thing from the archive-task ban above):** every builds.* / analysis.* /
+  strategy.* entry point declares `--archive` (default False —
+  `_common.archive_compare.add_archive_arg` on the parser actually
+  parsed; `DataPipeline.parse_argv` validates centrally, mutually
+  exclusive with `--force` / `--date`, exit 2). Enabled, the task
+  compares its SOURCE-OF-RECORD data — the staged csv/md files under
+  `temps/` for builds that read them, the UPSTREAM DB TABLE for the
+  DB→DB analysis/strategy tasks — against its target table(s) over the
+  FULL history (every missing record anywhere, not just the newest
+  dates, plus a value comparison where the source carries the target's
+  value columns), then computes exactly missing ∪ divergent and
+  upserts; db-only rows are reported, never deleted. It is a run MODE
+  of the existing missing-date build — never an archive build/task, no
+  tier registration (the rule above stands). Engine + adapters
+  (`CsvSourceAdapter` / `CallableSourceAdapter` / `DbSourceAdapter`) and
+  the per-task wiring contract: `_common/archive_compare.py`; fetch
+  views: `database/sql_views/_common/archive_compare/`. Where a task's
+  own planner already IS a full-history per-key anti-join at finer
+  admission predicates than the engine expresses, the wired archive mode
+  may run that same plan with the reason logged (risks / valuation /
+  options / oracle_signals precedent) — never fabricate a comparison
+  where no clean source→target mapping exists.
 
 ### Throttle backoff — T+1 after a source-throttled run (MANDATORY)
 
@@ -478,6 +501,33 @@ the monitor's catch-up (user-directed 2026-12-05; the
 `service-run-trigger` skill is the how: `POST /jobs/run` contract, the
 UI entry points, the incremental-only args rule, the service_audit /
 heartbeat checks).
+
+### Halting computation-intensive services for dev work (sanctioned)
+
+User-directed 2026-12-15 ("in maintainer add a request api, halt …
+update dev skill that it is ok to let maintainer to halt some
+computation-intensive processes (typically non-downloads services)"):
+when dev / study work needs the machine (GPU / RAM) and the
+orchestration's computation-heavy stages are hogging it, the agent MAY
+pause them instead of waiting hours — `POST http://127.0.0.1:8775/halt`
+(the maintainer's HALT face, `server_cluster/maintainer/halt.py`;
+details in the "Halt a scope into the queue" section of
+`scripts/orchestration/README.md`). Body:
+`{"scope": "non_downloads", "resume_after_min": 60}` — scope is
+`all` | `downloads` | `non_downloads` (the default) | a dotted service
+prefix (`builds.text`). The running tasks of the scope stop at their
+owning servers and sit in the Monitor UI's to-run queue; the task
+engine holds the scope's due tasks meanwhile (`GET /task-plan` shows
+state `held`), and everything resumes through the queue when the halt
+lifts (the default 60 min meets the queue's 1h failure backoff after
+the stopped exits; `POST /halt/resume` lifts early — the chain passes
+retry at once, the queue driver at the backoff's boundary). DEFAULTS:
+halt `non_downloads`, never `downloads` (the downloads are the fleet's
+data plane and mostly IO-bound — pausing them starves every later
+stage); pick the narrowest scope that frees what the work needs (a
+dotted prefix over `all`); the pipelines are incremental, so a
+re-run picks up where the stop interrupted. A maintainer restart
+lifts every halt (in-memory registry).
 
 A pipeline run produces or refreshes the data a change needs — it is not
 the test itself. To test a change, send the request from the UI and check

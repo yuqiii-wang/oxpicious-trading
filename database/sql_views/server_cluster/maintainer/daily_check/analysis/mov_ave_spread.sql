@@ -11,6 +11,9 @@
 -- ('money_flow:<sec_type>') — it moves in lockstep with the detail
 -- table (the TableStep family's shared target dates), so a lag here
 -- means the step stopped while the detail pass went on.
+-- The high_low internal step's table (analysis.mov_ave_high_low — the
+-- rolling 20 / 60 / 120 / 252-day highs / lows, one row per source row
+-- since 2026-12-14) rides the same test under 'high_low:<sec_type>'.
 -- STRICT (0-day): the detail builds from the identity dates in the same
 -- nightly pass, compared at 07:00 the morning after.
 -- Serves analysis.mov_ave_spread (DailyDataCheckJob,
@@ -39,6 +42,11 @@ money_flow_built AS (
     SELECT sec_type, MAX(date) AS latest_date
     FROM analysis.mov_ave_money_flow
     GROUP BY sec_type
+),
+high_low_built AS (
+    SELECT sec_type, MAX(date) AS latest_date
+    FROM analysis.mov_ave_high_low
+    GROUP BY sec_type
 )
 SELECT f.sec_label AS code, b.latest_date, f.frontier_date
 FROM frontier f
@@ -50,3 +58,9 @@ SELECT 'money_flow:' || f.sec_label AS code, m.latest_date,
 FROM frontier f
 LEFT JOIN money_flow_built m ON m.sec_type = f.sec_type
 WHERE m.latest_date IS NULL OR m.latest_date < f.frontier_date
+UNION ALL
+SELECT 'high_low:' || f.sec_label AS code, h.latest_date,
+       f.frontier_date
+FROM frontier f
+LEFT JOIN high_low_built h ON h.sec_type = f.sec_type
+WHERE h.latest_date IS NULL OR h.latest_date < f.frontier_date

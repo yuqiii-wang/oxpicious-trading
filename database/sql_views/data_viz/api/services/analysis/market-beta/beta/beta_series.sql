@@ -34,6 +34,7 @@ WITH paired AS (
        AND b.close IS NOT NULL
     WHERE ibs.industry_id = ANY({{industry_ids}}::text[])
       AND ibs.pool_size = {{pool_size}}::smallint
+      AND ibs.aggregation_src = 3
       AND ibs.mean_close IS NOT NULL
 ),
 ret AS (

@@ -18,10 +18,17 @@ adds the statistical uncertainty layer (user-directed 2026-12-12):
   point estimate + a percentile CI + ``p_better`` = P(candidate
   better). Δ Calmar carries the ±``CalmarLoss.CALMAR_CAP`` clamp of the
   grading loss on zero-drawdown replicates (``valid_frac`` reports how
-  often both DDs were genuinely positive). Trade counts are a point
+  often both DDs were genuinely defined). Trade counts are a point
   statistic — resampling dates does not re-decide trades (documented
   simplification, as in the 2026-12-09 ``temp_scripts/sig_boot_study``
   prior art whose phase-3/4 machinery this module ports).
+- **The ALPHA series' own CIs** (2026-12-16, the alpha/beta grading) —
+  when the caller passes the winner's ALPHA path (its test book less the
+  market chords), every flavor's table also carries ``alpha_cum_return``
+  / ``alpha_annualized`` / ``alpha_calmar`` CI'd against ZERO: the
+  buy-and-hold baseline test (does the trading beat holding). The Δ
+  tables' rng draws run first — recorded Δ CIs are bit-identical to a
+  run without the alpha channel.
 - **Report-only diagnostics** — CSCV Probability of Backtest
   Overfitting (Bailey et al.) across the sweep's trials, and the
   Deflated Sharpe Ratio of the winner given the family of trial
@@ -65,7 +72,7 @@ from strategy.factors_and_algos._kernel.numba_kernels import (
 from strategy.factors_and_algos._kernel.train.loss import CalmarLoss
 
 #: Replicates processed per numpy chunk — keeps the (chunk, T)
-#: temporaries a few dozen MB even on decade-long OOS spans.
+#: temporaries a few dozen MB even on decade-long test spans.
 REPLICATE_CHUNK = 2048
 
 #: Block-length sensitivity for the binding metric (Δ annualized
@@ -77,7 +84,7 @@ SENSITIVITY_BLOCKS: Tuple[int, ...] = (10, 42)
 CSCV_S_BLOCKS = 16
 
 #: CSCV scale guards: skip (report-only anyway) when the trial family
-#: is too small to rank or the IS axis too short to carve S blocks.
+#: is too small to rank or the training axis too short to carve S blocks.
 CSCV_MAX_TRIALS = 512
 CSCV_MIN_ROWS = 128
 
@@ -90,6 +97,17 @@ DELTA_METRICS: Tuple[str, ...] = (
     "delta_annualized",
     "delta_drawdown",
     "delta_calmar",
+)
+
+#: The ALPHA series' own metrics (2026-12-16, the alpha/beta grading) —
+#: the winner's test book less the market chords, CI'd against ZERO: does
+#: the trading beat buy-and-hold, the baseline the grading measures
+#: skill against. (Δ drawdown of a series vs zero has no better-side
+#: reading — the three "more is better" faces only.)
+ALPHA_METRICS: Tuple[str, ...] = (
+    "alpha_cum_return",
+    "alpha_annualized",
+    "alpha_calmar",
 )
 
 # Positive Δ means "candidate better" for these; Δ drawdown is INVERTED
@@ -263,7 +281,17 @@ class GateBootstrap:
         baseline: Tuple[List, np.ndarray],
         capital_c: float,
         capital_b: float,
+        alpha: Optional[Tuple[List, np.ndarray]] = None,
+        alpha_capital: Optional[float] = None,
     ) -> dict:
+        """The Δ tables (candidate vs baseline) plus — when ``alpha``
+        carries the winner's ALPHA path (its test book less the market
+        chords, scaled by its own peak capital ``alpha_capital``) — the
+        alpha rows merged into every flavor's table: the series' own
+        cum / ann / calmar CI'd against zero (``_alpha_table``). The Δ
+        draws run FIRST, so the delta tables' rng stream (and therefore
+        every recorded Δ CI) is bit-identical to a run without the
+        alpha channel."""
         t0 = time.perf_counter()
         dates_c, levels_c = candidate
         dates_b, levels_b = baseline
@@ -303,6 +331,23 @@ class GateBootstrap:
             },
             "seconds": round(time.perf_counter() - t0, 2),
         }
+        if (alpha is not None and alpha_capital is not None
+                and alpha_capital > 0.0 and len(alpha[0])):
+            dates_a, levels_a = alpha
+            inc_a = np.diff(np.concatenate(
+                [[0.0], levels_on_axis(dates_a, levels_a, axis)])) \
+                / float(alpha_capital)
+            for key, table in (
+                    ("stationary", self._alpha_table(inc_a, T, rng,
+                                                     "stationary",
+                                                     self.cfg.block)),
+                    ("moving_block", self._alpha_table(inc_a, T, rng,
+                                                       "moving",
+                                                       self.cfg.block))):
+                out[key].update(table)
+            for l in SENSITIVITY_BLOCKS:
+                out["sensitivity"][f"stationary_L{l}"].update(
+                    self._alpha_table(inc_a, T, rng, "stationary", l))
         return out
 
     # ------------------------------------------------------------------
@@ -363,6 +408,72 @@ class GateBootstrap:
         return table
 
     # ------------------------------------------------------------------
+    def _alpha_table(
+        self, inc_a: np.ndarray, T: int,
+        rng: np.random.Generator, method: str, block: int,
+    ) -> dict:
+        """One flavor's ALPHA table: the market-chord-adjusted series'
+        own cum / annualized / Calmar statistics CI'd against ZERO —
+        ``p_better`` = P(alpha > 0), the buy-and-hold baseline the
+        grading measures skill against. The Δ kernel runs against a
+        zero series (the deltas are then the alpha's own statistics);
+        its rng draws follow the Δ tables'."""
+        zeros = np.zeros_like(inc_a)
+        point = self._stats(inc_a[None, :], zeros[None, :], T)
+        alpha_ci = (1.0 - self.cfg.level) / 2.0
+
+        acc: Dict[str, List[np.ndarray]] = {m: [] for m in ALPHA_METRICS}
+        dd_valid: List[np.ndarray] = []
+        ann_valid: List[np.ndarray] = []
+        remaining = int(self.cfg.reps)
+        cap = float(CalmarLoss.CALMAR_CAP)
+        inc_a_h = np.ascontiguousarray(inc_a, dtype=np.float64)
+        zeros_h = np.ascontiguousarray(zeros, dtype=np.float64)
+        while remaining > 0:
+            n = min(REPLICATE_CHUNK, remaining)
+            idx = (stationary_indices(rng, T, block, n)
+                   if method == "stationary"
+                   else moving_block_indices(rng, T, block, n))
+            d_cum, d_ann, _d_dd, d_cal, ddv, annv = \
+                bootstrap_delta_stats_njit(
+                    inc_a_h, zeros_h,
+                    np.ascontiguousarray(idx, dtype=np.int64), cap,
+                )
+            acc["alpha_cum_return"].append(d_cum)
+            acc["alpha_annualized"].append(d_ann)
+            acc["alpha_calmar"].append(d_cal)
+            dd_valid.append(ddv)
+            ann_valid.append(annv)
+            remaining -= n
+
+        table: dict = {}
+        for m in ALPHA_METRICS:
+            delta = np.concatenate(acc[m])
+            lo, hi = np.nanpercentile(
+                delta, [100.0 * alpha_ci, 100.0 * (1.0 - alpha_ci)])
+            p_better = float(np.nanmean(delta > 0.0))
+            if m == "alpha_calmar":
+                valid = float(np.concatenate(dd_valid).mean())
+            elif m == "alpha_annualized":
+                valid = float(np.concatenate(ann_valid).mean())
+            else:
+                valid = 1.0
+            # _stats' point stats carry the DELTA metric names
+            # (delta_cum_return / delta_annualized / delta_calmar) — the
+            # alpha table reads the same stats under its own alpha_* keys
+            point_stats = point[m.replace("alpha_", "delta_", 1)]
+            point_value = float(
+                point_stats[0][0] - point_stats[1][0])
+            table[m] = {
+                "point": _round(point_value),
+                "ci_low": _round(float(lo)),
+                "ci_high": _round(float(hi)),
+                "p_better": _round(p_better, 4),
+                "valid_frac": _round(valid, 4),
+            }
+        return table
+
+    # ------------------------------------------------------------------
     @staticmethod
     def _stats(paths_c: np.ndarray, paths_b: np.ndarray, T: int) -> dict:
         """Per-replicate path statistics for the (chunk, T) increment
@@ -413,9 +524,9 @@ class GateBootstrap:
 class TrialDiagnostics:
     """CSCV Probability of Backtest Overfitting + Deflated Sharpe Ratio.
 
-    Both read the sweep's retained per-trial pooled IS return paths
+    Both read the sweep's retained per-trial pooled training return paths
     (``CoordinateSweepSearch.trial_returns`` aligned onto the study's
-    IS union axis by :meth:`trial_matrix`) — the family of configs the
+    training union axis by :meth:`trial_matrix`) — the family of configs the
     search actually considered. Report-only: neither value changes a
     ship decision; DSR doubles as the multiple-testing-adjusted Sharpe.
     """
@@ -459,7 +570,7 @@ class TrialDiagnostics:
         if N > CSCV_MAX_TRIALS:
             return {"skipped": f"more than {CSCV_MAX_TRIALS} trials"}
         if T < CSCV_MIN_ROWS:
-            return {"skipped": f"IS span shorter than {CSCV_MIN_ROWS} days"}
+            return {"skipped": f"training span shorter than {CSCV_MIN_ROWS} days"}
         if len(np.unique(np.linspace(0, T, CSCV_S_BLOCKS + 1).astype(int))) \
                 < CSCV_S_BLOCKS + 1:
             return {"skipped": "axis too short to carve the CSCV blocks"}
@@ -491,7 +602,7 @@ class TrialDiagnostics:
     def cscv_pbo(self, matrix: np.ndarray) -> dict:
         """Combinatorially-symmetric cross-validation PBO.
 
-        The IS axis is carved into ``CSCV_S_BLOCKS`` contiguous blocks;
+        The training axis is carved into ``CSCV_S_BLOCKS`` contiguous blocks;
         for EVERY C(S, S/2) train/test split the trials are ranked by
         their Calmar ON THE TRAIN SPAN (Σ return / max DD of the
         stitched path, the grading loss's metric incl. the zero-DD

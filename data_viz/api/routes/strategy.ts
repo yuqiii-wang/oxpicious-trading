@@ -25,6 +25,12 @@
  *    submit). The frontend polls GET /singleton/process-status for the
  *    running state and GET /singleton/process-result for the outcome +
  *    log tail under the same process-id-tag.
+ *
+ *  POST/DELETE /api/strategy/portfolio/watch-list
+ *    Tick / un-tick one (sec_type, code) on the Portfolio page's watch
+ *    list (strategy.watch_list). The READ side rides
+ *    /portfolio/performance — every row carries the `watched` flag and
+ *    `watched_only=true` serves the Watch List Selected mode.
  */
 import { Router, type Request, type Response } from "express";
 import { wrapAsync, strParam, HttpError } from "../lib/http.js";
@@ -44,6 +50,9 @@ import {
   fetchDebtTenorsRegistry,
   fetchPortfolioNav,
   fetchPortfolioPerformance,
+  addPortfolioWatchItem,
+  removePortfolioWatchItem,
+  requireValidWatchCode,
   DEFAULT_STRATEGY_NAME,
   DEFAULT_FAULT_TOLERANCE,
 } from "../services/strategy/index.js";
@@ -232,6 +241,10 @@ router.post("/singleton/run", wrapAsync(async (req: Request, res: Response) => {
 // finished active model config params. One job covers train + final run
 // under the train tag; the UI Refresh button triggers the separate
 // incremental strategy run (`POST /singleton/run?force=false`).
+// A SOLO mode selected alone (`algo=oracle` — the Oracle mode's Train
+// Model) is routed to its OWN trainer instead (`_oracle.train`, the
+// exhaustive search over the oracle's confidence models for the highest
+// PNL / return; see runTrainingScript) — never to the kernel trainer.
 router.post("/singleton/train", wrapAsync(async (req: Request, res: Response) => {
   const { code, rawSecType } = parseParams(req);
   if (!code) throw HttpError.missingParam("code");
@@ -240,7 +253,8 @@ router.post("/singleton/train", wrapAsync(async (req: Request, res: Response) =>
   // algo query param: a serialized ≥2-family selection ("macd,mov_rsi")
   // — passed through verbatim; Python's trainer parses it (the weight
   // matrix needs at least two families; it rejects a single family and
-  // oracle).
+  // oracle). A selection that is exactly the solo "oracle" is routed to
+  // the oracle's own trainer by runTrainingScript.
   const algo = typeof req.query.algo === "string" && req.query.algo.trim()
     ? req.query.algo.trim() : DEFAULT_STRATEGY_NAME;
   // process_id_tag query param: optional dedupe tag for the py-runner
@@ -305,7 +319,10 @@ router.get("/singleton/train-info", wrapAsync(async (req: Request, res: Response
 // The forecast register read — strategy.forecast_next_day rows with
 // labels decoded SQL-side. One code's ladder when &code= is given,
 // else every code's LATEST anchor (the page's default view).
+// &watched_only=true = the Watch List Selected mode (only the reader's
+// strategy.watch_list codes); every row carries the `watched` flag.
 // GET /api/strategy/forecast?sec_type=index[&code=000001][&anchor_date=…]
+//   [&watched_only=true]
 router.get("/forecast", wrapAsync(async (req: Request, res: Response) => {
   const rawSecType = typeof req.query.sec_type === "string"
     ? req.query.sec_type.trim().toLowerCase() : "index";
@@ -314,27 +331,31 @@ router.get("/forecast", wrapAsync(async (req: Request, res: Response) => {
     ? req.query.code.trim() : null;
   const anchorDate = typeof req.query.anchor_date === "string"
     && req.query.anchor_date.trim() ? req.query.anchor_date.trim() : null;
+  const watchedOnly = req.query.watched_only === "true" ? true : null;
   const result = await fetchForecast(
-    rawSecType as StrategySecType, code, anchorDate,
+    rawSecType as StrategySecType, code, anchorDate, watchedOnly,
   );
   res.json(result);
 }));
 
 // Run Forecast — submit the forecast pipeline (strategy.forecast_
 // next_day) to the cluster strategist. The module is incremental and
-// auto-links to the strategy run (it self-spawns the nightly portfolio
-// CLI when the latest active run is behind the bar horizon). Resolves
+// decides under the nightly portfolio's own signal path. Resolves
 // at the cluster accept; poll /singleton/process-status under the
 // forecast tag for the outcome.
-// POST /api/strategy/forecast/run?sec_type=index[&process_id_tag=…]
+// POST /api/strategy/forecast/run?sec_type=index[&scope=watch][&process_id_tag=…]
+// scope=watch passes --codes watch (the user-curated strategy.watch_list
+// rows — the page's Selected watch mode); the default is the full pass
+// (index: every code; stock: curated important stocks).
 router.post("/forecast/run", wrapAsync(async (req: Request, res: Response) => {
   const rawSecType = typeof req.query.sec_type === "string"
     ? req.query.sec_type.trim().toLowerCase() : "index";
   requireValidSecType(rawSecType);
+  const scope = req.query.scope === "watch" ? "watch" : "all";
   const processIdTag = typeof req.query.process_id_tag === "string"
     ? req.query.process_id_tag.trim() : undefined;
   const result = await runForecastScript(
-    rawSecType as StrategySecType, processIdTag,
+    rawSecType as StrategySecType, processIdTag, scope,
   );
   res.json(result);
 }));
@@ -395,8 +416,41 @@ router.get("/portfolio/performance", wrapAsync(async (req: Request, res: Respons
     industry_slug: q("industry_slug"),
     strategy_sector: q("strategy_sector"),
     theme_slug: q("theme_slug"),
+    // The Watch List Selected mode — only watch-listed codes, ranked as
+    // their own peer group.
+    watched_only: q("watched_only") === "true" ? true : null,
   });
   res.json(result);
+}));
+
+// ---------------------------------------------------------------------------
+// Portfolio watch list (strategy.watch_list) — the reader's ticked codes.
+// The READ side rides /portfolio/performance (every row carries the
+// `watched` flag; `watched_only=true` serves the Watch List Selected mode
+// with the watch list as its own peer group) — only the two writes live
+// here.
+// ---------------------------------------------------------------------------
+
+// POST /api/strategy/portfolio/watch-list  body {sec_type, code}
+//   Tick one code onto the list (re-ticking refreshes added_at).
+router.post("/portfolio/watch-list", wrapAsync(async (req: Request, res: Response) => {
+  const secType = typeof req.body?.sec_type === "string"
+    ? req.body.sec_type.trim().toLowerCase() : "";
+  const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+  requireValidWatchCode(secType, code);
+  await addPortfolioWatchItem(secType, code);
+  res.json({ ok: true, watched: true });
+}));
+
+// DELETE /api/strategy/portfolio/watch-list?sec_type=index&code=000001
+//   Un-tick one code. `removed: false` = it was not on the list.
+router.delete("/portfolio/watch-list", wrapAsync(async (req: Request, res: Response) => {
+  const secType = typeof req.query.sec_type === "string"
+    ? req.query.sec_type.trim().toLowerCase() : "";
+  const code = typeof req.query.code === "string" ? req.query.code.trim() : "";
+  requireValidWatchCode(secType, code);
+  const removed = await removePortfolioWatchItem(secType, code);
+  res.json({ ok: true, watched: false, removed });
 }));
 
 export default router;

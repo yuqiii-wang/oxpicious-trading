@@ -1,0 +1,16 @@
+{
+  "service": "downloads.index.cnindex",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "17:00",
+  "dependent_prev_task": [],
+  "eod_hour": 16,
+  "priority": 170,
+  "schedule": "every A-share trading date, in the 21:00 nightly chain after downloads_daily, before builds_daily",
+  "notes": "TREND half (trend/archive split 2026-12-17, user-directed 'let split archive vs trend as two processes'): the content-gated full-series refresh lands each newly published session's final row for 399303 / 399310 / 399311 (国证2000 / A50 / 1000 — hq.cnindex.com.cn is the only source covering them); the one-time history seed is the once downloads.index.cnindex.archive.",
+  "source_ref": "scripts/orchestration/downloads_daily.json",
+  "updated_at": "2026-12-17T00:00:00.000000+00:00"
+}

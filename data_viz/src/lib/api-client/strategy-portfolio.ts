@@ -24,6 +24,43 @@ export const PORTFOLIO_CATEGORY_CODES: Record<PortfolioCategory, number> = {
   equity_high_vol: 3,
 };
 
+/** The categories' display labels (the nav's Category row — shared by the
+ *  Portfolio and Forecast pages' identical classification nav). */
+export const PORTFOLIO_CATEGORY_LABELS: Record<PortfolioCategory, string> = {
+  debt_treasury: "国债",
+  debt_credit: "信用债",
+  equity_defensive: "低波低估值",
+  equity_high_vol: "高波动",
+};
+
+/** Every category in display order (the Category row's chip order). */
+export const PORTFOLIO_CATEGORIES: ReadonlyArray<PortfolioCategory> = [
+  "debt_treasury",
+  "debt_credit",
+  "equity_defensive",
+  "equity_high_vol",
+];
+
+/** The categories whose members carry NO sec_type (the ChinaBond curves)
+ *  — their Category-Scope row hides and they always read the whole
+ *  category. */
+export const DEBT_PORTFOLIO_CATEGORIES: ReadonlyArray<PortfolioCategory> = [
+  "debt_treasury",
+  "debt_credit",
+];
+
+/** The Category-Scope row's value type — the sec_type filter UNDER the
+ *  category (its parent filter); the debt curves carry no sec_type. */
+export type PortfolioCategoryScope = Exclude<PortfolioSecType, "debt">;
+
+/** The Category-Scope row's options (All | Index | ETF | Stock). */
+export const PORTFOLIO_CATEGORY_SCOPES: ReadonlyArray<PortfolioCategoryScope> = [
+  "all",
+  "index",
+  "etf",
+  "stock",
+];
+
 export interface PortfolioNavResponse {
   mode: number;
   sec_type: PortfolioSecType;
@@ -66,6 +103,9 @@ export interface PortfolioPerformanceRow {
   as_of: string | null;
   /** 0.5·pct(pnl) + 0.5·(1−pct(risk)) over the filtered peer group. */
   composite: number;
+  /** The code is ticked onto the Portfolio page's watch list
+   *  (strategy.watch_list) — the list's Watch column renders it. */
+  watched: boolean;
 }
 
 export interface PortfolioPerformanceResponse {
@@ -84,6 +124,9 @@ export interface PortfolioPerfFilter {
   strategySector?: string | null;
   themeSlug?: string | null;
   strategyName?: string | null;
+  /** The Watch List Selected mode — only strategy.watch_list codes, ranked
+   *  as their own peer group (no nav picks accompany it). */
+  watchedOnly?: boolean;
 }
 
 export function fetchPortfolioPerformance(
@@ -98,6 +141,55 @@ export function fetchPortfolioPerformance(
   if (filter.industrySlug) params.set("industry_slug", filter.industrySlug);
   if (filter.strategySector) params.set("strategy_sector", filter.strategySector);
   if (filter.themeSlug) params.set("theme_slug", filter.themeSlug);
+  if (filter.watchedOnly) params.set("watched_only", "true");
   return fetchJson<PortfolioPerformanceResponse>(
     `/api/strategy/portfolio/performance?${params.toString()}`);
+}
+
+// ---------------------------------------------------------------------------
+//  The watch list (strategy.watch_list) — tick / un-tick one code.
+//  The read side rides fetchPortfolioPerformance (rows carry `watched`;
+//  watchedOnly serves Selected) — only the two writes live here.
+// ---------------------------------------------------------------------------
+
+/** A concrete universe member — the watch list never carries the 'all'
+ *  scope itself. */
+export type PortfolioWatchSecType = Exclude<PortfolioSecType, "all">;
+
+export interface PortfolioWatchToggleResponse {
+  ok: boolean;
+  watched: boolean;
+  /** DELETE only — whether a row was actually removed. */
+  removed?: boolean;
+}
+
+/** Tick a code onto the watch list (POST; re-ticking refreshes added_at). */
+export async function addPortfolioWatchItem(
+  secType: PortfolioWatchSecType,
+  code: string,
+): Promise<PortfolioWatchToggleResponse> {
+  const res = await fetch("/api/strategy/portfolio/watch-list", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sec_type: secType, code }),
+  });
+  if (!res.ok) {
+    throw new Error(`watch-list add failed: HTTP ${res.status}`);
+  }
+  return (await res.json()) as PortfolioWatchToggleResponse;
+}
+
+/** Un-tick a code from the watch list (DELETE). */
+export async function removePortfolioWatchItem(
+  secType: PortfolioWatchSecType,
+  code: string,
+): Promise<PortfolioWatchToggleResponse> {
+  const params = new URLSearchParams({ sec_type: secType, code });
+  const res = await fetch(`/api/strategy/portfolio/watch-list?${params.toString()}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    throw new Error(`watch-list remove failed: HTTP ${res.status}`);
+  }
+  return (await res.json()) as PortfolioWatchToggleResponse;
 }

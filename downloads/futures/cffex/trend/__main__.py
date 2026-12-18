@@ -60,7 +60,13 @@ from builds.futures.config import CFFEX_CODE_SCOPE
 
 setup_utf8_stdout()
 
-from downloads._common import DownloadJob, setup_logger, resolve_out_dir, sleep_sec_for
+from downloads._common import (
+    DEFAULT_START_DATE,
+    DownloadJob,
+    setup_logger,
+    resolve_out_dir,
+    sleep_sec_for,
+)
 from downloads.futures.cffex.trend.config import (
     CFFEX_TREND_URL,
     _last_completed_archive_month,
@@ -379,8 +385,10 @@ class CffexFuturesTrendDownload(DownloadJob):
                 last_archive = _last_completed_archive_month()
                 backfill_dates: Set[date] = set()
 
-                # Find all trading days from 2020-01-01 to last_archive
-                d = date(2020, 1, 1)
+                # Find all trading days from the global backfill horizon
+                # (the static.download_range 'archive' start, currently
+                # 2018-01-01) to last_archive
+                d = date.fromisoformat(DEFAULT_START_DATE)
                 while d <= last_archive:
                     if is_trading_day(d):
                         backfill_dates.add(d)

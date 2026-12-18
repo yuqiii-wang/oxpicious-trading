@@ -34,7 +34,10 @@ the event dates whose question is not stored yet — the first (manual)
 run filled the 2020-2026 history, and each nightly run builds only the
 new event dates and converges provider-timeout gaps. ``--force`` purges
 the category's rows (refs cascade; the orphaned 'qa: ' news groups
-cleaned) and rebuilds every planned event.
+cleaned) and rebuilds every planned event. ``--archive`` (user-directed
+2026-12-16) is a declared NO-OP — a generated-question planner has no
+staged source-of-record to compare; the stored-questions skip already
+recompares the full plan every run (see qa_news_base.run).
 
 Orchestration: a DAILY task (scripts/orchestration/news_daily.json step
 5, service_config freq ``daily``) — until 2026-12-04 the ONCE archive

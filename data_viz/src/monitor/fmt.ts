@@ -3,12 +3,14 @@
  * src/monitor + the scope's shared components).
  */
 
-/** Compact duration — "42s" / "12m" / "3.4h"; null → em dash. */
+/** Compact duration — "42s" / "12m" / "3.4h"; past a day the unit is
+ *  days — "1.1d" (an "80h"-style hour count reads poorly); null → em dash. */
 export function fmtAge(s: number | null): string {
   if (s == null) return "—";
   if (s < 90) return `${s}s`;
   if (s < 5400) return `${Math.round(s / 60)}m`;
-  return `${(s / 3600).toFixed(1)}h`;
+  if (s < 86_400) return `${(s / 3600).toFixed(1)}h`;
+  return `${(s / 86_400).toFixed(1)}d`;
 }
 
 /** Human form of the freq auto-skip window (24h / 30d / 183d). */

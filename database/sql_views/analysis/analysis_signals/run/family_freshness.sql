@@ -6,7 +6,10 @@
 -- signal_rules alongside the MAX measured DATA horizon (date) in
 -- history_signal_performance — never signal_rules.created_at::date
 -- (a UTC wall-clock run on day T over T-1 data stamps created_at = T
--- and would falsely skip day T once T's bars land).
+-- and would falsely skip day T once T's bars land). PLAIN cells only
+-- (NOT is_compounding, 2026-12-15): the co-fire twins are written by
+-- the compounding pass after the family loop, never by the family —
+-- a family's own freshness reads its own rows.
 -- Serves analysis/analysis_signals/run.py family_is_current.
 -- args:
 --   sec_type: value smallint — the family's sec_type code
@@ -18,10 +21,12 @@ SELECT
      WHERE sec_type = {{sec_type}}
        AND signal_type = {{signal_type}}
        AND NOT is_in_portfolio
+       AND NOT is_compounding
        AND code = ANY({{codes}})) AS rules_n,
     (SELECT max(date)
      FROM analysis_signals.history_signal_performance
      WHERE sec_type = {{sec_type}}
        AND signal_type = {{signal_type}}
        AND NOT is_in_portfolio
+       AND NOT is_compounding
        AND code = ANY({{codes}})) AS built_date

@@ -1,6 +1,8 @@
 /**
- * Signals Risks RULES + PERFORMANCE service — mirrors
- * signals/valuation/rules.ts.
+ * Signals Risks RULES + PERFORMANCE service — the family configuration
+ * of the shared forecast serving core (`../_forecast.js`, 2026-12-14
+ * user-directed "refactor and simplify analysis signals risks to
+ * reference valuation rules").
  *
  * Reads analysis_signals.risk_rules (general + per-code params merge) and
  * analysis_signals.risk_performance (dated month-end forecast runs across
@@ -9,7 +11,7 @@
  * Views: sql_views/data_viz/api/services/analysis/signals/risks/
  * {rules/list, performance/latest, performance/history}.
  */
-import { formatDate, toNum } from "@api/lib/db";
+import { formatDate } from "@api/lib/db";
 import { querySqlView, sqlFrag } from "@api/lib/sql-views";
 import { labelDecodeSql } from "@api/services/infra/label-codes";
 import type { QueryResultRow } from "pg";
@@ -21,12 +23,22 @@ import type {
   RiskRulesResponse,
 } from "@shared/types";
 import {
-  isPlainObject,
-  newest,
+  coreSnapshot,
+  type ForecastRuleDocumentLike,
+  type MappedRuleRow,
+  type MappedSnapshotRow,
+  measureUnit,
+  pairRuleRows,
+  ruleDocumentOf,
+  ruleEffectiveParams,
+  ruleUpdatedAt,
+  type RulePair,
+  snapshotOrder,
+  snapshotTarget,
+} from "../_forecast.js";
+import {
   normalizeRiskSecKey,
   riskTypeCode,
-  toIso,
-  toJsonObject,
   type RiskSecKey,
 } from "./_key.js";
 
@@ -35,18 +47,6 @@ const LATEST_VIEW =
   "data_viz/api/services/analysis/signals/risks/performance/latest";
 const HISTORY_VIEW =
   "data_viz/api/services/analysis/signals/risks/performance/history";
-
-function mergeParams(
-  general: Record<string, unknown>,
-  code: Record<string, unknown> | null,
-): Record<string, unknown> {
-  if (code === null) return general;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(general)) {
-    out[key] = code[key] === undefined ? general[key] : code[key];
-  }
-  return out;
-}
 
 interface DbRuleRow extends QueryResultRow {
   risk_type: number;
@@ -82,124 +82,92 @@ interface DbSnapshotRow extends QueryResultRow {
   created_at: Date | string;
 }
 
-export function measureUnit(
-  doc: RiskRuleDocument | null,
-  target?: string,
-): RiskPerformanceRow["unit"] {
-  if (doc == null) return "pct";
-  const unit = target === "underlying"
-    ? doc.evaluation.underlying?.change_unit
-    : doc.evaluation.change_unit;
-  return unit === "bp" ? "bp" : unit === "pp" ? "pp" : "pct";
-}
+const RISK_SIDES = ["high", "low"] as const;
 
-function toLocalDateTime(v: unknown): string | null {
-  if (v == null) return null;
-  let at: Date;
-  if (v instanceof Date) {
-    at = v;
-  } else {
-    const text = String(v).trim().replace(" ", "T");
-    at = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text) ? text : `${text}Z`);
-  }
-  if (Number.isNaN(at.getTime())) return String(v);
-  return at
-    .toLocaleString("sv-SE", { timeZone: "Asia/Shanghai", hour12: false })
-    .slice(0, 16);
-}
+const mapRuleRow = (r: DbRuleRow): MappedRuleRow => ({
+  typeCode: r.risk_type,
+  subTypeCode: r.risk_sub_type,
+  type: r.risk_type_label ?? String(r.risk_type),
+  subType: r.risk_sub_type_label ?? String(r.risk_sub_type),
+  isGeneral: r.is_general,
+  ruleEntry: r.rule_entry,
+  rules: r.rules,
+  params: r.params,
+  updatedAt: r.updated_at,
+  curveLastDate: r.curve_last_date,
+});
 
-const snapshotOrder = (r: DbSnapshotRow): number =>
-  (r.target_label === "underlying" ? 100 : 0) + (Number(r.horizon) || 0);
+const mapSnapshotRow = (r: DbSnapshotRow): MappedSnapshotRow => ({
+  subTypeLabel: r.risk_sub_type_label,
+  subTypeRaw: r.risk_sub_type,
+  targetLabel: r.target_label,
+  horizon: r.horizon,
+  horizonLabel: r.horizon_label,
+  sideLabel: r.side_label,
+  date: r.date,
+  horizonRows: r.horizon_rows,
+  fwdHigh: r.fwd_high,
+  fwdHighRows: r.fwd_high_rows,
+  fwdLow: r.fwd_low,
+  fwdLowRows: r.fwd_low_rows,
+  fwdRows: r.fwd_rows,
+  ruleParams: r.rule_params,
+  createdAt: r.created_at,
+});
 
-function toSnapshot(
-  r: DbSnapshotRow,
+const toSnapshot = (
+  r: MappedSnapshotRow,
   unit: RiskPerformanceRow["unit"],
-): RiskPerformanceRow {
+): RiskPerformanceRow => {
+  const core = coreSnapshot(r, unit, RISK_SIDES);
   return {
-    date: formatDate(r.date),
-    risk_sub_type: r.risk_sub_type_label ?? String(r.risk_sub_type),
-    target: (r.target_label === "underlying"
-      ? "underlying"
-      : "curve") as RiskPerformanceRow["target"],
-    horizon: r.horizon_label ?? String(r.horizon),
-    horizon_rows: toNum(r.horizon_rows) ?? 0,
-    side: r.side_label === "high" || r.side_label === "low"
-      ? r.side_label
-      : null,
-    unit,
-    fwd_high: toNum(r.fwd_high),
-    fwd_high_rows: toNum(r.fwd_high_rows),
-    fwd_low: toNum(r.fwd_low),
-    fwd_low_rows: toNum(r.fwd_low_rows),
-    fwd_rows: toNum(r.fwd_rows) ?? 0,
-    rule_params: toJsonObject(r.rule_params) ?? {},
-    created_at: toLocalDateTime(r.created_at),
+    date: core.date,
+    risk_sub_type: core.sub_type,
+    target: core.target,
+    horizon: core.horizon,
+    horizon_rows: core.horizon_rows,
+    side: core.side,
+    unit: core.unit,
+    fwd_high: core.fwd_high,
+    fwd_high_rows: core.fwd_high_rows,
+    fwd_low: core.fwd_low,
+    fwd_low_rows: core.fwd_low_rows,
+    fwd_rows: core.fwd_rows,
+    rule_params: core.rule_params,
+    created_at: core.created_at,
   };
-}
-
-interface RulePair {
-  typeCode: number;
-  subTypeCode: number;
-  riskType: string;
-  riskSubType: string;
-  curveLastDate: string | null;
-  general: DbRuleRow | null;
-  own: DbRuleRow | null;
-}
-
-function pairRows(rows: DbRuleRow[]): RulePair[] {
-  const pairs = new Map<string, RulePair>();
-  for (const r of rows) {
-    const key = `${r.risk_type}|${r.risk_sub_type}`;
-    let pair = pairs.get(key);
-    if (pair === undefined) {
-      pair = {
-        typeCode: r.risk_type,
-        subTypeCode: r.risk_sub_type,
-        riskType: r.risk_type_label ?? String(r.risk_type),
-        riskSubType: r.risk_sub_type_label ?? String(r.risk_sub_type),
-        curveLastDate: r.curve_last_date ? formatDate(r.curve_last_date) : null,
-        general: null,
-        own: null,
-      };
-      pairs.set(key, pair);
-    }
-    if (r.is_general === true) pair.general = r;
-    else pair.own = r;
-  }
-  return [...pairs.values()];
-}
-
-function toRuleDocument(v: unknown): RiskRuleDocument | null {
-  const obj = toJsonObject(v);
-  return obj !== null && typeof obj.meaning === "string" &&
-    isPlainObject(obj.curve)
-    ? (obj as unknown as RiskRuleDocument)
-    : null;
-}
+};
 
 function toRule(pair: RulePair, evidence: DbSnapshotRow[]): RiskRule {
-  const generalParams = toJsonObject(pair.general?.params) ?? {};
-  const ownParams = pair.own ? toJsonObject(pair.own?.params) ?? {} : null;
-  const document = toRuleDocument(pair.general?.rules);
+  const document = ruleDocumentOf<RiskRuleDocument>(pair.general?.rules);
   return {
-    risk_type: pair.riskType,
-    risk_sub_type: pair.riskSubType,
-    rule_entry: (pair.own ?? pair.general)?.rule_entry ?? "",
+    risk_type: pair.type,
+    risk_sub_type: pair.subType,
+    rule_entry: (pair.own ?? pair.general)?.ruleEntry ?? "",
     document,
-    params: mergeParams(generalParams, ownParams),
-    has_code_params: ownParams !== null,
-    curve_last_date: pair.curveLastDate,
+    params: ruleEffectiveParams(pair),
+    has_code_params: pair.own !== null,
+    // the risks payload formats the curve's newest date (formatDate on
+    // the raw column value — a date string or the driver's Date object)
+    curve_last_date:
+      pair.curveLastDate == null ? null : formatDate(pair.curveLastDate),
     performance: [...evidence]
-      .sort((a, b) => snapshotOrder(a) - snapshotOrder(b))
-      .map((r) => {
-        const target = r.target_label === "underlying" ? "underlying" : "curve";
-        return toSnapshot(r, measureUnit(document, target));
+      .sort(
+        (a, b) =>
+          snapshotOrder(a.target_label, a.horizon) -
+          snapshotOrder(b.target_label, b.horizon),
+      )
+      .map((raw) => {
+        const r = mapSnapshotRow(raw);
+        return toSnapshot(
+          r,
+          measureUnit(
+            document as ForecastRuleDocumentLike | null,
+            snapshotTarget(raw.target_label),
+          ),
+        );
       }),
-    updated_at: newest(
-      toIso(pair.general?.updated_at),
-      toIso(pair.own?.updated_at),
-    ),
+    updated_at: ruleUpdatedAt(pair),
   };
 }
 
@@ -231,7 +199,7 @@ export async function loadRiskRules(key: RiskSecKey): Promise<RiskRule[]> {
     if (list === undefined) evidenceByKey.set(k, [e]);
     else list.push(e);
   }
-  return pairRows(ruleRows).map((pair) =>
+  return pairRuleRows(ruleRows.map(mapRuleRow)).map((pair) =>
     toRule(pair, evidenceByKey.get(`${pair.typeCode}|${pair.subTypeCode}`) ?? [])
   );
 }
@@ -269,10 +237,13 @@ export async function getRiskPerformance(
     }),
     loadRiskRules(key),
   ]);
+  // the measures' unit rides the rule document of each snapshot's sub
+  // type, PER TARGET (the underlying's own change unit — see measureUnit)
   const unitBySubTarget = new Map<string, RiskPerformanceRow["unit"]>(
     rules.flatMap((r) =>
       ["curve", "underlying"].map(
-        (t) => [`${r.risk_sub_type}|${t}`, measureUnit(r.document, t)] as const,
+        (t) =>
+          [`${r.risk_sub_type}|${t}`, measureUnit(r.document, t)] as const,
       ),
     ),
   );
@@ -280,10 +251,14 @@ export async function getRiskPerformance(
     sec_type: key.secType,
     code: key.code,
     risk_type: riskType,
-    rows: rows.map((r) => {
-      const sub = r.risk_sub_type_label ?? String(r.risk_sub_type);
-      const target = r.target_label === "underlying" ? "underlying" : "curve";
-      return toSnapshot(r, unitBySubTarget.get(`${sub}|${target}`) ?? "pct");
+    rows: rows.map((raw) => {
+      const r = mapSnapshotRow(raw);
+      const target = snapshotTarget(raw.target_label);
+      return toSnapshot(
+        r,
+        unitBySubTarget.get(`${r.subTypeLabel ?? String(r.subTypeRaw)}|${target}`) ??
+          "pct",
+      );
     }),
   };
 }

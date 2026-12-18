@@ -224,3 +224,33 @@ COMMENT ON COLUMN analysis.mov_ave_spreads_roof_and_floor_lines.rise_over_period
 COMMENT ON COLUMN analysis.mov_ave_spreads_roof_and_floor_lines.rise_slope_over_period IS 'Slope of the trendline from the period window''s lowest valid CLOSE to `date`, in price units per trading day: (today_close - window_low) / (trading days between the low date and `date`). >= 0 by construction (the window includes today, so the trough can never sit above the close). NULL when the window holds no valid close or the trough IS today (0-day distance — no line to draw). Ties on the low go to the earliest date, matching the anchor convention.';
 COMMENT ON COLUMN analysis.mov_ave_spreads_roof_and_floor_lines.fall_over_period IS 'The FALL leg''s static.label_dim (''extreme_leg'' domain) SMALLINT code off the period window''s maximum valid CLOSE (the whole window, ties -> earliest). 1 = extending: today_close is STRICTLY below that peak — the fall leg off the high is under way; 0 = at_extreme: today_close sits exactly on the peak. NULL when the window holds no valid close. Same domain as rise_over_period — the column picks the reading.';
 COMMENT ON COLUMN analysis.mov_ave_spreads_roof_and_floor_lines.fall_slope_over_period IS 'Slope of the trendline from the period window''s highest valid CLOSE to `date`, in price units per trading day: (today_close - window_high) / (trading days between the high date and `date`). <= 0 by construction. NULL when the window holds no valid close or the peak IS today (0-day distance). Ties on the high go to the earliest date.';
+
+-- Per-partition autovacuum/analyze tuning: the defaults (vacuum_scale_factor
+-- 0.2, analyze 0.1) on ~10M-row partitions mean autovacuum fires only after
+-- millions of changed rows — the daily COPY delta (~200K stock + 76K etf +
+-- 19K index rows/day) NEVER reaches it, so every partition shows
+-- last_autovacuum/last_autoanalyze = NULL with n_live_tup stale by orders of
+-- magnitude, the visibility map stays dirty (index-only scans degrade to
+-- heap fetches — the rf_break covering-index reads and the date-scan
+-- planners), and the planner works from garbage row counts (the slow-SQL
+-- audit 2026-12-14). 0.02/0.01 of a ~10M-row partition ≈ one trading day of
+-- deltas, with row floors so young partitions still collect.
+DO $$
+DECLARE part text;
+BEGIN
+  FOR part IN
+    SELECT c.relname FROM pg_inherits i
+    JOIN pg_class c ON c.oid = i.inhrelid
+    JOIN pg_class p ON p.oid = i.inhparent
+    JOIN pg_namespace n ON n.oid = p.relnamespace
+    WHERE n.nspname = 'analysis'
+      AND p.relname = 'mov_ave_spreads_roof_and_floor_lines'
+  LOOP
+    EXECUTE format(
+      'ALTER TABLE analysis.%I SET (autovacuum_vacuum_scale_factor = 0.02,
+                                    autovacuum_vacuum_threshold = 50000,
+                                    autovacuum_analyze_scale_factor = 0.01,
+                                    autovacuum_analyze_threshold = 10000)',
+      part);
+  END LOOP;
+END $$;

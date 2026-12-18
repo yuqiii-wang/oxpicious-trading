@@ -1,15 +1,15 @@
 """Main orchestrator for the csindex.com.cn quote download pipeline.
 
-Flow per index (4-step daily flow, plus end-of-sweep mop-up):
-  1. Download full-range daily history via export Excel, from ``start_date``
-     (default 2020-01-01) to today (skip if already cached).
-  2. Download 1-month daily history via export Excel (incremental update;
+Flow per index (the TREND sweep, plus end-of-sweep mop-up; the
+deep-history ranged export moved to the once archive
+``downloads.index.csindex.price.archive`` 2026-12-15):
+  1. Download 1-month daily history via export Excel (incremental update;
      skip when the local CSVs already cover the newest publishable session,
      append missing dates to the csv).
-  3. Optional (``--refresh-history`` or ``--pe-only``): fetch PE (peg) series
+  2. Optional (``--refresh-history`` or ``--pe-only``): fetch PE (peg) series
      for the full range (skip when the PE cache already covers the newest
      publishable session).
-  4. Optional (``--refresh-history`` or ``--pe-only``): merge full-range +
+  3. Optional (``--refresh-history`` or ``--pe-only``): merge full-range +
      1m + PE into ``{indexCode}_history.csv``.
 
 Intraday ticks are no longer fetched by the price sweep (dropped 2026-12-02):
@@ -60,7 +60,7 @@ into the source one by one — the pe service reads the sweep's tally off
 :attr:`CsindexQuoteRunner.last_tally` and records the throttled exit.
 
 Code motion only (2026-11-07): the former module-level
-``download_index`` orchestrator and its ``_run_from2020`` / ``_run_1m`` /
+``download_index`` orchestrator and its ``_run_1m`` /
 ``_run_pe`` step functions are now the methods of the same names on
 :class:`CsindexQuoteRunner` (bodies verbatim); the fetch layers are the
 ``_export`` / ``_pe`` / ``_history`` class instances held
@@ -71,7 +71,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -92,9 +92,7 @@ from downloads._common import (
     antibot_config_for,
     resolve_out_dir,
     parse_date_window,
-    is_valid_file,
     is_fresh_within,
-    convert_xlsx_to_csv,
     load_classification_index_names,
 )
 from downloads._common.gating import ThrottleVerdict
@@ -168,11 +166,12 @@ class CsindexQuoteRunner:
         ensure_prev_trading_day: bool = False,
         refresh_history: bool = False,
         pe_only: bool = False,
+        pe_archive_start: Optional["date"] = None,
     ) -> dict:
         """Download iconic CSI index daily history (OHLCV + amount + optional PE).
 
-        Runs the 4-step daily flow (from2020 cached-skip, 1m window, optional
-        PE fetch, optional history CSV merge) plus an end-of-sweep mop-up pass.
+        Runs the trend sweep (1m window, optional PE fetch, optional history
+        CSV merge) plus an end-of-sweep mop-up pass.
         Intraday ticks are no longer fetched here (``stats.index_intraday_5min``
         is owned by the live stream pollers; ``_intraday.py`` / ``fetch_intraday``
         stay exported solely for ``downloads.stream.csindex.price``).
@@ -186,18 +185,28 @@ class CsindexQuoteRunner:
         cache/history pair left behind by skipped runs).
         ``pe_only``: the pe service's mode (``downloads.index.csindex.pe``,
         the weekly PE fetch) — per code run ONLY the incremental PE
-        fetch + the history-CSV merge that folds it in (no from2020 /
-        1m / mop-up work; the price sweep is a SEPARATE
+        fetch + the history-CSV merge that folds it in (no price sweep
+        or mop-up work; the price sweep is a SEPARATE
         orchestration step — same src_host keeps the two
         serial, while the PE step shares its wave with unrelated-src
         steps). The PE series (indexCsiDsPe) has no other source, so it
         is the one csindex output the nightly chain truly needs early;
         the sweep tail may trail it by hours or miss a slow night's
         tier cap without ever delaying a PE row.
+        ``pe_archive_start`` (user-directed 2026-12-17, the ``--archive``
+        forward walk): the pe service's non-destructive repair — per code,
+        when the cached PE series starts AFTER this date (the caches were
+        seeded while the backfill horizon was 2020-01-01, so their
+        earliest row is 2020-01-02 and the incremental fetch_start never
+        looks backward), fetch the peg series from this date instead of
+        the latest cached row; the merge dedupes by date, so the
+        already-present part is reconciled, never re-paid twice. Codes
+        whose cache already reaches this date are the walk's
+        found-already-present stop.
         ``ensure_prev_trading_day``: targeted mode — skip ALL network work for
         codes whose local 1m/history CSV already contains the previous trading
         day (computed from the holiday calendar). Laggard codes run only the
-        from2020 (cached-skip) + 1m steps; PE / history-merge stay skipped.
+        1m step; PE / history-merge stay skipped.
         The baseline build reads the 1m CSVs directly, so yday rows land in
         the DB without the heavy extras.
         """
@@ -351,8 +360,8 @@ class CsindexQuoteRunner:
                 if pe_only:
                     # PE-only mode (the nightly PE orchestration step):
                     # the incremental PE fetch + the history-CSV merge
-                    # that folds it in — nothing else. The from2020/1m
-                    # sweep is a separate step; same src_host keeps them
+                    # that folds it in — nothing else. The price sweep
+                    # is a separate step; same src_host keeps them
                     # serial, so this branch must never touch those flows.
                     if "csindex_pe" in exclusion_scopes("index", code):
                         # Exclusion store: the PE (peg) series never
@@ -362,20 +371,18 @@ class CsindexQuoteRunner:
                         continue
                     pe_records = self._run_pe(
                         session, code, _start, _end, out_dir, proxy,
-                        stats, expected_yyyymmdd)
+                        stats, expected_yyyymmdd,
+                        archive_start=pe_archive_start)
                     history_file = self.history.build_history_csv(
                         code, name, out_dir, pe_records)
                     if history_file:
                         stats.files.append(str(history_file))
                     continue
 
-                self._run_from2020(session, code, _start, _end, out_dir, proxy, stats)
-
-                if proxy.is_blocked(CSINDEX_BASE):
-                    logger.warning("  [host-blocked] csindex.com.cn blocked after from2020 download, skipping remaining tasks for %s", code)
-                    stats.failed += 2
-                    continue
-
+                # The deep-history ranged export (the former from2020 seed
+                # step) moved to the once archive
+                # (downloads.index.csindex.price.archive, 2026-12-15) — the
+                # daily trend sweep is the 1m incremental update only.
                 self._run_1m(session, code, update_start, update_end, out_dir, proxy,
                              stats, expected_yyyymmdd)
 
@@ -508,31 +515,6 @@ class CsindexQuoteRunner:
         )
         return summary
 
-    def _run_from2020(
-        self, session, code, start, end, out_dir, proxy, stats,
-    ) -> None:
-        """Step 1: full-range export (skip if cached)."""
-        from2020_file = out_dir / f"{code}_from2020.xlsx"
-        from2020_csv_file = from2020_file.with_suffix(".csv")
-        from2020_downloaded = False
-        if is_valid_file(from2020_file, min_bytes=MIN_VALID_BYTES):
-            logger.info("  [from2020] %s already cached, skipping download", code)
-            stats.skipped_cached += 1
-            if is_valid_file(from2020_csv_file, min_bytes=MIN_VALID_BYTES):
-                logger.info("  [from2020] %s already converted, skipping csv conversion", code)
-            else:
-                convert_xlsx_to_csv(from2020_file, logger=logger, log_tag=f"[from2020 {code}]")
-        else:
-            ok = self.export.download_export_excel(session, code, start, end, from2020_file, proxy)
-            from2020_downloaded = ok
-            if ok:
-                stats.downloaded += 1
-                stats.files.append(str(from2020_file))
-            else:
-                stats.failed += 1
-        if from2020_downloaded:
-            pass  # Auto-sleep handled by proxy.post() inside download_export_excel
-
     def _run_1m(
         self, session, code, update_start, update_end, out_dir, proxy, stats,
         expected_yyyymmdd: str, bypass_backoff: bool = False,
@@ -598,6 +580,7 @@ class CsindexQuoteRunner:
     def _run_pe(
         self, session, code, start, end, out_dir, proxy, stats,
         expected_yyyymmdd: str,
+        archive_start: Optional["date"] = None,
     ) -> List[Dict[str, Any]]:
         """Step 3: PE series (incremental: skip already-fetched dates).
 
@@ -610,6 +593,15 @@ class CsindexQuoteRunner:
 
         If PE is already present in the cache, only fetch dates newer than the
         latest cached PE date (instead of overwriting the whole history).
+
+        ``archive_start`` (the pe service's ``--archive`` forward walk,
+        user-directed 2026-12-17): when the cached series' EARLIEST row is
+        after *archive_start*, the cache was seeded inside a narrower
+        horizon — the walk re-fetches from *archive_start* (one request;
+        the merge dedupes by date) instead of forward-only from the latest
+        cached row, and the content gate stands aside (the gap is old
+        history, not a freshness miss). A cache already reaching
+        *archive_start* is the walk's found-already-present stop.
         """
         pe_cache_file = out_dir / f"{code}_pe.json"
         pe_records: List[Dict[str, Any]] = []
@@ -618,10 +610,31 @@ class CsindexQuoteRunner:
         existing_pe = load_pe_cache(pe_cache_file) or []
         existing_by_date = index_pe_by_date(existing_pe)
 
+        archive_walk = False
+        if archive_start is not None:
+            earliest = min(existing_by_date) if existing_by_date else None
+            if earliest is not None and earliest <= archive_start.strftime("%Y%m%d"):
+                # the cache already reaches the walk's start — found
+                # already-present data; nothing before it to find
+                pe_records = list(existing_by_date.values())
+                logger.info(
+                    "  [pe] %s: cache reaches %s (<= archive start %s) — "
+                    "walk stops here", code, earliest, archive_start,
+                )
+                stats.skipped_cached += 1
+                return pe_records
+            archive_walk = True
+            logger.info(
+                "  [pe] %s: cache starts %s (after archive start %s) — "
+                "archive fetch %s~%s", code, earliest, archive_start,
+                archive_start, end,
+            )
+
         # Determine fetch start: latest cached PE date (overlap by 1 day to
-        # allow override), else full-range start.
+        # allow override), else full-range start — unless the archive walk
+        # already pinned it to the range start.
         fetch_start = start
-        if existing_by_date:
+        if existing_by_date and not archive_walk:
             latest_pe_str = max(existing_by_date.keys())
             try:
                 latest_pe_dt = datetime.strptime(latest_pe_str, "%Y%m%d").date()
@@ -632,19 +645,25 @@ class CsindexQuoteRunner:
                 )
             except ValueError:
                 pass
+        elif archive_walk:
+            fetch_start = archive_start
 
         # Content gate: cache covers the newest publishable session → nothing
         # to gain from a fetch. Backoff guard otherwise (never a skip reason
-        # on its own — see _run_1m).
-        if existing_by_date and max(existing_by_date.keys()) >= expected_yyyymmdd:
+        # on its own — see _run_1m). The archive walk stands aside: its gap
+        # is the deep history before the cache's earliest row, not freshness.
+        if (existing_by_date and not archive_walk
+                and max(existing_by_date.keys()) >= expected_yyyymmdd):
             pe_records = list(existing_by_date.values())
             logger.info(
                 "  [pe] %s: cache covers %s (latest=%s), skipping fetch",
                 code, expected_yyyymmdd, max(existing_by_date.keys()),
             )
             stats.skipped_cached += 1
-        elif is_fresh_within(pe_cache_file, hours=REFETCH_MIN_INTERVAL_HOURS,
-                             min_bytes=MIN_VALID_BYTES) and existing_by_date:
+        elif (not archive_walk and existing_by_date
+              and is_fresh_within(pe_cache_file,
+                                  hours=REFETCH_MIN_INTERVAL_HOURS,
+                                  min_bytes=MIN_VALID_BYTES)):
             pe_records = list(existing_by_date.values())
             logger.info(
                 "  [pe] %s: missing %s (latest=%s) but cache fetched <%.0fh ago, backing off",

@@ -304,6 +304,7 @@ class MarketRegimesRunner:
         code_filter: str | None = None,
         max_concurrent: int = 20,
         pool=None,
+        archive: bool = False,
     ) -> None:
         """Run the market-regimes build over the requested sec_types.
 
@@ -314,7 +315,10 @@ class MarketRegimesRunner:
         stock universe's full history is the big one); full-universe
         --force truncates BOTH tables (registry + derived spans) upfront;
         a scoped run relies on the per-scope DELETE so the other
-        sec_types' rows are untouched.
+        sec_types' rows are untouched. ``archive`` (user-directed
+        2026-12-16): per sec_type the source view's keys are compared
+        against stats.market_regimes over the FULL history and the plan's
+        affected codes are rebuilt whole (see :meth:`_archive_rebuild`).
         """
         t0 = time.time()
         incremental = not force and code_filter is None
@@ -327,6 +331,7 @@ class MarketRegimesRunner:
         logger.info(f"    scope: {scope}; mode: " + (
             "FORCE (truncate + full recompute)" if force
             else f"wholesale rebuild of {code_filter}" if code_filter
+            else "ARCHIVE (full source-vs-DB comparison)" if archive
             else "INCREMENTAL (warm-start; per-code drift audit — only "
                  "what drifted is rebuilt)"))
 
@@ -338,6 +343,10 @@ class MarketRegimesRunner:
         builder = MarketRegimesIncremental(self.conn)
         for i, st in enumerate(sec_types, start=1):
             logger.info(f"\n[{i}/{len(sec_types)}] sec_type={st}")
+            if archive:
+                await self._archive_rebuild(
+                    st, pool=pool, max_concurrent=max_concurrent)
+                continue
             if incremental:
                 await builder.run(st)
                 continue
@@ -355,3 +364,100 @@ class MarketRegimesRunner:
 
         logger.info(f"\n  builds.market_regimes wall time: "
               f"{time.time() - t0:.1f}s")
+
+    async def _archive_rebuild(
+        self, sec_type: str, *, pool, max_concurrent: int,
+    ) -> None:
+        """--archive per sec_type (user-directed 2026-12-16).
+
+        The sec_type's regime source view (fetch_regime_source — the
+        identity×basic_stats admission: close non-NULL, amount > 0, active
+        universe) is key-compared against stats.market_regimes over the
+        FULL history (key grain — the regime label is computed, its value
+        never staged); the plan's recompute set REPLACES the incremental
+        drift audit's mismatch set. The affected codes are rebuilt WHOLE
+        from their full history (the same whole-code-rebuild semantics a
+        drifted code takes — the recompute subsumes the earliest affected
+        date) and written to BOTH tables; every other code's rows — and
+        the db-only rows the plan reports (target keys with no source
+        key) — are untouched, NEVER purged (the incremental mode's stale
+        purge is a non-archive semantic).
+        """
+        from _common.archive_compare import (
+            ArchiveComparison,
+            CallableSourceAdapter,
+        )
+
+        logger.info(f"  [archive] comparing the {sec_type} regime source "
+                    f"view vs {TABLE} over the FULL history (key grain)...")
+        src_df = await fetch_regime_source(self.conn, sec_type)
+        logger.info(f"  [archive] {len(src_df):,} source (code, date) keys")
+        comparison = ArchiveComparison(
+            source=CallableSourceAdapter(
+                loader=lambda: src_df,
+                key_cols=("date", "code"),
+                value_cols=(),
+                label=f"{sec_type} regime source view",
+            ),
+            target_table=TABLE,
+            conn=self.conn,
+            logger=logger,
+        )
+        plan = await comparison.run()
+        if plan.is_noop:
+            logger.info(f"  [archive] {sec_type}: nothing missing/divergent "
+                        "— no rebuild")
+            return
+        recompute = comparison.recompute_frame
+        affected = sorted(host_unique(recompute["code"]))
+        logger.info(f"  [archive] {sec_type} plan → {len(recompute):,} "
+                    f"missing (date, code) key(s) over {len(affected)} "
+                    "code(s) — whole-code rebuild from full history")
+        if plan.n_db_only:
+            logger.info(f"  [archive] {sec_type}: {plan.n_db_only:,} db-only "
+                        "row(s) reported (target keys with no source key — "
+                        "outside the active universe / no close+amount "
+                        "admission); never purged in archive mode")
+
+        df = await fetch_regime_source(self.conn, sec_type, codes=affected)
+        if df.empty:
+            logger.info(f"  [archive] {sec_type}: no source data for the "
+                        "affected codes; skipping.")
+            return
+        out = attach_build_parameters(compute_market_regimes(
+            df.sort_values(["sec_type_id", "code", "date"])
+              .reset_index(drop=True)))
+        spans = spans_write_frame(compute_regime_spans(out))
+        out = states_write_frame(out)
+
+        # Replace EXACTLY the affected codes' rows in both tables (the
+        # --code delete's code-set generalization) — the wholesale runner's
+        # whole-sec_type purge would take un-affected codes with it.
+        sec_code = SEC_TYPE_CODE[sec_type]
+        n_del = await chunked_purge_async(
+            self.conn, TABLE,
+            where_sql="sec_type = $1 AND code = ANY($2::text[])",
+            params=(sec_code, affected),
+        )
+        n_spans_del = await chunked_purge_async(
+            self.conn, SPANS_TABLE,
+            where_sql="sec_type = $1 AND code = ANY($2::text[])",
+            params=(sec_code, affected),
+        )
+        logger.info(f"  [archive] deleted {n_del:,} state rows + "
+                    f"{n_spans_del:,} span rows of the affected codes "
+                    f"({sec_type})")
+
+        n = await self._copy_rows_chunked(
+            pool, out, table=TABLE, columns=MARKET_REGIMES_COLUMNS,
+            label="market_regimes", max_concurrent=max_concurrent,
+        )
+        del out
+        logger.info(f"  [archive] inserted {n:,} state rows")
+        n_spans = await self._copy_rows_chunked(
+            pool, spans, table=SPANS_TABLE,
+            columns=MARKET_REGIME_SPANS_COLUMNS,
+            label="market_regime_spans", max_concurrent=max_concurrent,
+        )
+        del spans
+        logger.info(f"  [archive] inserted {n_spans:,} span rows")

@@ -27,6 +27,14 @@ for a set of target biz dates and stores the (filtered) response under
     月度总结 reviews the daily question never asks about). A window
     force-refreshes until ``grace`` days after its last day, then
     cache-skips.
+  * **Latest-news ask** (one per run; skip with ``--no-latest``) -> the
+    date-less ``LATEST_QUERY`` (大摩，路透社，彭博社最新消息 — the
+    Morgan Stanley / Reuters / Bloomberg commentary the dated daily
+    question never surfaces), saved to ``<keyword>_latest_<today>.json``
+    and re-fetched every run like the tmr/tday snapshots. The query embeds
+    NO date, so its items cannot be validated against a biz date — they
+    are accepted against a RECENCY window instead (last
+    ``LATEST_RECENT_DAYS`` calendar days, never future-dated).
 
 Historical (cache-skip) targets fetch at most ``--backfill-cap`` (40)
 misses per run — the rest defer to the next run, so a new target family
@@ -59,11 +67,12 @@ monthly 5 — reviews land just after the period closes).
 
 Usage::
 
-    python -m downloads.macro.zhihu.news                          # tmr + tday + last 5 + older(2020-01-01..) + big-move + weekly/monthly
+    python -m downloads.macro.zhihu.news                          # tmr + tday + latest + last 5 + older(2020-01-01..) + big-move + weekly/monthly
     python -m downloads.macro.zhihu.news --lookback 10            # force-refresh last 10 biz days
     python -m downloads.macro.zhihu.news --start-date 2024-01-01 # extend older backfill floor
     python -m downloads.macro.zhihu.news --force                  # also force-refresh older targets
     python -m downloads.macro.zhihu.news --no-weekly --no-monthly # daily + big-move asks only
+    python -m downloads.macro.zhihu.news --no-latest              # skip the 大摩/路透/彭博 latest-news ask
     python -m downloads.macro.zhihu.news --backfill-cap 0         # fetch every uncached historical target this run
     python -m downloads.macro.zhihu.news --question "…如何解读？" [--author NAME]  # one-off search
 
@@ -178,6 +187,17 @@ EDIT_TIME_TOLERANCE_DAYS = 3  # accept posts published within ±N days of target
 QUESTION_MAX_QUERIES = 3
 # Scheduled crawl target kinds (each target = one ask = one artifact).
 DAILY_KIND = "daily"
+LATEST_KIND = "latest"
+# The date-less "latest news" ask of every run (user-directed 2026-12-15):
+# the foreign-house commentary (Morgan Stanley / Reuters / Bloomberg) the
+# dated daily question never surfaces. The query embeds NO date, so its
+# items are validated against a RECENCY window instead of a biz date — a
+# parseable title date or EditTime must fall within the last
+# LATEST_RECENT_DAYS calendar days of the run date, never past it
+# (future_dated stays the fake-date rule). One ask per run,
+# force-refreshed like the tmr/tday snapshots.
+LATEST_QUERY = "大摩，路透社，彭博社最新消息"
+LATEST_RECENT_DAYS = 7
 # Historical (cache-skip) misses fetched per run at most — the rest defer to
 # the next run. 0 = no cap. At the 90s crawl cadence the default keeps a
 # newly added target family to ~1 hour a night.
@@ -444,6 +464,57 @@ def validate_window_items(
         if (reason is None and edit_date is not None
                 and not window.start <= edit_date <= latest):
             reason = "edit_time_out_of_period"
+
+        if reason is None:
+            accepted.append(it)
+        else:
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+            rejected_log.append({
+                "title": title,
+                "title_date": d_item.strftime("%Y-%m-%d") if d_item else "",
+                "edit_time": edit_time,
+                "edit_date": edit_date.strftime("%Y-%m-%d") if edit_date else "",
+                "reason": reason,
+            })
+    return accepted, reason_counts, rejected_log
+
+
+def validate_latest_items(
+    items: List[Dict[str, Any]],
+    today: date,
+    recent_days: int = LATEST_RECENT_DAYS,
+) -> Tuple[List[Dict[str, Any]], Dict[str, int], List[Dict[str, str]]]:
+    """Filter the date-less latest-news ask's items by a RECENCY window.
+
+    The ask (大摩，路透社，彭博社最新消息) embeds NO date, so the daily
+    exact-date rule does not apply — a post discussing this week's reports
+    carries any recent date or none. An item is kept when both its
+    parseable title date (when it carries one) and its ``EditTime`` date
+    fall within ``[today - recent_days, today]``; anything past *today* is
+    the ``future_dated`` fake-date rule (same as every path), anything
+    before the window is ``*_out_of_window`` — the API answers the query
+    with old high-rank posts too, and those are not "latest". A missing
+    ``EditTime`` is kept (the title-date check still applies). Same return
+    shape as :func:`validate_items`.
+    """
+    start = today - timedelta(days=recent_days)
+    accepted: List[Dict[str, Any]] = []
+    reason_counts: Dict[str, int] = {}
+    rejected_log: List[Dict[str, str]] = []
+    for it in items:
+        title = it.get("Title", "") or ""
+        edit_time = it.get("EditTime")
+        d_item = extract_date_from_title(title)
+        edit_date = _edit_time_to_date(edit_time)
+
+        reason: Optional[str] = None
+        if d_item is not None and not start <= d_item <= today:
+            reason = "title_date_out_of_window"
+        if reason is None and _future_rejection_reason(edit_date, today):
+            reason = "future_dated"
+        if (reason is None and edit_date is not None
+                and not start <= edit_date <= today):
+            reason = "edit_time_out_of_window"
 
         if reason is None:
             accepted.append(it)
@@ -1140,6 +1211,7 @@ class ZhihuNewsDownload(DownloadJob):
         with_weekly: bool,
         with_monthly: bool,
         big_mv_pct: float,
+        with_latest: bool = True,
     ) -> List[Dict[str, Any]]:
         """Build the ordered (newest-first) list of download targets.
 
@@ -1147,9 +1219,10 @@ class ZhihuNewsDownload(DownloadJob):
         ``{"date": date, "path": Path, "force": bool, "kind": str,
         "query": str, "window": Optional[PeriodWindow]}`` where ``date`` is
         the biz date the ask names (for a weekly / monthly ask: the window's
-        anchor), ``kind`` the target family (``daily`` / ``bigmv`` /
-        ``weekly`` / ``monthly``) and ``window`` the period the items are
-        validated against (None for the dated asks). Holidays/weekends are
+        anchor, for the latest-news ask: the run date), ``kind`` the target
+        family (``daily`` / ``latest`` / ``bigmv`` / ``weekly`` /
+        ``monthly``) and ``window`` the period the items are validated
+        against (None for the dated + latest asks). Holidays/weekends are
         skipped via ``_common._holidays_and_weekdays``.
 
         Targets (in execution order):
@@ -1158,17 +1231,21 @@ class ZhihuNewsDownload(DownloadJob):
              and re-fetched every run.
           2. **Today** — only if today is a trading day. Saved to
              ``<keyword>_tday_snapshot_<today>.json`` and re-fetched every run.
-          3. **Last ``lookback`` biz days before today** — saved to
+          3. **The latest-news ask** — the date-less ``LATEST_QUERY``, one per
+             run; saved to ``<keyword>_latest_<today>.json`` and re-fetched
+             every run (its items carry their own recent dates — see
+             ``validate_latest_items``).
+          4. **Last ``lookback`` biz days before today** — saved to
              ``<keyword>_<biz-date>.json`` and force-refreshed (overwritten) every
              run so recent commentary picks up late-arriving posts.
-          4. **Older biz dates** from ``start`` (default 2020-01-01) up to the
+          5. **Older biz dates** from ``start`` (default 2020-01-01) up to the
              day before the lookback window — saved to ``<keyword>_<biz-date>.json``
              and skipped when a valid cached file exists.
-          5. **Big-drop / big-rise days** (*big_move_days*, already observed
+          6. **Big-drop / big-rise days** (*big_move_days*, already observed
              by the caller) — the extra cause / reaction / sector / driver /
              outlook asks of ``big_moves``, newest first: the lookback dates
              force-refresh, older ones cache-skip.
-          6. **Weekly** then **monthly** windows back to ``start`` — the
+          7. **Weekly** then **monthly** windows back to ``start`` — the
              review asks of ``periods``, newest first (``periods.py``).
         """
         today_str = today.strftime("%Y-%m-%d")
@@ -1190,27 +1267,36 @@ class ZhihuNewsDownload(DownloadJob):
                 today, out_dir / f"{keyword}_tday_snapshot_{today_str}.json",
                 True))
 
-        # 3. Last `lookback` biz days strictly before today (force-refresh)
+        # 3. The date-less latest-news ask — one per run, force-refreshed
+        if with_latest:
+            targets.append({
+                "date": today,
+                "path": out_dir / f"{keyword}_latest_{today_str}.json",
+                "force": True, "kind": LATEST_KIND, "query": LATEST_QUERY,
+                "window": None,
+            })
+
+        # 4. Last `lookback` biz days strictly before today (force-refresh)
         recent = _last_n_biz_days_before(today, lookback)
         for d in recent:
             targets.append(dated(
                 d, build_output_path(out_dir, keyword, d), True))
 
-        # 4. Older biz dates (cache-skip): start .. day before the lookback window
+        # 5. Older biz dates (cache-skip): start .. day before the lookback window
         older_end = (recent[-1] if recent else today) - timedelta(days=1)
         if older_end >= start:
             for d in business_days(start, older_end, reverse=True):
                 targets.append(dated(
                     d, build_output_path(out_dir, keyword, d), False))
 
-        # 5. Big-drop / big-rise days: the lookback dates keep refreshing
+        # 6. Big-drop / big-rise days: the lookback dates keep refreshing
         targets += big_moves.BigMoveTargets().build(
             big_move_days, out_dir=out_dir, keyword=keyword, start=start,
             today=today,
             forced_dates=[t["date"] for t in targets if t["force"]],
             min_pct=big_mv_pct)
 
-        # 6. Weekly + monthly review windows
+        # 7. Weekly + monthly review windows
         planner = periods.PeriodPlanner()
         for kind, enabled in ((periods.WEEKLY, with_weekly),
                               (periods.MONTHLY, with_monthly)):
@@ -1260,6 +1346,7 @@ class ZhihuNewsDownload(DownloadJob):
         big_mv_code: str = big_moves.BIG_MV_INDEX,
         with_weekly: bool = True,
         with_monthly: bool = True,
+        with_latest: bool = True,
         backfill_cap: int = DEFAULT_BACKFILL_CAP,
     ) -> Dict[str, Any]:
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), OUTPUT_DIR_NAME, out_root)
@@ -1275,7 +1362,7 @@ class ZhihuNewsDownload(DownloadJob):
             out_dir=out_dir, keyword=keyword, start=start, lookback=lookback,
             today=today, big_move_days=big_move_days,
             with_weekly=with_weekly, with_monthly=with_monthly,
-            big_mv_pct=big_mv_pct,
+            big_mv_pct=big_mv_pct, with_latest=with_latest,
         )
 
         logger.info(
@@ -1370,8 +1457,12 @@ class ZhihuNewsDownload(DownloadJob):
                 total_returned = len(items)
 
                 # Dated asks (daily + big-move) validate against their date;
-                # period asks against their weekly / monthly window.
-                if window is None:
+                # period asks against their weekly / monthly window; the
+                # latest-news ask against its recency window ending today.
+                if t["kind"] == LATEST_KIND:
+                    accepted, reasons, rejected_log = validate_latest_items(
+                        items, today)
+                elif window is None:
                     accepted, reasons, rejected_log = validate_items(
                         items, target_date, today)
                 else:
@@ -1471,6 +1562,9 @@ class ZhihuNewsDownload(DownloadJob):
                             help="Skip the weekly review asks (本周行情复盘).")
         parser.add_argument("--no-monthly", action="store_true",
                             help="Skip the monthly review asks (月度总结).")
+        parser.add_argument("--no-latest", action="store_true",
+                            help="Skip the date-less latest-news ask "
+                                 f"({LATEST_QUERY}).")
         parser.add_argument("--backfill-cap", type=int, default=DEFAULT_BACKFILL_CAP,
                             help="Historical (cache-skip) misses fetched per run at "
                                  "most; the rest defer to the next run. 0 = no cap. "
@@ -1532,6 +1626,7 @@ class ZhihuNewsDownload(DownloadJob):
             big_mv_code=self.args.big_mv_code,
             with_weekly=not self.args.no_weekly,
             with_monthly=not self.args.no_monthly,
+            with_latest=not self.args.no_latest,
             backfill_cap=self.args.backfill_cap,
         )
         logger.info(summary)

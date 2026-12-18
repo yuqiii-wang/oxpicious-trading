@@ -1444,33 +1444,16 @@ class OpenCloseGapRule(CustomRule):
         """The plain-language trigger sentence (the rule_params
         condition)."""
         return (
-            "The day's GAP = its move in σ units on either gauge — "
-            "open-to-close (|close − open|) or close-to-close "
-            "(|close − prev close|), each against its own trailing "
-            f"{self.gap_std_window}-row std (min "
-            f"{self.gap_std_min_periods}, shifted 1); the day's "
-            "gap reading is the LARGER of the two. BUY on a quiet day "
-            f"(gap < {self.gap_bar}σ — both gauges) closing a "
-            f">={self.stretch_min_days}-traded-day stretch with "
-            f">={self.stretch_majority:.0%} down-gap days (a DOWN "
-            f"move > {self.gap_bar}σ on either gauge) that "
-            "CONTAINS a displacement (>=1 day >"
-            f"{self.displacement_bar}σ or >="
-            f"{self.displacement_alt_days} days >"
-            f"{self.displacement_alt_bar}σ, either gauge); the "
-            "cutoff = that most recent stretch's first day. TRIGGER-DAY "
-            "CONDITION (the episode's first quiet day decides — one that "
-            "fails it emits nothing): the BUY day must NOT close in the "
-            f"top {1 - self.close_pos_max:.0%} of its range ((close − "
-            f"low) / (high − low) < {self.close_pos_max:g}); the SELL "
-            "day's turnover must stay under "
-            f"{self.turnover_max:g}x its own trailing "
-            f"{self.turnover_mean_window}-row mean (the day itself "
-            "included, min "
-            f"{self.turnover_mean_min_periods} readings) — a volume "
-            "spike on the quiet day is a continuation, not an exit; a "
-            "missing reading never drops. SELL the exact mirror on "
-            "up-gap days (exit timing). One signal per stretch episode."
+            "BUY on the quiet day (gap < "
+            f"{self.gap_bar}σ on both gauges — the larger of "
+            "open-to-close and close-to-close, each in its own "
+            f"trailing {self.gap_std_window}-row σ) closing a "
+            f">={self.stretch_min_days}-day ≥"
+            f"{self.stretch_majority:.0%} down-gap stretch with a "
+            f"displacement (>={self.displacement_bar}σ ×1 or "
+            f">={self.displacement_alt_bar}σ "
+            f"×{self.displacement_alt_days}) — SELL the mirror on "
+            "up-gap days."
         )
 
     def build_params(self, gate: GateDigest, ev: SideEvidence,
@@ -1877,37 +1860,11 @@ class Ema6SlopeGapRule(CustomRule):
         """The plain-language trigger sentence (the rule_params
         condition)."""
         return (
-            "EMA6 = the precomputed 6-day EMA of close (stats.*_tech_"
-            f"stats.ema6, span {self.ema_span}, the recursive EMA — "
-            "recent days weighted heavier; read, never recomputed); "
-            "slope = EMA6 vs its prior-row "
-            "value. The PREV stretch = the last >= "
-            f"{self.slope_stretch_days} consecutive traded days whose "
-            "daily EMA6 slope carried ONE consistent sign (all > 0 = a "
-            "rising stretch, all < 0 = a falling stretch), ending the "
-            "day BEFORE the trigger (the trigger day's own slope is "
-            "free). The trigger day's GAP reading (the larger of "
-            "open-to-close and close-to-close, each against its own "
-            f"trailing {self.gap_std_window}-row std, min "
-            f"{self.gap_std_min_periods}, shifted 1) must be NARROW: "
-            f"< {self.gap_bar}σ — both gauges quiet. SELL the "
-            "narrow-gap day after a rising stretch (exit timing); BUY "
-            "the narrow-gap day after a falling stretch (reversal). "
-            "TRIGGER-DAY CONDITION (the episode's first narrow day "
-            "decides — one that fails it emits nothing): the BUY day "
-            "must NOT close in the "
-            f"top {1 - self.close_pos_max:.0%} of its range ((close − "
-            f"low) / (high − low) < {self.close_pos_max:g}); the SELL "
-            "day's turnover must stay under "
-            f"{self.turnover_max:g}x its own trailing "
-            f"{self.turnover_mean_window}-row mean (the day itself "
-            "included, min "
-            f"{self.turnover_mean_min_periods} readings) — a volume "
-            "spike on the narrow day is a continuation, not an exit; a "
-            "missing reading never drops. One signal per stretch "
-            "episode: the first narrow-gap day inside each consecutive "
-            "qualifying run fires; the cutoff = the stretch's first "
-            "day."
+            "SELL on the narrow-gap day (gap < "
+            f"{self.gap_bar}σ, both gauges quiet) after a ≥"
+            f"{self.slope_stretch_days}-day consistent-rising-EMA6-slope "
+            "stretch (every daily slope > 0, ending t−1) — BUY the "
+            "mirror after a falling one."
         )
 
     def build_params(self, gate: GateDigest, ev: SideEvidence,
@@ -2348,98 +2305,12 @@ class Ema6SlopeDeaccelerationRule(CustomRule):
     def condition_text(self) -> str:
         """The plain-language trigger sentence (the rule_params
         condition)."""
-        d0, d1 = self.buy_drop_bands_pct
-        # the 2026-12-13 rule study's clauses (empty when switched off)
-        skip = (
-            f" — tolerating {self.skip_days} skipped day: ONE "
-            "non-conforming day may sit inside it (a pause in the run; "
-            "its cutoff and length count that day, its conforming-day "
-            "share rides side_share)" if self.skip_days else "")
-        cc = (
-            f" — the SELL's big day must ALSO move beyond "
-            f"{self.sell_cc_bar:g}σ CLOSE-TO-CLOSE (|close − prev "
-            "close| in its own σ: a big open-to-close body alone is no "
-            "rollover)" if self.sell_cc_bar > 0.0 else "")
-        lag = (
-            " — and the BUY's turn may instead have happened on the row "
-            "BEFORE the big-gap day, over an UNBROKEN prev stretch (the "
-            "day-before turn over a paused stretch does not fire)"
-            if self.buy_turn_lag else "")
         return (
-            "EMA6 = the precomputed 6-day EMA of close (stats.*_tech_"
-            f"stats.ema6, span {self.ema_span}, the recursive EMA — "
-            "recent days weighted heavier; read, never recomputed); "
-            "slope = EMA6 vs its prior-row value; the slope's OWN "
-            "AVERAGE = its trailing "
-            f"{self.slope_avg_window}-row mean (min "
-            f"{self.slope_avg_min_periods}, SHIFTED one row — the "
-            "day's own slope never enters its own average). The PREV "
-            "stretch = the last >= "
-            f"{self.slope_avg_stretch_days} consecutive traded days "
-            "whose daily EMA6 slope sat on ONE side of that average — "
-            "all HIGHER (an ABOVE-AVERAGE climb, the sell side) or all "
-            "LOWER (a BELOW-AVERAGE decline, the buy side; slope == "
-            "average is neither and breaks the run; a NaN slope — the "
-            "warm-up head or a tech_stats join miss — breaks it too), "
-            "ending the day BEFORE the trigger (the trigger day's own "
-            f"slope is free){skip}. The trigger day's GAP reading (the "
-            "larger of open-to-close |close − open| and close-to-close "
-            "|close − prev close|, each against its own trailing "
-            f"{self.gap_std_window}-row std, min "
-            f"{self.gap_std_min_periods}, shifted 1) must be BIG: "
-            f"> {self.gap_bar}σ — the day moves beyond one σ on "
-            "either gauge, direction-neutral (a big up day is the "
-            "blow-off, a big down day the sharp reversal). The "
-            "trigger day must ALSO be a REAL DEACCELERATION of the "
-            "stretch's side: the curve's curvature (the slope's own "
-            "one-row change) has turned AGAINST it by at least "
-            f"{self.min_curv_pct}% of close — SELL on the "
-            "above-average climb when the curvature turned NEGATIVE "
-            "(the climb rolls over — exit timing), BUY on the "
-            "below-average decline when the curvature turned POSITIVE "
-            "(the fall deaccelerates — reversal); an ACCELERATING day "
-            "(curvature still with the stretch) or an ALMOST-"
-            "UNCHANGED day (|curvature| below that noise floor) never "
-            f"fires{lag}. THE TRIGGER ADJUSTMENTS (the 2026-12-12 study "
-            "+ the 2026-12-13 rule study): the BUY fires only after "
-            "a REAL recent decline — the 5-day "
-            f"EMA6 move <= -{self.buy_drop_min_pct:g}% AND the 10-day "
-            f"EMA6 move <= -{self.buy_drop10_min_pct:g}% — and its "
-            "trigger day must NOT close in the "
-            f"top {1 - self.buy_close_pos_max:.0%} of its range "
-            f"((close − low) / (high − low) < "
-            f"{self.buy_close_pos_max:g}; a missing reading never "
-            "drops); the SELL does not fire on the rollover of an "
-            "EXTENDED rally — the 10-day "
-            f"EMA6 move >= {self.sell_ext_bar_pct:g}% — unless the "
-            "climb is a vertical SPIKE (its stretch's mean slope >= "
-            f"{self.spike_slope_z:g}σ of the slope's own trailing "
-            f"{self.slope_sig_window}-row sigma, shifted 1). The "
-            "strength readings (the full turn, the spike) judge the "
-            f"UNBROKEN stretch{cc}. CONFIDENCE "
-            "= the measured MFE20 (bp) of the fire's strength tier — "
-            "the tier's mean max favorable excursion within 20 traded "
-            "rows (the best move in the signal's direction the trade "
-            "offered; the signed forward-blend edge rides the rule "
-            "row as the measured record) — "
-            "BUY: the 5-day drop band (mild "
-            f"-{self.buy_drop_min_pct:g}..-{d0:g}% / deep -{d0:g}.."
-            f"-{d1:g}% / crash -{d1:g}%+) x the turn (PARTIAL / FULL: "
-            "the day's slope change against the stretch below / at "
-            "least the stretch's own mean slope over its last "
-            f"<= {self.stretch_slope_max_days} days); SELL: the ordered "
-            "4-class ladder — established rollover (a "
-            f"{self.sell_young_bar_pct:g}..{self.sell_ext_bar_pct:g}% "
-            "climb that is not a spike, any turn) < partial turn (a "
-            "spike or a young climb) < young climb · full turn "
-            f"(< {self.sell_young_bar_pct:g}%) < steep spike · full "
-            "turn. Every qualifying day fires (a second big day "
-            "inside the same above/below-average run fires again); "
-            "the cutoff = the above/below-average stretch's first "
-            "day; the recorded signal is the trigger day's gap in σ "
-            "units vs reference "
-            f"{self.gap_bar} — the fires sit BEYOND the bar (excess "
-            "positive)."
+            "SELL the big-gap day (gap > "
+            f"{self.gap_bar}σ) that rolls over a ≥"
+            f"{self.slope_avg_stretch_days}-day above-average-EMA6-slope "
+            "climb (curvature turned against the stretch) — BUY the "
+            "mirror when a below-average decline deaccelerates."
         )
 
     def build_params(self, gate: GateDigest, ev: SideEvidence,
@@ -3205,19 +3076,15 @@ class NoClimaxBuyRule(OneSidedNoActionRule):
                 "turnover_min_periods": cfg.NA_TURNOVER_MIN_PERIODS}
 
     def condition_text(self) -> str:
+        """The plain-language trigger sentence (the rule_params
+        condition)."""
         return (
-            "An index UP jump day (the close-to-close gap beyond "
-            f"{self.state.gap_bar}σ of its own trailing "
-            f"{self.state.gap_std_window}-row std, shifted 1) on a VOLUME "
-            "CLIMAX — the day's amount at least "
-            f"{cfg.NA_CLIMAX_TURNOVER_X:g}x the code's own normal (the "
-            f"mean of its prior {cfg.NA_TURNOVER_WINDOW} traded rows, the "
-            f"day excluded; min {cfg.NA_TURNOVER_MIN_PERIODS} readings, "
-            "no reading = no fire): the blow-off. Fires NO BUY only — "
-            "buying a volume-climax up jump measured a loss on every "
-            "lens; the sell side of the day is free (advice against the "
-            "action, never the inverse action).")
-
+            "NO BUY on an index up jump (> "
+            f"{self.state.gap_bar}σ) on a volume climax (amount ≥ "
+            f"{cfg.NA_CLIMAX_TURNOVER_X:g}× its own "
+            f"{cfg.NA_TURNOVER_WINDOW}r normal) — the blow-off; the "
+            "day's sell side is free."
+        )
 
 class NoBreakoutSellRule(OneSidedNoActionRule):
     """no_breakout_sell (sub_type 6606, all three scopes) — NO SELL on
@@ -3252,24 +3119,20 @@ class NoBreakoutSellRule(OneSidedNoActionRule):
         return {}
 
     def condition_text(self) -> str:
-        head = ("An index UP jump day whose turnover stays under "
-                f"{cfg.NA_CLIMAX_TURNOVER_X:g}x the code's own normal "
-                f"(its prior {cfg.NA_TURNOVER_WINDOW}-row mean, the day "
-                "excluded): the move CONTINUES."
-                if self.sec_type == "index" else
-                "An ETF UP jump the market JOINED (at least "
-                f"{cfg.NA_LONE_SHARE_MAX:.0%} of the universe's ETFs jump "
-                f"up that date, over at least {cfg.NA_LONE_MIN_UNIVERSE} "
-                "ETFs present) that does not land on an already-observed "
-                "large rise (the prior-5-traded-row EMA6 move under "
-                f"{cfg.NA_PRIOR_RISE_PCT:g}%): the move CONTINUES."
-                if self.sec_type == "etf" else
-                "A stock UP jump day (any prior, any turnover): the move "
-                "CONTINUES.")
-        return (head + " Fires NO SELL only — buying the up jump measured "
-                "a gain on every lens; the buy side of the day is free "
-                "(advice against the action, never the inverse action).")
-
+        """The plain-language trigger sentence (the rule_params
+        condition)."""
+        head = (
+            "an index up jump under the volume-climax turnover "
+            f"(< {cfg.NA_CLIMAX_TURNOVER_X:g}× normal)"
+            if self.sec_type == "index" else
+            "an ETF up jump the market joined (≥"
+            f"{cfg.NA_LONE_SHARE_MAX:.0%} breadth, ≥ "
+            f"{cfg.NA_LONE_MIN_UNIVERSE} ETFs) off an un-observed rise "
+            f"(prior-5r EMA6 move < {cfg.NA_PRIOR_RISE_PCT:g}%)"
+            if self.sec_type == "etf" else
+            "any stock up jump"
+        )
+        return f"NO SELL on {head} — the move continues; the buy side is free."
 
 class NoCapitulationSellRule(OneSidedNoActionRule):
     """no_capitulation_sell (sub_type 6605, all three scopes) — NO SELL
@@ -3314,27 +3177,21 @@ class NoCapitulationSellRule(OneSidedNoActionRule):
         return common
 
     def condition_text(self) -> str:
-        head = ("An index DOWN jump day that REVERTS — on light turnover "
-                f"(under {cfg.NA_LIGHT_TURNOVER_X:g}x the code's own "
-                f"normal, its prior {cfg.NA_TURNOVER_WINDOW}-row mean: an "
-                "un-participated drop) or on an already-observed large "
-                f"fall (the EMA6 fell {-cfg.NA_PRIOR_FALL_PCT:g}% or more "
-                "over the prior 5 traded rows, the day excluded)."
-                if self.sec_type == "index" else
-                "An ETF DOWN jump that REVERTS — one the market JOINED "
-                f"(at least {cfg.NA_LONE_SHARE_MAX:.0%} of the universe's "
-                "ETFs jump down that date), or a LONE one that does not "
-                "land on an already-observed large rise (the prior-5-"
-                f"traded-row EMA6 move under {cfg.NA_PRIOR_RISE_PCT:g}%)."
-                if self.sec_type == "etf" else
-                "A stock DOWN jump day on an already-observed large fall "
-                f"(the EMA6 fell {-cfg.NA_PRIOR_FALL_PCT:g}% or more over "
-                "the prior 5 traded rows, the day excluded).")
-        return (head + " Fires NO SELL only — buying the down jump "
-                "measured a gain on every lens; the buy side of the day "
-                "is free (advice against the action, never the inverse "
-                "action).")
-
+        """The plain-language trigger sentence (the rule_params
+        condition)."""
+        head = (
+            "an index down jump that reverts (turnover < "
+            f"{cfg.NA_LIGHT_TURNOVER_X:g}× normal, or a prior-5r EMA6 "
+            f"fall ≥ {cfg.NA_PRIOR_FALL_PCT:g}%)"
+            if self.sec_type == "index" else
+            "an ETF down jump that reverts (breadth ≥ "
+            f"{cfg.NA_LONE_SHARE_MAX:.0%}, or a lone one off an "
+            "un-observed rise)"
+            if self.sec_type == "etf" else
+            "a stock down jump after an observed large fall "
+            f"(EMA6 ≤ −{cfg.NA_PRIOR_FALL_PCT:g}% over 5r)"
+        )
+        return f"NO SELL on {head} — buying measured a gain; the buy side is free."
 
 class NoLoneJumpBuyRule(OneSidedNoActionRule):
     """no_lone_jump_buy (sub_type 6608, etf only) — NO BUY on the ETF
@@ -3362,17 +3219,16 @@ class NoLoneJumpBuyRule(OneSidedNoActionRule):
                 "prior_days": cfg.NA_PRIOR_DAYS}
 
     def condition_text(self) -> str:
+        """The plain-language trigger sentence (the rule_params
+        condition)."""
         return (
-            "An ETF jump day the market did NOT join — under "
-            f"{cfg.NA_LONE_SHARE_MAX:.0%} of the universe's ETFs jump the "
-            f"same way that date (over at least {cfg.NA_LONE_MIN_UNIVERSE} "
-            "ETFs present; no breadth reading = no fire): an UP jump, or "
-            "a DOWN jump landing on an already-observed large rise (the "
-            f"prior-5-traded-row EMA6 move {cfg.NA_PRIOR_RISE_PCT:g}% or "
-            "more). Fires NO BUY only — buying a lone ETF jump measured a "
-            "loss on every lens; the sell side of the day is free (advice "
-            "against the action, never the inverse action).")
-
+            "NO BUY on an ETF jump the market did not join (< "
+            f"{cfg.NA_LONE_SHARE_MAX:.0%} same-way breadth over ≥ "
+            f"{cfg.NA_LONE_MIN_UNIVERSE} ETFs; an up jump, or a down "
+            f"jump on an observed large rise ≥ "
+            f"{cfg.NA_PRIOR_RISE_PCT:g}%) — a lone jump fades; the "
+            "sell side is free."
+        )
 
 class NoPanicSellRule(OneSidedNoActionRule):
     """no_panic_sell (sub_type 6609, etf only) — the usual no-action rule
@@ -3408,21 +3264,404 @@ class NoPanicSellRule(OneSidedNoActionRule):
         return {"below_ema_pct": cfg.NA_PANIC_BELOW_EMA_PCT}
 
     def condition_text(self) -> str:
+        """The plain-language trigger sentence (the rule_params
+        condition)."""
         return (
-            "An ETF NON-jump day (a day with a close-to-close reading "
-            f"within {self.state.gap_bar}σ) whose close sits "
-            f"{-cfg.NA_PANIC_BELOW_EMA_PCT:g}% or more BELOW its EMA6 "
-            "(the precomputed span-6 EMA of close): the panic-sell state "
-            "— ETFs revert to their short average. Fires NO SELL only, "
-            "every day in the state — buying there measured a gain on "
-            "every lens; the buy side of the day is free (advice against "
-            "the action, never the inverse action). The row's cutoff "
-            "date is the code's previous day in this state.")
+            "NO SELL on an ETF non-jump day whose close sits ≤ "
+            f"{-cfg.NA_PANIC_BELOW_EMA_PCT:g}% vs its EMA6 (the panic "
+            "state — every day in it fires, cutoff = the previous state "
+            "day) — ETFs revert to their short average; the buy side is "
+            "free."
+        )
+
+
+class ConflictState:
+    """The CONFLICT state of ONE scope frame (2026-12-16, user-directed
+    "study more to populate more no action; ok to add compounding to
+    study signal combination") — shared by the two conflict no-action
+    rules: which (code, date) rows carry a POSITIVE custom fire (the
+    run's OWN three positive rules — their event frames, computed first
+    in the same run, are injected via ``set_inputs``) and which carry a
+    REGULAR-family signal of each side (analysis_signals.history_signals,
+    confidence >= 0, fetched per scope by the runner — the custom tier's
+    daily step runs AFTER analysis_signals in the chain, so the fires are
+    same-day current). A conflict rule marks the intersection: a positive
+    custom fire whose day an OPPOSITE-side regular signal also fired.
+
+    Compute layout (cudf-dtypes; the module docstring's host boundary):
+    ``prepare_gap_frame`` on the fetched frame (the trend / blend /
+    blend_ok the events + evidence read), then the flags as composite
+    int64 keys (code id x span + day) matched by ONE ``np.searchsorted``
+    per side and attached to the frame as host bool arrays (the proxy's
+    own ``__setitem__`` conversion — verified cudf.pandas 26.08); the
+    fired rows + the per-code evidence materialize in ONE host pass over
+    the code blocks (``JumpDayState``'s shape, jump-free)."""
+
+    def __init__(self, sec_type_code: int,
+                 confidence_bp: int = cfg.NO_JUMP_CONF_BP) -> None:
+        self.sec_type_code = int(sec_type_code)
+        self.sec_type = _SEC_TYPE_WORD[self.sec_type_code]
+        self.confidence_bp = int(confidence_bp)
+        self.rules: list["NoConflictRule"] = []
+        self.positive_events: pd.DataFrame | None = None
+        self.regular_fires: pd.DataFrame | None = None
+        self._frame_id: int | None = None
+        self._work: pd.DataFrame | None = None
+        self._host: dict[str, np.ndarray] = {}
+        self._events: dict[str, pd.DataFrame] = {}
+        self._evidence: dict[int, dict[tuple[str, int], SideEvidence]] = {}
+
+    # -- registration + the inputs ------------------------------------------
+
+    def register(self, rule: "NoConflictRule") -> None:
+        """A conflict rule joins the state: its mask / previous-position
+        columns are named here (registration order = emission order)."""
+        rule.mask_col = f"_na_{rule.mask_name}"
+        rule.prev_col = f"_na_prev_{rule.mask_name}"
+        self.rules.append(rule)
+
+    def set_inputs(self, positive_events: pd.DataFrame | None,
+                   regular_fires: pd.DataFrame | None) -> None:
+        """The run's inputs — the POSITIVE rules' concatenated event
+        frames (the same run's computed fires; a frame of the
+        SIGNALS_OUT_COLUMNS shape) and the scope's REGULAR-family fire
+        rows (code, date, action). Either may be empty (an honest
+        absence: no positive fires or no regular evidence — no marks)."""
+        self.positive_events = positive_events
+        self.regular_fires = regular_fires
+
+    def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """The scope frame with every conflict column — built once per
+        frame object (the scope's conflict rules read the SAME prepared
+        frame)."""
+        if self._work is None or self._frame_id != id(frame):
+            self._build(frame)
+            self._frame_id = id(frame)
+        return self._work
+
+    def events(self, rule: "NoConflictRule") -> pd.DataFrame:
+        """The rule's fired rows (the host pass's materialized events)."""
+        return self._events[rule.mask_col]
+
+    def evidence(self) -> dict[int, dict[tuple[str, int], SideEvidence]]:
+        """The per-(code, declined action) digest of every conflict
+        rule."""
+        return self._evidence
+
+    # -- the build -----------------------------------------------------------
+
+    def _build(self, frame: pd.DataFrame) -> None:
+        work = prepare_gap_frame(frame)
+        self._attach_fire_flags(work)
+        for rule in self.rules:
+            work[rule.mask_col] = rule.select(work)
+            _attach_prev_position(work, rule.mask_col,
+                                  f"{rule.mask_col}_pos", rule.prev_col)
+        self._work = work
+        self._host_pass()
+
+    def _attach_fire_flags(self, work: pd.DataFrame) -> None:
+        """The four flag columns (whole-frame, ONE host boundary): which
+        rows carry a positive custom fire of each side (the run's own
+        events) and a regular-family fire of each side (the fetched
+        rows). The flags match on (code, day) composite keys — code ids
+        from ONE ``np.unique`` over the frame's codes, days as
+        ``datetime64[D]`` ordinals; a missing reading (either input
+        empty) reads all-False."""
+        codes = host_array(work["code"])
+        days = (host_array(work["date"]).astype("datetime64[D]")
+                .astype(np.int64))
+        uniq = np.unique(codes)
+        day_min = int(days.min()) if len(days) else 0
+        span = int(days.max() - day_min) + 1 if len(days) else 1
+        cid = np.searchsorted(uniq, codes)
+        row_keys = cid * span + (days - day_min)
+        # the fire frames may carry codes the FRAME does not (the run's
+        # scope includes codes whose fetch returned no rows — a code
+        # whose every bar is OHLC-estimated): a searchsorted position for
+        # such a code is an arbitrary OTHER code's id, and its keys would
+        # collide with that code's range — filter the inputs to the
+        # frame's codes first
+        uniq_set = set(str(c) for c in uniq.tolist())
+
+        def side_keys(df: pd.DataFrame | None, action_code: int) -> np.ndarray:
+            if df is None or df.empty:
+                return np.empty(0, dtype=np.int64)
+            known = np.asarray(
+                [c in uniq_set for c in df["code"]], dtype=bool)
+            if not known.all():
+                df = df[known]
+                if df.empty:
+                    return np.empty(0, dtype=np.int64)
+            c = np.searchsorted(uniq, np.asarray(df["code"], dtype=object))
+            d = (np.asarray(df["date"]).astype("datetime64[D]")
+                 .astype(np.int64) - day_min)
+            a = np.asarray(df["action"]).astype(np.int64)
+            return np.sort((c * span + d)[a == action_code])
+
+        def flag(keys: np.ndarray) -> np.ndarray:
+            if not len(keys):
+                return np.zeros(len(row_keys), dtype=bool)
+            pos = np.searchsorted(keys, row_keys)
+            pos_c = np.clip(pos, 0, len(keys) - 1)
+            return keys[pos_c] == row_keys
+
+        pe, rf = self.positive_events, self.regular_fires
+        work["_na_pos_fire_buy"] = flag(side_keys(pe, cfg.ACTION_BUY))
+        work["_na_pos_fire_sell"] = flag(side_keys(pe, cfg.ACTION_SELL))
+        work["_na_reg_fire_buy"] = flag(side_keys(rf, cfg.ACTION_BUY))
+        work["_na_reg_fire_sell"] = flag(side_keys(rf, cfg.ACTION_SELL))
+
+    # -- the ONE host pass ---------------------------------------------------
+
+    def _host_pass(self) -> None:
+        """Unwrap the prepared columns ONCE, then per rule its fired rows
+        (a flat positional gather — the approved host pattern) and, over
+        the code blocks, the per-(code, declined action) digest (the
+        structural loop is over the code groups)."""
+        work = self._work
+        names = ["code", "date", "trend", "gap_sig", "blend", "blend_ok"]
+        for rule in self.rules:
+            names += [rule.mask_col, rule.prev_col]
+        self._host = {name: host_array(work[name])
+                      for name in dict.fromkeys(names)}
+        self._events = {rule.mask_col: self._emit(rule)
+                        for rule in self.rules}
+        self._evidence = self._evidence_pass()
+
+    def _emit(self, rule: "NoConflictRule") -> pd.DataFrame:
+        """The rule's fired rows — one per marked day (its ONE declined
+        side) at the fixed negative confidence, with the spacing since
+        the row's previous marked day (its own spacing): the traded rows
+        since it, their marked-day density (2 / rows since; 1.0 at a
+        code's first) and the recorded signal (the day's gap reading in
+        σ units vs reference 0.0 — the fires sit beyond it, the excess
+        POSITIVE on every fire)."""
+        h = self._host
+        codes_arr = h["code"]
+        dates_arr = h["date"]
+        fires = np.flatnonzero(h[rule.mask_col])
+        prev = h[rule.prev_col][fires]
+        has_prev = prev >= 0.0
+        spans = np.where(has_prev, fires - prev + 1.0, 1.0).astype(
+            np.int64)
+        cutoffs = np.where(
+            has_prev, dates_arr[np.maximum(prev, 0.0).astype(np.int64)],
+            dates_arr[fires])
+        shares = np.where(has_prev, 2.0 / spans, 1.0)
+        ev_conf = np.full(len(fires), rule.confidence_bp, dtype=np.int64)
+        values = h["gap_sig"][fires]
+        real_pd = getattr(pd, "_fsproxy_slow", pd)
+        streams = [
+            materialize_gap_events(
+                [str(c) for c in codes_arr[fires]], dates_arr[fires],
+                [int(action_code)] * len(fires),
+                [int(t) for t in h["trend"][fires]],
+                [float(v) for v in values],
+                cutoffs, [int(s) for s in spans], [float(s) for s in shares],
+                self.sec_type_code, int(rule.sub_type_code),
+                float(rule.signal_reference), ev_conf)
+            for action_code in rule.sides]
+        return (real_pd.concat(streams, ignore_index=True)
+                if len(streams) > 1 else streams[0])
+
+    def _evidence_pass(
+        self,
+    ) -> dict[int, dict[tuple[str, int], SideEvidence]]:
+        """The conflict rules' informational digest per (code, declined
+        action): the DECLINED action's sign-aligned forward blend over
+        the code's marked days whose full 20d future is realized —
+        positive = acting paid there (the no-action tier's own reading)."""
+        h = self._host
+        codes_arr = h["code"]
+        dates_arr = h["date"]
+        n = len(codes_arr)
+        measured = h["blend_ok"] & np.isfinite(h["blend"])
+        change = np.r_[True, codes_arr[1:] != codes_arr[:-1]]
+        starts = np.flatnonzero(change)
+        ends = np.r_[starts[1:], n]
+        out: dict[int, dict[tuple[str, int], SideEvidence]] = {
+            int(rule.sub_type_code): {} for rule in self.rules}
+        for i, start in enumerate(starts):
+            end = int(ends[i])
+            code = str(codes_arr[start])
+            m_all = measured[start:end]
+            b = h["blend"][start:end]
+            for rule in self.rules:
+                sel = h[rule.mask_col][start:end] & m_all
+                k = int(sel.sum())
+                if k == 0:
+                    continue
+                sign = (1.0 if rule.declined_action == cfg.ACTION_BUY
+                        else -1.0)
+                aligned = sign * b[sel]
+                action = int(rule.declined_action)
+                out[int(rule.sub_type_code)][(code, action)] = SideEvidence(
+                    n=k,
+                    dir_ave_pct=round(float(aligned.mean()) * 100, 4),
+                    hit_rate=round(float((aligned > 0).mean()), 4),
+                    through=np.datetime_as_string(
+                        dates_arr[start:end][sel].max(), unit="D"))
+        return out
+
+
+class NoConflictRule(CustomRule):
+    """The base of the tier's CONFLICT no-action rules (sub types
+    6610/6611, 2026-12-16): the COMPOUNDING CANCEL lens as a mark — a
+    day a POSITIVE custom rule fired whose OPPOSITE-side REGULAR-family
+    signal (analysis_signals.history_signals, confidence >= 0) fired the
+    SAME day. The declined action is the one the custom rule fired; the
+    mark is the fixed NEGATIVE confidence (advice AGAINST the action,
+    never the inverse action). The measured record rides the row
+    (``cfg.NO_ACTION_CONFLICT_STUDY``): the marked cohorts fail their own
+    side's gate everywhere and the kept populations measure positive —
+    the marks are the conflicted tail, not the rule. The rule row's
+    informational validity reading is the no-action tier's own: the
+    DECLINED action measured negative on the security's marked days over
+    at least ``config.NO_ACTION_MIN_FIRES`` measured days."""
+
+    mask_name: str = ""            # the sub type label — names the columns
+    value_unit: str = "sigma"      # the recorded signal = the day's gap
+                                   # reading (the larger gauge) in σ
+
+    def __init__(self, sec_type_code: int, state: ConflictState,
+                 confidence_bp: int = cfg.NO_JUMP_CONF_BP) -> None:
+        self.sec_type_code = int(sec_type_code)
+        self.sec_type = _SEC_TYPE_WORD[self.sec_type_code]
+        self.state = state
+        self.confidence_bp = int(confidence_bp)
+        self.mask_col = ""
+        self.prev_col = ""
+        self.study = NoActionStudy.model_validate(
+            cfg.NO_ACTION_CONFLICT_STUDY)
+        self.state.register(self)
+
+    @property
+    def declined_action(self) -> int:
+        return int(self.sides[0])
+
+    @property
+    def declined_word(self) -> str:
+        return ("buy" if self.declined_action == cfg.ACTION_BUY else "sell")
+
+    @property
+    def signal_reference(self) -> float:
+        """The recorded signal's bar — the fires sit BEYOND 0 (every
+        fire's gap reading is positive)."""
+        return 0.0
+
+    @abstractmethod
+    def select(self, work: pd.DataFrame) -> pd.DataFrame:
+        """The rule's own day mask over the prepared frame (the flag
+        columns' AND)."""
+
+    def factors(self) -> dict[str, float | int | None]:
+        return {"window_rows": 0}
+
+    def compute(self, frame: pd.DataFrame) -> tuple[
+            pd.DataFrame, dict[tuple[str, int], SideEvidence]]:
+        """The rule over the fetched frame — (events, evidence) from the
+        shared state."""
+        self.state.prepare(frame)
+        return (self.state.events(self),
+                self.state.evidence().get(self.sub_type_code, {}))
+
+    def row_params(self, ev: SideEvidence,
+                   action_code: int) -> tuple[NoActionParams, bool]:
+        """The rule row's payload + validity reading — the DECLINED
+        action's measured cost on this security's marked days."""
+        ev = ev if isinstance(ev, SideEvidence) else SideEvidence()
+        n = int(ev.n or 0)
+        d = ev.dir_ave_pct
+        passed = d is not None and d < 0.0 and n >= cfg.NO_ACTION_MIN_FIRES
+        gate = NoActionGate(
+            declined=self.declined_word, bar_pct=0.0,
+            min_fires=cfg.NO_ACTION_MIN_FIRES, n=n, dir_ave_pct=d,
+            hit_rate=ev.hit_rate, passed=passed)
+        return self.build_params(gate, ev, action_code), bool(passed)
+
+    def build_params(self, gate: GateDigest, ev: SideEvidence,
+                     action_code: int) -> NoActionParams:
+        """The row's constant definition + the measured record + the
+        declined action's evidence + the validity reading (the gauge
+        constants document the RECORDED signal's construction — the
+        day's gap reading in the tier's 2Y σ)."""
+        return NoActionParams(
+            kind=self.mask_name,
+            declined=self.declined_word,
+            gap_bar=self.signal_reference,
+            gap_std_window=cfg.GAP_STD_WINDOW,
+            gap_std_min_periods=cfg.GAP_STD_MIN_PERIODS,
+            confidence_bp=self.confidence_bp,
+            value_unit=self.value_unit,
+            factors=self.factors(),
+            condition=self.condition_text(),
+            study=self.study,
+            gate=gate,                     # type: ignore[arg-type]
+            performance=ev)
+
+
+class NoConflictBuyRule(NoConflictRule):
+    """no_conflict_buy (sub_type 6610, all three scopes) — NO BUY on a
+    custom positive BUY fire whose day a REGULAR-family SELL signal
+    fired: the compounding cancel (the cofire study — a trigger with an
+    opposite-side signal present measured worse in 26 of 28 family-
+    sides). The marked cohort: a top-tail day wearing the custom
+    reversal's costume — the rebound it would buy is already over
+    (index −39bp date-equal on 5 of 6 lenses, etf −40 / 6 of 6, stock
+    −60 / 6 of 6; the kept buys measure positive everywhere)."""
+
+    sub_type_code = cfg.SUB_TYPE_NO_CONFLICT_BUY
+    rule_entry = cfg.RULE_ENTRY_NO_CONFLICT_BUY
+    mask_name = "no_conflict_buy"
+    sides = (cfg.ACTION_BUY,)
+
+    def select(self, work: pd.DataFrame) -> pd.DataFrame:
+        return (work["_na_pos_fire_buy"] & work["_na_reg_fire_sell"])
+
+    def condition_text(self) -> str:
+        """The plain-language trigger sentence (the rule_params
+        condition)."""
+        return (
+            "NO BUY on a custom rule's BUY fire the day a regular-family "
+            "SELL signal fired on the same security (the compounding "
+            "cancel — the day is a top-tail day; the rebound is already "
+            "gone); the sell side is free."
+        )
+
+
+class NoConflictSellRule(NoConflictRule):
+    """no_conflict_sell (sub_type 6611, all three scopes) — NO SELL on a
+    custom positive SELL fire whose day a REGULAR-family BUY signal
+    fired: the cancel's sell mirror (the day is a washout day — the
+    exit-timing sell's top is already behind it and selling into the
+    wash is the worst fill). The marked cohort: index −39bp date-equal
+    on 6 of 6 lenses, etf −85 (t −12.8), stock −128 (t −12.1); the kept
+    sells measure positive everywhere."""
+
+    sub_type_code = cfg.SUB_TYPE_NO_CONFLICT_SELL
+    rule_entry = cfg.RULE_ENTRY_NO_CONFLICT_SELL
+    mask_name = "no_conflict_sell"
+    sides = (cfg.ACTION_SELL,)
+
+    def select(self, work: pd.DataFrame) -> pd.DataFrame:
+        return (work["_na_pos_fire_sell"] & work["_na_reg_fire_buy"])
+
+    def condition_text(self) -> str:
+        """The plain-language trigger sentence (the rule_params
+        condition)."""
+        return (
+            "NO SELL on a custom rule's SELL fire the day a "
+            "regular-family BUY signal fired on the same security (the "
+            "compounding cancel — the day is a washout day; the exit's "
+            "top is already gone); the buy side is free."
+        )
 
 
 def no_action_rules(
     sec_type_code: int,
     breadth_frame: pd.DataFrame | None = None,
+    conflict_state: ConflictState | None = None,
 ) -> tuple[CustomRule, ...]:
     """The scope's NO-ACTION rules over ONE shared ``JumpDayState`` — the
     one-sided rules in the study's precedence order, then ``no_jump``
@@ -3432,7 +3671,11 @@ def no_action_rules(
       etf    no_lone_jump_buy, no_capitulation_sell, no_breakout_sell,
              no_jump, no_panic_sell   (``breadth_frame`` = the universe
              frame of a NARROWED run — see ``JumpDayState``)
-      stock  no_breakout_sell, no_capitulation_sell, no_jump"""
+      stock  no_breakout_sell, no_capitulation_sell, no_jump
+    SINCE 2026-12-16 the two CONFLICT rules (sub types 6610/6611, the
+    compounding cancel) join the scope on the separate ``conflict_state``
+    the runner feeds with the positive fires + the regular fires — both
+    shipped in every scope (the 2026-12-16 study passed on all three)."""
     state = JumpDayState(sec_type_code, breadth_frame=breadth_frame)
     sec_type = _SEC_TYPE_WORD[int(sec_type_code)]
     rules: list[CustomRule] = []
@@ -3450,6 +3693,9 @@ def no_action_rules(
     rules.append(NoJumpRule(sec_type_code, state=state))
     if sec_type == "etf":
         rules.append(NoPanicSellRule(sec_type_code, state))
+    if conflict_state is not None:
+        rules.append(NoConflictBuyRule(sec_type_code, conflict_state))
+        rules.append(NoConflictSellRule(sec_type_code, conflict_state))
     return tuple(rules)
 
 
@@ -3712,34 +3958,16 @@ class NoJumpRule(NoActionRule):
 
     def condition_text(self) -> str:
         """The plain-language trigger sentence (the rule_params
-        condition) — the rule and the audit that set its bar."""
+        condition)."""
         audit = self.audit
-        scoped = "; ".join(f"{s.sec_type} {s.near:.0%} vs {s.base:.0%}"
-                           for s in audit.scopes)
         return (
-            "The day's close-to-close gap |close − prev close| against "
-            f"its own trailing {self.gap_std_window}-row std (min "
-            f"{self.gap_std_min_periods}, shifted 1 — the day never sets "
-            "its own bar): the CLOSE gauge alone. A JUMP day reads "
-            f"BEYOND {self.gap_bar}σ and carries NO BUY and NO SELL: "
-            "neither buy nor sell on that day (advice against the action, "
-            "never the inverse action), direction-neutral — an up jump "
-            "and a down jump alike. Since the prior-knowledge study "
-            "(2026-12-13) this rule fires on the DIRECTION-NEUTRAL "
-            "REMAINDER only — the jump days no one-sided no-action sub "
-            "signal rule of this security type resolves (here: "
-            f"{self._remainder_word()}); a resolved day carries its own "
-            "rule, one side only. A move "
-            "the board's daily limit cannot produce (a bonus-share "
-            "ex-date in the unadjusted stock series) is no reading. The "
-            "bar was set by the 2-year audit "
-            f"{audit.window_start}..{audit.window_end} over the three "
-            "nightly scopes: the SMALLEST bar whose jump days stay within "
-            f"{audit.rarity_max:.0%} of the days in every scope AND whose "
-            "next jump day comes within "
-            f"{audit.near_days} traded rows at least {audit.lift_min:g}x "
-            f"as often as on the other days. At {self.gap_bar}σ the next "
-            f"jump comes within {audit.near_days} rows: {scoped}."
+            "NO BUY + NO SELL on the close-to-close jump day (|cc gap| "
+            f"> {self.gap_bar}σ of its own trailing "
+            f"{self.gap_std_window}-row σ; an ex-rights break is no "
+            "reading) — direction-neutral, the jump days no one-sided "
+            f"rule resolves ({self._remainder_word()}); the bar was set "
+            f"by the 2-year audit {audit.window_start}.."
+            f"{audit.window_end}."
         )
 
     def build_params(self, gate: NoJumpGate, ev: NoJumpEvidence,

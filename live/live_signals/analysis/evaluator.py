@@ -242,7 +242,7 @@ class AnalysisEvaluator:
         # The code's current values — fetched ONCE, shared by every
         # cell (only the sources the active types actually consume are
         # queried), plus the tail cells' ADAPTIVE percentile bars (the
-        # trailing-2520d quantiles, one fetch per family keyed by the
+        # trailing-5y quantiles, one fetch per family keyed by the
         # cells' (window, tail_pct) needs — mov_rsi over the RSI
         # history, mfi over the stored MFI series). as_of bounds every
         # source to its latest row at-or-before D (the replay never

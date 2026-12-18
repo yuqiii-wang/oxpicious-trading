@@ -66,6 +66,7 @@ import {
   crossedMarkerSpec,
   NO_BUY_MARK_NAME,
   NO_SELL_MARK_NAME,
+  offMarkerSpec,
   REJECTION_MARK_NAME,
   rejectionMarkerSpec,
   signalMarkerSpec,
@@ -113,13 +114,15 @@ export interface OhlcOptionArgs {
   extraYAxis?: EChartsOption["yAxis"];
   extraSeries?: EChartsOption["series"];
   tooltipExtraRows?: (date: string) => ReactNode | null;
+  /** OHLCV-ONLY axis tooltip — see OhlcChartProps. */
+  ohlcVOnly?: boolean;
 }
 
 export function buildOhlcOption({
   rows, ohlcMode, themeMode, dataZoomStart, dataZoomEnd,
   dividends, regimeSpans, trendSpans, tradeSignals, showPe,
   triggerAnchorRef, markPointDataRef, streakInfoByDateRef, forecastActionByDateRef,
-  extraYAxis, extraSeries, tooltipExtraRows,
+  extraYAxis, extraSeries, tooltipExtraRows, ohlcVOnly,
 }: OhlcOptionArgs): EChartsOption {
   const c = axisColors(themeMode);
   const enableDataZoom = dataZoomStart !== undefined;
@@ -273,28 +276,34 @@ export function buildOhlcOption({
   // tier, 2026-11-16) draws the VETO CROSS of its own action at the
   // action's usual anchor — a small ✕ in the action's color (green
   // no-buy / red no-sell, user-directed 2026-12-13): do NOT buy/sell
-  // at this price, never the inverse action.
+  // at this price, never the inverse action. A TURNED-OFF signal
+  // (turned_off — the singleton's fired-but-training-switched-it-off
+  // layer, user-directed 2026-12-17) draws the action's own triangle
+  // at the faded OFF_MARKER_OPACITY at the action's usual anchor —
+  // the same marker gone faint: zero confidence, never an action.
   const signalsByDate = new Map<string, OhlcTradeSignal[]>();
   if (tradeSignals.length > 0) {
     const byDateAction = new Map<string, OhlcTradeSignal>();
     for (const s of tradeSignals) {
       const rejected = s.is_rejection === true;
-      const negative = !rejected && s.confidence < 0
+      const off = !rejected && s.turned_off === true
         && (s.action === "buy" || s.action === "sell");
-      const buy = !rejected && !negative && s.action === "buy";
-      const sell = !rejected && !negative && s.action === "sell";
-      if (!buy && !sell && !rejected && !negative) continue;
+      const negative = !rejected && !off && s.confidence < 0
+        && (s.action === "buy" || s.action === "sell");
+      const buy = !rejected && !off && !negative && s.action === "buy";
+      const sell = !rejected && !off && !negative && s.action === "sell";
+      if (!buy && !sell && !rejected && !negative && !off) continue;
       const idx = dateToCloseIdx.get(s.date);
       if (idx === undefined) continue; // signal day not in visible window
       const anchor = rejected
         ? broken.arrays[3][idx] // the rejected diamond centers on the close
-        : ((buy || (negative && s.action === "buy"))
+        : ((buy || ((off || negative) && s.action === "buy"))
             ? broken.arrays[2][idx]
             : broken.arrays[1][idx])
           ?? broken.arrays[3][idx]; // arrays[2]=low, [1]=high, [3]=close
       if (anchor == null || !Number.isFinite(anchor)) continue;
       const key = `${s.date}|${s.action}|${
-        rejected ? "rej" : negative ? "neg" : "act"
+        rejected ? "rej" : off ? "off" : negative ? "neg" : "act"
       }`;
       if (!byDateAction.has(key)) {
         byDateAction.set(key, s);
@@ -311,6 +320,14 @@ export function buildOhlcOption({
             name: REJECTION_MARK_NAME,
             coord: [s.date, anchor],
             ...rejectionMarkerSpec(),
+          });
+        } else if (off) {
+          // the turned-off layer: the action's own triangle, faded —
+          // the signal fired but the trained kernel gave it weight 0
+          markPointData.push({
+            name: buy ? "BuyOff" : "SellOff",
+            coord: [s.date, anchor],
+            ...offMarkerSpec(s.action),
           });
         } else {
           markPointData.push({
@@ -714,6 +731,7 @@ export function buildOhlcOption({
         streakInfoByDateRef,
         forecastActionByDateRef,
         extraRows: tooltipExtraRows,
+        ohlcVOnly,
       }),
     }),
     // legend: base default commonLegend(mode) == the previous explicit

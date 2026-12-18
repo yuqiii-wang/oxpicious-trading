@@ -21,7 +21,8 @@ class MacroOvernightPassthroughRow(BaseModel):
     """One analysis.macro_overnight_passthrough row (grain: index x
     trading day with a real open) — the US / global overnight window
     against the index open gap / day / open→close log return, with the
-    trailing / expanding / year-to-date pass-through correlations and the
+    trailing (incl. the 5y cap window) / year-to-date pass-through
+    correlations and the
     2s10s curve lead record. The overnight columns are NULL when the
     window holds no session of the driver; every statistic is NULL where
     undefined."""
@@ -55,22 +56,22 @@ class MacroOvernightPassthroughRow(BaseModel):
     corr_intraday_120: Optional[float] = None
     corr_intraday_250: Optional[float] = None
 
-    exp_corr_gap: Optional[float] = None
-    exp_beta_gap: Optional[float] = None
-    exp_corr_close: Optional[float] = None
-    exp_corr_intraday: Optional[float] = None
-    exp_corr_close_ixic: Optional[float] = None
-    exp_corr_close_dxy: Optional[float] = None
-    exp_corr_close_us10: Optional[float] = None
-    exp_corr_close_gc: Optional[float] = None
-    exp_corr_close_btc: Optional[float] = None
+    corr_gap_1260: Optional[float] = None
+    beta_gap_1260: Optional[float] = None
+    corr_close_1260: Optional[float] = None
+    corr_intraday_1260: Optional[float] = None
+    corr_close_ixic_1260: Optional[float] = None
+    corr_close_dxy_1260: Optional[float] = None
+    corr_close_us10_1260: Optional[float] = None
+    corr_close_gc_1260: Optional[float] = None
+    corr_close_btc_1260: Optional[float] = None
 
     ytd_corr_gap: Optional[float] = None
     ytd_corr_close: Optional[float] = None
 
     d2s10s_20d_bp: Optional[float] = None
     lead_corr_250: Optional[float] = None
-    exp_lead_corr: Optional[float] = None
+    lead_corr_1260: Optional[float] = None
 
 
 class MacroMarketRegimeRow(BaseModel):

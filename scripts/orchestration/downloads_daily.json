@@ -111,14 +111,16 @@
     "note": "post-close tstyle snapshot once (published ~16:29): gives the day's temps/sse_options_intraday CSV a >=15:00 sample so builds.options' finality gate accepts the date; idempotent upsert; kept serial — same module as the always-on stream poller. not_before holds it past the publication — the per-source schedule would otherwise start it at the 16:00 fire; a run far from the gate (the 07:15 back-fill) ignores it. Steps 19-20 (the zhihu / gov news crawls) left for the news_daily tier 2026-11-28; their numbers stay free so existing references hold"
   },
   "22": {
-    "script": "downloads.index.cnindex.archive",
+    "script": "downloads.index.cnindex",
     "src_host": "cnindex",
-    "can_be_parallel": false
+    "can_be_parallel": false,
+    "note": "TREND half of the trend/archive split (2026-12-17, user-directed 'let split archive vs trend as two processes', formerly downloads.index.cnindex.archive): the content-gated full-series refresh lands each newest publishable session for 399303 / 399310 / 399311 (hq.cnindex.com.cn, the only source covering them); the one-time history seed is downloads.index.cnindex.archive (downloads_once)"
   },
   "23": {
-    "script": "downloads.index.bse.archive",
+    "script": "downloads.index.bse",
     "src_host": "bse",
-    "can_be_parallel": false
+    "can_be_parallel": false,
+    "note": "TREND half of the trend/archive split (2026-12-17, user-directed 'let split archive vs trend as two processes', formerly downloads.index.bse.archive): the content-gated full-series refresh lands each newest publishable session for 899050 / 899601 (北证50 / 北证专精特新, the only BSE index source); the one-time history seed is downloads.index.bse.archive (downloads_once)"
   },
   "24": {
     "script": "downloads.etf.huatai_pb.trend",
@@ -143,12 +145,6 @@
     "src_host": "hkex",
     "can_be_parallel": false,
     "note": "HKEX MSCI China A 50 Connect daily bars per contract month (Daily Market Report zips mcaf/mcafa) — writes the shared futures tables directly (family MCA%); the same-day report publishes ~21:18 HKT and the AH file ~03:15, so the run refreshes the latest stored date to complete its volume — run before publication it simply skips the not-yet-final date (404) and a later run picks it up, so it carries no not_before gate (one would hold the whole tier past 21:20)"
-  },
-  "28": {
-    "script": "downloads.etf.efunds.trend",
-    "src_host": "efunds",
-    "can_be_parallel": false,
-    "note": "E Fund fund-site all-funds NAV snapshot — ONE fundlist.json GET per day (efunds family: composition and intro quarterly)"
   },
   "29": {
     "script": "downloads.stock.sse.pe_latest",
@@ -186,7 +182,7 @@
     "script": "downloads.macro.us_index",
     "src_host": "tencent",
     "can_be_parallel": false,
-    "note": "US equity index daily incremental (tencent 10-day settled tail ~2KB -> sina 1-day quote hq.sinajs.cn gb_inx/gb_ixic/gb_dji 800B -> sina kline tail) -> temps/us_index/*_daily_*.csv; full 2020+ archive lives in downloads_once (downloads.macro.us_index.archive)"
+    "note": "US equity index daily incremental, the TREND half of the 2026-12-17 split (tencent 10-day settled tail ~2KB -> sina 1-day quote hq.sinajs.cn gb_inx/gb_ixic/gb_dji 800B -> sina kline tail) -> temps/us_index/*_daily_*.csv; the deep-history archive [range.start, today - recent_years] lives in downloads_once (downloads.macro.us_index.archive)"
   },
   "35": {
     "script": "downloads.macro.usd_index",

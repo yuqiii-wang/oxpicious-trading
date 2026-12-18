@@ -14,6 +14,7 @@ SELECT b.date,
        count(*) AS n_missing
 FROM stats.industry_basic_stats b
 WHERE b.pool_size = 3
+  AND b.aggregation_src = 3
   AND b.mean_close IS NOT NULL
   AND b.mean_pe > 0
   AND b.industry_id IN (

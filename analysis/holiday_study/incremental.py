@@ -63,7 +63,12 @@ class SessionPlanner:
                 candidates=tuple(calendar_sessions),
                 n_missing=len(calendar_sessions), n_refresh=0)
         missing = [d for d in calendar_sessions if d not in have]
-        newest = set(calendar_sessions[-refresh_sessions:])
+        # refresh_sessions=0 (the archive mode's "drop the newest-N
+        # refresh hedge") must select NOTHING — `[-0:]` slices the WHOLE
+        # list, which would turn the archive plan into a full-history
+        # recompute.
+        newest = (set(calendar_sessions[-refresh_sessions:])
+                  if refresh_sessions else set())
         candidates = tuple(sorted(newest.union(missing)))
         return SessionPlan(
             candidates=candidates,

@@ -19,6 +19,9 @@
  */
 import { querySqlView, type SqlViewValue } from "@api/lib/sql-views";
 import { matchesExchange } from "@api/lib/classify-etf";
+import { queryRows } from "../infra/db.service.js";
+import { loadSqlWrite } from "../infra/sql-writes.service.js";
+import { HttpError } from "@api/lib/http";
 import {
   buildSectorThemesFromRows,
   buildStrategyThemesFromRows,
@@ -181,6 +184,9 @@ export interface PortfolioPerformanceRow {
   as_of: string | null;
   /** 0.5·pct(pnl) + 0.5·(1−pct(risk)) over the filtered peer group. */
   composite: number;
+  /** The code is ticked onto the Portfolio page's watch list
+   *  (strategy.watch_list) — the list's Watch column renders it. */
+  watched: boolean;
 }
 
 export interface PortfolioPerformanceResponse {
@@ -208,6 +214,7 @@ interface PerfDbRow {
   run_end_date: string | Date | null;
   as_of: string | Date | null;
   composite: string;
+  watched: boolean;
   name: string | null;
   sector_label: string | null;
   industry_label: string | null;
@@ -233,6 +240,9 @@ export interface PortfolioPerfQuery {
   industry_slug: string | null;
   strategy_sector: string | null;
   theme_slug: string | null;
+  /** true = the Watch List Selected mode: only strategy.watch_list codes,
+   *  ranked as their own peer group. */
+  watched_only?: boolean | null;
 }
 
 export async function fetchPortfolioPerformance(
@@ -254,6 +264,7 @@ export async function fetchPortfolioPerformance(
     industry_slug: query.industry_slug as SqlViewValue,
     strategy_sector: query.strategy_sector as SqlViewValue,
     theme_slug: query.theme_slug as SqlViewValue,
+    watched_only: (query.watched_only ?? null) as SqlViewValue,
   });
   return {
     mode,
@@ -286,7 +297,55 @@ export async function fetchPortfolioPerformance(
         run_end_date: fmtDate(r.run_end_date),
         as_of: fmtDate(r.as_of),
         composite: toNum(r.composite) ?? 0,
+        watched: r.watched,
       };
     }),
   };
+}
+
+// ---------------------------------------------------------------------------
+
+/** The sec_types a watch-list row may carry — a concrete universe only
+ *  ('all' is the Portfolio scope itself, never a row). */
+const WATCH_LIST_SEC_TYPES: readonly string[] = ["index", "etf", "stock", "debt"];
+
+/** Validate one watch-list (sec_type, code) pair — the routes call this
+ *  before the write; throws the route's HttpError vocabulary. */
+export function requireValidWatchCode(secType: string, code: string): void {
+  if (!WATCH_LIST_SEC_TYPES.includes(secType)) {
+    throw new HttpError(
+      400,
+      "INVALID_PARAM",
+      `Invalid watch-list sec_type: ${secType}. Expected one of ${WATCH_LIST_SEC_TYPES.join(", ")}.`,
+    );
+  }
+  const trimmed = code.trim();
+  if (!trimmed || trimmed.length > 32) {
+    throw new HttpError(400, "INVALID_PARAM", `Invalid watch-list code: '${code}'.`);
+  }
+}
+
+/** Tick a code onto the watch list (strategy.watch_list upsert —
+ *  re-ticking refreshes added_at). Executed from
+ *  database/sql_writes/data_viz/api/portfolio_watch_list/insert.sql. */
+export async function addPortfolioWatchItem(
+  secType: string,
+  code: string,
+): Promise<void> {
+  await queryRows(
+    loadSqlWrite("data_viz", "api", "portfolio_watch_list", "insert"),
+    [secType, code.trim()],
+  );
+}
+
+/** Un-tick a code (row delete). Returns whether a row was removed. */
+export async function removePortfolioWatchItem(
+  secType: string,
+  code: string,
+): Promise<boolean> {
+  const rows = await queryRows<{ code: string }>(
+    loadSqlWrite("data_viz", "api", "portfolio_watch_list", "delete"),
+    [secType, code.trim()],
+  );
+  return rows.length > 0;
 }

@@ -62,6 +62,16 @@ class LeafScope(BaseModel):
         description="The earliest INTERIOR backfill of a path-dependent "
                     "leaf: every frame row from this date on is rewritten. "
                     "None = only the missing dates.")
+    allowed_dates: Optional[frozenset[date]] = Field(
+        default=None,
+        description="The leaf's WRITABLE dates — the session-filtered frame "
+                    "dates the scope was resolved from. A DERIVED frame can "
+                    "carry non-session rows (the repo lifecycle's maturity "
+                    "legs land on calendar dates, holidays and weekends "
+                    "included): the forward restatement rides the RAW frame "
+                    "and must never write those — the calendar FK parent "
+                    "(stats.debt_calendar) holds sessions only. None = the "
+                    "frame's own dates are the write set.")
 
     @property
     def is_empty(self) -> bool:
@@ -73,7 +83,9 @@ class LeafScope(BaseModel):
         The missing dates, plus — for an interior backfill of a
         path-dependent leaf — everything from ``restate_from`` up to
         ``upper`` (a CLI ``--end-date`` caps a restatement at the requested
-        window; None runs it to the end of the frame)."""
+        window; None runs it to the end of the frame), intersected with the
+        leaf's ``allowed_dates`` when set (the repo lifecycle's non-session
+        maturity legs stay outside every write)."""
         if self.is_empty:
             return np.zeros(days.shape, dtype=bool)
         keep = np.isin(days, np.asarray(sorted(self.missing_dates),
@@ -82,6 +94,14 @@ class LeafScope(BaseModel):
             keep |= days >= np.datetime64(self.restate_from, "D")
             if upper is not None:
                 keep &= days <= np.datetime64(upper, "D")
+        if self.allowed_dates is not None:
+            # 2026-12-16: the first interior backfill of stats.debt_repo
+            # (the deep-history OMO delivery reached 2018 back) wrote the
+            # raw frame's weekend/holiday maturity legs and died on
+            # fk_debt_repo_date — the restate branch must respect the
+            # same session filter the scope's dates already carry.
+            keep &= np.isin(days, np.asarray(sorted(self.allowed_dates),
+                                             dtype="datetime64[D]"))
         return keep
 
     @classmethod
@@ -106,4 +126,5 @@ class LeafScope(BaseModel):
             if any(d > earliest for d in dates - missing):
                 restate_from = earliest
         return cls(table=table, path_dependent=path_dependent,
-                   missing_dates=missing, restate_from=restate_from)
+                   missing_dates=missing, restate_from=restate_from,
+                   allowed_dates=frozenset(dates))

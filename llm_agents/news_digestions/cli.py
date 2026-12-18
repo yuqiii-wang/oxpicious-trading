@@ -146,6 +146,10 @@ async def _run(args) -> None:
                 sys.exit(2)
             logger.info("    digesting with %s/%s (concurrency=%d) …",
                         provider.name, model, args.concurrency)
+        if engine is not None:
+            # the jev weights in VRAM before the first read's 20 s clock
+            # starts (a cold load outruns it — JevDigestionEngine.warm_up)
+            await engine.warm_up()
 
         sem = asyncio.Semaphore(max(1, args.concurrency))
         # The fake-news pass rides EVERY digestion (either engine): merge

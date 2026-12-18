@@ -22,7 +22,7 @@ from typing import Dict, Optional
 
 import requests
 
-from downloads._common import DownloadJob, service_urls
+from downloads._common import DownloadJob, load_archive_range, service_urls
 from downloads._common.exchanges.szse import (
     build_headers,
     run_szse_download,
@@ -84,11 +84,24 @@ class SzseStockTrendDownload(DownloadJob):
         self,
         out_root: Optional[str] = None,
         end_date: Optional[str] = None,
-        start_date: str = "2025-07-01",
+        start_date: Optional[str] = None,
         session: Optional[requests.Session] = None,
     ) -> dict:
         """Former module-level orchestrator — moved verbatim into the job
-        class; ``run()`` calls it and logs the returned summary dict."""
+        class; ``run()`` calls it and logs the returned summary dict.
+
+        TREND half (trend/archive split 2026-12-15): the default walk
+        starts at the LATER of the trend source's own floor
+        (``TREND_ARCHIVE_DATE``, the endpoint's archiveDate param) and the
+        trend window start (today − ARCHIVE_RECENT_YEARS + 1 day, from the
+        ``static.download_range`` 'archive' row) — the latest missing
+        dates only; the deep history is the once archive's
+        (``downloads.stock.szse.archive``)."""
+        if start_date is None:
+            start_date = max(
+                date.fromisoformat(TREND_ARCHIVE_DATE),
+                load_archive_range().recent_start(),
+            ).isoformat()
         return run_szse_download(
             caller_file=str(Path(__file__).resolve()),
             out_dirname="szse_trend",

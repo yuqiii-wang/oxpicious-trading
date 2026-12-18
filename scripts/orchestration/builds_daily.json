@@ -22,7 +22,7 @@
  "5": {
   "script": "builds.industry",
   "can_be_parallel": false,
-  "note": "must run after builds.index: aggregates index baseline OHLC across member indices per industry (stats.industry_basic_stats)"
+  "note": "must run after builds.index + builds.stock + builds.etf (dependent_prev_task): aggregates index baseline OHLC across member indices per industry + per-source margin rows by aggregation_src (stats.industry_basic_stats)"
  },
  "6": {
   "script": "builds.cross_stats",

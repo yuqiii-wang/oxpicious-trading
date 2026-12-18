@@ -12,6 +12,7 @@
 --   offset: fragment — clamped page offset int (caller-built literal)
 WITH td AS MATERIALIZED (
   SELECT DISTINCT date FROM stats.industry_basic_stats
+   WHERE aggregation_src = 3
 ), q AS (
   SELECT q.*, (q.ask_date AT TIME ZONE 'Asia/Shanghai')::date AS ask_day,
          c.industry_id AS ctx_industry_id, c.sector_id AS ctx_sector_id,

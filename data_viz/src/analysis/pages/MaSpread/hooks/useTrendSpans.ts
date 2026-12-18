@@ -3,8 +3,9 @@
  * (analysis.trend_days via the trend-spans API — the RSI re-entry
  * classification shared with the rule cells). Fetched eagerly on mount /
  * code switch (the tooltip readout wants them on any hover) — one small
- * endpoint, windowed to the API's 10y max (the panel charts full
- * history). A slow response for a previous code never lands after a
+ * endpoint, windowed to the API's 5y lookback cap (2026-12-15; the
+ * panel charts full history, the span ranks pool the last 5 years). A
+ * slow response for a previous code never lands after a
  * switch (guard ref); a failure yields {} (the section just stays off).
  */
 import { useEffect, useRef, useState } from "react";
@@ -22,7 +23,7 @@ export function useTrendSpans(code: string, secType: MaSpreadSecType) {
     trendCodeKeyRef.current = `${secType}:${code}`;
     setTrendSpans(null);
     const reqKey = `${secType}:${code}`;
-    fetchTrendSpans(secType, code, 3650)
+    fetchTrendSpans(secType, code, 1826)
       .then((d) => {
         if (trendCodeKeyRef.current === reqKey) setTrendSpans(d.spans ?? {});
       })

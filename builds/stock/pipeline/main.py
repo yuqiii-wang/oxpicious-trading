@@ -6,6 +6,17 @@ into stats.stock_identity / stock_basic_stats / stock_liquidity_margin
 forces a single-date build — the date is ALWAYS processed even if the
 DB already has it, rows are refreshed through the normal upsert paths,
 no truncation / no deletes).
+
+With --archive (user-directed 2026-12-16, _common.archive_compare): the
+repair run mode — the staged frames (OHLCV csv trees + margin detail
+csvs) are compared against stats.stock_basic_stats and
+stats.stock_liquidity_margin over the FULL history: every (date, code)
+pair missing from the DB anywhere in history plus every shared pair
+whose staged values diverged from the stored rows (6-dp tolerance) is
+recomputed through the normal upsert write paths; rows present in the
+DB but absent from the staged files are reported (db-only), never
+deleted. --code / --limit scope the comparison like any other run.
+Mutually exclusive with --force / --date (validated in pipeline.cli).
 """
 from __future__ import annotations
 
@@ -134,20 +145,26 @@ class StockPipeline:
             await truncate_table_async(conn, "stats.stock_identity")
 
     async def _run_tech_stats_step(self, conn, args, code_filter: str | None,
-                                   forced: date | None = None) -> None:
+                                   forced: date | None = None,
+                                   archive_dates: set[date] | None = None) -> None:
         """Run tech stats only when behind basic_stats (single cheap
         max-date check) — a no-op tech-stats run costs ~15s of lookback
         loading, so skip it when there is nothing new to compute.
 
         --date mode (forced): bypass the max-date skip and recompute ONLY
         the forced date's rows via the runner's target_dates mechanism —
-        never a full --force-style history recompute."""
+        never a full --force-style history recompute.
+
+        --archive mode (archive_dates): same target_dates mechanism over
+        the archive plan's recompute dates — the recomputed OHLCV rows may
+        sit BELOW the tech-stats frontier, so the max-date skip must not
+        hide them."""
         if code_filter:
             # In single-code mode, skip full tech-stats scan (it processes
             # all codes). The target code's existing tech stats remain valid.
             logger.info(f"    [TECH-STATS] Skipped in single-code mode ({code_filter})")
             return
-        if not args.force and forced is None:
+        if not args.force and forced is None and not archive_dates:
             row = await conn.fetchrow(
                 "SELECT "
                 "  (SELECT MAX(date) FROM stats.stock_basic_stats) AS max_basic, "
@@ -159,11 +176,14 @@ class StockPipeline:
                 logger.info("    [TECH-STATS] Up to date "
                       f"(max date {row['max_tech']}) — skipped")
                 return
+        if archive_dates:
+            logger.info("    [TECH-STATS] Archive mode: recomputing the plan's "
+                  f"{len(archive_dates)} recompute date(s) via target_dates")
         logger.info("\n[5/5] Computing stock tech stats (MA/EMA) …")
         from builds.stock.tech_stats.runner import TechStatsRunner
         tech_total = await TechStatsRunner(conn).run(
             force=args.force, chunk_size=500,
-            target_dates={forced} if forced is not None else None,
+            target_dates=({forced} if forced is not None else archive_dates),
         )
         logger.info(f"    [TECH-STATS] Total rows upserted into stats.stock_tech_stats: "
               f"{tech_total:,}")
@@ -193,6 +213,8 @@ class StockPipeline:
                 "BSE Archive dir":  BSE_ARCHIVE_DIR,
                 "Date range":       f"{args.start_date or '(all)'} → {args.end_date or '(all)'}",
                 "Code filter":      code_filter or "(none — all stocks)",
+                "Mode":             ("archive (full staged-vs-DB comparison)"
+                                     if args.archive else "missing-dates-only"),
                 "Today":            TODAY_STR,
             }
         )
@@ -267,6 +289,14 @@ class StockPipeline:
                 # refreshed through the normal upsert write paths; the
                 # --force purge above can never run here (mutually exclusive).
                 missing_dates = forced_date_scope(disc.loadable_dates, forced)
+            elif args.archive:
+                # --archive (user-directed 2026-12-16): every loadable date is
+                # a candidate so the staged frames load WHOLE — the actual
+                # recompute set is the (date, code) pair plan the archive
+                # comparison produces below (step 3a'), not this date set.
+                logger.info("    [ARCHIVE] planning the full staged-vs-DB "
+                      "comparison — all loadable dates are candidates")
+                missing_dates = set(disc.loadable_dates)
             else:
                 missing_dates = await detect_missing_dates(
                     conn, disc.loadable_dates, code_filter, args.force
@@ -291,8 +321,10 @@ class StockPipeline:
             combined = pd.DataFrame()
             if missing_dates:
                 logger.info(f"\n[3/4] Reading source CSVs for {len(missing_dates)} missing dates …")
+                # --archive rides the ALL-files branch (force=True): the
+                # comparison needs every staged row, not just the tail.
                 missing_file_pairs = await collect_missing_file_pairs(
-                    conn, disc.all_files, args.force, code_filter,
+                    conn, disc.all_files, args.force or args.archive, code_filter,
                     force_dates=missing_dates if forced is not None else None,
                 )
                 logger.info(f"    → {len(missing_file_pairs)} source CSV files to read (all suffixes)")
@@ -310,7 +342,7 @@ class StockPipeline:
             for _loader, _label in ((load_sse_archive, "SSE"), (load_bse_archive, "BSE")):
                 archive_df = await _loader(
                     conn, args.start_date, args.end_date, args.limit,
-                    args.force or forced is not None, code_filter,
+                    args.force or forced is not None or args.archive, code_filter,
                 )
                 if len(archive_df) > 0:
                     if len(combined) > 0:
@@ -325,6 +357,86 @@ class StockPipeline:
             history_start, history_end = _update_history_range(combined, history_start, history_end)
 
             # ------------------------------------------------------------------
+            # 3a'. --archive planning (user-directed 2026-12-16): the FULL
+            #     staged frames loaded above are compared against the target
+            #     tables (_common.archive_compare) and the recompute sets —
+            #     missing ∪ divergent (date, code) pairs — replace the
+            #     missing-date work set. DB-only rows are reported by the
+            #     plans, never deleted. Value columns are the SOURCE-provided
+            #     prices only: pct_change is SSE-derived (a derived column is
+            #     never a divergence trigger), pe/eps are owned by the PE
+            #     passes and partly estimated.
+            # ------------------------------------------------------------------
+            archive_margin_df: pd.DataFrame | None = None
+            archive_margin_dates: set[date] = set()
+            archive_tech_dates: set[date] = set()
+            if args.archive:
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+
+                logger.info("\n[3a'] Archive comparison: staged OHLCV vs "
+                      "stats.stock_basic_stats over the FULL history …")
+                ohlc_comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda: combined,
+                        key_cols=("date", "code"),
+                        value_cols=("prev_close", "open", "high", "low", "close"),
+                        label="staged stock OHLCV CSVs",
+                    ),
+                    target_table="stats.stock_basic_stats",
+                    conn=conn,
+                    logger=logger,
+                )
+                ohlc_plan = await ohlc_comparison.run()
+                # Tech stats must follow the recomputed basic_stats rows even
+                # when they sit BELOW the tech-stats frontier (the max-date
+                # skip would hide them) — the runner's target_dates mode
+                # restates exactly these dates (upsert refresh, no truncation).
+                archive_tech_dates = set(ohlc_plan.recompute_dates)
+                combined = (
+                    combined.iloc[0:0] if ohlc_plan.is_noop
+                    else ohlc_comparison.filter_recompute(combined)
+                )
+
+                logger.info("\n[3a'] Archive comparison: staged margin detail vs "
+                      "stats.stock_liquidity_margin over the FULL history …")
+                # total_balance stays out of the value set: SZSE stages it,
+                # but an SSE row's value is DERIVED (= rz_balance — the SSE
+                # detail csv publishes no 融资融券余额 column).
+                margin_all = build_stock_margin_df(
+                    SZSE_MARGIN_DIR, SSE_MARGIN_DIR, verbose=True,
+                    margin_files={
+                        "szse": disc.szse_margin_files,
+                        "sse":  disc.sse_margin_files,
+                    },
+                    code=code_filter,
+                )
+                margin_comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda: margin_all,
+                        key_cols=("date", "code"),
+                        value_cols=("rz_buy", "rz_balance", "rq_sell_qty",
+                                    "rq_balance_qty", "rq_balance_amt"),
+                        label="staged margin detail CSVs",
+                    ),
+                    target_table="stats.stock_liquidity_margin",
+                    conn=conn,
+                    logger=logger,
+                )
+                margin_plan = await margin_comparison.run()
+                # db-only runs high for THIS comparison by design: the table
+                # holds an OHLCV-owned row for every identity (date, code)
+                # pair while the source holds only the detail csv's rows —
+                # those pairs are reported, never deleted.
+                archive_margin_dates = set(margin_plan.recompute_dates)
+                archive_margin_df = (
+                    margin_all.iloc[0:0] if margin_plan.is_noop
+                    else margin_comparison.filter_recompute(margin_all)
+                )
+
+            # ------------------------------------------------------------------
             # 3c. (removed) SSE PE no longer merges into the combined frame —
             #     it is an INDEPENDENT pass after the DB writes (step 4c), with
             #     latest-missing-dates gating inside _read_sse_pe_files
@@ -333,73 +445,94 @@ class StockPipeline:
             # ------------------------------------------------------------------
             # 3d. Load stock margin (融资融券)
             # ------------------------------------------------------------------
-            margin_avail_dates = margin_loadable_dates(
-                disc.szse_margin_files + disc.sse_margin_files
-            )
-            if forced is not None:
-                # --date: the gap checks below scan margin_available_dates and
-                # UNION their findings into the target set — left unrestricted
-                # they would pull historical repair dates into a single-date
-                # run. Restrict the check window to the forced date;
-                # missing_dates already guarantees the date is targeted.
-                margin_avail_dates &= missing_dates
-            mg = await self.margin_gaps.detect_margin_gaps(
-                margin_avail_dates, missing_dates, code_filter, args.force,
-                disc.szse_margin_files, disc.sse_margin_files,
-            )
-            margin_target_dates = mg.target_dates
-
-            # Re-read OHLCV source CSVs ONLY for dates where stock_identity has
-            # a row but liquidity_margin has none (partial exports). The
-            # independent margin pass covers every other case: zero-liquidity
-            # dates get their rows from margin-only upserts with trading
-            # defaults, so reading snapshots for them is pure waste.
-            needs_ohlcv_backfill = bool(mg.missing_liq_dates)
-            if needs_ohlcv_backfill and margin_target_dates:
-                logger.info(f"\n    [MARGIN-BACKFILL] Loading OHLCV source CSVs for "
-                      f"{len(mg.missing_liq_dates)} dates missing from "
-                      f"liquidity_margin …")
-                # Reuse the discovery result: already date-ranged AND pruned to
-                # the --code exchange scope (if set) by the exchange-dir rule.
-                all_source_files = disc.all_files
-                backfill_file_pairs: list[tuple] = []
-                for path, market, _suffix in all_source_files:
-                    for _dir, _pat, prefix, _mkt, _sfx in SOURCE_FILE_SETS:
-                        ymd = ymd_from_filename(path, prefix)
-                        if ymd:
-                            d = ymd_to_date(ymd)
-                            if d and d in margin_target_dates:
-                                backfill_file_pairs.append((path, market))
-                                break
-                logger.info(f"    → {len(backfill_file_pairs)} source CSV files to read "
-                      f"for margin backfill")
-                ohlcv_backfill = build_missing_rows(
-                    backfill_file_pairs, verbose=True, code=code_filter,
+            if args.archive:
+                # --archive: the margin comparison above already decided the
+                # margin work set — the frame is loaded whole and
+                # pair-filtered by the plan; the four gap checks below would
+                # re-decide nothing. The OHLCV backfill branch is likewise
+                # unnecessary: the combined frame already carries every
+                # staged row the plan selected.
+                margin_df = archive_margin_df
+                margin_target_dates = archive_margin_dates
+                # STATED LIMITATION (user-directed 2026-12-16 wiring): the
+                # margin gap checks below are NOT archive semantics — but
+                # a liquidity_margin DEFAULTS hole (a (date, code) whose
+                # OHLCV matches the DB and which has no margin-detail CSV
+                # row — the zero-liquidity defaults upsert) is invisible
+                # to BOTH archive comparisons: the OHLCV compare sees the
+                # pair as present, the margin compare sees no source row
+                # (db-only → report-only). A plain run's gap scan heals
+                # it; an archive run cannot fully repair defaults rows —
+                # run the plain incremental (or --force) after archive if
+                # the db-only report points at such a hole.
+            else:
+                margin_avail_dates = margin_loadable_dates(
+                    disc.szse_margin_files + disc.sse_margin_files
                 )
-                if len(ohlcv_backfill) > 0:
-                    if len(combined) > 0:
-                        combined = pd.concat(
-                            [combined, ohlcv_backfill], ignore_index=True
-                        )
-                        combined["date"] = _safe_to_datetime(combined["date"])
-                        combined = combined.sort_values(
-                            ["date", "code", "close"], na_position="first"
-                        ).reset_index(drop=True)
-                        combined = combined.drop_duplicates(
-                            subset=["date", "code"], keep="last"
-                        ).reset_index(drop=True)
-                    else:
-                        combined = ohlcv_backfill
-                    n_recovered = len(ohlcv_backfill)
-                    backfill_cols = _safe_columns(ohlcv_backfill)
-                    had_close = ohlcv_backfill["close"].notna().sum() \
-                        if "close" in backfill_cols else 0
-                    had_amount = ohlcv_backfill["trading_amount"].notna().sum() \
-                        if "trading_amount" in backfill_cols else 0
-                    logger.info(f"    [MARGIN-BACKFILL] Recovered {n_recovered:,} rows "
-                          f"({had_close:,} with OHLCV close, {had_amount:,} "
-                          f"with trading_amount). "
-                          f"Combined now has {len(combined):,} rows.")
+                if forced is not None:
+                    # --date: the gap checks below scan margin_available_dates and
+                    # UNION their findings into the target set — left unrestricted
+                    # they would pull historical repair dates into a single-date
+                    # run. Restrict the check window to the forced date;
+                    # missing_dates already guarantees the date is targeted.
+                    margin_avail_dates &= missing_dates
+                mg = await self.margin_gaps.detect_margin_gaps(
+                    margin_avail_dates, missing_dates, code_filter, args.force,
+                    disc.szse_margin_files, disc.sse_margin_files,
+                )
+                margin_target_dates = mg.target_dates
+
+                # Re-read OHLCV source CSVs ONLY for dates where stock_identity has
+                # a row but liquidity_margin has none (partial exports). The
+                # independent margin pass covers every other case: zero-liquidity
+                # dates get their rows from margin-only upserts with trading
+                # defaults, so reading snapshots for them is pure waste.
+                needs_ohlcv_backfill = bool(mg.missing_liq_dates)
+                if needs_ohlcv_backfill and margin_target_dates:
+                    logger.info(f"\n    [MARGIN-BACKFILL] Loading OHLCV source CSVs for "
+                          f"{len(mg.missing_liq_dates)} dates missing from "
+                          f"liquidity_margin …")
+                    # Reuse the discovery result: already date-ranged AND pruned to
+                    # the --code exchange scope (if set) by the exchange-dir rule.
+                    all_source_files = disc.all_files
+                    backfill_file_pairs: list[tuple] = []
+                    for path, market, _suffix in all_source_files:
+                        for _dir, _pat, prefix, _mkt, _sfx in SOURCE_FILE_SETS:
+                            ymd = ymd_from_filename(path, prefix)
+                            if ymd:
+                                d = ymd_to_date(ymd)
+                                if d and d in margin_target_dates:
+                                    backfill_file_pairs.append((path, market))
+                                    break
+                    logger.info(f"    → {len(backfill_file_pairs)} source CSV files to read "
+                          f"for margin backfill")
+                    ohlcv_backfill = build_missing_rows(
+                        backfill_file_pairs, verbose=True, code=code_filter,
+                    )
+                    if len(ohlcv_backfill) > 0:
+                        if len(combined) > 0:
+                            combined = pd.concat(
+                                [combined, ohlcv_backfill], ignore_index=True
+                            )
+                            combined["date"] = _safe_to_datetime(combined["date"])
+                            combined = combined.sort_values(
+                                ["date", "code", "close"], na_position="first"
+                            ).reset_index(drop=True)
+                            combined = combined.drop_duplicates(
+                                subset=["date", "code"], keep="last"
+                            ).reset_index(drop=True)
+                        else:
+                            combined = ohlcv_backfill
+                        n_recovered = len(ohlcv_backfill)
+                        backfill_cols = _safe_columns(ohlcv_backfill)
+                        had_close = ohlcv_backfill["close"].notna().sum() \
+                            if "close" in backfill_cols else 0
+                        had_amount = ohlcv_backfill["trading_amount"].notna().sum() \
+                            if "trading_amount" in backfill_cols else 0
+                        logger.info(f"    [MARGIN-BACKFILL] Recovered {n_recovered:,} rows "
+                              f"({had_close:,} with OHLCV close, {had_amount:,} "
+                              f"with trading_amount). "
+                              f"Combined now has {len(combined):,} rows.")
 
             if len(combined) == 0 and not margin_target_dates:
                 logger.info("    [INFO] No new rows to insert")
@@ -407,7 +540,9 @@ class StockPipeline:
                 print_wall_time(t0)
                 return
 
-            if margin_target_dates:
+            if args.archive:
+                pass  # margin_df came pair-filtered from the archive plan
+            elif margin_target_dates:
                 logger.info(f"\n    Loading stock margin from SZSE + SSE detail CSVs "
                       f"({len(margin_target_dates)} target dates) …")
                 if args.force:
@@ -476,6 +611,8 @@ class StockPipeline:
                 await self._run_tech_stats_step(conn, args, code_filter, forced)
                 print_wall_time(t0)
                 return
+
+            archive_tech_arg = archive_tech_dates if args.archive else None
 
             rows = None
             if combined_db is not None and len(combined_db) > 0:
@@ -577,7 +714,8 @@ class StockPipeline:
             # ------------------------------------------------------------------
             # 5. Compute tech stats (MA/EMA) for all stocks
             # ------------------------------------------------------------------
-            await self._run_tech_stats_step(conn, args, code_filter, forced)
+            await self._run_tech_stats_step(conn, args, code_filter, forced,
+                                            archive_dates=archive_tech_arg)
 
             # ------------------------------------------------------------------
             # 6. Refresh the stock board slice (stats.sec_board_map)

@@ -47,9 +47,11 @@ HUATAI_COMP_DIR    = os.path.join(PROJECT_ROOT, "temps", "huatai_etf_composition
 HUATAI_NAV_DIR     = os.path.join(PROJECT_ROOT, "temps", "huatai_pb_nav")
 # E Fund fund-site NAV CSVs — full-history archives for the curated
 # active-ETF registry (efunds_nav_archive_<code>.csv,
-# downloads.etf.efunds.archive) + daily all-funds snapshots
-# (efunds_nav_trend_<date>.csv, downloads.etf.efunds.trend); the
-# archives are consumed by builds.etf.feeder_nav's listed backfill
+# downloads.etf.efunds.archive); the archives are consumed by
+# builds.etf.feeder_nav's listed backfill. (The daily all-funds trend
+# snapshot downloads.etf.efunds.trend was REMOVED 2026-12-14 — no build
+# ever read efunds_nav_trend_<date>.csv; the accumulated files stay on
+# disk as the registry curation's reference.)
 EFUNDS_NAV_DIR     = os.path.join(PROJECT_ROOT, "temps", "efunds_nav")
 
 # Index composition CSVs
@@ -63,6 +65,14 @@ CNINDEX_DIR        = os.path.join(PROJECT_ROOT, "temps", "cnindex_archive")
 # SHIBOR + China bond yield curve (debt/bond builds)
 SHIBOR_DIR         = os.path.join(PROJECT_ROOT, "temps", "shibor")
 CHINABOND_DIR      = os.path.join(PROJECT_ROOT, "temps", "chinabond")
+
+# OTC fund NAV csvs (per-fund fund_nav_<code>.csv + the fund_nav_universe_
+# date registry) — downloads.fund.eastmoney.nav's output dir
+# (resolve_out_dir("", "fund_nav", out_root) → temps/fund_nav, mkdir on
+# demand); loaded by builds.fund into stats.fund_nav. 2026-12-16: the
+# constant was referenced by builds.fund but never defined here (a broken
+# import) — added at the downloader's own path.
+FUND_NAV_DIR       = os.path.join(PROJECT_ROOT, "temps", "fund_nav")
 
 # SZSE options source dir (same as szse_trend for trend CSVs)
 SZSE_OPTION_DIR    = SZSE_TREND_DIR

@@ -1,0 +1,15 @@
+{
+  "service": "analysis.analysis_signals.trend_regimes",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "daily",
+  "start_time": "21:00",
+  "dependent_prev_task": [],
+  "priority": 70,
+  "schedule": "every A-share trading date in the 21:00 nightly chain — starts freely (no dependency: the service reads no table, pure writer) (analysis_daily step 30)",
+  "notes": "The RULE DOCUMENTS behind the Analysis Signals 'Trends & Regimes' page (GET /api/analysis/signals/trend-regimes/{rules,series}; 2026-12-14, user-directed 'in analysis signal add a new card metadata, which is to describe the day signal meta ... both have existing data in DB, import them as the underlying to display, no duplicate computation, but need to write rules (reference valuation rules)'; the tier renamed from 'metadata' 2026-12-16). analysis_signals.trend_regimes_rules — one GENERAL rule row (code '*') per (sec_type, trend_regime_type, trend_regime_sub_type), the valuation rules' shape (rule_entry + a JSON document + params {}): the document names the rule's UNDERLYING (the EXISTING store the page displays, imported never recomputed), the day STATES it takes (one {code, label, meaning} per static.label_dim state) and how the rule is read. Trend-regime types (static.label_dim 'trend_regime_type'): 0 trend_regimes = the (trend, regime) day context every signal rule cell splits on — sub types 0 trend (analysis.trend_days.trend: top / bottom / rise / fall / unknown, written by analysis.analysis_signals) and 1 regime (stats.market_regimes.regime: calm / hot / panic / quiet with the vol_z / amt_z evidence, written by builds.market_regimes); 1 ma_chain_alignment = sub type 2 alignment (analysis.mov_ave_spreads_detail.alignment_state: bearish / mixed / bullish with its 0..5 score, written by analysis.mov_ave_spread). THE DATA IS IMPORTED, NEVER RECOMPUTED: this tier owns NO substrate table, fetches no frame and computes nothing (GPU-less run) — the page reads the owning pipelines' tables through the API's sql views, so this step writes ONLY the rule documents and is not a data dependency of the page (a security's day states exist as soon as their owning pipeline wrote them). Scopes: index / etf / stock carry all three rules; the industry scope carries regime + alignment (analysis.trend_days holds no industry rows — the registry states the per-scope sub types and the reconcile purge drops any general row the registry no longer carries). No code scope applies (general documents); --sec-type narrows the run to one scope's rule rows; --force changes nothing (the rules step is already a full idempotent rewrite on every run — there is no dated data to rebuild). No daily data check of its own: the rule table is a pure function of the registry (a run either writes its rows or exits non-normal).",
+  "source_ref": "scripts/orchestration/analysis_daily.json",
+  "updated_at": "2026-12-14T10:51:53.031109+00:00"
+}

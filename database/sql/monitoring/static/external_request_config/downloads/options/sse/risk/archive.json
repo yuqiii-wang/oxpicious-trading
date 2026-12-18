@@ -1,0 +1,26 @@
+[
+  {
+    "service": "downloads.options.sse.risk.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 5,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 60,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "download": "https://query.sse.com.cn/derivative/downloadRisk.do",
+      "referer": "https://www.sse.com.cn/assortment/options/risk/"
+    },
+    "notes": "SSE options risk trend/archive split (2026-12-15): the once archive's own pacing row — mirrors downloads.options.sse.risk (same downloadRisk endpoint); the archive passes this row's base sleep into the reused daily cycle (its jitter/timeouts stay the daily's row — same host, same toggles).",
+    "source_ref": "downloads/options/sse/risk/archive.py",
+    "updated_at": "2026-12-15T00:00:00.000000+00:00"
+  }
+]

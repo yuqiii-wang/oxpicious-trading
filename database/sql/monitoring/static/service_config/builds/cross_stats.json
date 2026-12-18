@@ -7,11 +7,12 @@
   "freq": "daily",
   "start_time": "21:00",
   "dependent_prev_task": [
-    "downloads_daily"
+    "builds.index",
+    "builds.stock"
   ],
   "priority": 70,
-  "schedule": "every A-share trading date, after downloads_daily in the 21:00 nightly chain (builds_daily loop order)",
+  "schedule": "every A-share trading date, after builds.index (index closes/exts/composition) + builds.stock (stock basics + liquidity_margin offset legs) in the 21:00 nightly chain (builds_daily loop order)",
   "notes": "Reads stats.index_exts (builds.index exts phase); feeds analysis.market_beta' etf_contribution.",
   "source_ref": "scripts/orchestration/builds_daily.json",
-  "updated_at": "2026-12-13T03:30:07.423396+00:00"
+  "updated_at": "2026-12-14T10:49:11.864627+00:00"
 }

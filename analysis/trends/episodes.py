@@ -52,7 +52,8 @@ REENTRY_EXIT_DAYS = 5
 
 # The tail band edge for rank-ratio banding: the top RSI_TYPICAL_BAND
 # and bottom RSI_TYPICAL_BAND fractions of the code's own full-history
-# rank distribution (the mov_ave_rsi_ranks percentile axis).
+# rank distribution (the mov_ave_rsi_ranks percentile axis — the
+# trailing-1260-row / 5y lookback cap window since 2026-12-15).
 RSI_TYPICAL_BAND = 0.25
 
 

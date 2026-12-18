@@ -44,6 +44,19 @@ Pipeline (default: incremental — skip dates already in the target;
   6. Insert: force → truncate + chunked COPY; incremental → upsert the
      target dates (ON CONFLICT DO UPDATE).
   7. Register in analysis.analysis_identity.
+
+With --archive (user-directed 2026-12-16): the archive repair mode
+(_common.archive_compare) — the source-of-record dates (the DISTINCT
+dates of stats.stock_liquidity_margin, via the engine's callable
+adapter so the fetch stays a DISTINCT read; the composition snapshots
+of stats.industry_basic_stats are MEMBERSHIP, not target keys — the
+target's grain is (industry_id, date)) are compared against
+analysis.margin_industry_stock_composition over the FULL history and
+exactly the missing dates are computed and upserted; the
+trailing-rewrite window (the T+1 CSV staleness hedge) is dropped in
+this mode; rows stored on dates the source no longer holds are
+reported (db-only), never deleted. Mutually exclusive with
+--force / --date.
 """
 from __future__ import annotations
 
@@ -117,11 +130,14 @@ class MarginsIndustryStockComposition(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
 
     def header_fields(self) -> dict:
         return {
             "index_table": TABLE,
             "mode": "FORCE (full recompute)" if self.args.force
+                    else "archive (full source-vs-DB comparison)"
+                    if self.args.archive
                     else "incremental (missing dates + trailing rewrite)",
         }
 
@@ -141,6 +157,51 @@ class MarginsIndustryStockComposition(DataAnalysis):
         if force:
             logger.info("\n[1/4] FORCE mode — all dates (truncate-then-"
                   "recompute).")
+        elif self.args.archive:
+            # --archive (user-directed 2026-12-16): the FULL source-vs-DB
+            # comparison via the engine — the source-of-record dates
+            # (DISTINCT dates of stats.stock_liquidity_margin, wrapped as
+            # the task's own loader so the fetch stays a DISTINCT read —
+            # the raw table holds ~10M member rows for ~1.5k dates) vs
+            # analysis.margin_industry_stock_composition over the whole
+            # history. The composition snapshots are membership, not
+            # target keys (the target's grain is (industry_id, date)).
+            # db-only rows are REPORTED by the plan summary, never
+            # deleted; exactly the missing dates are computed (no
+            # trailing-rewrite hedge — the upsert never purges).
+            import pandas as _pd
+            from _common.archive_compare import (
+                ArchiveComparison,
+                CallableSourceAdapter,
+            )
+
+            async def _source_dates() -> _pd.DataFrame:
+                rows = await read_conn.fetch(
+                    f"SELECT DISTINCT date FROM {SRC_TABLE} "
+                    "WHERE date IS NOT NULL")
+                return _pd.DataFrame(
+                    {"date": [r["date"] for r in rows]})
+
+            logger.info("\n[1/4] [archive] comparing %s dates vs %s over "
+                        "the FULL history...", SRC_TABLE, TABLE)
+            comparison = ArchiveComparison(
+                source=CallableSourceAdapter(
+                    _source_dates, ("date",),
+                    label=f"distinct dates of {SRC_TABLE}",
+                ),
+                target_table=TABLE,
+                conn=conn,
+                logger=logger,
+            )
+            plan = await comparison.run()
+            if plan.is_noop:
+                logger.info(
+                    "    -> archive plan is a no-op; nothing to do.")
+                return
+            target_dates = set(plan.recompute_dates)
+            logger.info("[1/4] %d archive recompute date(s): %s .. %s",
+                        len(target_dates), min(target_dates),
+                        max(target_dates))
         else:
             missing = await find_missing_analysis_dates(
                 conn, TABLE, [SRC_TABLE],

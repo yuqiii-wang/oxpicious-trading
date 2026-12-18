@@ -52,6 +52,31 @@ from llm_agents.online_search_summary.core.prompts import (
 logger = logging.getLogger(__name__)
 
 
+def _record_exhaustion_caution(op: str, source: str, error: Exception,
+                               fallback: Optional[str]) -> None:
+    """A balance-exhausted flip is a MUST-HUMAN-CHECK caution (critical).
+
+    The source's account balance / resource packs ran out mid-op — no
+    code path recovers that, the op only continues because a DIFFERENT
+    source/provider took over (the per-op fallback chains). The escalation
+    to critical lives in caution_log's record_service_error (the text
+    carries the 1113/balance signatures); this wrapper only keeps the
+    flip fire-and-forget — a caution write must never kill the flow.
+    """
+    try:
+        from _common.caution_log import record_service_error
+        record_service_error(
+            f"{source} {op} source exhausted ({error}) — the account "
+            "balance / resource packs need a human top-up"
+            + (f"; {op} fell back to {fallback}" if fallback else ""),
+            dedupe_key=f"balance-exhausted:{source}:{op}",
+            detail={"op": op, "source": source, "fallback": fallback,
+                    "error": str(error)},
+        )
+    except Exception:  # noqa: BLE001 — a caution must never raise
+        pass
+
+
 class BaseOnlineSearchProvider(BaseLlmProvider):
     """Abstract online-search(+summary) provider.
 
@@ -248,6 +273,8 @@ class BaseOnlineSearchProvider(BaseLlmProvider):
             if delegate is None or not is_balance_exhausted(e):
                 raise
             self.BALANCE_EXHAUSTED.add(e.provider or self.name)
+            _record_exhaustion_caution("chat", e.provider or self.name, e,
+                                       delegate.name)
             logger.warning("    [%s] chat balance exhausted (%s) — chat "
                            "falls back to %s for the rest of this process",
                            self.name, e, delegate.name)
@@ -274,6 +301,8 @@ class BaseOnlineSearchProvider(BaseLlmProvider):
             if not is_balance_exhausted(e):
                 raise
             self.BALANCE_EXHAUSTED.add(e.provider or self.name)
+            _record_exhaustion_caution("summarize", e.provider or self.name,
+                                       e, None)
             logger.warning("    [%s] coupled summarize exhausted (%s) — "
                            "recomposing from the independent search + chat "
                            "chains", self.name, e)
@@ -307,6 +336,8 @@ class BaseOnlineSearchProvider(BaseLlmProvider):
             if fb is None or not is_balance_exhausted(e):
                 raise
             self.SEARCH_BALANCE_EXHAUSTED.add(e.provider or self.name)
+            _record_exhaustion_caution("search", e.provider or self.name, e,
+                                       fb.name)
             logger.warning("    [%s] search balance exhausted (%s) — "
                            "search falls back to %s (different source) for "
                            "the rest of this process", self.name, e,

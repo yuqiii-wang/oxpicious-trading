@@ -32,14 +32,28 @@ lands its whole history, a late-landing bar lands with the next pass.
 identity-table calendar.) --force deletes the rows the run rebuilds
 (the sec_type for the universe scope, the scoped codes for a narrowed
 run) and regenerates.
+
+With --archive (user-directed 2026-12-16): the archive repair mode
+(_common.archive_compare) — the sec_type's bars table (the
+source-of-record this panel computes from) is compared against
+analysis.volatility over the FULL history, key (date, code), and
+exactly the missing keys are computed and upserted; rows present in
+the target but absent from the bars table are reported (db-only),
+never deleted. The trailing rolling windows make one missing bar
+contaminate every later row's windows, so each affected code is
+recomputed FROM its earliest affected date onward — derived as a
+regular IncrementalPlan, the planner's purge path untouched.
+Mutually exclusive with --force / --date.
 """
 from _common.data_pipeline import bootstrap_runtime
 
 bootstrap_runtime()
 
+import datetime
 import time
 
 from _common.code_scope import CodeScope
+from _common.df_utils import to_py_dates
 from _common.labels import SEC_TYPE_CODE
 from _common.log_setup import setup_logging
 
@@ -63,6 +77,27 @@ from analysis.volatility.incremental import (
 )
 
 logger = setup_logging("volatility")
+
+
+def _archive_incremental_plan(recompute_frame) -> IncrementalPlan:
+    """The archive comparison's (date, code) recompute keys, re-expressed
+    as the planner's own per-code IncrementalPlan: each affected code's
+    built-through = the day BEFORE its earliest affected date and its
+    behind-date = its latest affected one, so IncrementalPlanner.mask
+    writes every row of the code from the earliest affected date onward
+    (the trailing rolling windows make later rows stale too) and nothing
+    before it. One whole-frame grouped pass + a host walk over the small
+    per-code result (cudf-dtypes)."""
+    rng = (recompute_frame.groupby("code")["date"].agg(["min", "max"])
+           .reset_index())
+    rng = to_py_dates(rng, ["min", "max"])
+    built_through: dict[str, datetime.date] = {}
+    behind: dict[str, datetime.date] = {}
+    for rec in rng.to_dict(orient="records"):
+        built_through[rec["code"]] = rec["min"] - datetime.timedelta(days=1)
+        behind[rec["code"]] = rec["max"]
+    return IncrementalPlan(
+        built_through=built_through, behind=behind, rewrite=frozenset())
 
 
 TABLE = "analysis.volatility"
@@ -91,6 +126,7 @@ class VolatilityAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
         self.add_sec_type_arg(parser, choices=tuple(config.SEC_TYPE_SOURCES))
         self.add_code_arg(parser)
         CodeScope.add_arg(parser)
@@ -110,6 +146,8 @@ class VolatilityAnalysis(DataAnalysis):
             "scope": scope,
             "mode": ("FORCE (scoped delete + full recompute)"
                      if self.args.force
+                     else "archive (full source-vs-DB comparison)"
+                     if self.args.archive
                      else "incremental (per-code missing rows only)"),
         }
 
@@ -172,6 +210,45 @@ class VolatilityAnalysis(DataAnalysis):
                 sec_code, narrowed=bool(single_code) or self.scope.is_narrowed)
             logger.info("[%s] force: deleted %s row(s) of the run's scope.",
                         tag, f"{n_del:,}")
+        elif self.args.archive:
+            # --archive (user-directed 2026-12-16): the FULL source-vs-DB
+            # comparison replaces the planner's frontier diff — the
+            # sec_type's bars table (the source-of-record this panel
+            # computes from) vs analysis.volatility over the whole
+            # history, key (date, code); db-only rows are REPORTED by the
+            # plan summary, never deleted, and the planner's purge path
+            # stays untouched. The plan's recompute pairs are re-expressed
+            # as a regular IncrementalPlan (per-code earliest affected
+            # date → onward — the trailing-window rule) so the rest of
+            # the run flows unchanged. The scope narrows the comparison:
+            # the bars fetch binds the run's resolved codes (the target
+            # view has no sec_type arg — the sec_types' code namespaces
+            # are disjoint, and only index is enabled for now).
+            from _common.archive_compare import (
+                ArchiveComparison,
+                DbSourceAdapter,
+            )
+
+            logger.info(
+                "[%s] [archive] comparing %s vs %s over the FULL "
+                "history...", tag, sources.spec.bars_table, TABLE)
+            comparison = ArchiveComparison(
+                source=DbSourceAdapter(
+                    sources.spec.bars_table, ("date", "code"),
+                    read_conn=self.read_conn,
+                ),
+                target_table=TABLE,
+                conn=self.conn,
+                scope_values=codes,
+                logger=logger,
+            )
+            archive_plan = await comparison.run()
+            if archive_plan.is_noop:
+                logger.info(
+                    "[%s] archive plan is a no-op; nothing to do.", tag)
+                return 0
+            plan = _archive_incremental_plan(comparison.recompute_frame)
+            logger.info("[%s] %s", tag, plan.summary())
         elif not single_code:
             plan = await planner.plan(sec_code)
             if plan.is_noop:

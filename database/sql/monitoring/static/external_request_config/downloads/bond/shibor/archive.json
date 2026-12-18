@@ -1,0 +1,36 @@
+[
+  {
+    "service": "downloads.bond.shibor.archive",
+    "request_type": "default",
+    "resource_type": 0,
+    "sleep_sec": 5,
+    "sleep_jitter": 0.5,
+    "poll_interval_sec": null,
+    "max_retries": null,
+    "retry_backoff_sec": null,
+    "timeout_connect_sec": 15,
+    "timeout_read_sec": 120,
+    "rotate_browser_profile": true,
+    "add_random_param": true,
+    "enable_host_tracking": true,
+    "host_block_cooldown_sec": null,
+    "settle_sleep_sec": null,
+    "urls": {
+      "site": "https://www.shibor.sh.cn",
+      "check_shibor_his": "https://www.shibor.sh.cn/ags/ms/cm-u-bk-shibor/ShiborHis",
+      "xlsx_shibor_his": "https://www.shibor.sh.cn/dqs/rest/cm-u-bk-shibor/ShiborHisExcel",
+      "check_shibor_pri": "https://www.shibor.sh.cn/ags/ms/cm-u-bk-shibor/ShiborPriHis",
+      "xlsx_shibor_pri": "https://www.shibor.sh.cn/dqs/rest/cm-u-bk-shibor/ShiborPriHisExcel",
+      "pnl_bk": "https://www.shibor.sh.cn/r/cms/www/chinamoney/data//shibor/shibor-pnl-bk.json",
+      "check_shibor_mn": "https://www.shibor.sh.cn/ags/ms/cm-u-bk-shibor/ShiborMnHis",
+      "xlsx_shibor_mn": "https://www.shibor.sh.cn/dqs/rest/cm-u-bk-shibor/ShiborMnHisExcel",
+      "cfg_shibor_mn": "https://www.shibor.sh.cn/ags/ms/cm-u-bk-shibor/ShiborMnHisCFG",
+      "check_lpr_his": "https://www.shibor.sh.cn/ags/ms/cm-u-bk-currency/LprHis",
+      "xlsx_lpr_his": "https://www.shibor.sh.cn/dqs/rest/cm-u-bk-currency/LprHisExcel",
+      "referer_dataservices": "https://www.shibor.sh.cn/shibor/dataservices/"
+    },
+    "notes": "SHIBOR trend/archive split (2026-12-15): the once archive's own pacing row — mirrors downloads.bond.shibor (same shibor.sh.cn hosts); closed-year chunks cost ~1 request per data type, so the deep-history grind is light.",
+    "source_ref": "downloads/bond/shibor/archive.py",
+    "updated_at": "2026-12-15T00:00:00.000000+00:00"
+  }
+]

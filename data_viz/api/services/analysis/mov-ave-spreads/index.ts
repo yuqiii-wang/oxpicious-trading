@@ -13,7 +13,7 @@
  *   roof-floor.ts    "rfest" + "rfaudit" extras groups
  *   money-flow.ts    the "money_flow" extras group (VWAP / MFI / CMF / A-D
  *                    series + the per-family availability verdict)
- *   regimes.ts       getMarketRegimeSpans
+ *   regimes.ts       getMarketRegimeSpans + getMarketRegimeWaitAudit
  *   themes.ts        the two ThemeSelector trees
  */
 export { listMovAveSpreadCodes } from "./codes.js";
@@ -25,7 +25,10 @@ export {
 } from "./chart.js";
 export { getMovAveSpreadChartExtras, getMovAveSpreadRsiPeriods } from "./extras.js";
 export { getMovAveSpreadMoneyFlow } from "./money-flow.js";
-export { getMarketRegimeSpans } from "./regimes.js";
+export {
+  getMarketRegimeSpans,
+  getMarketRegimeWaitAudit,
+} from "./regimes.js";
 export {
   listMovAveSpreadThemes,
   listMovAveSpreadStrategyThemes,

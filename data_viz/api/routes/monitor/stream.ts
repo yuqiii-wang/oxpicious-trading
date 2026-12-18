@@ -8,9 +8,7 @@
 
 import { Router, type Request, type Response } from "express";
 import { wrapAsync } from "../../lib/http.js";
-import {
-  getReadPool,
-} from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView } from "@api/lib/sql-views";
 import {
   maxParallelFor,
@@ -382,7 +380,11 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
   // read: a killed child's run must not keep reading `running` on its
   // (already stopped) row. Throttled + best effort (see _shared.ts).
   await reapDeadLedgerRuns();
-  const pool = getReadPool();
+  // The liveness reads ride the LAG-GATED routed read (db.service query()):
+  // during a replica WAL-replay burst (a --force rebuild streaming GBs of
+  // WAL) the raw replica pool would serve minutes-old heartbeats and the
+  // page would show every healthy service stale/down — the probe routes
+  // the reads to the primary while the backlog exceeds 64 MB.
   const beatsView = renderSqlView("data_viz/api/routes/monitor/stream_heartbeats");
   const restartsView = renderSqlView(
     "data_viz/api/routes/monitor/stream_watchdog_restarts",
@@ -390,14 +392,14 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
   const counts24hView = renderSqlView(
     "data_viz/api/routes/monitor/stream_restarts_24h",
   );
-  const beats = await pool.query<BeatRow>(beatsView.sql, beatsView.params);
+  const beats = await query<BeatRow>(beatsView.sql, beatsView.params);
   // The watchdog restart trail, merged into service_audit: the dead
   // life's row closed with a 'watchdog restart: …' exit_reason.
-  const restarts = await pool.query<RestartRow>(
+  const restarts = await query<RestartRow>(
     restartsView.sql,
     restartsView.params,
   );
-  const counts = await pool.query<{ service: string; restarts_24h: string }>(
+  const counts = await query<{ service: string; restarts_24h: string }>(
     counts24hView.sql,
     counts24hView.params,
   );
@@ -413,7 +415,7 @@ router.get("/stream", wrapAsync(async (_req: Request, res: Response) => {
   const hostView = renderSqlView("data_viz/api/routes/monitor/host_resource", {
     host_reporter: HOST_REPORTER_SERVICE,
   });
-  const hostRows = await pool.query<HostSampleRow>(hostView.sql, hostView.params);
+  const hostRows = await query<HostSampleRow>(hostView.sql, hostView.params);
   const reporter = hostRows.rows[0];
   const reporterAgeMs = reporter ? Date.now() - reporter.beat_at.getTime() : Infinity;
   const parsedHost =

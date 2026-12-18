@@ -27,4 +27,10 @@
     FROM analysis.mov_ave_spreads_roof_floor_rebounds r
     WHERE r.sec_type = {{sec_type}}
       AND r.code = ANY({{codes}}::text[])
+      -- the 5y lookback cap (2026-12-15): the audit cohort pools the
+      -- events of the trailing 5y of the code's own latest event
+      AND r.event_date >= (SELECT max(r2.event_date) - interval '5 years'
+                           FROM analysis.mov_ave_spreads_roof_floor_rebounds r2
+                           WHERE r2.sec_type = {{sec_type}}
+                             AND r2.code = r.code)
     ORDER BY r.event_date

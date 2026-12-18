@@ -35,6 +35,7 @@ import {
   fetchStockThemes,
   fetchStockStrategyThemes,
   invalidateCacheForPrefix,
+  selectionToStrategyName,
   singletonRunTag,
   singletonTrainTag,
   formatFetchError,
@@ -53,6 +54,7 @@ import {
 import { ChipRow } from "@/shared/components/sec-classification/ChipRow";
 import { useChartData } from "@/shared/charts/base-chart";
 import type { CodeTrendSecType } from "@/ui/OhlcChart";
+import { familiesOfStrategyName } from "@/shared/components/kernel-weights/kernels";
 import {
   SummaryChip,
   DecisionTable,
@@ -62,6 +64,7 @@ import {
 import {
   useStrategyData,
   useProcessStatusPoll,
+  KernelChips,
   RunControls,
   SingletonStrategyCodeTrendChart,
   DebtStrategyChart,
@@ -472,6 +475,15 @@ export default function SingletonStrategyPage() {
       ? "Important stocks only (rank 0–1: mega-heavyweights, CSI 300 & STAR 50). Non-important stocks are disabled in the nav and rejected server-side."
       : "Select a security to view its code trend with the strategy's B/S decision markers layered on. Click a decision row below to spotlight its marker; Train Model trains the convolution kernels and runs the code trend with the finished model config, while Refresh runs an incremental update.";
 
+  // The kernels line reads the DISPLAYED run's own kernel block (the
+  // run-history selector's pick, not the next run's config). Oracle is a
+  // binary run — it has no kernels.
+  const kernelFamilies = useMemo(
+    () => familiesOfStrategyName(selectionToStrategyName(effectiveSelection, faultTolerance)),
+    [effectiveSelection, faultTolerance],
+  );
+  const showKernelChips = mode !== "oracle" && kernelFamilies.length > 0;
+
   return (
     <SecNavShell
       nav={nav}
@@ -524,10 +536,10 @@ export default function SingletonStrategyPage() {
             {!loading && backtest && backtest.decisions.length > 0 && (
               <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
                 <SummaryChip
-                  label="Total Return"
-                  value={`${backtest.summary.total_return_pct >= 0 ? "+" : ""}${backtest.summary.total_return_pct}%`}
+                  label="Annualized Return"
+                  value={`${backtest.summary.annualized_return_pct >= 0 ? "+" : ""}${backtest.summary.annualized_return_pct}%`}
                   color={
-                    backtest.summary.total_return_pct >= 0 ? "success" : "error"
+                    backtest.summary.annualized_return_pct >= 0 ? "success" : "error"
                   }
                 />
                 <SummaryChip
@@ -546,11 +558,11 @@ export default function SingletonStrategyPage() {
                   value={`${backtest.summary.final_cash >= 0 ? "+" : ""}${backtest.summary.final_cash.toLocaleString()}`}
                   color={backtest.summary.final_cash >= 0 ? "success" : "error"}
                 />
-                <SummaryChip
-                  label="Buy Cost"
-                  value={backtest.summary.total_buy_cost.toLocaleString()}
-                />
               </Box>
+            )}
+
+            {!loading && backtest && showKernelChips && (
+              <KernelChips params={backtest.params} families={kernelFamilies} secType={secType} />
             )}
 
             {!loading &&
@@ -601,6 +613,8 @@ export default function SingletonStrategyPage() {
                 windowInfo={visibleRange ?? undefined}
                 selectedDecisionNo={selectedDecisionNo}
                 onSelectDecision={handleSelectDecision}
+                ohlc={secType !== "debt" ? backtest.ohlc : undefined}
+                params={backtest.params}
               />
             )}
           </Stack>

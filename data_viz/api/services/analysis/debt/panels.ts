@@ -83,8 +83,9 @@ type DbRow = QueryResultRow & Record<string, unknown>;
 
 /** The Debt period counter's window registry (analysis.debt_rsi_ranks
  *  columns — the SHORT-TERM SIGNAL RULE's Wilder RSI-of-the-yield
- *  windows, primary first). */
-const DEBT_RSI_PERIOD_WINDOWS: readonly number[] = [30, 25, 6];
+ *  windows, primary first; 60 + 90 the LONG windows of the 2026-12-16
+ *  debt-window study). */
+const DEBT_RSI_PERIOD_WINDOWS: readonly number[] = [30, 25, 6, 60, 90];
 
 /** The full numeric payload of each date-keyed series, in the UI's
  *  reading order — the row mappers walk these so the DB column list and
@@ -126,7 +127,7 @@ const STOCK_BOND_SEESAW_COLUMNS = [
   "ret_pct", "dy_1y_bp", "dy_5y_bp", "dy_10y_bp", "dy_30y_bp",
   ...SEESAW_TENORS.flatMap((t) =>
     SEESAW_WINDOWS.flatMap((w) => [`corr_${t}_${w}`, `beta_${t}_${w}`])),
-  ...SEESAW_TENORS.map((t) => `exp_corr_${t}`),
+  ...SEESAW_TENORS.map((t) => `corr_${t}_1260`),
   ...SEESAW_TENORS.map((t) => `ytd_corr_${t}`),
 ] as const;
 
@@ -499,9 +500,36 @@ const RF_RULE_FIELDS = [
   "yrsi_6",
   "yrsi_bar_6",
   "recent_high_6",
+  // The LONG RSI windows + the MA TREND block (2026-12-16, the
+  // debt-window study).
+  "yrsi_60",
+  "yrsi_bar_60",
+  "recent_high_60",
+  "yrsi_90",
+  "yrsi_bar_90",
+  "recent_high_90",
+  "yma_20",
+  "yma_state_20",
+  "yma_cross_up_20",
+  "yma_cross_dn_20",
+  "yma_60",
+  "yma_state_60",
+  "yma_cross_up_60",
+  "yma_cross_dn_60",
+  "yma_120",
+  "yma_state_120",
+  "yma_cross_up_120",
+  "yma_cross_dn_120",
+  "ma_align_score",
+  "ma_stack_ent",
+  "ma_stack_exit",
+  "ma_bear_stack_ent",
+  "ma_bear_stack_exit",
   "rank_yrsi_30",
   "rank_yrsi_25",
   "rank_yrsi_6",
+  "rank_yrsi_60",
+  "rank_yrsi_90",
   "in_high_streak",
 ] as const;
 

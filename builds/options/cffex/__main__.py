@@ -31,6 +31,16 @@ missing-date skip — the date is always (re)processed and rows already in the
 DB are refreshed through the ON CONFLICT upsert write path (no truncation,
 no deletes). Mutually exclusive with --force.
 
+With --archive: the archive repair mode (_common.archive_compare) — the
+staged cffex_archive/ + cffex_options_trend/ + cffex_trend/ *_options.csv
+source-of-record is compared against stats.options_settlement over the
+FULL history (not just the newest dates), exchange-scoped, and exactly
+the recomputed dates are rebuilt into all 7 tables through the normal
+upsert path (the underlying-close refresh rides along — its
+underlying_close/moneyness legs are derived and never value-compared).
+Mutually exclusive with --force / --date. See the --archive branch in
+run() for the per-table comparison mapping.
+
 Usage:
   python -m builds.options.cffex
   python -m builds.options.cffex --start-date 2026-07-01 --end-date 2026-07-31
@@ -83,6 +93,7 @@ from builds.options.cffex.paths import (
     ymd_from_options_filename,
 )
 from builds.options.cffex.loader import (
+    _read_one_csv,
     build_options_df,
     filter_files_by_dates,
     ymd_to_date,
@@ -95,6 +106,54 @@ logger = setup_logging("cffex")
 # Underlying index codes for CFFEX options (same as futures mapping)
 # IO→000300, HO→000016, MO→000852, CO→000905
 _INDEX_UNDERLYING_CODES = [code for code, _ in PRODUCT_UNDERLYING.values()]
+
+
+def _cffex_archive_source_frame(files, code_filter: str | None = None):
+    """Full-history RAW source frame for the --archive comparison.
+
+    The loader's own per-file reader (_read_one_csv — COL_MAP rename,
+    empty-contract-code drop) over every discovered *_options.csv, each
+    stamped with its filename date, minus the derived legs (contract
+    parsing, greeks, ratios — build_options_df recomputes those per
+    build date and the comparison never reads them). ``code_filter``
+    (bare underlying index code) narrows the frame to that product's
+    contracts — the scope composition rule (--code narrows the
+    comparison, never the table).
+
+    Returns a frame with (date, exchange, contract_code) +
+    prev_settle/close/settle — empty when no file parses.
+    """
+    import numpy as np
+    import pandas as pd
+
+    frames = []
+    for filepath in files:
+        ymd = ymd_from_options_filename(filepath)
+        if not ymd:
+            continue
+        trade_date = ymd_to_date(ymd)
+        if trade_date is None:
+            continue
+        df = _read_one_csv(filepath)
+        if df is None or df.empty:
+            continue
+        # numpy datetime64[ns] broadcast — the loader's own convention
+        df["date"] = np.datetime64(trade_date, "ns")
+        frames.append(df)
+    if not frames:
+        return pd.DataFrame()
+    out = pd.concat(frames, ignore_index=True)
+    if code_filter:
+        products = tuple(
+            product for product, (code, _name) in PRODUCT_UNDERLYING.items()
+            if code == code_filter
+        )
+        if products:
+            out = out[out["contract_code"].str.startswith(products)]
+        else:
+            out = out.iloc[0:0]
+    out["exchange"] = "CFFEX"
+    return out
 
 
 class CffexOptionsBuild(OptionsBuild):
@@ -110,6 +169,10 @@ class CffexOptionsBuild(OptionsBuild):
     def add_arguments(self, parser) -> None:
         self.add_date_range_args(parser)
         self.add_code_arg(parser)
+        # --archive repair mode (user-directed 2026-12-16) — the usage
+        # contract (--archive ⊕ --force/--date) is validated centrally
+        # in DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         # --date / --force are mutually exclusive; parse the forced single date.
@@ -123,6 +186,9 @@ class CffexOptionsBuild(OptionsBuild):
         # CFFEX option underlyings are bare 6-digit index codes (e.g. 000300) —
         # strip the exchange suffix normalize_code may have appended.
         self.code_filter = self.resolve_code_filter(strip_suffix=True)
+        # Set by run()'s normal mode when the underlying-close refresh joined
+        # already-built dates — switches the write to the upsert path.
+        self._spot_refresh_joined = False
 
     def header_fields(self) -> dict:
         return {
@@ -231,6 +297,52 @@ class CffexOptionsBuild(OptionsBuild):
             n = await bulk_upsert_async(conn, tbl, rows, key_columns=["date", "contract_code"])
             logger.info(f"    [DB] Upserted {n:,} rows into {tbl}")
 
+    async def _refreshable_zero_spot_dates(self, conn) -> set:
+        """Already-built CFFEX dates whose index close is COMPLETE now.
+
+        A date built before ``builds.index`` had that session's close
+        carries ``underlying_close = 0`` (the loader's fillna) — moneyness
+        0, and every underlying_close-gated consumer (the analysis skew /
+        walls / moneyness fetches) skips the date for good, since a built
+        date never re-enters the missing-date set (2026-12-14: the 19:01
+        Beijing build preceded the nightly index ingest). Candidates =
+        the 60 newest built dates holding a zero-spot settlement row
+        whose every option underlying HAS a close row now — the
+        completeness check keeps a permanently half-fed date from
+        re-arming the refresh every run.
+
+        Args:
+            conn: async DB connection.
+        """
+        rows = await conn.fetch(
+            """
+            WITH cand AS (
+                SELECT t.date,
+                       count(DISTINCT t.underlying_code) AS n_under
+                FROM stats.options_terms t
+                JOIN stats.options_settlement s
+                  ON s.date = t.date AND s.contract_code = t.contract_code
+                WHERE t.exchange = 'CFFEX'
+                  AND COALESCE(s.underlying_close, 0) = 0
+                GROUP BY t.date
+                ORDER BY t.date DESC
+                LIMIT 60
+            ), closes AS (
+                SELECT i.date, count(DISTINCT i.code) AS n_close
+                FROM stats.index_basic_stats i
+                JOIN cand c ON c.date = i.date
+                WHERE i.code = ANY($1)
+                GROUP BY i.date
+            )
+            SELECT c.date
+            FROM cand c
+            LEFT JOIN closes cl ON cl.date = c.date
+            WHERE COALESCE(cl.n_close, 0) >= c.n_under
+            """,
+            _INDEX_UNDERLYING_CODES,
+        )
+        return {r["date"] for r in rows}
+
     async def run(self) -> None:
         from _common.build_commons import (
             get_db_or_exit, truncate_table_async, forced_date_scope,
@@ -314,11 +426,96 @@ class CffexOptionsBuild(OptionsBuild):
                 # is ALWAYS (re)processed; rows already in the DB are refreshed
                 # through the ON CONFLICT upsert path in step 4 (no deletes).
                 missing_dates = forced_date_scope(available_dates, forced_date)
+            elif self.args.archive:
+                # --archive (user-directed 2026-12-16): the FULL
+                # source-vs-DB comparison decides the plan over ALL
+                # available dates. Source = the staged *_options.csv rows
+                # (_cffex_archive_source_frame — archive + options_trend +
+                # futures_trend trees); primary comparison target =
+                # stats.options_settlement. Per-table mapping of the 7
+                # options_* tables (all PK (contract_code, date), each
+                # carrying the denormalized exchange):
+                #   options_settlement — PRIMARY: keys (date, exchange,
+                #     contract_code) = the PK members + venue, value-
+                #     compared on the SOURCE-PROVIDED prev_settle/close/
+                #     settle only (pct_change is also source-provided but
+                #     stored NUMERIC(10,4) while 涨跌2 publishes finer
+                #     precision → false divergence; *_norm /
+                #     underlying_close / moneyness_ratio are derived);
+                #   options_identity / options_terms / options_strike /
+                #     options_greeks / options_volume_oi /
+                #     options_aggregate — ride the plan's recompute
+                #     dates: those dates are rebuilt through the normal
+                #     7-table split + upsert, refreshing every table.
+                # The underlying-close refresh (zero-spot healing) rides
+                # along BELOW: underlying_close/moneyness are derived
+                # from stats.index_basic_stats, invisible to the value
+                # compare, so a date whose spot landed late is re-included
+                # exactly like the normal branch does.
+                # db-only rows (stored, no staged record) are reported by
+                # the plan, never deleted; archive never purges.
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    CallableSourceAdapter,
+                )
+
+                # scope composition: --start-date/--end-date narrow the
+                # comparison to the in-range staged files (available_dates
+                # is the range-filtered, session-close-capped date set)
+                src_df = _cffex_archive_source_frame(
+                    filter_files_by_dates(all_files, available_dates),
+                    code_filter)
+                if len(src_df) == 0:
+                    logger.info("    [INFO] No CFFEX option rows parsed from the staged CSVs — nothing to compare")
+                    return
+                comparison = ArchiveComparison(
+                    source=CallableSourceAdapter(
+                        loader=lambda frame=src_df: frame,
+                        key_cols=("date", "exchange", "contract_code"),
+                        value_cols=("prev_settle", "close", "settle"),
+                        label="temps/cffex_* *_options.csv",
+                    ),
+                    target_table="stats.options_settlement",
+                    conn=conn,
+                    # 4dp storage vs the publisher's finer precision (see
+                    # the pct_change exclusion note above).
+                    atol=1e-4,
+                    logger=logger,
+                )
+                plan = await comparison.run()
+                missing_dates = set(plan.recompute_dates)
+                if not code_filter:
+                    refresh_dates = (
+                        {d for d in await self._refreshable_zero_spot_dates(conn)
+                         if d in available_dates}
+                        - missing_dates
+                    )
+                    if refresh_dates:
+                        logger.info(
+                            f"    [DB] underlying-close refresh of already-built dates "
+                            f"{sorted(refresh_dates)}"
+                        )
+                        missing_dates |= refresh_dates
             else:
                 # With --code, only that underlying's dates are checked (via
                 # options_terms) so other underlyings' loaded dates don't mask
                 # this underlying's gaps.
-                missing_dates = await self.find_missing_cffex_dates(conn, available_dates, code_filter=code_filter)
+                missing_dates = set(await self.find_missing_cffex_dates(conn, available_dates, code_filter=code_filter))
+                # Underlying-close refresh: re-include built dates whose spot
+                # never landed but whose index close is COMPLETE now — the
+                # write below takes the upsert path for them (rows exist).
+                refresh_dates = (
+                    {d for d in await self._refreshable_zero_spot_dates(conn)
+                     if d in available_dates}
+                    - missing_dates
+                ) if not code_filter else set()
+                if refresh_dates:
+                    logger.info(
+                        f"    [DB] underlying-close refresh of already-built dates "
+                        f"{sorted(refresh_dates)}"
+                    )
+                    missing_dates |= refresh_dates
+                self._spot_refresh_joined = bool(refresh_dates)
 
             logger.info(
                 f"    [DB] {len(missing_dates)} dates missing from "
@@ -394,15 +591,18 @@ class CffexOptionsBuild(OptionsBuild):
 
             # Split into the 7 options_* tables: plain COPY-insert when rows
             # are PK-checked missing dates (conflict-free), ON CONFLICT upsert
-            # in --date mode (rows may already exist → refreshed, not duplicated).
+            # when rows may already exist (--date mode, or the underlying-close
+            # refresh re-processed built dates → refreshed, not duplicated).
             from builds.options.tables import build_split_tables, insert_split_tables
 
             tables = build_split_tables(
                 options_db, underlying_target_type="INDEX", exchange="CFFEX",
             )
-            if forced_date:
-                # --date refresh: rows may already exist → ON CONFLICT upsert
-                # (plain COPY in insert_split_tables would hit PK conflicts)
+            if forced_date or self.args.archive or self._spot_refresh_joined:
+                # Refresh over existing rows → ON CONFLICT upsert (plain COPY
+                # in insert_split_tables would hit PK conflicts); --archive
+                # recomputes divergent keys that already exist — it never
+                # purges, everything rest through the upsert
                 await self.upsert_split_tables_date_mode(conn, tables)
             else:
                 await insert_split_tables(conn, tables)

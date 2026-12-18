@@ -55,10 +55,22 @@ import type {
   SecNavSecType,
   SecNavThemesSource,
 } from "@/shared/components/sec-nav";
+import type { PairNavEntry } from "@/shared/components/sec-classification/navDerived";
+import type { NavNodeGate } from "@/shared/components/sec-classification/navGate";
+import type {
+  NavItemKind,
+  NavScopeGroup,
+  NavSelection,
+} from "@/shared/components/sec-classification/navScope";
 import type { SectorNode, StrategyNode } from "@shared/types";
 
 // Identity-stable memo input (a fresh [] per render dirties the memos).
 const NO_DEBT_TENORS: readonly string[] = [];
+
+/** The broad leg's industry_id prefix in the pair seed — the 宽基/BROAD
+ *  classification families (the strategy-column broad-market sector).
+ *  Mirrors the Market Crowdedness page's pair gate. */
+const BROAD_LEG_PREFIX = "BROAD_";
 
 /**
  * The minimal structural shape the shell consumes from ANY codes endpoint —
@@ -172,6 +184,60 @@ export interface SecCodesPageShellProps {
   defaultSecType?: SecNavSecType;
   /** Codes per page. Default 1 (full-height baseline charts per code). */
   pageSize?: number;
+  /** Extra Scope groups appended after the sec_type group on the nav's
+   *  Scope row (forwarded to SecNavShell). The PAGE owns each group's
+   *  value state; the shell only renders it. */
+  extraScopeGroups?: readonly NavScopeGroup[];
+  /** Extra MODE groups rendered on the nav's own MODE row BELOW the Scope
+   *  row (2026-12-17, user-directed "the mode should be in a diff row
+   *  rather than on the same row as scope") — forwarded to SecNavShell.
+   *  The PAGE owns each group's value state; the shell only renders it. */
+  extraModeGroups?: readonly NavScopeGroup[];
+  /** When non-null, replaces the whole codes area (list + pagination)
+   *  with this content — a page scope-group mode that is not a code
+   *  filter (the Market Crowdedness page's 中小盘 study panel). Null
+   *  keeps the codes list. */
+  contentOverride?: ReactNode;
+  // ---- Selection grain + PAIR channel + PICK GATE passthrough to the
+  //      nav (2026-12-17, the Market Crowdedness page's 中小盘 pair mode;
+  //      all optional, defaults = today's single-grain behavior) ----
+  /** The nav's selection grain (undefined = "single"). */
+  selection?: NavSelection;
+  /** Which grains the page offers (the Selection row; renders only >1). */
+  selectionOptions?: readonly NavSelection[];
+  onSelectionChange?: (s: NavSelection) => void;
+  /** The controlled PAIR pick list (only meaningful in the pair grain).
+   *  When omitted alongside `pairSeed`, the shell owns the pair state
+  *  (uncontrolled — seeded + normalized internally). */
+  pairEntries?: PairNavEntry[];
+  onPairEntriesChange?: (entries: PairNavEntry[]) => void;
+  /** The UNCONTROLLED pair's seed — the theme leg's + the default broad
+   *  leg's classification ids. The shell seeds the pair from the strategy
+   *  tree once loaded, pins the theme leg, keeps the broad slot filled,
+   *  and reports every (normalized) pair through onPairEntriesChange.
+   *  Ignored when `pairEntries` is passed (fully controlled page). */
+  pairSeed?: { themeIndustryId: string; broadIndustryId: string };
+  /** The nav's CODE pick observer (2026-12-17, user-directed "on selected
+   *  index from classification nav, the 中小盘 rotation does not render
+   *  the corresponding index"): fired whenever the L3 index chip pick /
+   *  code search changes, resolved to its classification family (the
+   *  tree node holding the code; null when the pick clears or the code
+   *  is unclassified). Pages drive per-index rendering from it. Only
+   *  wired with the pair seed (the 中小盘 mode) — there an index pick in
+   *  a broad family also SWAPS the pair's broad leg to that family (the
+   *  filled chip matches the rendered leg), and a family pick clears the
+   *  index pick (the last action wins). */
+  onNavCodeChange?: (
+    pick: { code: string; name: string; industryId: string } | null,
+  ) => void;
+  /** The node-level pick gate — refused L1/L2 chips render disabled. */
+  isNodeAllowed?: NavNodeGate;
+  /** The gate-refused chip's tooltip (default: the nav's code-refusal
+   *  message). */
+  disabledReason?: string;
+  /** Override the nav's L3 row kind (`null` hides the row; undefined =
+   *  itemKindFor(secType) — the shell's existing behavior). */
+  itemKind?: NavItemKind | null;
   /** One panel card per visible code (sec_type narrowed — see FetchSecCodes). */
   renderCode: (c: { code: string; name: string; secType: PageSecType }) => ReactNode;
 }
@@ -193,6 +259,19 @@ export default function SecCodesPageShell({
   secTypes = ["etf", "index", "stock"],
   defaultSecType,
   pageSize = 1,
+  extraScopeGroups,
+  extraModeGroups,
+  contentOverride,
+  selection,
+  selectionOptions,
+  onSelectionChange,
+  pairEntries,
+  onPairEntriesChange,
+  pairSeed,
+  onNavCodeChange,
+  isNodeAllowed,
+  disabledReason,
+  itemKind,
   renderCode,
 }: SecCodesPageShellProps) {
   // Shared nav: sec_type toggle + code search + classification selection.
@@ -312,6 +391,165 @@ export default function SecCodesPageShell({
     </ChipRow>
   ) : undefined;
 
+  // ---- The PAIR channel, UNCONTROLLED mode (2026-12-17, the Market
+  //      Crowdedness page's 中小盘 pair selection): the page passes
+  //      `pairSeed` ({themeIndustryId, broadIndustryId}) and OBSERVES the
+  //      picks through onPairEntriesChange — the shell owns the state,
+  //      seeds the default pair from the strategy tree once loaded, and
+  //      normalizes every change: the THEME leg is pinned (the panel's
+  //      subject; un-picking it re-pins) and the BROAD slot is
+  //      replaceable (the last BROAD_ pick wins; a full pair's 3rd pick —
+  //      the nav's FIFO eviction — swaps the broad leg instead of
+  //      dropping the theme). Pages that pass `pairEntries` stay fully
+  //      controlled (HedgePairs-style page-owned state) and none of this
+  //      machinery engages. ----
+  const [internalPair, setInternalPair] = useState<PairNavEntry[]>([]);
+  const pairControlled = pairEntries != null;
+  const pair = pairControlled ? pairEntries : internalPair;
+  const findPairNode = useMemo(() => {
+    return (
+      industryId: string,
+    ): { entry: PairNavEntry; sectorId: string } | null => {
+      for (const s of nav.strategies) {
+        for (const th of s.industries) {
+          if (th.industry_id === industryId) {
+            return {
+              entry: {
+                industryId: th.industry_id,
+                label: th.industry_label,
+                slug: th.industry_slug,
+                isStrategy: true,
+              },
+              sectorId: s.sector_id,
+            };
+          }
+        }
+      }
+      return null;
+    };
+  }, [nav.strategies]);
+  useEffect(() => {
+    if (!pairSeed || pairControlled) return;
+    if (nav.strategies.length === 0) return;
+    setInternalPair((prev) => {
+      if (prev.length > 0) return prev;
+      const theme = findPairNode(pairSeed.themeIndustryId)?.entry ?? null;
+      if (!theme) return prev;
+      const broad = findPairNode(pairSeed.broadIndustryId)?.entry ?? null;
+      return broad ? [theme, broad] : [theme];
+    });
+  }, [pairSeed, pairControlled, nav.strategies, findPairNode]);
+  // The pair change handler — controlled pages pass their own; the
+  // uncontrolled mode normalizes (pin the theme leg, last BROAD_ pick
+  // wins, the broad slot never empties once seeded) before storing and
+  // emits the SAME normalized list to the observer. In the pair grain the
+  // nav's L2 clicks only toggle the PICK (no drill-in — onThemeChange is
+  // not called), so this handler ALSO moves the browse context to the
+  // clicked chip (2026-12-17, user-directed "on index scope, should also
+  // show index items beneath theme"): the L3 index row then follows the
+  // chip the user last touched, its member indices rendered beneath the
+  // theme row. (Controlled pages — HedgePairs — keep the exact legacy
+  // no-drill behavior.)
+  const handlePairChange = pairControlled
+    ? onPairEntriesChange
+    : (next: PairNavEntry[]) => {
+        if (!pairSeed) {
+          setInternalPair(next);
+          onPairEntriesChange?.(next);
+          return;
+        }
+        const theme =
+          next.find((e) => e.industryId === pairSeed.themeIndustryId) ??
+          pair.find((e) => e.industryId === pairSeed.themeIndustryId) ??
+          (findPairNode(pairSeed.themeIndustryId)?.entry ?? null);
+        if (!theme) {
+          setInternalPair(next);
+          onPairEntriesChange?.(next);
+          return;
+        }
+        const broadPicks = next.filter((e) =>
+          e.industryId.startsWith(BROAD_LEG_PREFIX),
+        );
+        const prevBroad = pair.find((e) =>
+          e.industryId.startsWith(BROAD_LEG_PREFIX),
+        );
+        const broad =
+          broadPicks.length > 0
+            ? broadPicks[broadPicks.length - 1]
+            : (prevBroad ??
+              (findPairNode(pairSeed.broadIndustryId)?.entry ?? null));
+        const normalized = broad ? [theme, broad] : [theme];
+        setInternalPair(normalized);
+        onPairEntriesChange?.(normalized);
+        // Drill the browse context to the chip the user clicked (the pick
+        // added to the nav's FIFO list, or — on a toggle-off, which the
+        // normalization un-does — the chip the click removed).
+        const removed = pair.find(
+          (p) => !next.some((n) => n.slug === p.slug),
+        );
+        const added = next.find((n) => !pair.some((p) => p.slug === n.slug));
+        const clicked = added ?? removed;
+        if (clicked) {
+          const node = findPairNode(clicked.industryId);
+          if (node) {
+            nav.handleStrategyChange(node.sectorId);
+            nav.handleThemeChange(clicked.slug);
+          }
+        }
+        // A family pick supersedes the index pick (last action wins): the
+        // broad leg swaps to the family composite, so a stale L3 code
+        // override must not keep rendering the old index.
+        const prevBroadId = prevBroad?.industryId ?? null;
+        const newBroadId = broad?.industryId ?? null;
+        if (newBroadId && newBroadId !== prevBroadId) {
+          nav.handleClearSearch();
+        }
+      };
+  // The CODE pick observer: resolve the nav's L3 index chip pick / code
+  // search to its classification family and report it. With the pair
+  // seed active, an index pick in a broad family also swaps the pair's
+  // broad leg to that family (the filled chip matches the rendered leg).
+  const normSearch = useMemo(
+    () => searchCode?.toUpperCase().replace(/\.(SS|SZ|SH|BJ|HK)$/i, "") ?? null,
+    [searchCode],
+  );
+  useEffect(() => {
+    if (!onNavCodeChange) return;
+    if (!normSearch) {
+      onNavCodeChange(null);
+      return;
+    }
+    for (const s of nav.strategies) {
+      for (const th of s.industries) {
+        for (const it of th.items) {
+          const codeNorm = it.code.toUpperCase().replace(/\.(SS|SZ|SH|BJ|HK)$/i, "");
+          if (codeNorm === normSearch) {
+            onNavCodeChange({ code: it.code, name: it.name, industryId: th.industry_id });
+            // Pair-seed pages: an index pick in a broad family swaps the
+            // pair's broad leg to that family (chip ↔ rendered leg stay
+            // in sync; the theme leg is pinned regardless).
+            if (pairSeed && !pairControlled && th.industry_id.startsWith(BROAD_LEG_PREFIX)) {
+              const node = findPairNode(th.industry_id);
+              if (node) {
+                const themeNode = findPairNode(pairSeed.themeIndustryId);
+                if (themeNode) {
+                  setInternalPair((prev) =>
+                    prev.some((e) => e.industryId === node.entry.industryId) &&
+                    prev.some((e) => e.industryId === themeNode.entry.industryId)
+                      ? prev
+                      : [themeNode.entry, node.entry],
+                  );
+                }
+              }
+            }
+            return;
+          }
+        }
+      }
+    }
+    onNavCodeChange(null);
+  }, [normSearch, nav.strategies, onNavCodeChange, pairSeed, pairControlled, findPairNode]);
+
   return (
     <SecNavShell
       nav={nav}
@@ -323,8 +561,20 @@ export default function SecCodesPageShell({
       refreshTooltip={refreshTooltip}
       errorPrefix={errorPrefix}
       navRows={debtTenorRow}
+      extraScopeGroups={extraScopeGroups}
+      extraModeGroups={extraModeGroups}
+      selection={selection}
+      selectionOptions={selectionOptions}
+      onSelectionChange={onSelectionChange}
+      pairEntries={pair}
+      onPairEntriesChange={handlePairChange}
+      isNodeAllowed={isNodeAllowed}
+      disabledReason={disabledReason}
+      itemKind={itemKind}
     >
-      {codesLoading && codesData == null ? (
+      {contentOverride != null ? (
+        contentOverride
+      ) : codesLoading && codesData == null ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
           <CircularProgress />
         </Box>

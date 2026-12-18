@@ -11,8 +11,9 @@
 --   turnover     the previous session's trading amount against the
 --                20-session mean ending at it (low <= 0.8 < normal <= 1.2
 --                < high — 缩量 / 放量)
---   volatility   tercile of the previous 20 sessions' return stdev over the
---                index's whole defined history (ntile 3: calm / mid /
+--   volatility   tercile of the previous 20 sessions' return stdev over
+--                the index's trailing 5y (the 2026-12-15 lookback cap;
+--                was the whole defined history; ntile 3: calm / mid /
 --                volatile)
 -- The 2026-12-05 impact study's reading: the corr — how much of the move
 -- the night explains — is highest when the CN index is quiet and weak,
@@ -38,6 +39,12 @@
         LEFT JOIN stats.index_basic_stats a
                ON a.code = p.code AND a.date = p.date
         WHERE p.code = {{code}}::text
+          -- the 5y lookback cap (2026-12-15): the states pool (and the
+          -- rv20 volatility tercile) read the trailing 5y of the
+          -- index's own latest row
+          AND p.date >= (SELECT max(p2.date) - interval '5 years'
+                         FROM analysis.macro_overnight_passthrough p2
+                         WHERE p2.code = p.code)
         WINDOW w    AS (PARTITION BY p.code ORDER BY p.date),
                w20p AS (PARTITION BY p.code ORDER BY p.date ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING)
     ), st AS (

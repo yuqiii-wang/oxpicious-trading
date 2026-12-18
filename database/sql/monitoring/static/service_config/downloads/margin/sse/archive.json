@@ -1,0 +1,14 @@
+{
+  "service": "downloads.margin.sse.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-shot deep-history backfill [range.start, today - recent_years] (the static.download_range 'archive' row is the source of record, currently 2018-01-01 → today−1y); the nightly chain re-runs it each pass (the monitor.non_daily_progress ledger resumes past done chunks) until a normal exit satisfies the once window",
+  "notes": "SSE margin deep-history archive seed (summary + detail per trade date, temps/sse_margin): the daily downloads.margin.sse keeps the trend window (today−recent_years, today]; one 'date' chunk per business day of the archive window, walked oldest-first; reuses the daily's fetch methods (same CSV cache + empty-marker semantics).",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-15T00:00:00.000000+00:00"
+}

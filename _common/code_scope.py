@@ -14,6 +14,11 @@ hardcoded to UI, py or sql):
   --codes test               the named TEST scope — TEST_INDEX_CODES
                              below (the 10 study indices): test runs
                              only, never orchestrated
+  --codes watch              the user-curated WATCH LIST — the sec_type's
+                             rows of strategy.watch_list, resolved at RUN
+                             TIME (the daily forecast's scope, 2026-12-16:
+                             daily = watch list, the full universe runs
+                             Saturday in the strategy_weekend tier)
   --codes A B ...            an explicit list (a one-off study, a UI
                              per-security run)
 
@@ -41,6 +46,7 @@ __all__ = [
     "ALL_CODES",
     "TEST_CODES",
     "IMPORTANT_CODES",
+    "WATCH_CODES",
     "IMPORTANT_MAX_RANK",
     "TEST_INDEX_CODES",
     "SEC_TYPE_BASE_STATS_TABLE",
@@ -54,6 +60,7 @@ __all__ = [
 ALL_CODES = "all"
 TEST_CODES = "test"
 IMPORTANT_CODES = "important"
+WATCH_CODES = "watch"
 
 # Curated top importance ranks (0 = mega-heavyweights, 1 = heavyweights +
 # 000300/000688 index constituents in stats.sec_importance_ranks).
@@ -91,6 +98,7 @@ DEBT_CREDIT_TENOR_CODES: tuple[int, ...] = (
 # universe reads (database/sql_views/_common/code_scope/)
 _UNIVERSE_VIEW = "_common/code_scope/sec_type_universe"
 _IMPORTANT_VIEW = "_common/code_scope/sec_type_important"
+_WATCH_VIEW = "_common/code_scope/watch_list"
 _DEBT_UNIVERSE_VIEW = "_common/code_scope/debt_universe"
 
 
@@ -99,11 +107,12 @@ class CodeScope(BaseModel):
 
     ``kind`` is the closed vocabulary ``all`` (the sec_type's universe) /
     ``test`` (the named test scope) / ``important`` (curated rank 0-1 codes
-    in stats.sec_importance_ranks) / ``codes`` (the explicit ``codes``).
+    in stats.sec_importance_ranks) / ``watch`` (the user-curated
+    strategy.watch_list rows) / ``codes`` (the explicit ``codes``).
     """
     model_config = ConfigDict(frozen=True)
 
-    kind: Literal["all", "test", "important", "codes"] = "all"
+    kind: Literal["all", "test", "important", "watch", "codes"] = "all"
     codes: tuple[str, ...] = ()
 
     # -- parsing ----------------------------------------------------------
@@ -111,10 +120,10 @@ class CodeScope(BaseModel):
     @classmethod
     def parse(cls, raw: str | Sequence[str] | None) -> "CodeScope":
         """Parse a ``--codes`` argv value: ``None`` / empty → all; the
-        single sentinel ``all`` / ``test`` / ``important``; else the
-        explicit codes (commas and whitespace separate — the comma-string
-        and the nargs='+' CLI shapes both land here). A sentinel mixed
-        with codes is an error."""
+        single sentinel ``all`` / ``test`` / ``important`` / ``watch``;
+        else the explicit codes (commas and whitespace separate — the
+        comma-string and the nargs='+' CLI shapes both land here). A
+        sentinel mixed with codes is an error."""
         if raw is None:
             tokens: list[str] = []
         elif isinstance(raw, str):
@@ -125,7 +134,8 @@ class CodeScope(BaseModel):
         if not tokens:
             return cls()
         sentinels = [
-            t for t in tokens if t in (ALL_CODES, TEST_CODES, IMPORTANT_CODES)
+            t for t in tokens
+            if t in (ALL_CODES, TEST_CODES, IMPORTANT_CODES, WATCH_CODES)
         ]
         if sentinels:
             if len(tokens) != 1:
@@ -146,6 +156,8 @@ class CodeScope(BaseModel):
                  "--sec-type with data — the nightly / dev scope; "
                  "'important' = curated importance_rank <= 1 codes from "
                  "stats.sec_importance_ranks (e.g. important stocks); "
+                 "'watch' = the user-curated watch list "
+                 "(strategy.watch_list rows of the --sec-type); "
                  "'test' = the named test scope (the 10 study indices — "
                  "test runs only, index); or explicit codes.",
         )
@@ -165,6 +177,10 @@ class CodeScope(BaseModel):
         return self.kind == "important"
 
     @property
+    def is_watch(self) -> bool:
+        return self.kind == "watch"
+
+    @property
     def is_narrowed(self) -> bool:
         """True unless the scope is the sec_type's full universe."""
         return self.kind != "all"
@@ -177,6 +193,8 @@ class CodeScope(BaseModel):
             return f"test scope ({len(TEST_INDEX_CODES)} indices)"
         if self.kind == "important":
             return f"important scope (importance_rank <= {IMPORTANT_MAX_RANK})"
+        if self.kind == "watch":
+            return "watch-list scope (strategy.watch_list)"
         return f"{len(self.codes)} explicit code(s)"
 
     async def resolve(self, conn, sec_type: str) -> list[str]:
@@ -184,8 +202,10 @@ class CodeScope(BaseModel):
         the universe at run time — every code with a close row in the
         sec_type's base stats table (or standard curve×tenor series for
         ``debt``); ``important`` resolves curated rank <= 1 codes in
-        stats.sec_importance_ranks with close rows; ``test`` is the named
-        test scope (index only); ``codes`` is the explicit list as given."""
+        stats.sec_importance_ranks with close rows; ``watch`` resolves the
+        user-curated strategy.watch_list rows of the sec_type; ``test`` is
+        the named test scope (index only); ``codes`` is the explicit list
+        as given."""
         if self.kind == "test":
             if sec_type != "index":
                 raise ValueError(
@@ -195,6 +215,10 @@ class CodeScope(BaseModel):
             return sorted(TEST_INDEX_CODES)
         if self.kind == "codes":
             return sorted(self.codes)
+        if self.kind == "watch":
+            view = render_sql_view(_WATCH_VIEW, sec_type=sec_type)
+            rows = await conn.fetch(view.sql, *view.params)
+            return sorted(r["code"] for r in rows)
         if self.kind == "important":
             base_table = SEC_TYPE_BASE_STATS_TABLE.get(sec_type)
             if base_table is None:

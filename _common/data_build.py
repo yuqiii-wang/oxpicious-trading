@@ -88,6 +88,14 @@ class DataBuild(DataPipeline):
 
         add_code_arg(parser)
 
+    def add_archive_arg(self, parser: argparse.ArgumentParser) -> None:
+        """--archive (source-of-record vs DB comparison repair mode;
+        the _common.archive_compare module docstring carries the
+        wiring contract)."""
+        from _common.archive_compare import add_archive_arg
+
+        add_archive_arg(parser)
+
     # ------------------------------------------------------------------
     # Post-parse helpers
     # ------------------------------------------------------------------

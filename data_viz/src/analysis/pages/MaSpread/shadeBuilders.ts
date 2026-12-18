@@ -22,6 +22,7 @@ import type { LongBandStreak } from "@/shared/charts/streakBands";
 import { trendSpansToMarkArea } from "@/shared/charts/trendBands";
 import type {
   MarketRegime,
+  MarketRegimeSpan,
   MarketRegimeSpans,
   MovAveSpreadChartResponse,
   MovAveSpreadMomentumDay,
@@ -56,10 +57,13 @@ import {
   TREND_TYPE_LABELS,
   TREND_ACCENTS,
   TREND_SHADES,
+  TREND_TOP_PCT_CUTOFF,
+  filterTrendSpans,
   type DerivTrendSpec,
   type MomentumTerm,
   type MomentumTrendSpec,
   type ShadeOverlay,
+  type TrendSpanFilter,
   type TrendSpansRecord,
   type TrendType,
 } from "./chartOption";
@@ -84,17 +88,56 @@ export interface SpanShade {
   accent: string;
 }
 
+/**
+ * The Market Regimes section's SECOND row — which spans of a picked
+ * regime shade, by the span's LENGTH rank within the code's own
+ * same-regime spans (cume_dist over span_days; ties ride together).
+ * The trend spans carry the API's rank_pct; the regime spans table has
+ * no rank, so it is computed here over the fetched spans (the same
+ * grammar as the trend filter — one union, one button row).
+ */
+export function filterRegimeSpans(
+  spans: MarketRegimeSpan[] | undefined,
+  filter: TrendSpanFilter,
+): MarketRegimeSpan[] {
+  if (!spans) return [];
+  if (filter === "all") return spans;
+  const n = spans.length;
+  if (n === 0) return [];
+  const sorted = [...spans].sort((a, b) => a.spanDays - b.spanDays);
+  // cume_dist: ties (equal span_days) share the group's last position
+  const rankOf = new Map<MarketRegimeSpan, number>();
+  let i = 0;
+  while (i < n) {
+    let j = i;
+    while (j + 1 < n && sorted[j + 1].spanDays === sorted[i].spanDays) j++;
+    const cume = (j + 1) / n;
+    for (let k = i; k <= j; k++) rankOf.set(sorted[k], cume);
+    i = j + 1;
+  }
+  return spans.filter((s) =>
+    filter === "top"
+      ? (rankOf.get(s) ?? 0) >= TREND_TOP_PCT_CUTOFF
+      : (rankOf.get(s) ?? 0) < TREND_TOP_PCT_CUTOFF,
+  );
+}
+
 /** The picked regimes' span overlays (one legend series each — the
- *  regimeBands palette's per-regime shade color, calm's grey included). */
+ *  regimeBands palette's per-regime shade color, calm's grey included).
+ *  ``spanFilter`` is the section's 2nd row (the trend filter's
+ *  grammar): "top" keeps the code's top-20% longest spans of each
+ *  picked regime, "regular" the remaining 80%, "all" everything. */
 export function buildRegimeShades(
   regimePicks: Set<MarketRegime>,
   regimeSpans: Partial<MarketRegimeSpans> | null,
+  spanFilter: TrendSpanFilter = "all",
 ): SpanShade[] {
   if (regimePicks.size === 0 || regimeSpans == null) return [];
   const out: SpanShade[] = [];
   for (const r of ALL_REGIMES) {
     if (!regimePicks.has(r)) continue;
-    const spans = regimeSpans[r] ?? [];
+    const spans = filterRegimeSpans(regimeSpans[r], spanFilter);
+    if (spans.length === 0) continue;
     out.push({
       label: `Regime(${REGIME_LABELS[r]})`,
       accent: REGIME_ACCENT_COLORS[r],
@@ -539,17 +582,21 @@ export function buildRsiPeriodShades(
  * whatever it is). Each picked phase contributes one legend series of
  * merged markArea rects in its light fill — rendered through the shared
  * shade-overlay path alongside the regime / gap / RSI-rank overlays.
+ * ``spanFilter`` is the section's 2nd row: "top" keeps only the top 20%
+ * longest continuation periods (rank_pct >= 0.8 within the code's own
+ * same-phase spans), "regular" the remaining 80%, "all" everything.
  */
 export function buildTrendShades(
   trendPicks: Set<TrendType>,
   trendSpans: TrendSpansRecord | null,
+  spanFilter: TrendSpanFilter = "all",
 ): ShadeOverlay[] {
   if (trendPicks.size === 0 || trendSpans == null) return [];
   const out: ShadeOverlay[] = [];
   for (const t of TREND_TYPES) {
     if (!trendPicks.has(t)) continue;
-    const spans = trendSpans[t];
-    if (!spans || spans.length === 0) continue;
+    const spans = filterTrendSpans(trendSpans[t], spanFilter);
+    if (spans.length === 0) continue;
     out.push({
       label: `Trend(${TREND_TYPE_LABELS[t]})`,
       accent: TREND_ACCENTS[t],

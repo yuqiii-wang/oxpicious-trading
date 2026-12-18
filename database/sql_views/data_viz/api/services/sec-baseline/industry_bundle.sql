@@ -12,7 +12,8 @@
            b.total_trading_amount AS trading_amount,
            b.mean_pe AS pe
     FROM stats.industry_basic_stats b
-    WHERE b.industry_id = {{industry_code}} AND b.pool_size = 3 AND b.mean_close IS NOT NULL
+    WHERE b.industry_id = {{industry_code}} AND b.pool_size = 3
+      AND b.aggregation_src = 3 AND b.mean_close IS NOT NULL
   )
   SELECT
     (SELECT name FROM stats.industry_identity

@@ -18,5 +18,11 @@
       r.rank_rsi_60days
     FROM analysis.mov_ave_rsi_ranks r
     WHERE r.sec_type = {{sec_type}}
+      -- the 5y lookback cap (2026-12-15): the pooled rank stats read
+      -- only the trailing 5y of the code's own latest rank row
+      AND r.date >= (SELECT max(r2.date) - interval '5 years'
+                     FROM analysis.mov_ave_rsi_ranks r2
+                     WHERE r2.sec_type = {{sec_type}}
+                       AND r2.code = r.code)
       AND r.code = ANY({{codes}}::text[])
     ORDER BY r.date

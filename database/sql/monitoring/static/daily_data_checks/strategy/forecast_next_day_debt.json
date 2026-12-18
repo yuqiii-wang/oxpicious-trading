@@ -3,5 +3,5 @@
   "params": {
     "min_closes": 21
   },
-  "notes": "strategy_daily step 8 (debt next-day yield forecast): strategy.forecast_next_day max(anchor_date) per standard ChinaBond curve×tenor series (>=21 sessions) vs analysis.debt_roof_floor_lines frontier (1-day slack)."
+  "notes": "strategy.forecast_next_day max(anchor_date) per WATCHED standard ChinaBond curve×tenor series (strategy.watch_list rows of sec_type debt, >=21 sessions) vs analysis.debt_roof_floor_lines frontier (1-day slack) — both daily writers stopped for a lagging series: the debt singleton run's tail hook (strategy_daily step 7, the primary writer, narrowed to the watch list) and the safety-net forecast pass (step 8, --codes watch). DAILY SCOPE IS THE WATCH LIST (2026-12-16, user-directed \"do selected run only from watch list\"): the full curve×tenor universe re-forecasts in the Saturday strategy_weekend tier (its debt forecast step — audited by the tier job itself, not this daily check), so a non-watched series' anchor legitimately lags up to a week and must not alarm here. An EMPTY watch list checks nothing (zero rows = pass)."
 }

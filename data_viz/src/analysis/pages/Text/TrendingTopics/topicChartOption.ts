@@ -56,8 +56,10 @@ const LINE_PERF = {
 
 /** The bar color of a trend level — gray for an ordinary day, then
  *  gold → orange → purple across the panel's three trending rungs (three
- *  hues apart: an amber next to an orange does not separate at bar width). */
-function levelColor(level: number): string {
+ *  hues apart: an amber next to an orange does not separate at bar width).
+ *  The page's ONE rung color: chart 1's bars and chart 3's trending-day
+ *  dots on the close trend. */
+export function levelColor(level: number): string {
   switch (level) {
     case TREND_LEVEL.elevated: return DIVIDEND_COLOR;
     case TREND_LEVEL.burst: return SPOT_COLOR;

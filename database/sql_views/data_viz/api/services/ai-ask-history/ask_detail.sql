@@ -8,6 +8,7 @@
 --   ask_id: value bigint — the ask row to fetch
 WITH td AS MATERIALIZED (
        SELECT DISTINCT date FROM stats.industry_basic_stats
+        WHERE aggregation_src = 3
      ), q AS (
        SELECT a.*, (a.ask_date AT TIME ZONE 'Asia/Shanghai')::date AS ask_day,
               c.chart_kind, c.chart_title, c.page,

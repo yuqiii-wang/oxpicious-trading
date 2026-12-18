@@ -28,7 +28,10 @@ the events not covered yet (the planner drops (industry, date) pairs
 any category covers, the engine the stored questions), so the first
 (manual) run fills the history and each nightly run builds only the new
 event dates and converges provider-timeout gaps. ``--force`` purges the
-build's own category and rebuilds everything.
+build's own category and rebuilds everything. ``--archive``
+(user-directed 2026-12-16) is a declared NO-OP — a generated-question
+planner has no staged source-of-record to compare; the stored-questions
+skip already recompares the full plan every run (see qa_news_base.run).
 
 Orchestration: a DAILY task (scripts/orchestration/news_daily.json step
 6, service_config freq ``daily``) — until 2026-12-04 the ONCE archive

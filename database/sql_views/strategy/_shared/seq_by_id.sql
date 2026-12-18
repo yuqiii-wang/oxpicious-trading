@@ -3,7 +3,7 @@
 -- Same shape as _shared/seq so the service maps both identically.
 -- args:
 --   seq_id: value bigint — the strategy_identity.seq_id to load
-  SELECT seq_id, seq_no, fault_tolerance, params
+  SELECT seq_id, seq_no, fault_tolerance, params, strategy_name
   FROM strategy.strategy_identity
   WHERE seq_id = {{seq_id}}
   LIMIT 1

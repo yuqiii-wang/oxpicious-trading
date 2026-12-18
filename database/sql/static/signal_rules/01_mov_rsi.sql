@@ -5,7 +5,7 @@ SELECT ld.code,
   "sub_signals": {
     "rsi14_1pct": {
       "meaning": "The deep capitulation — RSI below its own 1% tail",
-      "trigger": "rsi_14days < trailing-10y 1% quantile (bottom side, buy) / > 99% quantile (top side, sell)"
+      "trigger": "rsi_14days < trailing-5y 1% quantile (bottom side, buy) / > 99% quantile (top side, sell)"
     },
     "rsi14_2pct": {
       "meaning": "The 2% tail episode, excluding days already claimed by the 1% tail",
@@ -17,7 +17,7 @@ SELECT ld.code,
     },
     "rsi10_1pct": {
       "meaning": "The deep capitulation — RSI below its own 1% tail",
-      "trigger": "rsi_10days < trailing-10y 1% quantile (bottom side, buy) / > 99% quantile (top side, sell)"
+      "trigger": "rsi_10days < trailing-5y 1% quantile (bottom side, buy) / > 99% quantile (top side, sell)"
     },
     "rsi10_2pct": {
       "meaning": "The 2% tail episode, excluding days already claimed by the 1% tail",
@@ -29,7 +29,7 @@ SELECT ld.code,
     },
     "rsi14_fswing": {
       "meaning": "The Wilder failure swing (2026-11-19, the RSI canon study's graduate: +1.78% pooled, hit 73%) — the capitulation that FAILS to make a new price-extreme in RSI space",
-      "trigger": "inside an rsi_14days tail3 episode: trough (min RSI within 40 rows) -> bounce high (max RSI within the next 20 rows) -> re-dip HOLDING above the trough -> BUY the first RSI cross back above the bounce high (within 60 rows, min segment 5); BUY-only — rides the same per-code adaptive trailing-10y 3% quantile bar (shift 1)"
+      "trigger": "inside an rsi_14days tail3 episode: trough (min RSI within 40 rows) -> bounce high (max RSI within the next 20 rows) -> re-dip HOLDING above the trough -> BUY the first RSI cross back above the bounce high (within 60 rows, min segment 5); BUY-only — rides the same per-code adaptive trailing-5y 3% quantile bar (shift 1)"
     },
     "rsi10_fswing": {
       "meaning": "The Wilder failure swing on the measured-best buy window (2026-11-19: +2.14% pooled, hit 75%)",

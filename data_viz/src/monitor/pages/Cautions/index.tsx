@@ -45,6 +45,7 @@ import {
   TextField,
   Tooltip,
   Typography,
+  useTheme,
 } from "@mui/material";
 import {
   Article,
@@ -75,6 +76,13 @@ const SEVERITY_COLOR: Record<string, "default" | "info" | "warning" | "error"> =
   error: "error",
   critical: "error",
 };
+
+/** Critical — the MUST-HUMAN-CHECK severity (the account balance /
+ *  resource-pack exhausted family, e.g. zhipu API error 1113): rendered
+ *  BOLD DARK RED, clearly past the outlined error chip — the chip fills
+ *  dark red with a white bold label, the title text goes bold dark red
+ *  (lightened in dark mode for contrast). */
+const CRITICAL_CHIP_BG = "#b71c1c";
 
 const SOURCE_COLOR: Record<string, "primary" | "secondary" | "default"> = {
   service: "primary",
@@ -137,6 +145,7 @@ function detailText(detail: Record<string, unknown>): string {
 }
 
 export default function CautionsPage() {
+  const theme = useTheme();
   const [rows, setRows] = useState<CautionEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -359,6 +368,7 @@ export default function CautionsPage() {
                 {rows.map((row) => {
                 const logCtx = logContextOf(row.detail);
                 const grep = logCtx != null ? grepCommand(logCtx) : null;
+                const isCritical = row.severityLabel === "critical";
                 return (
                   <Fragment key={row.id}>
                     <TableRow
@@ -376,12 +386,27 @@ export default function CautionsPage() {
                         </IconButton>
                       </TableCell>
                       <TableCell>
-                        <Chip
-                          size="small"
-                          variant="outlined"
-                          color={SEVERITY_COLOR[row.severityLabel] ?? "default"}
-                          label={row.severityLabel}
-                        />
+                        {isCritical ? (
+                          <Tooltip title="critical — must be checked by a human (e.g. account balance / resource pack exhausted; no code path recovers it)">
+                            <Chip
+                              size="small"
+                              variant="filled"
+                              sx={{
+                                bgcolor: CRITICAL_CHIP_BG,
+                                color: "#fff",
+                                fontWeight: 700,
+                              }}
+                              label={row.severityLabel}
+                            />
+                          </Tooltip>
+                        ) : (
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            color={SEVERITY_COLOR[row.severityLabel] ?? "default"}
+                            label={row.severityLabel}
+                          />
+                        )}
                       </TableCell>
                       <TableCell>
                         <Chip
@@ -394,7 +419,16 @@ export default function CautionsPage() {
                       <TableCell sx={{ whiteSpace: "nowrap", fontFamily: "monospace", fontSize: "0.75rem" }}>
                         {row.service}
                       </TableCell>
-                      <TableCell sx={{ maxWidth: 420, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <TableCell sx={{
+                        maxWidth: 420,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        ...(isCritical && {
+                          fontWeight: 700,
+                          color: theme.palette.mode === "dark" ? "#e57373" : CRITICAL_CHIP_BG,
+                        }),
+                      }}>
                         {row.title}
                       </TableCell>
                       <TableCell align="center" sx={{ fontVariantNumeric: "tabular-nums" }}>

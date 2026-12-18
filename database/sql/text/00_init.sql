@@ -17,6 +17,7 @@
 \ir news_embeddings.sql
 \ir news_group_items.sql
 \ir news_keywords.sql
+\ir keyword_taxonomy_state.sql
 \ir news_keyword_stats.sql
 \ir news_provider_audit.sql
 \ir news_content_audit.sql

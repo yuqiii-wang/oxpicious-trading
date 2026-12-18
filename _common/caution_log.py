@@ -13,7 +13,12 @@ source / severity_level are SMALLINT label codes (the label-code
 contract): domains ``caution_source`` (0 service | 1 ai | 2 manual) and
 ``caution_severity`` (0 info | 1 warning | 2 error | 3 critical) —
 registered in static.label_dim and mirrored in _common/labels.py and
-data_viz/api/services/infra/label-codes.ts. ``service`` stays TEXT on
+data_viz/api/services/infra/label-codes.ts. Any caution whose text
+carries a human-check signature ESCALATES to 'critical' at the record()
+chokepoint every writer passes (HUMAN_CHECK_SIGNATURES — the account
+balance / resource-pack exhausted family, e.g. zhipu API error 1113:
+those need a human, no code path recovers them; severity_for_reason).
+``service`` stays TEXT on
 purpose (open-ended vocabulary), resolved exactly the way
 external_resource_audit resolves it (heartbeat registration peeked
 through sys.modules, falling back to the __main__ entry file).
@@ -88,6 +93,36 @@ _TITLE_MAX = 300           # title truncation — the tab's table-row text
 _DETAIL_MAX = 16000        # serialized detail cap — tails, never whole logs
 _DEDUPE_MAX = 300          # dedupe signature cap
 _WARN_EVERY_S = 1800.0     # rate-limit cautions-about-cautions to 1 line / 30 min
+
+# The HUMAN-CHECK signature set — provider answers that mean the ACCOUNT
+# is out of money: balance / resource pack (资源包) exhausted. The typed
+# twin for in-process exceptions is
+# llm_agents._core.errors.EXHAUSTED_PROVIDER_CODES/STATUSES (zhipu error
+# 1113 余额不足或无可用资源包,请充值; the Tencent TokenHub trial 401008 /
+# HTTP 402) — but by the time an exit reason, an orchestration step
+# failure or an API error message is written the exception object is long
+# gone, so these TEXT signatures catch the same class in the strings.
+# NO code path can recover from them — a human must top up the balance or
+# buy a pack — so a caution whose text carries one escalates to severity
+# 'critical' (bold dark red in the Cautions tab).
+HUMAN_CHECK_SIGNATURES: tuple[str, ...] = (
+    "API error 1113", "余额不足", "无可用资源包", "请充值", "401008",
+)
+
+
+def severity_for_reason(text: str, default: str = "error") -> str:
+    """The caution severity for an error/exit-reason TEXT.
+
+    ``critical`` when *text* carries a human-check signature (the account
+    balance / resource-pack exhausted family — see
+    HUMAN_CHECK_SIGNATURES: only a human can top up), *default*
+    otherwise. Escalation-only by construction: pass an explicit
+    ``critical`` default to keep one, and a signature never DOWN outranks
+    the caller's choice.
+    """
+    if any(sig in text for sig in HUMAN_CHECK_SIGNATURES):
+        return "critical"
+    return default
 
 
 class CautionEntry(BaseModel):
@@ -200,6 +235,13 @@ class CautionLog:
     ) -> None:
         """Enqueue one caution row. Never raises, never blocks.
 
+        THE severity chokepoint: every writer (service errors, AI
+        suspicions, the manual CLI) funnels through here, so the
+        human-check ESCALATION lives once at this seam — a row whose
+        title/detail text carries a balance / resource-pack exhausted
+        signature (see HUMAN_CHECK_SIGNATURES) writes 'critical' no
+        matter which writer raised it or what severity it passed.
+
         *service* overrides the process-resolved name — pass it when the
         caution is ABOUT another area than this process (the orchestrator
         recording a step's pipeline, a maintenance job, the decision
@@ -208,7 +250,12 @@ class CautionLog:
         try:
             row = CautionEntry(
                 service=service or _resolve_service(),
-                source=source, severity=severity, title=title,
+                source=source,
+                severity=severity_for_reason(
+                    title + json.dumps(detail or {}, default=str,
+                                       ensure_ascii=False),
+                    default=severity),
+                title=title,
                 dedupe_key=dedupe_key or title, detail=detail or {},
             ).row()
         except Exception as e:  # noqa: BLE001 — a bad caution never raises
@@ -226,7 +273,9 @@ class CautionLog:
         detail: dict[str, Any] | None = None, service: str | None = None,
         severity: str = "error",
     ) -> None:
-        """A running service hit an error (source=service)."""
+        """A running service hit an error (source=service). The
+        human-check severity escalation rides :meth:`record` — every
+        writer inherits it there."""
         self.record("service", severity, title, dedupe_key=dedupe_key,
                     detail=detail, service=service)
 

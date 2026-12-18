@@ -10,5 +10,10 @@
     "args": ["--sec-type", "stock", "--codes", "important"],
     "can_be_parallel": false,
     "note": "WEEKLY holiday / weekend study — the IMPORTANT STOCKS slice: the same pipeline scoped strictly to curated important stocks (--codes important -> importance_rank <= 1 in stats.sec_importance_ranks; user-directed 2026-12-06 'only important stocks are used for computation' — the stock step REFUSES an implicit whole-universe run, --codes must be passed). The hypothesis is about individual investors' positions, so stocks are the primary leg. Same service as step 1 (one arrangement verdict covers both steps; the step tag carries the step number)."
+  },
+  "3": {
+    "script": "analysis.pe_and_dividends.pe",
+    "can_be_parallel": false,
+    "note": "WEEKLY PE process (2026-12-17, user-directed 'split analysis.pe_and_dividends to two main processes to pe and dividends, pe is a weekly analysis task, dividend is a monthly analysis task') — the 'pe' stage only, split out of the former nightly analysis.pe_and_dividends (removed from analysis_daily): analysis.pe raw PE (per-key incremental — the caution-19708 probe) + the pe_pct bands / pe_pct_streaks / pe_ratio internal steps + the pe_codes summary refresh, over all four sec_types (index / etf / stock / industry). Index/industry pe additionally self-gates on NEW source pe (fetch.pe_stage_due — their only pe source is the weekly CSIndex peg merge via downloads.index.csindex.pe -> builds.index -> builds.industry; a run fired before/after a failed merge skips the stage instead of fetch-and-write-nothing), so pe:index / pe:industry trail the frontier up to ~8 days by design; etf/stock pe are daily-sourced builds and a weekly run fills the week's missing keys in one pass. CADENCE: the arrangement's calendar-weekly boundary — due 7 days after the service's last normal exit, the first trading night at/after re-drives it; runs in the non-daily pass behind analysis_daily (its build sources are in by then). The dividend-side stages are the MONTHLY analysis.pe_and_dividends.dividends process (analysis_monthly tier)."
   }
 }

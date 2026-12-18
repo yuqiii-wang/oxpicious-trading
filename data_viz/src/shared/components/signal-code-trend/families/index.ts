@@ -19,6 +19,8 @@
 import { rsiFamily } from "./rsi";
 import { bollingerFamily } from "./bollinger";
 import { maCrossFamily } from "./macross";
+import { optionsWallFamily } from "./optionsWall";
+import { optionsVixFamily } from "./optionsVix";
 import { momentumFamily } from "./momentum";
 import { rfBreakFamily } from "./rfBreak";
 import { reboundFamily } from "./rebound";
@@ -50,6 +52,8 @@ export const SIGNAL_FAMILIES: Record<string, SignalFamily> = {
   mov_rsi: rsiFamily,
   bollinger: bollingerFamily,
   ma_cross: maCrossFamily,
+  options_wall: optionsWallFamily,
+  options_vix: optionsVixFamily,
   momentum: momentumFamily,
   rf_break: rfBreakFamily,
   rebound: reboundFamily,

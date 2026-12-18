@@ -201,8 +201,9 @@ async def rebuild_trend_episode_days(
 ) -> None:
     """Recompute + rewrite analysis.trend_episode_days for the run's
     scope FROM analysis.mov_ave_rsi_ranks (just rebuilt by the ranks
-    hook). The recompute is wholesale (band membership shifts with the
-    full-history rank distribution), but the incremental WRITE is a
+    hook). The recompute is wholesale (band membership moves with the
+    trailing-window rank distribution — the 5y lookback cap), but the
+    incremental WRITE is a
     set-based diff write — only episode-day rows the moved ranks actually
     changed are upserted and vanished PKs deleted (analysis._common
     diff_write_scope_async). --force / single-code runs keep the purge +

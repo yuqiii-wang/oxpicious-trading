@@ -8,6 +8,7 @@
             SELECT extract(epoch from date)::float8 AS date,
                    industry_id, pool_size, mean_close
             FROM stats.industry_basic_stats
-            WHERE mean_close IS NOT NULL
+            WHERE aggregation_src = 3
+              AND mean_close IS NOT NULL
               AND industry_id = ANY({{industry_ids}})
             ORDER BY industry_id, pool_size, date

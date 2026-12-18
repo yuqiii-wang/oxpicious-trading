@@ -10,9 +10,7 @@ import { readFile, readdir } from "fs/promises";
 import path from "path";
 import { Router, type Request, type Response } from "express";
 import { HttpError, intParam, strParam, wrapAsync } from "../../lib/http.js";
-import {
-  getReadPool,
-} from "../../services/infra/db.service.js";
+import { query } from "../../services/infra/db.service.js";
 import { renderSqlView } from "@api/lib/sql-views";
 import { isRunnableModule, REPO_ROOT } from "./_shared.js";
 
@@ -71,12 +69,11 @@ interface DailyCountRow {
 router.get("/stream/runs", wrapAsync(async (req: Request, res: Response) => {
   const service = strParam(req, "service", { required: true });
   const limit = intParam(req, "limit", { default: 10, clamp: [1, 100] });
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/stream_runs",
     { service, limit },
   );
-  const rows = await pool.query<AuditLifeRow>(sql, params);
+  const rows = await query<AuditLifeRow>(sql, params);
   res.json({
     success: true,
     service,
@@ -94,12 +91,11 @@ router.get("/stream/runs", wrapAsync(async (req: Request, res: Response) => {
 router.get("/stream/runs/daily", wrapAsync(async (req: Request, res: Response) => {
   const service = strParam(req, "service", { required: true });
   const days = intParam(req, "days", { default: 90, clamp: [1, 365] });
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/stream_runs_daily",
     { service, days },
   );
-  const rows = await pool.query<DailyCountRow>(sql, params);
+  const rows = await query<DailyCountRow>(sql, params);
   res.json({
     success: true,
     service,
@@ -126,12 +122,11 @@ router.get("/stream/runs/day", wrapAsync(async (req: Request, res: Response) => 
     );
   }
   const limit = intParam(req, "limit", { default: 2000, clamp: [1, 5000] });
-  const pool = getReadPool();
   const { sql, params } = renderSqlView(
     "data_viz/api/routes/monitor/stream_runs_day",
     { day: date, limit },
   );
-  const rows = await pool.query<AuditLifeRow>(sql, params);
+  const rows = await query<AuditLifeRow>(sql, params);
   res.json({
     success: true,
     date,

@@ -1,6 +1,6 @@
 /**
  * MacroExposureCard — WHO carries the US night across the CN market
- * (外盘暴露面): every index of the table at its latest expanding
+ * (外盘暴露面): every index of the table at its latest 5y-window
  * pass-through — the corr of the overnight S&P 500 move with its OPEN gap
  * against the corr with its close-to-close return (the broad-market
  * indices apart, the picked index ringed) — and, per size band of the
@@ -63,8 +63,8 @@ export default function MacroExposureCard({ refreshKey, pickedCode }: Props) {
     <ChartCard
       title="Who carries the US night (外盘暴露面)"
       subtitle={rows.length > 0
-        ? `${rows.length} indices · expanding through ${dates[0]} → ${dates[dates.length - 1]} · ${broad} broad-market${picked ? ` · ${picked.name ?? picked.code} (${picked.code}) ringed` : ""} — the typical index prices most of the S&P 500 night at its open and keeps a fraction of it at the close; a HK-linked index carries more, an inverse one mirrors its underlying, a bond index none`
-        : "every index's expanding pass-through of the overnight S&P 500 move — the open gap against the close"}
+        ? `${rows.length} indices · 5y window through ${dates[0]} → ${dates[dates.length - 1]} · ${broad} broad-market${picked ? ` · ${picked.name ?? picked.code} (${picked.code}) ringed` : ""} — the typical index prices most of the S&P 500 night at its open and keeps a fraction of it at the close; a HK-linked index carries more, an inverse one mirrors its underlying, a bond index none`
+        : "every index's 5y-window pass-through of the overnight S&P 500 move — the open gap against the close"}
     >
       <Stack divider={<Box sx={{ height: 1, bgcolor: "divider" }} />} spacing={1.5}>
         <AnalysisSubChart

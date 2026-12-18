@@ -50,7 +50,13 @@ from _common.db_commons import get_db_connection
 
 setup_utf8_stdout()
 
-from downloads._common import DownloadJob, setup_logger, resolve_out_dir, sleep_sec_for
+from downloads._common import (
+    DEFAULT_START_DATE,
+    DownloadJob,
+    setup_logger,
+    resolve_out_dir,
+    sleep_sec_for,
+)
 from downloads.options.cffex.trend.config import (
     CFFEX_TREND_URL,
     _last_completed_archive_month,
@@ -440,15 +446,15 @@ class CffexOptionsTrendDownload(DownloadJob):
 
                 if not trend_dates:
                     # First run: backfill ALL dates up to last completed month
-                    d = date(2020, 1, 1)
+                    d = date.fromisoformat(DEFAULT_START_DATE)
                     while d <= last_archive:
                         if is_trading_day(d):
                             backfill_dates.add(d)
                         d += timedelta(days=1)
                 else:
                     # Only backfill dates up to the latest trend date
-                    latest = latest_trend or date(2020, 1, 1)
-                    d = date(2020, 1, 1)
+                    latest = latest_trend or date.fromisoformat(DEFAULT_START_DATE)
+                    d = date.fromisoformat(DEFAULT_START_DATE)
                     while d <= max(latest, last_archive):
                         if is_trading_day(d):
                             backfill_dates.add(d)

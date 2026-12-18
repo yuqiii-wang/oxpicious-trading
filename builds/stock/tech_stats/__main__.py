@@ -40,6 +40,7 @@ class StockTechStatsBuild(StockBuild):
         )
         self.add_force_arg(parser)
         self.add_date_arg(parser)
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         self.forced_date = self.apply_date_force_args()
@@ -47,6 +48,10 @@ class StockTechStatsBuild(StockBuild):
     def header_fields(self) -> dict:
         if self.forced_date is not None:
             mode = f"DATE MODE (single-date refresh: {self.forced_date})"
+        elif self.args.archive:
+            # user-directed 2026-12-16: the repair run mode — the plan
+            # (below) drives the same target_dates mechanism.
+            mode = "ARCHIVE (full source-vs-DB comparison)"
         elif self.args.force:
             mode = "FORCE (full recompute)"
         else:
@@ -72,6 +77,46 @@ class StockTechStatsBuild(StockBuild):
                     {r["date"] for r in rows}, self.forced_date,
                     source_label=str(self.SOURCE_TABLE),
                 )
+            elif self.args.archive:
+                # --archive (user-directed 2026-12-16): stats.stock_basic_stats
+                # (the source-of-record this build computes from — DB-only
+                # source) is key-compared against stats.stock_tech_stats over
+                # the FULL history; tech stats are DERIVED (MA/EMA from
+                # close), so the compare is KEY-GRAIN — no value columns.
+                # The plan's (date, code) pairs feed the runner's existing
+                # target_dates mechanism (same --date path: lookback window
+                # ends at the newest plan date, rows on plan dates are
+                # recomputed and upserted, never truncated). DB-only rows
+                # (tech rows without a basic_stats key) are reported by the
+                # plan, never deleted.
+                from _common.archive_compare import (
+                    ArchiveComparison,
+                    DbSourceAdapter,
+                )
+
+                self.logger.info(
+                    "\n[archive] comparing stats.stock_basic_stats vs "
+                    f"{self.TABLE} over the FULL history (key grain — "
+                    "derived table, no value compare)...")
+                comparison = ArchiveComparison(
+                    source=DbSourceAdapter(
+                        str(self.SOURCE_TABLE), ("date", "code"),
+                        read_conn=conn,
+                    ),
+                    target_table=str(self.TABLE),
+                    conn=conn,
+                    logger=self.logger,
+                )
+                plan = await comparison.run()
+                if plan.is_noop:
+                    self.logger.info(
+                        "    [ARCHIVE] plan is a no-op — stats.stock_tech_stats "
+                        "holds every source key; nothing to compute")
+                    return
+                target_dates = set(plan.recompute_dates)
+                self.logger.info(
+                    f"    [ARCHIVE] plan → {len(target_dates):,} recompute "
+                    "date(s) via the runner's target_dates mode")
             total = await TechStatsRunner(conn).run(
                 force=self.args.force,
                 chunk_size=self.args.chunk_size, verbose=True,

@@ -85,6 +85,15 @@ on stdout as a marker-prefixed JSON envelope (``AI_DAILY_RESULT_MARKER``)
 — same convention as the zhihu downloader: the logger stream also writes
 stdout, so API callers scan for the LAST marker line.
 
+The zhipu search engine is NOT pinned: by default every ask's search
+rides the provider's pack-first round-robin
+(``ZhipuSearchProvider.ENGINE_POOL`` — the engines the account holds
+资源包 resource packs for; an engine answering 1113 余额不足或无可用资源包
+slides down ``ENGINE_CHAIN``, pay-per-call ``search_pro`` last, the
+zhihu search fallback terminal). ``--engine`` pins one engine for every
+ask; the engine each ask dispatched on is recorded on the artifact
+(``engine`` / per-geo-ask ``engine``).
+
 The entry point is the :class:`AiDailyDownload` DownloadJob — the former
 ``main()`` body is its ``run()`` (argparse moved to ``add_arguments`` /
 ``apply_args``) and the three async phase functions became methods; the
@@ -175,6 +184,15 @@ class AiDailyDownload(DownloadJob):
                                  "to the latest biz date on or before it.")
         parser.add_argument("--provider", default="zhipu",
                             help="Online-search provider (default zhipu).")
+        parser.add_argument("--engine", default=None,
+                            help="Pin the zhipu search engine for every ask "
+                                 "(search_std / search_pro / search_pro_sogou "
+                                 "/ search_pro_quark). Default: the provider's "
+                                 "pack-first round-robin across the engines "
+                                 "the account holds resource packs for (see "
+                                 "ZhipuSearchProvider.ENGINE_POOL — an "
+                                 "engine with no pack left slides down the "
+                                 "chain, search_pro last).")
         parser.add_argument("--model", default=None,
                             help="Chat model for the summary (provider default).")
         parser.add_argument("--mode", default="compose",
@@ -237,6 +255,7 @@ class AiDailyDownload(DownloadJob):
         target: datetime.date,
         *,
         provider_name: str = "zhipu",
+        engine: Optional[str] = None,
         model: Optional[str] = None,
         mode: str = "compose",
         lang: str = "zh",
@@ -249,7 +268,8 @@ class AiDailyDownload(DownloadJob):
         only executes it against the configured provider.
         """
         query, opts = daily_request(
-            target, count=count if count is not None else DAILY_COUNT)
+            target, count=count if count is not None else DAILY_COUNT,
+            engine=engine)
         provider = get_provider(provider_name)()
         logger.info("daily request [%s] via %s: %s", target, provider_name, query)
         summary = await provider.summarize(query, model=model, opts=opts,
@@ -268,6 +288,7 @@ class AiDailyDownload(DownloadJob):
         target: datetime.date,
         *,
         provider_name: str = "zhipu",
+        engine: Optional[str] = None,
         model: Optional[str] = None,
         count: Optional[int] = None,
     ) -> Dict[str, Any]:
@@ -286,7 +307,8 @@ class AiDailyDownload(DownloadJob):
         """
         provider = get_provider(provider_name)()
         asks = daily_geo_asks(
-            target, count=count if count is not None else DAILY_COUNT)
+            target, count=count if count is not None else DAILY_COUNT,
+            engine=engine)
         asks_out: List[Dict[str, Any]] = []
         failed: List[Dict[str, Any]] = []
         for ask in asks:
@@ -305,6 +327,10 @@ class AiDailyDownload(DownloadJob):
                     # artifact, same contract as the former movers asks).
                     "references": [h.to_dict() for h in summary.hits],
                     "provider": summary.provider, "model": summary.model,
+                    # The engine this ask's search dispatched on (the
+                    # pack-first round-robin / the --engine pin) — the
+                    # per-ask billing audit.
+                    "engine": summary.engine,
                 })
                 logger.info("ANSWER (%s/%s, cited %s):\n%s", summary.provider,
                             summary.model, ", ".join(summary.cited_refs) or "none",
@@ -356,8 +382,9 @@ class AiDailyDownload(DownloadJob):
 
         summary = asyncio.run(self.run_daily_summary(
             self.args.target, provider_name=self.args.provider,
-            model=self.args.model, mode=self.args.mode,
-            lang=self.args.lang, count=self.args.count))
+            engine=self.args.engine, model=self.args.model,
+            mode=self.args.mode, lang=self.args.lang,
+            count=self.args.count))
 
         # Daily geopolitics/economy asks: the two questions besides the
         # broad-market summary — global news in English, China news in
@@ -367,7 +394,8 @@ class AiDailyDownload(DownloadJob):
         if not self.args.no_geo:
             geo_env = asyncio.run(self.run_geo_asks(
                 self.args.target, provider_name=self.args.provider,
-                model=self.args.model, count=self.args.count))
+                engine=self.args.engine, model=self.args.model,
+                count=self.args.count))
 
         # AI-mentioned topic searches: extract the day's key topics from
         # the answers just collected (summary + geo) and run one Zhihu

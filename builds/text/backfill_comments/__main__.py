@@ -18,6 +18,10 @@ Usage::
                                               # have comments too (refresh)
     python -m builds.text.backfill_comments --sleep-sec 2.0
                                               # gentler on the public API
+    python -m builds.text.backfill_comments --archive
+                                              # no-op (see run() — the
+                                              # source is the LIVE zhihu
+                                              # API, nothing staged)
 """
 from __future__ import annotations
 
@@ -58,6 +62,11 @@ class BackfillCommentsBuild(TextBuild):
         parser.add_argument("--force", action="store_true",
                             help="Also re-probe items that already have comments "
                                  "(default: only items with none).")
+        # --archive (user-directed 2026-12-16) — declared for the uniform
+        # task surface; a NO-OP here (see run()): the usage contract
+        # (--archive ⊕ --force) is validated centrally in
+        # DataPipeline.parse_argv.
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         def _date(flag: str) -> datetime.date | None:
@@ -87,6 +96,17 @@ class BackfillCommentsBuild(TextBuild):
     async def run(self) -> None:
         from builds.text.backfill_comments import run_backfill
 
+        if self.args.archive:
+            # --archive is a NO-OP here (user-directed 2026-12-16): the
+            # source-of-record is the LIVE zhihu comment API — nothing is
+            # staged under temps/ to diff text.news_comments against, and
+            # the run's own date-window/votes/limit planner below IS the
+            # plan (it re-probes every in-scope stored item on each run).
+            # Log the reason and fall through to the plain flow.
+            logger.info(
+                "archive mode: no-op — source is the live zhihu API "
+                "(nothing staged to compare); the run's own window/"
+                "votes planner is the plan")
         logger.info("\n[1/2] Connecting to database …")
         conn = await self.connect_db()
         try:

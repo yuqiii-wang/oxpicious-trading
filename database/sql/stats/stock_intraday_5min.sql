@@ -47,3 +47,11 @@ COMMENT ON COLUMN stats.stock_intraday_5min.change_pct   IS 'Percentage change f
 -- restores cross-code intraday scans.
 CREATE INDEX IF NOT EXISTS idx_stock_intraday_5min_date
     ON stats.stock_intraday_5min (date);
+
+-- The stream-progress read path (date + time window probes, exchange
+-- filter): date-first with time next keeps both the per-date MAX(time)
+-- tail probe and the closed-bar window scan index-only (code in the key,
+-- exchange in the INCLUDE — no heap fetch per bar row; the slow-SQL
+-- audit 2026-12-14 — the poller's hottest read, 162k calls/day).
+CREATE INDEX IF NOT EXISTS idx_stock_intraday_5min_date_time
+    ON stats.stock_intraday_5min (date, "time", code) INCLUDE (exchange);

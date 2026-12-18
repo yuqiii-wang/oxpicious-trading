@@ -16,6 +16,16 @@ Incremental by missing dates against the source tables' own dates
 (the view reads are cheap; the missing-date set is computed host-side
 against the target table); --force truncates and regenerates. Market-
 level grain — no --sec-type.
+
+With --archive (user-directed 2026-12-16): the archive repair mode
+(_common.archive_compare) — stats.exchange_trading_amt (the
+exchange-totals source of record; the SS∩SZ dates the incremental
+planner diffs, key grain date) is compared against
+analysis.market_participation over the FULL history and exactly the
+missing dates are computed and upserted (the gauges are same-date
+computations over the full-history frame, so no from-date rebuild is
+needed); rows stored on dates the source no longer holds are reported
+(db-only), never deleted. Mutually exclusive with --force / --date.
 """
 from _common.data_pipeline import bootstrap_runtime
 
@@ -69,6 +79,7 @@ class MarketParticipationAnalysis(DataAnalysis):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         pass
@@ -78,6 +89,8 @@ class MarketParticipationAnalysis(DataAnalysis):
             "tables": TABLE,
             "mode": ("FORCE (truncate + full recompute)"
                      if self.args.force
+                     else "archive (full source-vs-DB comparison)"
+                     if self.args.archive
                      else "incremental (missing dates only)"),
         }
 
@@ -87,13 +100,51 @@ class MarketParticipationAnalysis(DataAnalysis):
 
         logger.info("=" * 78)
         logger.info("  MARKET PARTICIPATION  (%s mode)",
-                    "FORCE" if force else "incremental")
+                    "FORCE" if force
+                    else "archive" if self.args.archive else "incremental")
         logger.info("=" * 78)
 
         # ---- [mp1/4] incremental scope --------------------------------
         lo: datetime.date | None = None
         hi: datetime.date | None = None
-        if not force:
+        archive_dates: set | None = None
+        if not force and self.args.archive:
+            # --archive (user-directed 2026-12-16): the FULL source-vs-DB
+            # comparison — stats.exchange_trading_amt (the source of
+            # record the incremental planner diffs; the SS/SZ exchange
+            # rows dedupe onto their shared dates, key grain date) vs
+            # analysis.market_participation over the whole history. The
+            # engine's db-only count is REPORTED in the plan summary,
+            # never deleted.
+            from _common.archive_compare import (
+                ArchiveComparison,
+                DbSourceAdapter,
+            )
+
+            logger.info(
+                "[mp1/4] [archive] comparing stats.exchange_trading_amt "
+                f"vs {TABLE} over the FULL history...")
+            comparison = ArchiveComparison(
+                source=DbSourceAdapter(
+                    "stats.exchange_trading_amt", ("date",),
+                    read_conn=self.read_conn,
+                ),
+                target_table=TABLE,
+                conn=self.conn,
+                logger=logger,
+            )
+            plan = await comparison.run()
+            if plan.is_noop:
+                logger.info(
+                    "    -> archive plan is a no-op; nothing to do.")
+                await self.upsert_identity(
+                    ANALYSIS_NAME, ANALYSIS_NAME, ANALYSIS_DESCRIPTION)
+                return
+            archive_dates = set(plan.recompute_dates)
+            logger.info("[mp1/4] %d recompute date(s): %s .. %s",
+                        len(archive_dates), min(archive_dates),
+                        max(archive_dates))
+        elif not force:
             missing = await self._missing_dates()
             if not missing:
                 logger.info("[mp1/4] no missing dates — nothing to do.")
@@ -124,6 +175,17 @@ class MarketParticipationAnalysis(DataAnalysis):
         if hi is not None:
             hi64 = np.datetime64(hi, "us")
             frame = frame[frame["date"] <= hi64]
+        if archive_dates is not None:
+            # The archive plan's EXACT recompute dates (interior gaps —
+            # not a range); the host array is built outside the frame
+            # (the exemplar merge convention) and filtered with isin.
+            keep = np.array(
+                sorted(archive_dates), dtype="datetime64[D]",
+            ).astype("datetime64[us]")
+            n_before = len(frame)
+            frame = frame[frame["date"].isin(keep)]
+            logger.info("        -> %s row(s) in the archive recompute "
+                        "dates", f"{len(frame):,} of {n_before:,}")
 
         # ---- [mp3/4] write ---------------------------------------------
         if force:

@@ -46,6 +46,16 @@ export const COMPOSITE_ANALYSES: CompositeAnalysis[] = [
       "20/60/252-day windows.",
     tags: ["industry", "benchmark-removed", "opposite score"],
   },
+  {
+    slug: "rise-fall-asymmetry",
+    title: "Rise/Fall Asymmetry (涨跌不对称)",
+    description:
+      "How fast a security rises vs falls — zigzag legs with per-leg " +
+      "speed/duration/relief metrics, daily speed/duration/gap " +
+      "asymmetry gauges with own-history percentiles, and the " +
+      "cross-code snapshot.",
+    tags: ["zigzag legs", "speed ratio", "rebound", "gap asymmetry"],
+  },
 ];
 
 export default function CompositesPage() {

@@ -1,0 +1,19 @@
+{
+  "service": "analysis.pe_and_dividends.dividends",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "monthly",
+  "dependent_prev_task": [
+    "builds.index",
+    "builds.etf",
+    "builds.stock",
+    "builds.industry"
+  ],
+  "priority": 50,
+  "schedule": "monthly pass on the 1st in the nightly chain (analysis_monthly step 6 — the arrangement's calendar-monthly boundary runs it on the first trading night at/after and keeps it due nightly until it succeeds), after analysis_daily — its build sources (builds.index / etf / stock / industry) are done by then. 2026-12-17, user-directed 'split analysis.pe_and_dividends to two main processes to pe and dividends, pe is a weekly analysis task, dividend is a monthly analysis task' — the dividend-side stages left the former nightly analysis.pe_and_dividends process (removed from analysis_daily).",
+  "notes": "The MONTHLY dividends process: analysis.dividends trailing-12m dividend yields (date-grain incremental + the invalid exact-zero self-heal), analysis.dividend_est the ETF dividend price estimation curve ('tech') and analysis.dividend_deliveries the rolling 5y delivery audit ('deliveries' — a tiny wholesale-rebuild stage with no missing-date gating, so it keeps every run alive), over index / etf / stock / industry (industry last — its yield cross-sectional-means the member indices' own analysis.dividends rows). --metrics narrows a run to a subset of dividends / tech / deliveries. The yield series trails the bars frontier by up to ~1 month by design (the daily_data_check carries a 35-day slack on the dividends rows); a mid-month manual rerun fills any newer missing dates. The PE stage is the WEEKLY analysis.pe_and_dividends.pe process (analysis_weekly tier).",
+  "source_ref": "scripts/orchestration/analysis_monthly.json",
+  "updated_at": "2026-12-17T00:00:00+00:00"
+}

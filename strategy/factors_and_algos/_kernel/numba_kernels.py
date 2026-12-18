@@ -73,12 +73,24 @@ from _common.numba_cache import (
     cuda_is_available,
 )
 from strategy._trading.constants import TRADING_DAYS_PER_YEAR
-from strategy.factors_and_algos._kernel.data_definitions import FULL_LOT
+from strategy.factors_and_algos._kernel.data_definitions import (
+    DEFAULT_HISTORY_DESCRIPTOR,
+    FULL_LOT,
+    HISTORY_DESCRIPTORS,
+    HISTORY_LAGS,
+)
 
 #: Dust SELL threshold (mirrors ``backtest_single_code`` and ``PositionTrack``).
 _DUST_QTY: float = 0.01
 #: History epsilon (mirrors ``KernelPipeline._HIST_EPS``).
 _HIST_EPS: float = 1e-12
+#: The history tensor's descriptor axis length and the ``total``
+#: descriptor's registry position (the descriptor a pre-2026-12-15
+#: 2-D day matrix names).
+_N_HISTORY_DESCRIPTORS: int = len(HISTORY_DESCRIPTORS)
+_IDX_HISTORY_TOTAL: int = next(
+    spec.index for spec in HISTORY_DESCRIPTORS
+    if spec.name == DEFAULT_HISTORY_DESCRIPTOR)
 #: NUMERIC(18,6) overflow safety clamp (mirrors ``engine._round6``).
 _ROUND6_LIMIT: float = 999_999_999_999.999999
 
@@ -126,8 +138,27 @@ def _sum_close(s: float, c: float) -> float:
     return (s + c) if c != 0.0 else s
 
 
+@cached_njit(inline="always")
+def _history_reading(kind: int, cnt: float, tot: float, mx: float,
+                     pot_total: float) -> float:
+    """One DESCRIPTOR's reading of a lag day's side measures — the
+    registry position is the kind (0 ``any`` · 1 ``count`` · 2 ``total``
+    · 3 ``mean`` · 4 ``max``), in the exact operation order of
+    ``pipeline.DayReadings.of_descriptor``."""
+    if kind == 0:
+        return 100.0 if cnt > 0.0 else 0.0
+    if kind == 1:
+        return 100.0 * cnt / pot_total
+    if kind == 2:
+        return tot / pot_total
+    if kind == 3:
+        return tot / cnt if cnt > 0.0 else 0.0
+    return mx
+
+
 # ---------------------------------------------------------------------------
-# 1. Fused multi-code kernel blend (gate + 5 lags + amplify + today + position)
+# 1. Fused multi-code kernel blend (gate + history descriptor tensor + amplify
+#    + the continuous kernels)
 # ---------------------------------------------------------------------------
 @cached_njit(nogil=True)
 def _blend_single_code_njit(
@@ -135,17 +166,17 @@ def _blend_single_code_njit(
     lo: int,
     hi: int,
     gate_w: np.ndarray,
-    lag_w: np.ndarray,
+    pot_w: np.ndarray,
+    hist_w: np.ndarray,
     gate_total: float,
+    pot_total: float,
     hist_total: float,
     amplify: float,
     threshold: float,
     conf_floor: float,
     has_today: bool,
-    cheapness: np.ndarray,
-    risk: np.ndarray,
-    w_val: float,
-    w_risk: float,
+    dim_scores: np.ndarray,
+    dim_w: np.ndarray,
     w_pos: float,
     tradable: np.ndarray,
     pos_window: int,
@@ -156,6 +187,9 @@ def _blend_single_code_njit(
     compiled helper so the outer ``prange`` loop has clean SSA form with no
     conditional-allocation parfor cycles."""
     n_fam = gate_w.shape[0]
+    n_lags = hist_w.shape[0]
+    n_desc = hist_w.shape[1]
+    n_dims = dim_w.shape[0]
     n_c = hi - lo
     buf_n = n_c if (w_pos > 0.0 and n_c > 0) else 1
     peak_bar = np.empty(buf_n, dtype=np.int64)
@@ -193,16 +227,69 @@ def _blend_single_code_njit(
             out_conf[i] = 0.0
             continue
 
-        # (2) History kernels (computed only on fired bars)
-        if hist_total > 0.0:
+        # (2) History kernel — the DESCRIPTOR TENSOR (computed only on
+        # fired bars). A lag day's reading per descriptor and side comes
+        # off that day's signals: the accumulated families' side measures
+        # in family order, then ONE division — never a reciprocal
+        # (pipeline.DayReadings.of_descriptor's chain) — and the cells
+        # accumulate in (lag, descriptor) order exactly as
+        # KernelPipeline._history_score does. A `total`-only tensor is
+        # the former day matrix term for term.
+        if hist_total > 0.0 and pot_total > 0.0:
             h_sum = 0.0
-            for l_idx in range(5):
+            first = True
+            for l_idx in range(n_lags):
+                has_w = False
+                for k in range(n_desc):
+                    if (hist_w[l_idx, k, 0] != 0.0
+                            or hist_w[l_idx, k, 1] != 0.0):
+                        has_w = True
+                        break
+                if not has_w:
+                    continue
                 src = i - (l_idx + 1)
+                cnt_buy = 0.0
+                tot_buy = 0.0
+                mx_buy = 0.0
+                cnt_sell = 0.0
+                tot_sell = 0.0
+                mx_sell = 0.0
                 if src >= lo:
                     for f in range(n_fam):
-                        w = lag_w[l_idx, f]
+                        w = pot_w[f]
                         if w != 0.0:
-                            h_sum += w * sigs[f, src]
+                            s = sigs[f, src]
+                            if s > 0.0:
+                                cnt_buy += w
+                                tot_buy += w * s
+                                if s > mx_buy:
+                                    mx_buy = s
+                            elif s < 0.0:
+                                cnt_sell += w
+                                tot_sell += w * (-s)
+                                if (-s) > mx_sell:
+                                    mx_sell = -s
+                for k in range(n_desc):
+                    w_buy = hist_w[l_idx, k, 0]
+                    w_sell = hist_w[l_idx, k, 1]
+                    if w_buy == 0.0 and w_sell == 0.0:
+                        continue
+                    if src >= lo:
+                        buy_r = _history_reading(
+                            k, cnt_buy, tot_buy, mx_buy, pot_total)
+                        sell_r = _history_reading(
+                            k, cnt_sell, tot_sell, mx_sell, pot_total)
+                        term = w_buy * buy_r - w_sell * sell_r
+                    else:
+                        # The grouped shift's leading edge: a row without a
+                        # same-code source reads 0 (the reference's zero
+                        # term).
+                        term = 0.0
+                    if first:
+                        h_sum = term
+                        first = False
+                    else:
+                        h_sum = h_sum + term
             hist_raw = h_sum / hist_total
         else:
             hist_raw = 0.0
@@ -222,16 +309,20 @@ def _blend_single_code_njit(
         else:
             base = gate_raw
 
-        # (4) Today kernels (inert at weight 0 → bit-identical base)
+        # (4) The continuous kernels (inert at weight 0 → bit-identical base)
         if not has_today:
             out_conf[i] = base
             continue
 
+        # The curve dims' tilts — a SIGNED weight (direction × weight)
+        # per live dim in registry order, the same terms in the same
+        # order ContinuousKernelBank accumulates them (a non-live dim
+        # adds NO term, not a zero one).
         tilt = 0.0
-        if w_val > 0.0:
-            tilt += w_val * cheapness[i]
-        if w_risk > 0.0:
-            tilt -= w_risk * risk[i]
+        for d in range(n_dims):
+            wd = dim_w[d]
+            if wd != 0.0:
+                tilt += wd * dim_scores[d, i]
 
         if w_pos > 0.0:
             if tradable[i] == 0:
@@ -253,7 +344,12 @@ def _blend_single_code_njit(
                 level = 1.0
 
             side = 1.0 if base > 0.0 else -1.0
-            total_tilt = tilt - w_pos * level
+            # THE LIGHT SIDE ONLY (2026-12-15): the level counts where the
+            # book is below the middle of its rolling range —
+            # tilt + w_pos × min(level, 0), the exact chain of
+            # ``position._position_walk_kernel``; a heavy book adds nothing.
+            light = level if level < 0.0 else 0.0
+            total_tilt = tilt + w_pos * light
             mag = abs(base) * (1.0 + side * total_tilt)
             if mag < conf_floor:
                 mag = conf_floor
@@ -262,18 +358,28 @@ def _blend_single_code_njit(
             value = side * mag
             out_conf[i] = value
 
+            # The REFERENCE book — the engine's rules on the UN-SCALED
+            # decision (the curve dims' tilt only, never this dim's own
+            # term): the level is read off the book this dim leaves
+            # behind, so the walk is not fed its own scaling.
+            book_mag = abs(base) * (1.0 + side * tilt)
+            if book_mag < conf_floor:
+                book_mag = conf_floor
+            elif book_mag > 100.0:
+                book_mag = 100.0
+            book_value = side * book_mag
             new_lots = lots
-            if mag >= threshold and mag > 0.0:
-                if value > 0.0:
-                    new_lots = lots + value / 100.0
+            if book_mag >= threshold and book_mag > 0.0:
+                if book_value > 0.0:
+                    new_lots = lots + book_value / 100.0
                     last_buy = i
                 elif (
                     last_buy >= 0
                     and (i - last_buy) >= min_hp
                     and lots > 0.0
-                    and mag * lots >= _DUST_QTY
+                    and book_mag * lots >= _DUST_QTY
                 ):
-                    new_lots = lots * (1.0 - mag / 100.0)
+                    new_lots = lots * (1.0 - book_mag / 100.0)
                     if new_lots < 0.0:
                         new_lots = 0.0
             if new_lots != lots:
@@ -305,13 +411,12 @@ def blend_segment_njit(
     code_starts: np.ndarray,
     code_ends: np.ndarray,
     gate_w: np.ndarray,
-    lag_w: np.ndarray,
+    pot_w: np.ndarray,
+    hist_w: np.ndarray,
     amplify: float,
     threshold: float,
-    cheapness: np.ndarray,
-    risk: np.ndarray,
-    w_val: float,
-    w_risk: float,
+    dim_scores: np.ndarray,
+    dim_w: np.ndarray,
     w_pos: float,
     tradable: np.ndarray,
     pos_window: int,
@@ -323,29 +428,62 @@ def blend_segment_njit(
     Exact mirror of :meth:`KernelPipeline.blend` invariants I1–I4:
       - I1: gate alone triggers (``|gate_raw| >= threshold`` if
         ``threshold > 0`` else ``gate_raw != 0``).
-      - I2: every fired gate trades — today scaling clamps magnitude to
-        ``[threshold, 100.0]`` on the gate's own side.
+      - I2: every fired gate trades — the continuous scaling clamps
+        magnitude to ``[threshold, 100.0]`` on the gate's own side.
       - I3: no amplifier flips the side.
-      - I4: magnitude-only amplification; position kernel mirrors
+      - I4: magnitude-only amplification; the position kernel mirrors
         :class:`PositionTrack` bit-for-bit on tradable fired bars.
 
     ``sigs`` has shape ``(F, N)`` float64 (NaNs pre-filled to 0.0).
-    ``lag_w`` has shape ``(5, F)`` float64 (row ``k`` = lag ``k + 1``).
+    ``gate_w`` has shape ``(F,)`` float64 — the gate's per-family weights.
+    ``pot_w`` has shape ``(F,)`` float64 — the same weights with the
+    today-only families zeroed (what a day's readings accumulate).
+    ``hist_w`` has shape ``(L, K, 2)`` float64 — the history DESCRIPTOR
+    TENSOR: row ``k`` = lag ``k + 1``, ``K`` the descriptor registry's
+    order, column 0 the cell's BUY-reading weight, column 1 its
+    SELL-reading weight. A 2-D ``(L, 2)`` array is the former day
+    matrix — read as the ``total`` descriptor's slice.
+    ``dim_scores`` has shape ``(K, N)`` float64, C order — one row per
+    live curve dim, its score at each row — and ``dim_w`` shape ``(K,)``
+    its SIGNED weights (direction × weight), both in registry order.
+    ``w_pos`` is the position dim's weight (its level comes out of the
+    book walk — THE LIGHT SIDE ONLY since 2026-12-15: the walk keeps the
+    UN-SCALED book, the term is ``w_pos × min(level, 0)``).
     Writes ``out_conf`` (shape ``(N,)`` float64) in place.
     """
     n_codes = code_starts.shape[0]
     n_fam = gate_w.shape[0]
+    n_lags = hist_w.shape[0]
+    # The tensor the per-code kernel reads (always 3-D: a compiled
+    # function cannot let one variable be both a 2-D and a 3-D array). A
+    # 2-D day matrix (lag × side) is the former shape — the `total`
+    # descriptor's slice.
+    tensor = np.zeros(
+        (n_lags, _N_HISTORY_DESCRIPTORS, 2), dtype=np.float64)
+    if hist_w.ndim == 2:
+        tensor[:, _IDX_HISTORY_TOTAL, :] = hist_w
+    else:
+        tensor[:] = hist_w
 
     gate_total = 0.0
     for f in range(n_fam):
         gate_total += gate_w[f]
 
-    hist_total = 0.0
-    for l_idx in range(5):
-        for f in range(n_fam):
-            hist_total += lag_w[l_idx, f]
+    # The day readings' normalizer — the accumulated families' gate
+    # total (DayReadings' running sum over the same order).
+    pot_total = 0.0
+    for f in range(n_fam):
+        pot_total += pot_w[f]
 
-    has_today = (w_val > 0.0) or (w_risk > 0.0) or (w_pos > 0.0)
+    hist_total = 0.0
+    for l_idx in range(n_lags):
+        for k in range(_N_HISTORY_DESCRIPTORS):
+            hist_total += tensor[l_idx, k, 0] + tensor[l_idx, k, 1]
+
+    has_today = w_pos > 0.0
+    for d in range(dim_w.shape[0]):
+        if dim_w[d] != 0.0:
+            has_today = True
     conf_floor = threshold if threshold > 0.0 else 0.0
 
     for c in prange(n_codes):
@@ -354,17 +492,17 @@ def blend_segment_njit(
             code_starts[c],
             code_ends[c],
             gate_w,
-            lag_w,
+            pot_w,
+            tensor,
             gate_total,
+            pot_total,
             hist_total,
             amplify,
             threshold,
             conf_floor,
             has_today,
-            cheapness,
-            risk,
-            w_val,
-            w_risk,
+            dim_scores,
+            dim_w,
             w_pos,
             tradable,
             pos_window,
@@ -632,6 +770,472 @@ def backtest_segment_njit(
 
 
 # ---------------------------------------------------------------------------
+# 2b. THE WALK-FORWARD ENGINE — backtest_segment_njit's loop op for op, with
+#     the ENGINE STATE carried across a span boundary (2026-12-15)
+#
+# A fold's in-sample span is a PREFIX of the full series, and the folds
+# nest: fold k's span [lo, e_k) = fold k-1's [lo, e_{k-1}) plus the new
+# rows. The engine is a closed state machine, so a later fold evaluates
+# a kernel by entering with the state the earlier fold left at the
+# boundary and processing ONLY the new rows — bit-identical to a run from
+# ``lo`` (the carried-state rule of the cudf-dtypes bit-parity traps:
+# replay the loop op for op; no per-block shortcut).
+#
+# THE BOUNDARY STATE is the loop's variables after the NORMAL processing
+# of rows [lo, b) — taken before the forced liquidation, which every
+# span applies on its own last bar. A span [b, e) therefore processes
+# row b normally (the earlier span had reserved it for its liquidation),
+# rows [b, e-1) as normal bars and row e-1 as ITS liquidation bar; the
+# daily pass re-enters with the running (qty, basis, realized) it had
+# before row b. The state row leaves as the boundary state at e-1.
+#
+# One row per (candidate, code) — WF_STATE_N float64 (the integers it
+# holds are exact in float64):
+#   0 total_qty · 1 cost_basis_norm · 2 last_buy_idx · 3 first_buy_idx ·
+#   4 anchor_price · 5 pnl_sum · 6 pnl_comp · 7 max_tq_after ·
+#   8 cb_at_max · 9 n_dec · 10 n_ret · 11 d_tq · 12 d_cb ·
+#   13 d_real_cum · 14 anchor_rounded
+# ``state[b, c]`` ENTERS as the state at ``code_b[b, c]`` (live when
+# code_b > code_lo) and LEAVES as the state at ``code_e - 1``. An item
+# with ``code_e <= code_lo`` is out of the span: zero outputs, a flat
+# state. ``liq_price`` is the span's forced-sell price (the engine's
+# projected last-day fill on the span's own last 252 bars); NaN falls
+# back to the bar's worst-case OHLC fill exactly as the segment kernel.
+# CPU njit only: the loop is recursive float chains with multiplies
+# feeding adds (the FMA rule — ``a + b*c`` contracts on the CUDA target).
+# ---------------------------------------------------------------------------
+WF_STATE_N: int = 15
+_WF_TOTAL_QTY = 0
+_WF_COST_BASIS = 1
+_WF_LAST_BUY = 2
+_WF_FIRST_BUY = 3
+_WF_ANCHOR = 4
+_WF_PNL_SUM = 5
+_WF_PNL_COMP = 6
+_WF_MAX_TQ = 7
+_WF_CB_AT_MAX = 8
+_WF_N_DEC = 9
+_WF_N_RET = 10
+_WF_D_TQ = 11
+_WF_D_CB = 12
+_WF_D_REAL_CUM = 13
+_WF_ANCHOR_ROUNDED = 14
+
+
+@cached_njit(nogil=True)
+def backtest_walk_one_njit(
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    ft_delta_abs: np.ndarray,
+    conf: np.ndarray,
+    lo: int,
+    b: int,
+    e: int,
+    liq: float,
+    state: np.ndarray,
+    min_hp: int,
+    band: float,
+    fee_rate: float,
+    ft: float,
+    skip_final_liq: int,
+    out_pnl: np.ndarray,
+    out_capital: np.ndarray,
+    out_n_decisions: np.ndarray,
+    out_returns: np.ndarray,
+    out_n_returns: np.ndarray,
+    out_daily_pnl: np.ndarray,
+    c: int,
+) -> None:
+    """One (candidate, code) span of the walk-forward engine — see the
+    section note. ``conf`` / ``out_*`` are the candidate's own rows,
+    ``c`` the code's slot in the per-code outputs."""
+    use_ft = ft > 0.0
+    ft_scale = ft / 100.0
+    n_c = e - b if e > b else 0
+    for i in range(b, e):
+        out_daily_pnl[i] = np.nan
+
+    if e <= lo:
+        out_pnl[c] = 0.0
+        out_capital[c] = 0.0
+        out_n_decisions[c] = 0
+        out_n_returns[c] = 0
+        for s in range(WF_STATE_N):
+            state[s] = 0.0
+        state[_WF_LAST_BUY] = -1.0
+        state[_WF_FIRST_BUY] = -1.0
+        state[_WF_ANCHOR] = -1.0
+        state[_WF_MAX_TQ] = -1.0
+        state[_WF_ANCHOR_ROUNDED] = -1.0
+        return
+
+    if b > lo:
+        total_qty = state[_WF_TOTAL_QTY]
+        cost_basis_norm = state[_WF_COST_BASIS]
+        last_buy_idx = int(state[_WF_LAST_BUY])
+        first_buy_idx = int(state[_WF_FIRST_BUY])
+        anchor_price = state[_WF_ANCHOR]
+        pnl_sum = state[_WF_PNL_SUM]
+        pnl_comp = state[_WF_PNL_COMP]
+        max_tq_after = state[_WF_MAX_TQ]
+        cb_at_max = state[_WF_CB_AT_MAX]
+        n_dec = int(state[_WF_N_DEC])
+        n_ret = int(state[_WF_N_RET])
+        d_tq = state[_WF_D_TQ]
+        d_cb = state[_WF_D_CB]
+        d_real_cum = state[_WF_D_REAL_CUM]
+        anchor_rounded = state[_WF_ANCHOR_ROUNDED]
+    else:
+        total_qty = 0.0
+        cost_basis_norm = 0.0
+        last_buy_idx = -1
+        first_buy_idx = -1
+        anchor_price = -1.0
+        pnl_sum = 0.0
+        pnl_comp = 0.0
+        max_tq_after = -1.0
+        cb_at_max = 0.0
+        n_dec = 0
+        n_ret = 0
+        d_tq = 0.0
+        d_cb = 0.0
+        d_real_cum = 0.0
+        anchor_rounded = -1.0
+    # The segment kernel's cash book — no output reads it, so it is not
+    # part of the boundary state; kept so the loop stays op for op.
+    cash = 0.0
+
+    bar_dec_kind = np.zeros(n_c if n_c > 0 else 1, dtype=np.int8)
+    bar_tq = np.zeros(n_c if n_c > 0 else 1, dtype=np.float64)
+    bar_cb = np.zeros(n_c if n_c > 0 else 1, dtype=np.float64)
+    bar_real = np.zeros(n_c if n_c > 0 else 1, dtype=np.float64)
+
+    for i in range(b, e - 1):
+        h = high[i]
+        l_val = low[i]
+        cl = close[i]
+        if (
+            h != h or l_val != l_val or cl != cl
+            or h <= 0.0 or l_val <= 0.0 or cl <= 0.0
+        ):
+            continue
+
+        sig = conf[i]
+        if sig != sig or sig == 0.0:
+            continue
+
+        if sig > 0.0:
+            rng_hl = h - l_val
+            buy_fill = cl + band * rng_hl
+            if h > buy_fill:
+                buy_fill = h
+            fill_price = buy_fill
+            if use_ft:
+                shift = ft_scale * ft_delta_abs[i]
+                if shift > 0.0:
+                    hs = h + shift
+                    ls = l_val + shift
+                    cs = cl + shift
+                    f2 = cs + band * (hs - ls)
+                    fill_price = hs if hs > f2 else f2
+
+            if anchor_price <= 0.0:
+                anchor_price = fill_price
+                first_buy_idx = i
+            norm_price = fill_price / anchor_price * 100.0
+            qty = sig
+            fee = fee_rate * (qty / 100.0) * norm_price
+            new_total_qty = total_qty + qty
+            if new_total_qty > 0.0:
+                cost_basis_norm = (
+                    total_qty * cost_basis_norm + qty * norm_price
+                ) / new_total_qty
+            else:
+                cost_basis_norm = 0.0
+            cash = cash + (-(qty / 100.0) * norm_price - fee)
+            total_qty = new_total_qty
+            last_buy_idx = i
+
+            dec_tq_after = _r6(total_qty)
+            dec_cb = _r6(cost_basis_norm)
+            n_dec += 1
+            if dec_tq_after > max_tq_after:
+                max_tq_after = dec_tq_after
+                cb_at_max = dec_cb
+            rel = i - b
+            bar_dec_kind[rel] = 1
+            bar_tq[rel] = dec_tq_after
+            bar_cb[rel] = dec_cb
+            bar_real[rel] = 0.0
+            continue
+
+        # SELL branch (sig < 0.0)
+        if last_buy_idx >= 0:
+            if (i - last_buy_idx) < min_hp:
+                continue
+            if total_qty <= 0.0 or anchor_price <= 0.0:
+                continue
+            confidence = -sig
+            rng_hl = h - l_val
+            sell_fill = cl - band * rng_hl
+            if l_val < sell_fill:
+                sell_fill = l_val
+            norm_price = sell_fill / anchor_price * 100.0
+            qty_sold = (confidence / 100.0) * total_qty
+            if qty_sold < _DUST_QTY:
+                continue
+
+            realized = qty_sold * (norm_price - cost_basis_norm) / 100.0
+            mean_buy_price = cost_basis_norm
+            cash = cash + (qty_sold / 100.0) * norm_price
+            total_qty_after = total_qty - qty_sold
+            if total_qty_after <= 0.0:
+                cost_basis_norm = 0.0
+            total_qty = total_qty_after
+
+            dec_qty = _r2(qty_sold)
+            dec_cb = _r6(mean_buy_price)
+            dec_tq_after = _r6(total_qty_after)
+            dec_real = _r6(realized)
+            n_dec += 1
+            pnl_sum, pnl_comp = _sum_step(pnl_sum, pnl_comp, dec_real)
+            denom = (dec_qty / 100.0) * dec_cb
+            if denom > 0.0:
+                out_returns[lo + n_ret] = dec_real / denom
+                n_ret += 1
+            if dec_tq_after > max_tq_after:
+                max_tq_after = dec_tq_after
+                cb_at_max = dec_cb
+            rel = i - b
+            bar_dec_kind[rel] = 2
+            bar_tq[rel] = dec_tq_after
+            bar_cb[rel] = dec_cb
+            bar_real[rel] = dec_real
+
+    # The BOUNDARY state at e-1: the loop after the normal bars
+    # [lo, e-1), BEFORE this span's forced liquidation.
+    state[_WF_TOTAL_QTY] = total_qty
+    state[_WF_COST_BASIS] = cost_basis_norm
+    state[_WF_LAST_BUY] = float(last_buy_idx)
+    state[_WF_FIRST_BUY] = float(first_buy_idx)
+    state[_WF_ANCHOR] = anchor_price
+    state[_WF_PNL_SUM] = pnl_sum
+    state[_WF_PNL_COMP] = pnl_comp
+    state[_WF_MAX_TQ] = max_tq_after
+    state[_WF_CB_AT_MAX] = cb_at_max
+    state[_WF_N_DEC] = float(n_dec)
+    state[_WF_N_RET] = float(n_ret)
+
+    # Final liquidation on the span's last bar
+    if (
+        total_qty > 0.0
+        and n_c > 0
+        and anchor_price > 0.0
+        and skip_final_liq == 0
+    ):
+        last_i = e - 1
+        lh = high[last_i]
+        ll = low[last_i]
+        lc = close[last_i]
+        has_close = (lc == lc) and (lc > 0.0)
+        if has_close:
+            fill_price = liq
+            if fill_price != fill_price:
+                has_ohlc = (
+                    (lh == lh) and (lh > 0.0)
+                    and (ll == ll) and (ll > 0.0)
+                )
+                if has_ohlc:
+                    f_sell = lc - band * (lh - ll)
+                    fill_price = ll if ll < f_sell else f_sell
+                else:
+                    fill_price = lc
+            norm_price = fill_price / anchor_price * 100.0
+            qty_sold = total_qty
+            realized = qty_sold * (norm_price - cost_basis_norm) / 100.0
+            mean_buy_price = cost_basis_norm
+            dec_qty = _r2(qty_sold)
+            dec_cb = _r6(mean_buy_price)
+            dec_real = _r6(realized)
+            n_dec += 1
+            pnl_sum, pnl_comp = _sum_step(pnl_sum, pnl_comp, dec_real)
+            denom = (dec_qty / 100.0) * dec_cb
+            if denom > 0.0:
+                out_returns[lo + n_ret] = dec_real / denom
+                n_ret += 1
+            if 0.0 > max_tq_after:
+                max_tq_after = 0.0
+                cb_at_max = dec_cb
+            rel = last_i - b
+            bar_dec_kind[rel] = 2
+            bar_tq[rel] = 0.0
+            bar_cb[rel] = dec_cb
+            bar_real[rel] = dec_real
+
+    out_pnl[c] = _sum_close(pnl_sum, pnl_comp)
+    out_capital[c] = (
+        (max_tq_after / 100.0) * cb_at_max if n_dec > 0 and max_tq_after > 0.0
+        else 0.0
+    )
+    out_n_decisions[c] = n_dec
+    out_n_returns[c] = n_ret
+
+    # Daily pass over the NEW rows [b, e) (rows before b are the earlier
+    # span's stored values): re-entering with the running qty / basis /
+    # realized the pass had before row b, or starting at this span's own
+    # first BUY. The daily part of the boundary state is captured at the
+    # top of the last row — before that row's own liquidation bar.
+    if first_buy_idx >= 0:
+        start = b
+        if first_buy_idx >= b:
+            start = first_buy_idx
+            d_tq = 0.0
+            d_cb = 0.0
+            d_real_cum = 0.0
+            anchor_rounded = _r6(anchor_price)
+        for i in range(start, e):
+            if i == e - 1:
+                state[_WF_D_TQ] = d_tq
+                state[_WF_D_CB] = d_cb
+                state[_WF_D_REAL_CUM] = d_real_cum
+                state[_WF_ANCHOR_ROUNDED] = anchor_rounded
+            cp = close[i]
+            if cp != cp or cp <= 0.0:
+                continue
+            norm_close = cp / anchor_rounded * 100.0
+            rel = i - b
+            kind = bar_dec_kind[rel]
+            if kind != 0:
+                d_tq = bar_tq[rel]
+                d_cb = bar_cb[rel]
+                if kind == 2:
+                    d_real_cum += bar_real[rel]
+            unreal = d_tq * (norm_close - d_cb) / 100.0
+            out_daily_pnl[i] = _r6(d_real_cum + unreal)
+
+
+@cached_njit(parallel=True, nogil=True)
+def backtest_walk_batch_njit(
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    ft_delta_abs: np.ndarray,
+    conf: np.ndarray,
+    code_lo: np.ndarray,
+    code_b: np.ndarray,
+    code_e: np.ndarray,
+    liq_price: np.ndarray,
+    state: np.ndarray,
+    min_hp: int,
+    band: float,
+    fee_rate: float,
+    ft: float,
+    skip_final_liq: int,
+    out_pnl: np.ndarray,
+    out_capital: np.ndarray,
+    out_n_decisions: np.ndarray,
+    out_returns: np.ndarray,
+    out_n_returns: np.ndarray,
+    out_daily_pnl: np.ndarray,
+) -> None:
+    """``B`` candidates x ``n_codes`` codes of :func:`backtest_walk_one_njit`
+    (one prange pair each — the candidates of one coordinate's
+    alternatives, so the parallel wake-up is paid once per batch).
+    ``conf`` is ``(B, N)``; the per-code arrays ``(B, n_codes)``;
+    ``state`` ``(B, n_codes, WF_STATE_N)``; the ``out_*`` arrays the
+    candidate's rows of ``(B, n_codes)`` / ``(B, N)`` buffers."""
+    n_b = conf.shape[0]
+    n_codes = code_lo.shape[1]
+    for bc in prange(n_b * n_codes):
+        b = bc // n_codes
+        c = bc - b * n_codes
+        backtest_walk_one_njit(
+            high, low, close, ft_delta_abs, conf[b],
+            code_lo[b, c], code_b[b, c], code_e[b, c], liq_price[b, c],
+            state[b, c],
+            min_hp, band, fee_rate, ft, skip_final_liq,
+            out_pnl[b], out_capital[b], out_n_decisions[b],
+            out_returns[b], out_n_returns[b], out_daily_pnl[b], c,
+        )
+
+
+@cached_njit(parallel=True, nogil=True)
+def blend_walk_batch_njit(
+    sigs: np.ndarray,
+    code_starts: np.ndarray,
+    code_ends: np.ndarray,
+    gate_w: np.ndarray,
+    pot_w: np.ndarray,
+    hist_w: np.ndarray,
+    amplify: np.ndarray,
+    threshold: float,
+    dim_scores: np.ndarray,
+    dim_w: np.ndarray,
+    w_pos: np.ndarray,
+    tradable: np.ndarray,
+    pos_window: np.ndarray,
+    min_hp: int,
+    out_conf: np.ndarray,
+) -> None:
+    """``B`` kernel candidates blended over their own per-code spans —
+    :func:`blend_segment_njit` candidate for candidate, one prange pair
+    per (candidate, code). ``gate_w`` / ``pot_w`` are ``(B, F)``,
+    ``hist_w`` ``(B, L, K, 2)`` (the full descriptor tensor),
+    ``dim_scores`` the cache's WHOLE ``(K, N)`` score bank with
+    ``dim_w`` ``(B, K)`` — an inert dim carries weight 0 and is skipped,
+    the same terms in the same order the segment kernel's live-dim view
+    accumulates. ``code_ends`` is ``(B, n_codes)`` (a per-candidate,
+    per-code span) and ``pos_window`` ``(B,)`` the candidates' position
+    windows."""
+    n_b = amplify.shape[0]
+    n_codes = code_starts.shape[0]
+    n_fam = gate_w.shape[1]
+    n_lags = hist_w.shape[1]
+    n_desc = hist_w.shape[2]
+    conf_floor = threshold if threshold > 0.0 else 0.0
+    for bc in prange(n_b * n_codes):
+        b = bc // n_codes
+        c = bc - b * n_codes
+        gate_total = 0.0
+        for f in range(n_fam):
+            gate_total += gate_w[b, f]
+        pot_total = 0.0
+        for f in range(n_fam):
+            pot_total += pot_w[b, f]
+        hist_total = 0.0
+        for l_idx in range(n_lags):
+            for k in range(n_desc):
+                hist_total += hist_w[b, l_idx, k, 0] + hist_w[b, l_idx, k, 1]
+        has_today = w_pos[b] > 0.0
+        for d in range(dim_w.shape[1]):
+            if dim_w[b, d] != 0.0:
+                has_today = True
+        _blend_single_code_njit(
+            sigs,
+            code_starts[c],
+            code_ends[b, c],
+            gate_w[b],
+            pot_w[b],
+            hist_w[b],
+            gate_total,
+            pot_total,
+            hist_total,
+            amplify[b],
+            threshold,
+            conf_floor,
+            has_today,
+            dim_scores,
+            dim_w[b],
+            w_pos[b],
+            tradable,
+            pos_window[b],
+            min_hp,
+            out_conf[b],
+        )
+
+
+# ---------------------------------------------------------------------------
 # 3. Pooled daily equity + max drawdown (zero Python dicts)
 # ---------------------------------------------------------------------------
 @cached_njit(nogil=True)
@@ -675,6 +1279,118 @@ def pool_and_drawdown_njit(
             max_dd = dd
             trough_idx = t
     return max_dd, peak, trough_idx, n_days
+
+
+@cached_njit(parallel=True, nogil=True)
+def pool_walk_batch_njit(
+    daily: np.ndarray,
+    date_axis_idx: np.ndarray,
+    code_b: np.ndarray,
+    code_e: np.ndarray,
+    win_lo: int,
+    in_peak: np.ndarray,
+    in_dd: np.ndarray,
+    in_trough: np.ndarray,
+    in_n_days: np.ndarray,
+    win_levels: np.ndarray,
+    win_has: np.ndarray,
+    out_prefix_peak: np.ndarray,
+    out_prefix_dd: np.ndarray,
+    out_prefix_trough: np.ndarray,
+    out_prefix_n_days: np.ndarray,
+    out_peak: np.ndarray,
+    out_dd: np.ndarray,
+    out_trough: np.ndarray,
+    out_n_days: np.ndarray,
+) -> None:
+    """The pooled drawdown of ``B`` walk-forward candidates, each
+    EXTENDING the state its earlier boundary left —
+    :func:`pool_and_drawdown_njit` carried in FOUR SCALARS.
+
+    The drawdown pass is a recurrence over the date slots,
+    ``peak = max(peak, level[t]); dd = peak - level[t]``, so a prefix of
+    it is fully summarized by where it left off: the running peak, the
+    max drawdown and its slot, the day count (``in_*`` — zeros for a
+    fresh candidate). This call scatters the span's rows onto the window
+    of slots ``[win_lo, axis_len)`` only, continues the recurrence from
+    the carried state and leaves the state at two points: after the
+    span's normal rows ``[code_b, code_e)`` minus the last (``out_prefix_*``
+    — what the next extension enters with; those rows' values never
+    change later) and after each code's last row — the span's
+    liquidation bar, whose daily value is the mark before the
+    liquidation — lands on top (``out_*``, the span's grade).
+
+    Bit-identical to a from-scratch :func:`pool_and_drawdown_njit` over
+    the whole span: one date holds at most one row per code, the normal
+    rows and the last rows are sums taken in code order, and the
+    recurrence continued from the carried state is the same sequence of
+    comparisons (``temp_scripts/verify_walk_forward_parity_2026-12-16.py``)."""
+    n_b = daily.shape[0]
+    n_codes = code_b.shape[1]
+    axis_len = win_levels.shape[1]
+    for b in prange(n_b):
+        for t in range(axis_len):
+            win_levels[b, t] = 0.0
+            win_has[b, t] = 0
+        for c in range(n_codes):
+            b0 = code_b[b, c]
+            e0 = code_e[b, c]
+            last = e0 - 1 if e0 - 1 > b0 else b0
+            for i in range(b0, last):
+                v = daily[b, i]
+                if v == v:
+                    t = date_axis_idx[i] - win_lo
+                    win_levels[b, t] += v
+                    win_has[b, t] = 1
+        peak = in_peak[b]
+        max_dd = in_dd[b]
+        trough = in_trough[b]
+        n_days = in_n_days[b]
+        for t in range(axis_len):
+            if win_has[b, t] == 0:
+                continue
+            n_days += 1
+            v = win_levels[b, t]
+            if v > peak:
+                peak = v
+            dd = peak - v
+            if dd > max_dd:
+                max_dd = dd
+                trough = t + win_lo
+        out_prefix_peak[b] = peak
+        out_prefix_dd[b] = max_dd
+        out_prefix_trough[b] = trough
+        out_prefix_n_days[b] = n_days
+        for c in range(n_codes):
+            e0 = code_e[b, c]
+            if e0 > code_b[b, c]:
+                v = daily[b, e0 - 1]
+                if v == v:
+                    t = date_axis_idx[e0 - 1] - win_lo
+                    win_levels[b, t] += v
+                    win_has[b, t] = 1
+        # The whole window again from the carried state (idempotent on the
+        # slots the liquidation rows did not touch; the last date itself
+        # only now carries a row).
+        peak = in_peak[b]
+        max_dd = in_dd[b]
+        trough = in_trough[b]
+        n_days = in_n_days[b]
+        for t in range(axis_len):
+            if win_has[b, t] == 0:
+                continue
+            n_days += 1
+            v = win_levels[b, t]
+            if v > peak:
+                peak = v
+            dd = peak - v
+            if dd > max_dd:
+                max_dd = dd
+                trough = t + win_lo
+        out_peak[b] = peak
+        out_dd[b] = max_dd
+        out_trough[b] = trough
+        out_n_days[b] = n_days
 
 
 # ---------------------------------------------------------------------------
@@ -1146,16 +1862,20 @@ def _warm_blend() -> None:
     sigs = np.zeros((2, 6), dtype=np.float64)
     sigs[0, 1] = 20.0
     out = np.zeros(6, dtype=np.float64)
+    hist_w = np.zeros(
+        (len(HISTORY_LAGS), _N_HISTORY_DESCRIPTORS, 2), dtype=np.float64)
+    hist_w[:, _IDX_HISTORY_TOTAL, :] = 1.0
     blend_segment_njit(
         sigs,
         np.array([0], dtype=np.int64),
         np.array([6], dtype=np.int64),
         np.ones(2, dtype=np.float64),
-        np.zeros((5, 2), dtype=np.float64),
+        np.array([1.0, 0.0], dtype=np.float64),
+        hist_w,
         1.0, 5.0,
-        np.zeros(6, dtype=np.float64),
-        np.zeros(6, dtype=np.float64),
-        0.5, 0.5, 0.5,
+        np.zeros((1, 6), dtype=np.float64),
+        np.array([0.5], dtype=np.float64),
+        0.5,
         np.ones(6, dtype=np.uint8),
         252, 1, out,
     )
@@ -1191,6 +1911,73 @@ def _warm_pool() -> None:
         3,
         np.zeros(3, dtype=np.float64),
         np.zeros(3, dtype=np.uint8),
+    )
+
+
+def _warm_walk() -> None:
+    """The walk-forward pair: one candidate over one 6-row code, split
+    at row 3 so both the fresh and the carried entry compile."""
+    n = 6
+    sigs = np.zeros((2, n), dtype=np.float64)
+    sigs[0, 1] = 20.0
+    sigs[1, 4] = -15.0
+    ones = np.ones(2, dtype=np.float64)
+    tensor = np.zeros(
+        (1, len(HISTORY_LAGS), _N_HISTORY_DESCRIPTORS, 2), dtype=np.float64)
+    conf = np.zeros((1, n), dtype=np.float64)
+    blend_walk_batch_njit(
+        sigs, np.array([0], dtype=np.int64), np.array([[n]], dtype=np.int64),
+        ones.reshape(1, 2), np.array([[1.0, 0.0]], dtype=np.float64), tensor,
+        np.array([1.0]), 5.0,
+        np.zeros((0, n), dtype=np.float64), np.zeros((1, 0), dtype=np.float64),
+        np.array([0.0]), np.ones(n, dtype=np.uint8),
+        np.array([252], dtype=np.int64), 1, conf,
+    )
+    conf[0, 2] = -10.0
+    conf[0, 3] = 25.0
+    out_pnl = np.zeros((1, 1), dtype=np.float64)
+    out_cap = np.zeros((1, 1), dtype=np.float64)
+    out_nd = np.zeros((1, 1), dtype=np.int64)
+    out_ret = np.zeros((1, n), dtype=np.float64)
+    out_nr = np.zeros((1, 1), dtype=np.int64)
+    out_dpnl = np.full((1, n), np.nan, dtype=np.float64)
+    state = np.zeros((1, 1, WF_STATE_N), dtype=np.float64)
+    backtest_walk_batch_njit(
+        np.full(n, 10.5, dtype=np.float64),
+        np.full(n, 9.5, dtype=np.float64),
+        np.full(n, 10.0, dtype=np.float64),
+        np.zeros(n, dtype=np.float64),
+        conf,
+        np.array([[0]], dtype=np.int64),
+        np.array([[0]], dtype=np.int64),
+        np.array([[3]], dtype=np.int64),
+        np.array([[np.nan]], dtype=np.float64),
+        state, 1, 0.03, 0.001, 10.0, 0,
+        out_pnl, out_cap, out_nd, out_ret, out_nr, out_dpnl,
+    )
+    backtest_walk_batch_njit(
+        np.full(n, 10.5, dtype=np.float64),
+        np.full(n, 9.5, dtype=np.float64),
+        np.full(n, 10.0, dtype=np.float64),
+        np.zeros(n, dtype=np.float64),
+        conf,
+        np.array([[0]], dtype=np.int64),
+        np.array([[2]], dtype=np.int64),
+        np.array([[n]], dtype=np.int64),
+        np.array([[np.nan]], dtype=np.float64),
+        state, 1, 0.03, 0.001, 10.0, 0,
+        out_pnl, out_cap, out_nd, out_ret, out_nr, out_dpnl,
+    )
+    pool_walk_batch_njit(
+        out_dpnl, np.arange(n, dtype=np.int64),
+        np.array([[0]], dtype=np.int64), np.array([[3]], dtype=np.int64), 0,
+        np.zeros(1, dtype=np.float64), np.zeros(1, dtype=np.float64),
+        np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+        np.zeros((1, n), dtype=np.float64), np.zeros((1, n), dtype=np.uint8),
+        np.zeros(1, dtype=np.float64), np.zeros(1, dtype=np.float64),
+        np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+        np.zeros(1, dtype=np.float64), np.zeros(1, dtype=np.float64),
+        np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64),
     )
 
 
@@ -1235,14 +2022,19 @@ def _warm_bootstrap() -> None:
 NumbaCache.register("_kernel.numba_kernels.blend_segment", _warm_blend)
 NumbaCache.register("_kernel.numba_kernels.backtest_segment", _warm_backtest)
 NumbaCache.register("_kernel.numba_kernels.pool_and_drawdown", _warm_pool)
+NumbaCache.register("_kernel.numba_kernels.walk_forward", _warm_walk)
 NumbaCache.register("_kernel.numba_kernels.cscv_pbo.cpu", _warm_cscv_cpu)
 NumbaCache.register("_kernel.numba_kernels.cscv_pbo.cuda", _warm_cscv_cuda)
 NumbaCache.register("_kernel.numba_kernels.bootstrap", _warm_bootstrap)
 
 
 __all__ = [
+    "WF_STATE_N",
     "backtest_segment_njit",
+    "backtest_walk_batch_njit",
+    "backtest_walk_one_njit",
     "blend_segment_njit",
+    "blend_walk_batch_njit",
     "bootstrap_delta_stats_njit",
     "cscv_pbo_under_count",
     "cscv_span_calmar",
@@ -1250,5 +2042,6 @@ __all__ = [
     "cscv_under_count_cpu",
     "get_half_splits",
     "pool_and_drawdown_njit",
+    "pool_walk_batch_njit",
     "stationary_indices_njit",
 ]

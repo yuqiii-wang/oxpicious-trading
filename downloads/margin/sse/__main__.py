@@ -45,7 +45,6 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from downloads._common import (
-    DEFAULT_START_DATE,
     EMPTY_MARKER_RETRY_DAYS,
     AntiBotProxy,
     DownloadJob,
@@ -53,6 +52,7 @@ from downloads._common import (
     build_headers_with_referer,
     business_days,
     last_business_day,
+    load_archive_range,
     resolve_out_dir,
     service_urls,
     setup_logger,
@@ -407,12 +407,12 @@ class SseMarginDownload(DownloadJob):
         self,
         out_root: Optional[str] = None,
         end_date: Optional[str] = None,
-        start_date: str = DEFAULT_START_DATE,
+        start_date: Optional[str] = None,
         report_types: Optional[List[str]] = None,
         sleep_sec: Optional[float] = None,
         session: Optional[requests.Session] = None,
     ) -> dict:
-        """Download SSE margin (融资融券) data day by day.
+        """Download SSE margin (融资融券) data day by day — the TREND half.
 
         For each trading day in ``[start_date, end_date]`` fetches both the
         market-wide summary (1 row) and the per-security detail (~1900 rows,
@@ -425,11 +425,20 @@ class SseMarginDownload(DownloadJob):
         run after publication picks the dates up automatically (weekends
         included).
 
+        Trend/archive split (2026-12-15): the default window is the TREND
+        window ``(today - ARCHIVE_RECENT_YEARS, today]`` — the latest
+        missing dates; the deep history ``[range.start, today -
+        ARCHIVE_RECENT_YEARS]`` is the once archive's
+        (``downloads.margin.sse.archive``). The range resolves from the
+        ``static.download_range`` row ``'archive'``.
+
         Args:
             out_root: Override output root dir (default: ``temps/sse_margin``).
             end_date: ``YYYY-MM-DD`` inclusive (default: the most recent
                 trading day; not-yet-published dates are retried on later runs).
-            start_date: ``YYYY-MM-DD`` inclusive (default: ``DEFAULT_START_DATE``).
+            start_date: ``YYYY-MM-DD`` inclusive (default: the trend window
+                start — today − ARCHIVE_RECENT_YEARS + 1 day, resolved from
+                the ``static.download_range`` 'archive' row).
             report_types: Subset of ``["summary", "detail"]`` (default: both).
             sleep_sec: Sleep between requests for anti-bot throttling
                 (default: the service's external_request_config JSON row).
@@ -440,6 +449,9 @@ class SseMarginDownload(DownloadJob):
         """
         out_dir = resolve_out_dir(str(Path(__file__).resolve()), "sse_margin", out_root)
         sess = session or requests.Session()
+
+        if start_date is None:
+            start_date = load_archive_range().recent_start().isoformat()
 
         # Pacing from the service's external_request_config JSON row (sleep_sec,
         # sleep_jitter, timeouts, anti-bot toggles); an explicit sleep_sec

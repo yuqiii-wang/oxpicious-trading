@@ -17,6 +17,7 @@ Usage:
   python -m builds.bond --start-date 2024-01-01 --end-date 2026-07-14
   python -m builds.bond --date 2026-07-14          (force single-date rebuild)
   python -m builds.bond --force
+  python -m builds.bond --archive                  (archive repair — source-vs-DB comparison)
 
 See builds/bond/pipeline.py for the missing-data flow and
 builds/bond/incremental.py for the per-table scope: the incremental unit
@@ -40,6 +41,13 @@ class BondBuild(DataBuild):
     """``python -m builds.bond`` — delegates to builds.bond.pipeline."""
 
     allow_unknown_args = True  # pipeline parses sys.argv itself
+
+    def add_arguments(self, parser) -> None:
+        # --archive is declared here so --help shows it; the pipeline
+        # re-parses sys.argv on its OWN parser (which validates the
+        # --archive vs --force/--date contract) — this outer parse never
+        # consumes a flag the pipeline does not see again.
+        self.add_archive_arg(parser)
 
     async def run(self) -> None:
         from builds.bond.pipeline import BondPipeline

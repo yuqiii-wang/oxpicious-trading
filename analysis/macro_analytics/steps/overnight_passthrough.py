@@ -78,7 +78,7 @@ class OvernightPassthroughStep:
         })
 
         self._attach_spx_pairs(out)
-        self._attach_driver_expanding(out)
+        self._attach_driver_cap(out)
         self._attach_curve_lead(out)
         out = out.drop(columns=["prev_close", "_year"])
         self.frame = out
@@ -100,9 +100,11 @@ class OvernightPassthroughStep:
     # -- the S&P 500 pairs ------------------------------------------------------
 
     def _attach_spx_pairs(self, out: pd.DataFrame) -> None:
-        """Rolling (per window) / expanding / calendar-year corr of the
-        open gap, the day return and the open→close move with the
-        overnight S&P 500; the gap also carries its OLS beta."""
+        """Rolling (per window, incl. the 5y cap window) / calendar-year
+        corr of the open gap, the day return and the open→close move
+        with the overnight S&P 500; the gap also carries its OLS beta.
+        (The one-time EXPANDING corr at the cap's slot — 2026-12-15
+        lookback cap — is the cap window itself.)"""
         cfg = self.cfg
         x_col = f"{cfg.passthrough_headline}_overnight_pct"
         keys = [out["code"]]
@@ -110,17 +112,12 @@ class OvernightPassthroughStep:
                                  ("close", "ret_pct", "close"),
                                  ("intraday", "intraday_pct", "intraday")):
             pair_stats.attach_pair(out, tag, x_col, y_col)
-            for window in cfg.passthrough_windows:
+            for window in [*cfg.passthrough_windows, cfg.passthrough_cap_window]:
                 corr, beta = pair_stats.grouped_rolling_pair(
                     out, "code", tag, window, min_pairs=window // 2)
                 out[f"corr_{stem}_{window}"] = corr
                 if tag == "gap":
                     out[f"beta_{stem}_{window}"] = beta
-            corr, beta = pair_stats.grouped_expanding_pair(
-                out, keys, tag, min_pairs=cfg.passthrough_min_expanding)
-            out[f"exp_corr_{stem}"] = corr
-            if tag == "gap":
-                out["exp_beta_gap"] = beta
             if tag in ("gap", "close"):
                 corr, _ = pair_stats.grouped_expanding_pair(
                     out, [*keys, out["_year"]], tag,
@@ -130,18 +127,19 @@ class OvernightPassthroughStep:
 
     # -- the other overnight drivers --------------------------------------------
 
-    def _attach_driver_expanding(self, out: pd.DataFrame) -> None:
-        """The expanding corr of the day return with each other overnight
-        driver."""
+    def _attach_driver_cap(self, out: pd.DataFrame) -> None:
+        """The corr of the day return with each other overnight driver
+        over the 5y cap window (was EXPANDING since the index's first
+        row)."""
         cfg = self.cfg
+        window = cfg.passthrough_cap_window
         for driver in cfg.passthrough_expanding_drivers:
             x_col = (f"{driver}_overnight_pct" if driver in cfg.passthrough_drivers
                      else f"{driver}_overnight_bp")
             pair_stats.attach_pair(out, driver, x_col, "ret_pct")
-            corr, _ = pair_stats.grouped_expanding_pair(
-                out, [out["code"]], driver,
-                min_pairs=cfg.passthrough_min_expanding)
-            out[f"exp_corr_close_{driver}"] = corr
+            corr, _ = pair_stats.grouped_rolling_pair(
+                out, "code", driver, window, min_pairs=window // 2)
+            out[f"corr_close_{driver}_1260"] = corr
             pair_stats.drop_pair(out, driver)
 
     # -- the 2s10s curve lead ---------------------------------------------------
@@ -150,9 +148,11 @@ class OvernightPassthroughStep:
         """The trailing ``curve_lead_change_rows`` change of the US 2s10s
         spread known at the CN open, and its record against the
         ``curve_lead_horizon``-row return that follows it once the change
-        is that many rows old (closed windows only): rolling and
-        expanding corr. The pair stays on the frame as ``_curve_x`` /
-        ``_curve_y`` for the market regime step."""
+        is that many rows old (closed windows only): rolling corrs — the
+        step window and the 5y cap window (the one-time EXPANDING corr
+        at the cap's slot, 2026-12-15 lookback cap). The pair stays on
+        the frame as ``_curve_x`` / ``_curve_y`` for the market regime
+        step."""
         cfg = self.cfg
         rows, horizon = cfg.curve_lead_change_rows, cfg.curve_lead_horizon
         level = f"lvl_{cfg.curve_lead_series}"
@@ -170,9 +170,10 @@ class OvernightPassthroughStep:
             out, "code", "lead", cfg.curve_lead_window,
             min_pairs=cfg.curve_lead_window // 2)
         out[f"lead_corr_{cfg.curve_lead_window}"] = corr
-        corr, _ = pair_stats.grouped_expanding_pair(
-            out, [out["code"]], "lead", min_pairs=cfg.curve_lead_min_expanding)
-        out["exp_lead_corr"] = corr
+        window = cfg.curve_lead_cap_window
+        corr, _ = pair_stats.grouped_rolling_pair(
+            out, "code", "lead", window, min_pairs=window // 2)
+        out["lead_corr_1260"] = corr
         pair_stats.drop_pair(out, "lead")
         out.drop(
             columns=[f"o_{cfg.curve_lead_series}", level, "_level_lag",

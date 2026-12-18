@@ -60,7 +60,15 @@ table).
 
 Pipeline (default: incremental — the computation is deterministic from
 each code's full history, so every run computes the whole scope and
-writes only what changed; ``--force``: scope purge + full rebuild):
+writes only what changed; ``--force``: scope purge + full rebuild;
+``--archive`` 2026-12-16, user-directed — the archive repair mode
+(_common.archive_compare): the tier's source-of-record
+(stats.{sec_type}_basic_stats, the OHLCV grid's keys) is compared
+against analysis_signals.custom_signals over the FULL history, the
+fired events are filtered to the plan's (code, date) keys and written
+through the normal split write's upsert leg — never a purge
+(the --force/--code wipe+COPY branch is bypassed), a no-op plan skips
+the scope, db-only rows are reported by the plan only):
 
 Per sec_type (index / etf / stock, in this order):
   1. Resolve the PASSED code scope (_common.code_scope.CodeScope — no
@@ -156,6 +164,7 @@ from _common.log_setup import setup_logging
 from analysis._common.sanitize import sanitize_for_db_insert
 from analysis.analysis_signals.custom import config
 from analysis.analysis_signals.custom.engine import (
+    ConflictState,
     Ema6SlopeDeaccelerationRule,
     Ema6SlopeGapRule,
     OpenCloseGapRule,
@@ -163,12 +172,24 @@ from analysis.analysis_signals.custom.engine import (
 )
 from analysis.analysis_signals.custom.fetch import (
     fetch_custom_inputs,
+    fetch_regular_fires,
 )
 from analysis.analysis_signals.custom.rules import CustomRulesStep
 
 logger = setup_logging("custom")
 
 _ANALYZE_ROWS = 100_000  # re-ANALYZE a table after a write this big
+
+# --archive (user-directed 2026-12-16): the tier's source-of-record per
+# sec_type — the base stats table the fetch reads its (code, date)
+# OHLCV grid from (the ETF ADJUSTED pair rides stats.etf_adjustment
+# JOINed on the same keys; at the comparison's key grain the base
+# table IS the grid).
+_ARCHIVE_SOURCE_TABLE = {
+    "index": "stats.index_basic_stats",
+    "etf": "stats.etf_basic_stats",
+    "stock": "stats.stock_basic_stats",
+}
 
 _SIGNALS_PK = ["code", "sec_type", "signal_type", "signal_sub_type",
                "date", "action"]
@@ -195,6 +216,9 @@ class CustomAnalysis(DataAnalysis):
         self.add_sec_type_arg(parser, choices=tuple(config.SEC_TYPES))
         self.add_code_arg(parser)
         CodeScope.add_arg(parser)
+        # --archive validated centrally (DataPipeline.parse_argv) —
+        # exclusive with --force (user-directed 2026-12-16)
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         self.scope = CodeScope.parse(self.args.codes)
@@ -202,6 +226,13 @@ class CustomAnalysis(DataAnalysis):
             self.parser.error("--code and --codes are mutually exclusive: "
                               "--code is the single-security recompute, "
                               "--codes the run scope")
+        if getattr(self.args, "archive", False) and self.args.code:
+            # The single-code mode is the exact rebuild (wipe + COPY);
+            # archive's plan-key upsert would silently downgrade it —
+            # the same contract the other --code tasks enforce (exit 2).
+            self.parser.error("--code and --archive are mutually "
+                              "exclusive: --code is the exact "
+                              "single-security rebuild")
         self.code = self._stored_code()
 
     def _stored_code(self) -> str | None:
@@ -291,6 +322,8 @@ class CustomAnalysis(DataAnalysis):
                 "trend + regime pooled 4"),
             "mode": ("FORCE (scope purge + full rebuild)"
                      if self.args.force
+                     else "archive (source-vs-DB comparison, upsert only)"
+                     if self.args.archive
                      else "incremental (full compute, split write past "
                           "max(date))"),
     }
@@ -304,7 +337,8 @@ class CustomAnalysis(DataAnalysis):
 
         logger.info("=" * 78)
         logger.info("  CUSTOM  (%s mode)  sec_types=%s",
-                    "FORCE" if force else "incremental",
+                    "FORCE" if force else
+                    "archive" if self.args.archive else "incremental",
                     ",".join(sec_types))
         logger.info("=" * 78)
 
@@ -334,6 +368,46 @@ class CustomAnalysis(DataAnalysis):
             return 0, 0
         narrowed = bool(self.code) or self.scope.is_narrowed
 
+        # ---- the --archive plan (user-directed 2026-12-16) -------------
+        # The tier's source-of-record (the base stats table the fetch
+        # reads its OHLCV grid from) vs analysis_signals.custom_signals
+        # over the FULL history, scoped to the run's codes. A no-op
+        # plan skips the scope; otherwise the fired events are filtered
+        # to the plan's (code, date) keys and written through the
+        # NORMAL split write — the upsert leg carries the old missing
+        # keys, and the --force / --code wipe+COPY branch is BYPASSED
+        # (an archive run never purges; db-only rows are reported by
+        # the plan, never deleted). Key-grain caveat, stated:
+        # custom_signals holds the FIRED events, not every processed
+        # bar, so at (date, code) grain the plan over-repairs toward
+        # every code with source rows — the recompute is the tier's
+        # whole-scope deterministic replay either way (idempotent
+        # upserts; the current-state custom_rules rewrite below stays
+        # the tier's standing every-run write contract).
+        comparison = None
+        if self.args.archive:
+            from _common.archive_compare import (
+                ArchiveComparison,
+                DbSourceAdapter,
+            )
+            logger.info("[%s] [archive] comparing %s vs %s over the "
+                        "FULL history...", tag, _ARCHIVE_SOURCE_TABLE[st],
+                        config.TABLE_SIGNALS)
+            comparison = ArchiveComparison(
+                source=DbSourceAdapter(
+                    _ARCHIVE_SOURCE_TABLE[st], ("date", "code"),
+                    read_conn=self.read_conn),
+                target_table=config.TABLE_SIGNALS,
+                conn=self.conn,
+                scope_values=codes,
+                logger=logger,
+            )
+            plan = await comparison.run()
+            if plan.is_noop:
+                logger.info("[%s] -> archive plan is a no-op; scope "
+                            "skipped.", tag)
+                return 0, 0
+
         # ---- fetch + compute the whole frame ---------------------------
         frame = await fetch_custom_inputs(self.read_conn, st, codes)
         if frame.empty:
@@ -342,11 +416,20 @@ class CustomAnalysis(DataAnalysis):
         logger.info("[%s] %s source row(s) over %s code(s).", tag,
                     f"{len(frame):,}",
                     f"{frame['code'].nunique():,}")
-        rules = (OpenCloseGapRule(sec_code), Ema6SlopeGapRule(sec_code),
-                 Ema6SlopeDeaccelerationRule(sec_code),
-                 *no_action_rules(
-                     sec_code,
-                     breadth_frame=await self._breadth_frame(st, narrowed)))
+        # THE CONFLICT RULES' ORDER (2026-12-16): the three POSITIVE
+        # rules compute first — their event frames are the conflict
+        # state's first input (the marks ride the run's OWN fires);
+        # the second input is the scope's regular-family fires
+        # (analysis_signals.history_signals, fetched here — the tier's
+        # daily step runs after analysis_signals, so same-day current).
+        conflict_state = ConflictState(sec_code)
+        positive_rules = (OpenCloseGapRule(sec_code),
+                          Ema6SlopeGapRule(sec_code),
+                          Ema6SlopeDeaccelerationRule(sec_code))
+        rules = positive_rules + no_action_rules(
+            sec_code,
+            breadth_frame=await self._breadth_frame(st, narrowed),
+            conflict_state=conflict_state)
         events_by_rule: list[pd.DataFrame] = []
         evidence_by_rule: dict[int, dict] = {}
         for rule in rules:
@@ -355,11 +438,36 @@ class CustomAnalysis(DataAnalysis):
             events_by_rule.append(rule_events)
             logger.info("[%s] %s: %s fired signal row(s).", tag,
                         rule.rule_entry, f"{len(rule_events):,}")
+            if rule is positive_rules[-1]:
+                # the positive fires are complete — ALL THREE frames are
+                # in events_by_rule now (the append above) — feed the
+                # conflict state before its rules compute (REAL concat:
+                # the events frames are real-pandas ctor exits)
+                real_pd = getattr(pd, "_fsproxy_slow", pd)
+                fired_frames = [e for e in events_by_rule if len(e)]
+                positive_events = (real_pd.concat(fired_frames,
+                                                  ignore_index=True)
+                                   if fired_frames else None)
+                conflict_state.set_inputs(
+                    positive_events,
+                    await fetch_regular_fires(self.read_conn, st, codes))
         real_pd = getattr(pd, "_fsproxy_slow", pd)
         events = (real_pd.concat(events_by_rule, ignore_index=True)
                   if len(events_by_rule) > 1 else events_by_rule[0])
         logger.info("[%s] %s fired signal row(s) total.", tag,
                     f"{len(events):,}")
+        if comparison is not None:
+            # --archive: keep only the fired rows on the plan's
+            # recompute keys (missing ∪ divergent; mixed datetime64
+            # units across the merge are the re-validated-correct
+            # cudf path)
+            events = comparison.filter_recompute(events)
+            logger.info("[%s] archive filter: %s fired row(s) on the "
+                        "plan's keys.", tag, f"{len(events):,}")
+            if events.empty:
+                logger.info("[%s] no fired row on the plan's keys — "
+                            "nothing to write.", tag)
+                return 0, 0
 
         # ---- custom_rules: the run's scope wiped + re-inserted ---------
         rules_frame = CustomRulesStep(list(rules)).build(
@@ -382,7 +490,10 @@ class CustomAnalysis(DataAnalysis):
         # rebuild (--force) AND the single-security recompute (--code:
         # its own code's rows, the narrowed wipe) write the EXACT
         # result: wipe, then COPY.
-        if force or self.code:
+        # archive mode never takes the wipe+COPY branch (an archive run
+        # never purges — the split write's upsert leg carries the
+        # plan's old missing keys; user-directed 2026-12-16)
+        if (force or self.code) and comparison is None:
             await self._wipe_scope(config.TABLE_SIGNALS, sec_code, codes,
                                    narrowed, tag)
             n_signals = await copy_frame_chunked_async(

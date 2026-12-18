@@ -17,6 +17,7 @@ from downloads._common import read_build_csv
 from builds._commons.safe_parse import safe_to_datetime
 from _common.df_utils import py_date_scalar, safe_columns
 from _common.labels import BOND_TENOR_CODE, BOND_TENOR_SHORT_MAX_CODE
+from builds.bond.chinabond_day import is_day_csv_name, read_day_csv_long
 from builds.bond.paths import CHINABOND_DIR
 
 import logging
@@ -138,7 +139,25 @@ def assert_chinabond_converted() -> None:
 
 
 def read_chinabond_csv(path):
-    """Read one chinabond_bzqx_*.csv file (long format) and pivot wide."""
+    """Read one chinabond_bzqx_*.csv file (long format) and pivot wide.
+
+    Two source schemas sit under the same prefix family (user-directed
+    2026-12-17, the deep-history day crawl — the year export serves only
+    the current year, so 2018–2019 arrives as per-date files):
+    the YEAR schema (日期/标准期限说明/标准期限(年)/收益率(%)) and the DAY
+    schema (曲线名称/标准期限(年)/收益率(%), date in the filename) —
+    dispatched by the 8-digit suffix, normalized to the same wide frame.
+    """
+    if is_day_csv_name(os.path.basename(str(path))):
+        df = read_day_csv_long(path)
+        if df is None or len(df) == 0:
+            return None
+        # the day frame already carries the year-schema columns
+        df["日期"] = safe_to_datetime(df["日期"]).astype("datetime64[ns]")
+        wide = df.pivot_table(
+            index="日期", columns="标准期限说明", values="收益率(%)", aggfunc="last",
+        ).reset_index()
+        return wide
     try:
         df = read_build_csv(path, dtype={"日期": str, "标准期限说明": str})
     except Exception:

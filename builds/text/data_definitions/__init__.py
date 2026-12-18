@@ -9,6 +9,7 @@ circular-import cycles."""
 
 _EXPORTS = {
     "ArticleWritePlan": "_article_write_plan",
+    "ArticleTaggingResult": "_article_tagging_result",
     "LANGUAGE": "_qa_doc",
     "_QaDoc": "_qa_doc",
 }

@@ -13,6 +13,7 @@ One file per table family:
   high_low_pct        — high/low percentile bands + excursion streaks
   money_flow          — the volume-weighted money-flow indicators (VWAP /
                         MFI / CMF / A-D) + the ohlcv_input mode
+  high_low            — rolling N-day highs / lows (20 / 60 / 120 / 252)
 
 Every public name is re-exported here, so consumers keep the flat
 ``from analysis.mov_ave_spread.config import X`` import.
@@ -199,6 +200,17 @@ from analysis.mov_ave_spread.config.money_flow import (
     MONEY_FLOW_VWAP_ROLLING_WINDOWS,
     MONEY_FLOW_VWAP_SD_WINDOW,
 )
+from analysis.mov_ave_spread.config.high_low import (
+    HIGH_LOW_ANALYSIS_NAME,
+    HIGH_LOW_COLUMNS,
+    HIGH_LOW_DAYS_COLUMNS,
+    HIGH_LOW_DESCRIPTION,
+    HIGH_LOW_PRICE_COLUMNS,
+    HIGH_LOW_RANGE_POSITION_COLUMNS,
+    HIGH_LOW_TABLE,
+    HIGH_LOW_WINDOWS,
+    high_low_window_columns,
+)
 
 __all__ = [
     # pipeline
@@ -280,4 +292,9 @@ __all__ = [
     "MONEY_FLOW_PRICE_MAX_ABS", "MONEY_FLOW_TABLE",
     "MONEY_FLOW_VWAP_COLUMNS", "MONEY_FLOW_VWAP_ROLLING_WINDOWS",
     "MONEY_FLOW_VWAP_SD_WINDOW",
+    # rolling n-day high / low (the 20 / 60 / 120 / 252 extremes)
+    "HIGH_LOW_ANALYSIS_NAME", "HIGH_LOW_COLUMNS", "HIGH_LOW_DAYS_COLUMNS",
+    "HIGH_LOW_DESCRIPTION", "HIGH_LOW_PRICE_COLUMNS",
+    "HIGH_LOW_RANGE_POSITION_COLUMNS", "HIGH_LOW_TABLE", "HIGH_LOW_WINDOWS",
+    "high_low_window_columns",
 ]

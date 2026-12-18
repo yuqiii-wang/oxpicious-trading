@@ -1,0 +1,14 @@
+{
+  "service": "downloads.index.csindex.price.archive",
+  "max_parallel": 1,
+  "included_parallel_services": [],
+  "excluded_parallel_services": [],
+  "is_resident": false,
+  "freq": "once",
+  "dependent_prev_task": [],
+  "priority": 120,
+  "schedule": "one-shot deep-history backfill [range.start, today - recent_years] (the static.download_range 'archive' row is the source of record, currently 2018-01-01 → today−1y); the nightly chain re-runs it each pass (the monitor.non_daily_progress ledger resumes past done chunks) until a normal exit satisfies the once window",
+  "notes": "CSIndex price deep-history archive seed (temps/csindex): the daily downloads.index.csindex.price keeps the 1m trend sweep (its former from2020 seed step moved here); one 'code' chunk per index (~500) — one ranged export per code into {code}_from2020.xlsx (every history merge reads it) + the {code}_history.csv merge; paced 20s/export.",
+  "source_ref": "scripts/orchestration/downloads_once.json",
+  "updated_at": "2026-12-15T00:00:00.000000+00:00"
+}

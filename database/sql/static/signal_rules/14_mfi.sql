@@ -5,11 +5,11 @@
 INSERT INTO static.signal_rules_docs (signal_type, document, updated_at)
 SELECT ld.code,
        $json${
-  "source": "analysis.mov_ave_money_flow (the ma-spread pipeline's money_flow step), LEFT JOINed per code+sec_type+date onto the base OHLCV frame. MFI(N) = 100 * P / (P + Ng), P / Ng the window's TURNOVER on the days the typical price rose / fell (Quong & Soudack 1989 — the volume-weighted RSI; ties count to neither, simple sums; turnover IS the money traded, so the flow is the signed turnover itself). Volume = trading_amount (成交额). The response measured is the code's own forward blend (the trade is the security, the MFI columns are the trigger); the bars are per-code adaptive trailing-10y quantiles; the family's universe is the requested codes whose money-flow rows carry turnover",
+  "source": "analysis.mov_ave_money_flow (the ma-spread pipeline's money_flow step), LEFT JOINed per code+sec_type+date onto the base OHLCV frame. MFI(N) = 100 * P / (P + Ng), P / Ng the window's TURNOVER on the days the typical price rose / fell (Quong & Soudack 1989 — the volume-weighted RSI; ties count to neither, simple sums; turnover IS the money traded, so the flow is the signed turnover itself). Volume = trading_amount (成交额). The response measured is the code's own forward blend (the trade is the security, the MFI columns are the trigger); the bars are per-code adaptive trailing-5y quantiles (the 2026-12-15 lookback cap); the family's universe is the requested codes whose money-flow rows carry turnover",
   "sub_signals": {
     "mfi14_1pct": {
-      "meaning": "MFI(14) falls below the code's OWN bottom 1% tail quantile over its trailing 10y — the money-flow capitulation (the deepest claim; nested carving: a deeper breach never double-counts at a shallower tail). BUY below the bottom tail / SELL above the mirrored top tail (exit timing)",
-      "trigger": "BUY: mfi_14 < its trailing-2520d bottom-1% adaptive quantile (shifted one row), not claimed by a deeper tail; SELL: mfi_14 > the top-1% quantile, not claimed deeper"
+      "meaning": "MFI(14) falls below the code's OWN bottom 1% tail quantile over its trailing 5y — the money-flow capitulation (the deepest claim; nested carving: a deeper breach never double-counts at a shallower tail). BUY below the bottom tail / SELL above the mirrored top tail (exit timing)",
+      "trigger": "BUY: mfi_14 < its trailing-1260d bottom-1% adaptive quantile (shifted one row), not claimed by a deeper tail; SELL: mfi_14 > the top-1% quantile, not claimed deeper"
     },
     "mfi14_2pct": {
       "meaning": "The same two populations at the wider 2% tail (claims what the 1% tail has not)",
@@ -54,7 +54,7 @@ SELECT ld.code,
   },
   "principles": {
     "money_flow": "MFI weights the RSI idea by money actually traded — a low MFI is the price low confirmed by volume flowing out, the cleaner capitulation",
-    "bars": "per-code adaptive trailing-2520-row percentile quantiles, min 252 obs, SHIFTED one row (the mov_rsi convention — a fixed 20/80 either never triggers or triggers constantly)",
+    "bars": "per-code adaptive trailing-1260-row percentile quantiles, min 252 obs, SHIFTED one row (the mov_rsi convention — a fixed 20/80 either never triggers or triggers constantly)",
     "episodes": "one signal per episode, first day, delay 0; K=5 plain absorb on the code's own traded rows",
     "nested_carving": "widest-first — the deeper tail claims first, a deep breach counts once at its deepest claim (1% > 2% > 3% > 5%)",
     "asymmetry": "the SELL sides are EXIT TIMING (the equity asymmetry); the failure swing is BUY-only",

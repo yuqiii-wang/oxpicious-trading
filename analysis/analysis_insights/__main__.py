@@ -15,6 +15,12 @@ The registry itself lives in the per-tab INSERT files beside the DDL
 re-sync insight_templates; the former json→python seed subcommand is
 retired with the SQL-first migration).
 
+--archive (user-directed 2026-12-16, _common.archive_compare): DECLARED
+on the resolve subparser but a declared no-op — this CLI is a read-only
+resolver over existing analysis tables (no target table of its own to
+compare, nothing to compute or load); when set, the run prints a
+one-line reason and exits 0 without resolving.
+
 No cudf.pandas activation on purpose: this module's graph never imports
 pandas, and resolve is spawned per Ask AI modal open where import cost
 is latency. If a future change adds pandas to the graph, activate first
@@ -26,7 +32,17 @@ import argparse
 import json
 import sys
 
+from _common.archive_compare import add_archive_arg
+
 MARKER = "@@INSIGHT_METRICS@@"
+
+# The --archive no-op reason (the module docstring's --archive section):
+# a read-only resolver has no target table to compare.
+_ARCHIVE_NOOP_REASON = (
+    "[archive] no-op for analysis.analysis_insights: a read-only "
+    "resolver over existing analysis tables — no target table to "
+    "compare and nothing to compute; nothing to do."
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -44,12 +60,19 @@ def _build_parser() -> argparse.ArgumentParser:
     resolve.add_argument("--json", action="store_true")
     resolve.add_argument("--marker", action="store_true",
                          help="emit one @@INSIGHT_METRICS@@<json> line")
+    add_archive_arg(resolve)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.command == "resolve":
+        if getattr(args, "archive", False):
+            # --archive: declared no-op (read-only resolver; the module
+            # docstring's --archive section) — one-line reason, graceful
+            # exit, no resolution.
+            print(_ARCHIVE_NOOP_REASON)
+            return 0
         from analysis.analysis_insights.resolver import resolve
         only = [m for m in (args.only or "").split(",") if m] or None
         result = resolve(

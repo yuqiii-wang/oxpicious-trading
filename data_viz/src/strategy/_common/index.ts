@@ -1,6 +1,9 @@
 export { default as DecisionTable } from "./DecisionTable";
 export type { DecisionWindowInfo } from "./DecisionTable";
-export { parseMixReason, type MixData, type MixContribution } from "./mixReason";
+export { ModelConfigTrigger, OhlcVRows } from "./ModelConfigTrigger";
+export { SingletonSignalTooltip } from "./SingletonSignalTooltip";
+export { exactKernelOf, ftStressColors, parseMixReason, type MixData, type MixContribution } from "./mixReason";
+export type { ExactKernelConfig, FtStress } from "./mixReason";
 export type { SelectedPeriod } from "./types";
 export { default as RiskPanel } from "./RiskPanel";
 export { default as SignalTagsInput } from "./SignalTagsInput";

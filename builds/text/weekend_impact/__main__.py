@@ -40,7 +40,10 @@ check:
 A MISSING-DATE build like its weekday siblings, never an archive: each
 run plans the two grains' FULL ask universe and builds only the asks
 whose question is not stored yet. ``--force`` purges the category and
-rebuilds both grains.
+rebuilds both grains. ``--archive`` (user-directed 2026-12-16) is a
+declared NO-OP — a generated-question planner has no staged
+source-of-record to compare; the stored-questions skip already
+recompares the full plan every run (see qa_news_base.run).
 
 Orchestration: a WEEKEND task (scripts/orchestration/news_weekend.json,
 service_config freq ``weekly``) — the maintainer's news_weekend job

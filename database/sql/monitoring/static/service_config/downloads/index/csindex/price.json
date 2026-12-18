@@ -10,7 +10,7 @@
   "eod_hour": 17,
   "priority": 170,
   "schedule": "every A-share trading date, in the 21:00 nightly chain after downloads_daily, before builds_daily — the daily price sweep (from2020 cached-skip + 1m window + intraday). Service split 2026-11-23: the PE fetch is the WEEKLY downloads.index.csindex.pe step in downloads_weekly",
-  "notes": null,
+  "notes": "TREND half (trend/archive split 2026-12-15): the nightly sweep is the 1m incremental window only — the former from2020 seed step moved to the once downloads.index.csindex.price.archive.",
   "source_ref": "scripts/orchestration/downloads_daily.json",
-  "updated_at": "2026-12-13T03:30:07.924605+00:00"
+  "updated_at": "2026-12-15T00:00:00.000000+00:00"
 }

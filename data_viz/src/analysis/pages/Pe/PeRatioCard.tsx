@@ -120,7 +120,7 @@ export function PeRatioCard({ code, secType, refreshKey = 0 }: Props) {
       {!loading && !error && !hasData && (
         <Alert severity="warning">
           No PE ratio data for {code} (analysis.pe_ratio — computed by the
-          pe stage of <code>analysis.pe_and_dividends</code>; a row needs
+          weekly PE process <code>analysis.pe_and_dividends.pe</code>; a row needs
           the benchmark&apos;s {benchmarkLabel} PE on the date).
         </Alert>
       )}

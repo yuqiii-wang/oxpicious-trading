@@ -5,6 +5,11 @@ Run via ``python -m analysis.analysis_signals.risks``.
 Structural twin of analysis.analysis_signals.valuation (2026-12-08):
 default incremental — write exactly the (code, date, risk_type) keys
 the target lacks; ``--force``: risk-type-scoped purge + full rebuild.
+``--archive`` (2026-12-16) is a declared no-op: the default plan's
+per-rule NOT-EXISTS read already diffs the rule's own source against
+analysis_signals.risk over the FULL history, per-key exact, and
+writes exactly the missing keys through the upsert path — the
+archive comparison would decide nothing further (logged when set).
 
 Per sec_type (index / etf / stock / industry / exchange, in this order;
 the risk TYPES each scope carries live in rules.RisksRules'
@@ -39,6 +44,17 @@ alone, riding its official market-wide rz_balance total):
        rather than pure margin": the Margin Trends ema6 construction —
        stable rows only; the industry scope also excludes stock
        member-change dates, the venue totals carry no membership).
+       The exchange scope's margin type also writes the MARKET-MEAN
+       curve (2026-12-17, user-directed "add mean value of two
+       exchanges' margin curve in every industry 2nd plot"):
+       sub_type 1 exchange_mean at the storage code 'MEAN' — the
+       arithmetic mean of the two venues' rz_balance totals on the
+       dates BOTH publish, as its EMA6 + rank. A SUBSTRATE curve, no
+       rule row, never plotted (the industry margin view's SECOND
+       CHART reads the two venues' own curves instead) — its consumer
+       is the continuous kernel's market-wide risk dim
+       risk.margin.exchange_mean; it computes only when the run's
+       exchange scope covers both venues.
   3. Compute per RULE — the curve grain IS the rule grain
      (2026-12-12, user-directed "under the Roof/Floor Gaps implement
      another sub type for slope, keep the current range position",
@@ -117,12 +133,18 @@ from analysis.analysis_signals.risks.rules import (
     RisksRulesStep,
     rules_of,
 )
-from analysis.analysis_signals.risks.steps.margin_risk import MarginRiskStep
+from analysis.analysis_signals.risks.steps.margin_risk import (
+    MarginExchangeMeanStep,
+    MarginRiskStep,
+)
 from analysis.analysis_signals.risks.steps.roof_floor_gap import (
     RANGE_POSITION_STEPS,
 )
 from analysis.analysis_signals.risks.steps.roof_floor_slope import (
     SLOPE_STEPS,
+)
+from analysis.analysis_signals.risks.steps.trend_monotone import (
+    TrendMonotoneStep,
 )
 
 logger = setup_logging("risks")
@@ -156,6 +178,9 @@ class RisksAnalysis(DataAnalysis):
            for label, step in RANGE_POSITION_STEPS.items()},
         **{("roof_floor_gap", label): step
            for label, step in SLOPE_STEPS.items()},
+        # the trend type's leg_monotone curve (2026-12-16) — the
+        # trend_days ⋈ closes source, one rule
+        ("trend", "leg_monotone"): TrendMonotoneStep,
     }
 
     def add_arguments(self, parser) -> None:
@@ -170,6 +195,10 @@ class RisksAnalysis(DataAnalysis):
                  "'risk_type' (margin). Default = every type the "
                  "sec_type carries.",
         )
+        # --archive (user-directed 2026-12-16): declared for the task
+        # contract, validated centrally (DataPipeline.parse_argv);
+        # cannot decide anything beyond the default plan (see run).
+        self.add_archive_arg(parser)
 
     def apply_args(self) -> None:
         self.scope = CodeScope.parse(self.args.codes)
@@ -223,6 +252,9 @@ class RisksAnalysis(DataAnalysis):
             "windows": f"risk {config.RISK_WINDOW}/{config.RISK_MIN_OBS}",
             "mode": ("FORCE (risk-type-scoped delete + full rebuild)"
                      if self.args.force
+                     else "archive (no-op — the default plan already "
+                          "diffs the source per key over FULL history)"
+                     if self.args.archive
                      else "incremental (missing (code, date, risk_type) "
                           "keys only)"),
         }
@@ -244,10 +276,34 @@ class RisksAnalysis(DataAnalysis):
 
         logger.info("=" * 78)
         logger.info("  RISKS  (%s mode)  sec_types=%s  types=%s",
-                    "FORCE" if force else "incremental",
+                    "FORCE" if force else
+                    "archive" if self.args.archive else "incremental",
                     ",".join(sec_types),
                     ",".join(self.types) if self.types else "all")
         logger.info("=" * 78)
+        # --archive no-op reason (user-directed 2026-12-16, rule: tasks
+        # where the comparison cannot decide anything): the DEFAULT
+        # incremental plan already IS the archive comparison — per
+        # (risk_type, risk_sub_type) rule, risk_missing_keys.sql
+        # anti-joins the rule's OWN source (margin_industry_stats with
+        # its stable-date admission, exchange_margin_summary, the
+        # roof/floor lines at the rule's period) against
+        # analysis_signals.risk over the FULL history, per-key exact
+        # ("a never-built code lands its whole history ... an interior
+        # hole is found like any other missing key"), then writes
+        # exactly those keys via the upsert path; db-only rows are
+        # never touched. The _common.archive_compare engine would
+        # re-derive the same keys minus the admission predicates (its
+        # DbSourceAdapter cannot express the premium join / the
+        # member-change LAG) — same writes, more reads. The run
+        # therefore proceeds as the plain incremental, which computes
+        # exactly the missing keys the archive asks for.
+        if self.args.archive:
+            logger.info("[risks] --archive: no-op decision — the default "
+                        "per-rule NOT-EXISTS plan already compares the "
+                        "source vs the target over FULL history and "
+                        "upserts exactly the missing keys; running the "
+                        "same plan.")
 
         n_total = 0
         n_eval = 0
@@ -310,6 +366,8 @@ class RisksAnalysis(DataAnalysis):
         slope rule its config.SLOPE_RULES day range)."""
         if label == "margin":
             return await sources.fetch_margin(st, codes)
+        if label == "trend":
+            return await sources.fetch_trend_monotone(st, codes)
         return await sources.fetch_roof_floor_gap(st, codes, window=window)
 
     async def _run_scope(self, sources: RiskSources, st: str,
@@ -380,7 +438,76 @@ class RisksAnalysis(DataAnalysis):
                                 rule_tag)
                     continue
                 n_total += await self._upsert_rows(rows, rule_tag)
+
+            # the EXCHANGE scope's MARKET-MEAN margin curve (2026-12-17,
+            # user-directed "add mean value of two exchanges' margin
+            # curve in every industry 2nd plot"): a SUBSTRATE curve, no
+            # rule row — the mean of the two venues' rz_balance totals
+            # (sub_type 1 exchange_mean) at its own storage code 'MEAN'
+            # (sec_type 6). It is the industry margin charts' reference
+            # overlay — REVERTED the same day, the view's second chart reads
+            # the two venues' own curves instead — its consumer is the
+            # continuous kernel's market-wide risk dim
+            # (risk.margin.exchange_mean). It derives from the SAME
+            # venues' frame the balance rule fetches, so it rides the
+            # margin type's iteration here, gated on the run's scope
+            # covering both venues.
+            if label == "margin" and st == "exchange":
+                n_total += await self._run_margin_mean(
+                    sources, type_code, force, codes, narrowed)
         return n_total
+
+    async def _run_margin_mean(self, sources: RiskSources, type_code: int,
+                               force: bool, codes: list[str],
+                               narrowed: bool) -> int:
+        """The market-mean margin curve's write — the mean of the two
+        venues' balances at the storage code MEAN (sub_type 1
+        exchange_mean); computes only when the run's scope covers BOTH
+        venues (a mean is a two-venue reading — a ``--code SS`` recompute
+        derives nothing, and never purges what it cannot rebuild)."""
+        step = MarginExchangeMeanStep
+        rule_tag = f"risks:exchange:margin:{step.sub_label}"
+        if not set(step.storage_from_codes) <= set(codes):
+            logger.info("[%s] the run's scope does not cover both venues "
+                        "%s — skipping.", rule_tag,
+                        "/".join(step.storage_from_codes))
+            return 0
+        mean_codes = [step.storage_code]
+        sub_code = step.sub_type_code
+        sec_code = SEC_TYPE_CODE["exchange"]
+        if force:
+            n_del = await incr.purge(self.conn, sec_code, type_code,
+                                     sub_code, mean_codes, narrowed=narrowed)
+            logger.info("[%s] force: deleted %s row(s).", rule_tag,
+                        f"{n_del:,}")
+        else:
+            plan = await incr.missing_keys(
+                self.conn, sec_code, type_code, sub_code, mean_codes,
+                source_window=config.GAP_WINDOW)
+            if plan.is_noop:
+                logger.info("[%s] every key present — nothing to do.",
+                            rule_tag)
+                return 0
+            logger.info("[%s] %s.", rule_tag, plan.summary())
+        source = await sources.fetch_margin("exchange", codes)
+        logger.info("[%s] %s venue source row(s).", rule_tag,
+                    f"{len(source):,}")
+        if source.empty:
+            logger.info("[%s] no venue source rows — nothing to compute.",
+                        rule_tag)
+            return 0
+        computed = step(config.RiskConfig(), source, sec_code).build()
+        logger.info("[%s] %s risk row(s).", rule_tag, f"{len(computed):,}")
+        if computed.empty:
+            return 0
+        if force:
+            return await self._copy_rows(computed, f"{rule_tag}:force")
+        rows = incr.mask(computed, plan)
+        if rows.empty:
+            logger.info("[%s] the computed frame has none of the missing "
+                        "keys — nothing to write.", rule_tag)
+            return 0
+        return await self._upsert_rows(rows, rule_tag)
 
     # -- the writers ---------------------------------------------------------
 

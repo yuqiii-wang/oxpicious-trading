@@ -22,6 +22,7 @@
 \ir trade_decision_seqs/strategy_risks.sql
 \ir portfolio_classification.sql
 \ir portfolio_performance.sql
+\ir watch_list.sql
 
 -- views / maintenance
 \ir trade_decision_seqs/08_views.sql

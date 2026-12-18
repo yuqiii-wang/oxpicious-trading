@@ -67,8 +67,15 @@ OCR_BYTES_PER_TOKEN = 18 * 1024
 OCR_BYTES_PER_IMAGE = 96 * _MIB
 
 # --- OneJev -----------------------------------------------------------------
-#: About 3.5 characters of state + question text per prompt token.
-JEV_CHARS_PER_TOKEN = 3.5
+#: Characters of state + question text per prompt token — the CJK figure
+#: on purpose: a Chinese article state tokenizes at 1.81 chars per token
+#: (median; the tokenizer's own count of the host's templated digestion
+#: prompts, 2026-12-14), English prose at about 4. The earlier 3.5
+#: under-sized Chinese text reads about 2x for the VRAM admission. An
+#: estimate must not sit UNDER the real row — an under-estimate is caught
+#: only by an out-of-memory split; an over-estimate merely admits fewer
+#: rows at once.
+JEV_CHARS_PER_TOKEN = 1.8
 #: One merged image token per 32x32 px (patch 16, merge 2); the
 #: processor's lower pixel bound and its (practically unbounded)
 #: longest edge.

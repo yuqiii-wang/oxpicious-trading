@@ -57,11 +57,23 @@ Quantitative inputs (all monthly snapshot, trailing AMT_WINDOW_DAYS):
 Usage:
   python -m builds.classification.importance            # monthly guard
   python -m builds.classification.importance --force    # always rebuild
+  python -m builds.classification.importance --archive  # rule-7 no-op (see below)
 
 Incremental contract: without --force the run is a NO-OP when the table
 already has an as_of within the current month (the maintainer's nightly
 pipeline chain invokes it daily; it rebuilds once per month). --force
 always rebuild.
+
+--archive (user-directed 2026-12-16, _common.archive_compare): a
+RULE-7 NO-OP — the source-of-record is the curated rule JSONs
+(importance_rules / exclusion_rules) plus the live classification and
+snapshot tables, not a dated dataset, and the table is ALWAYS
+truncate+rebuilt whole (PK (code), one snapshot per month — the monthly
+guard IS its freshness contract). No dated staged source exists for a
+key compare to judge, so the flag is declared for contract
+completeness; when set the run logs its one-line reason and behaves
+exactly like a normal run (the monthly guard still gates it; --force
+remains the explicit rebuild).
 
 The :class:`ImportanceBuild` entry class (a :class:`ClassificationBuild`
 subclass — inheritance mirrors the directory layout) owns the runtime
@@ -294,6 +306,10 @@ class ImportanceBuild(ClassificationBuild):
 
     def add_arguments(self, parser) -> None:
         self.add_force_arg(parser)
+        # --archive (user-directed 2026-12-16): rule-7 no-op — see the
+        # module docstring (curated rules + live tables, always-truncate
+        # rebuild; no dated source a key compare could judge).
+        self.add_archive_arg(parser)
 
     def header_fields(self) -> dict:
         from _common.build_commons import TODAY_STR
@@ -471,6 +487,18 @@ class ImportanceBuild(ClassificationBuild):
         return expanded
 
     async def run(self) -> None:
+        if self.args.archive:
+            # --archive no-op reason (user-directed 2026-12-16, rule 7): the
+            # source-of-record is the curated importance/exclusion rule JSONs
+            # plus the live classification/snapshot tables — no dated staged
+            # dataset exists for a source-vs-DB key compare, and the table is
+            # always truncate+rebuilt whole with the monthly guard as its
+            # freshness contract. The run below is exactly a normal run.
+            logger.info(
+                "[ARCHIVE] comparison no-op: %s is an always-rebuild rule "
+                "registry over curated JSON rules + live tables (the "
+                "monthly guard is its freshness contract) — running the "
+                "normal flow", TABLE)
         conn = await self.connect_db()
         progress: ChunkProgress | None = None
         success = False

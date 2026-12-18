@@ -50,6 +50,20 @@ each tick of the loop:
    hours: the data stages never queue behind them; both caps
    env-overridable).
 
+OVER ALL FOUR RIDES AN ACTIVE HALT (POST /halt on the maintainer,
+:mod:`server_cluster.maintainer.halt` — user-directed 2026-12-15 "add
+a request api, halt, by which maintainer can pause currently running
+services and put them in queue, it can takes scope what kinds of
+services to pause, such as only move non downloads services to
+queue"): the scope's tasks read ``held`` — never started while the
+halt lives (the scope's freed capacity goes to the work outside it),
+a run the halt's stop leg stopped settles ``held`` (never a repair
+round, never a failure — the exit is the halt's), dependents wait
+behind the held mark, and the plan face shows state ``held`` with the
+scope and the resume time. The tasks keep their due rows — the
+engine's pickup (the queue driver's tick, the chain passes) runs them
+again after the halt lifts.
+
 Each task runs as its own TASK-level run on the monitor's runner
 (``only_services`` — server_cluster/monitor/orchestration.py), so one
 outstanding task never re-runs its whole tier and a three-hour step
@@ -119,6 +133,7 @@ from server_cluster.maintainer.pipeline import (
     LostRunVerdict, MonitorOrchestrationError, NightlyPipelineJob,
     RunConflictError, RunLostError, RunPoller, STAGE_GATES, StageGate,
     TierOutcome, TierRunStatus, TierWaitCapError)
+from server_cluster.maintainer.halt import HALTS
 from server_cluster.maintainer.stage_completeness import StageGapOutcome
 from server_cluster.maintainer.task_graph import (
     BAND_DAILY_DOWNLOAD, TaskGraph, TaskSpec, TierFileError)
@@ -227,7 +242,9 @@ _DRIVE_GROUP = "task-engine"
 _BOARD_VIEW = "server_cluster/maintainer/task_driver/board"
 
 _SETTLED = frozenset({"ok", "skipped"})
-_DECIDED = _SETTLED | {"failed", "blocked"}
+# "held" IS decided: an active halt has taken the task out of the
+# drive's open set (its tier classifies not_run/failed over it).
+_DECIDED = _SETTLED | {"failed", "blocked", "held"}
 
 
 def _width_cap() -> int:
@@ -357,7 +374,7 @@ class TaskPlanRow(BaseModel):
                                    "at repair priority (due on missing "
                                    "data) — the queue runs it first.")
     state: str = Field(description="running | ready | waiting | not_due | "
-                                   "resident | not_daily")
+                                   "resident | not_daily | held")
     waiting_on: list[str] = Field(default_factory=list, description="The "
                                   "dependencies whose data is not loaded "
                                   "yet.")
@@ -403,6 +420,10 @@ class DriveResult(BaseModel):
     failed: list[str] = Field(default_factory=list)
     blocked: list[str] = Field(default_factory=list)
     blocked_on: dict[str, list[str]] = Field(default_factory=dict)
+    halted: list[str] = Field(default_factory=list, description="Tasks "
+                              "stopped or withheld by an active halt "
+                              "(POST /halt) — back in the to-run queue "
+                              "for the pickup after the halt lifts.")
     data_gap_notes: list[str] = Field(default_factory=list)
     left_running: list[str] = Field(default_factory=list)
     undecided: list[str] = Field(default_factory=list, description="Set "
@@ -418,13 +439,25 @@ class DriveResult(BaseModel):
 
     def tier_outcome(self, graph: TaskGraph, tier: str) -> TierOutcome:
         """One pass tier's outcome from its tasks' terminal states —
-        the chain record's shape (ok | failed | not_run)."""
+        the chain record's shape (ok | failed | not_run). A HELD task
+        (an active halt) classifies like a blocked one — the tier
+        cannot read ok over work the halt stopped — with its own
+        detail."""
         services = graph.services_of_tier(tier)
         failed = [s for s in services if s in self.failed]
         blocked = [s for s in services if s in self.blocked]
+        held = [s for s in services if s in self.halted]
         ran = [s for s in services if s in self.ran]
-        if failed or blocked:
-            if blocked and not failed and not ran:
+        if failed or blocked or held:
+            if (blocked or held) and not failed and not ran:
+                if held and not blocked:
+                    # Nothing of the tier ran and the halt holds it:
+                    # the work is queued, not gated — say which.
+                    return TierOutcome(
+                        file=tier, state="not_run",
+                        failed_steps=len(held),
+                        detail="halted by operator (POST /halt): "
+                               + ", ".join(held))
                 # Nothing of the tier ran: it (and everything behind
                 # it) stayed unrun behind an unfinished dependency —
                 # the old stage gate's refusal, task-exact.
@@ -433,11 +466,16 @@ class DriveResult(BaseModel):
                     failed_steps=len(blocked),
                     detail="stage gate: "
                            + self.blocked_detail(blocked))
+            detail = (f"{len(services)} task(s): {len(ran)} ok; failed "
+                      f"/ blocked: {', '.join(failed + blocked)}"
+                      if failed or blocked else
+                      f"{len(services)} task(s): {len(ran)} ok")
+            if held:
+                detail += (f"; halted: {', '.join(held)}")
             return TierOutcome(
                 file=tier, state="failed",
-                failed_steps=len(failed) + len(blocked),
-                detail=f"{len(services)} task(s): {len(ran)} ok; failed "
-                       f"/ blocked: {', '.join(failed + blocked)}")
+                failed_steps=len(failed) + len(blocked) + len(held),
+                detail=detail)
         if self.abort is not None:
             unsettled = [s for s in services if s in self.undecided]
             if unsettled:
@@ -644,9 +682,11 @@ class TaskDriver:
     def _status(self, service: str, board: dict[str, BoardRow],
                 now: datetime) -> str:
         """One task's state in this drive: running | ok | failed |
-        blocked | skipped | outstanding | settled
+        blocked | held | skipped | outstanding | settled
         (:meth:`_outstanding` / :meth:`_settled` are the two tests the
-        rule is written in)."""
+        rule is written in; ``held`` is an active halt's
+        :meth:`HaltRegistry.holds` mark — POST /halt on the
+        maintainer)."""
         state = self._terminal.get(service)
         if state is not None:
             return state
@@ -657,6 +697,12 @@ class TaskDriver:
         task = self._graph.task(service)
         if task is None:
             return "skipped"
+        if not task.is_resident and HALTS.holds(service, now) is not None:
+            # An ACTIVE HALT holds the task out of the drive: never
+            # started (the scope's freed capacity stays outside the
+            # scope), never settled — its dependents read not-loaded
+            # and wait with it. Back in the queue when the halt lifts.
+            return "held"
         row = board.get(service)
         if not task.is_resident and row is not None and row.live:
             return "running"   # another surface's child
@@ -908,6 +954,8 @@ class TaskDriver:
                                if s not in services]
         self._result.blocked = [s for s in self._result.blocked
                                 if s not in services]
+        self._result.halted = [s for s in self._result.halted
+                               if s not in services]
 
     # ------------------------------------------------------------------
     # start / finish
@@ -1011,8 +1059,26 @@ class TaskDriver:
         self._arrange_dirty = True
         if status is None or status.state == LOST_RUN:
             attempt.last_exit = None   # exit unknown — the board decides
+            if HALTS.holds(service) is not None:
+                # The halt's stop leg addressed the run and the monitor
+                # restarted over the loss: the hold settles the task.
+                self._settle_held(service)
             return
         failed = [s for s in status.steps if s.state == "failed"]
+        if HALTS.holds(service) is not None and (
+                status.state != "done" or failed):
+            # An ACTIVE HALT stopped this run (POST /halt's stop leg —
+            # the exit is the halt's): never a repair round, never a
+            # failure — the task is back in the to-run queue for the
+            # pickup after the halt lifts, its dependents following the
+            # held mark. A run that finished CLEAN at the halt's instant
+            # keeps its normal ok bookkeeping below — the work is done.
+            logger.info("%s: task %s (%s) stopped by the active halt "
+                        "after %s — queued", self._label, service, tier,
+                        f"{poller.elapsed_s:.0f}s" if poller is not None
+                        else "?")
+            self._settle_held(service)
+            return
         codes = [s.exit_code for s in status.steps if s.exit_code is not None]
         attempt.last_exit = max(codes) if codes else None
         bucket = self._job._failed_by_tier.setdefault(tier, set())
@@ -1052,14 +1118,27 @@ class TaskDriver:
             self._result.failed.append(service)
         return "failed"
 
+    def _settle_held(self, service: str) -> str:
+        """Record a task HELD by an active halt (:meth:`_finish` for a
+        run the halt's stop leg stopped, :meth:`_loop` for one the
+        halt withheld before its start) — terminal for this pass,
+        queued: the task keeps its due row and the engine's pickup
+        runs it after the halt lifts."""
+        self._terminal[service] = "held"
+        if service not in self._result.halted:
+            self._result.halted.append(service)
+        return "held"
+
     def _mark_pass_tiers(self) -> None:
         """Keep the chain record's completed marks truthful as tasks
-        settle (a restart mid-pass resumes from what really finished)."""
+        settle (a restart mid-pass resumes from what really finished).
+        A HELD task unmarks its tier as a failed/blocked one does —
+        the pass cannot call the tier done over work the halt queued."""
         for tier in self._graph.pass_tiers:
             services = self._graph.services_of_tier(tier)
             if not services:
                 continue
-            if any(self._terminal.get(s) in ("failed", "blocked")
+            if any(self._terminal.get(s) in ("failed", "blocked", "held")
                    for s in services):
                 self._job._unmark_completed(tier)
             elif all(s in self._terminal for s in services):
@@ -1141,17 +1220,18 @@ class TaskDriver:
     def _block_stalled(self, board: dict[str, BoardRow],
                        now: datetime) -> bool:
         """Nothing is live and nothing is startable, yet tasks remain
-        undecided: a task whose dependency FAILED or is itself blocked
-        can never start in this pass — mark it blocked so its own
-        dependents resolve in turn (to a fixpoint). What is left is
-        waiting on a task another surface holds live. Returns whether
-        anything changed."""
+        undecided: a task whose dependency FAILED, is BLOCKED or is
+        HELD by an active halt can never start in this pass — mark it
+        blocked so its own dependents resolve in turn (to a fixpoint).
+        What is left is waiting on a task another surface holds live.
+        Returns whether anything changed."""
         changed = False
         while True:
             mark = [
                 service for service in self._undecided()
                 if self._status(service, board, now) == "outstanding"
-                and any(self._terminal.get(d) in ("failed", "blocked")
+                and any(self._terminal.get(d) in ("failed", "blocked",
+                                                  "held")
                         for d in self._waiting_on(service, board, now))]
             if not mark:
                 return changed
@@ -1184,8 +1264,12 @@ class TaskDriver:
         # Whatever is still live (a stop() with runs going, an abort) is
         # the runner's now — never killed, reported to the caller.
         self._result.left_running = sorted(self._pollers)
-        self._conclude()
+        # The duration is set BEFORE the summary is logged (_conclude
+        # reads this field): assigned after it, the drive line always
+        # read "in 0s" — the 2026-12-14 pass's summary did, and the
+        # zero read as a second empty drive instead of the ~2.8h one.
         self._result.duration_s = time.monotonic() - started_at
+        self._conclude()
         return self._result
 
     def _require_task_runner(self) -> None:
@@ -1285,6 +1369,12 @@ class TaskDriver:
                                "treated as unsettled", self._label,
                                ", ".join(waiting), _external_wait_s())
             external_since = None
+            # An active halt's withheld tasks settle HELD (never
+            # blocked): the pass reports them queued, their dependents
+            # block behind the held mark below.
+            for service in self._undecided():
+                if HALTS.holds(service, now) is not None:
+                    self._settle_held(service)
             self._block_stalled(board, now)
             stuck = self._undecided()
             if not stuck:
@@ -1367,12 +1457,18 @@ class TaskDriver:
                 dedupe_key="task-driver:gaps",
                 detail={"gaps": self._result.gaps},
                 service=_CAUTION_SERVICE, severity="warning")
+        if self._result.halted:
+            logger.warning(
+                "%s: %d task(s) HELD by an active halt (POST /halt) — "
+                "queued for the pickup after it lifts: %s", self._label,
+                len(self._result.halted), " ".join(self._result.halted))
         logger.info(
             "%s drive: %d task(s) started, %d ran, %d with a persisting "
-            "gap, %d failed, %d blocked in %.0fs%s", self._label,
+            "gap, %d failed, %d blocked, %d held in %.0fs%s", self._label,
             len(self._result.started), len(self._result.ran),
             len(self._result.gaps), len(self._result.failed),
-            len(self._result.blocked), self._result.duration_s,
+            len(self._result.blocked), len(self._result.halted),
+            self._result.duration_s,
             f"; ABORTED: {self._result.abort.detail}"
             if self._result.abort is not None else "")
 
@@ -1454,6 +1550,20 @@ class TaskDriver:
                 state = "resident"
                 reason = ("always live; its tier step spawns once per "
                           "drain pass")
+            elif status == "held":
+                # An ACTIVE HALT (POST /halt): the task and everything
+                # behind it queue until the hold lifts — the honest
+                # face the board and the dependency chain show.
+                state = "held"
+                hold = HALTS.holds(service)
+                reason = "halted by operator (POST /halt"
+                if hold is not None:
+                    reason += f", scope {hold.scope}"
+                    reason += (f", resumes at "
+                               f"{hold.resume_at.astimezone(CHINA_TZ):%H:%M} "
+                               "Shanghai" if hold.resume_at is not None
+                               else ", until POST /halt/resume")
+                reason += ")"
             elif status == "running":
                 state = "running"
                 reason = ("" if not waiting else

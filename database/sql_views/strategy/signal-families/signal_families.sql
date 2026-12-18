@@ -12,6 +12,19 @@
 -- The stored sec_type / signal_type / action columns are SMALLINT label
 -- codes — the filter carries the codes, the response decodes the family
 -- name back to the label the UI/Python algo names speak.
+-- TWO-LEVEL CENSUS (2026-12-18, the "search by all signal is very
+-- long" fix): the menu is a whole-universe aggregate — NO code/date
+-- candidate set exists for it by design — and the single-level form's
+-- count(DISTINCT code) forced GroupAggregate over SORTED input: an
+-- external-merge sort of ~1.4M rows to disk on every call (avg 3.6s,
+-- max 95s, monitor.sql_audit d1412d712410; measured 5.9s warm / 30.5s
+-- cold). Grouping (signal_type, code) FIRST is a HASH aggregate — it
+-- needs no input order, whatever access path each hash partition picks
+-- (the family-census covering indexes, idx_*_family_census in the two
+-- DDL files, are its cheap path) — and the family row re-aggregates
+-- its ~500 pairs in memory. Bit-identical cells: sum(pairs' n_events)
+-- = count(*), count(pairs) = count(DISTINCT code), max(pairs'
+-- last_date) = max(date).
 -- Serves GET /api/strategy/singleton/signal-families.
 -- args:
 --   signal_type_decode: fragment — labelDecodeSql("signal_type", "h.signal_type")
@@ -40,11 +53,18 @@ WITH events AS (
     FROM analysis_signals.custom_signals c
     WHERE c.sec_type = {{sec_type_code}}
       AND c.confidence >= 0
+),
+per_code AS (
+    SELECT h.signal_type, h.code,
+           count(*)::bigint AS n_events,
+           max(h.date) AS last_date
+    FROM events h
+    GROUP BY h.signal_type, h.code
 )
 SELECT {{signal_type_decode}} AS name,
-       count(*)::int AS n_events,
-       count(DISTINCT h.code)::int AS n_codes,
-       max(h.date) AS latest_date
-FROM events h
+       sum(h.n_events)::int AS n_events,
+       count(*)::int AS n_codes,
+       max(h.last_date) AS latest_date
+FROM per_code h
 GROUP BY h.signal_type
 ORDER BY name

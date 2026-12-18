@@ -4,7 +4,9 @@
 -- the is_in_portfolio TRUE tier), each cell's latest performance snapshot
 -- laterally joined (perf_* columns; the service folds them back into
 -- rule_params). Stored identity columns are SMALLINT label codes — decoded
--- back to the labels the UI speaks.
+-- back to the labels the UI speaks. PLAIN cells only (2026-12-15): a
+-- co-fire twin (is_compounding TRUE) is an evidence variant no portfolio
+-- group references — never a member row.
 -- Serves GET /api/live-data/trading-signals/portfolio.
 -- args:
 --   sec_type_decode: fragment — labelDecodeSql("sec_type", "r.sec_type")
@@ -41,5 +43,6 @@ SELECT r.code,
      WHERE r.sec_type = {{sec_type_code}}
        AND (r.code = ANY({{codes}}::text[])
             OR r.signal_rule_id = ANY({{rule_ids}}::bigint[]))
+       AND NOT r.is_compounding
      ORDER BY r.code, r.signal_type, r.signal_sub_type, r.trend,
               r.regime_state, r.action

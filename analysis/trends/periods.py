@@ -59,7 +59,9 @@ A/B-validated against it (temp_scripts/rsi_periods_ab_2026-12-02.py —
 period sets + the meta, every window set x pct chip):
 
   database/sql_views/data_viz/api/services/analysis/
-    mov-ave-spreads/extras/rsi_periods.sql   (analysis.mov_ave_rsi_ranks)
+    mov-ave-spreads/extras/rsi_periods.sql   (analysis.mov_ave_rsi_ranks;
+    both sides read the trailing-1260-row rank axis — the 5y lookback
+    cap — and the view bounds its pooled rows to the trailing 5y)
     debt/rsi_periods.sql                     (analysis.debt_rsi_ranks)
 
 FLOAT PARITY: the ladder and the cutoffs are IEEE-double arithmetic

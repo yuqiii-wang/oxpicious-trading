@@ -27,6 +27,13 @@ Modes:
   --force: purges the sec_type's rows in both tables and re-emits
     (history_signal_performance is NEVER purged — past snapshots are
     the point of the table).
+  --archive (2026-12-16, user-directed; mutually exclusive with
+    --force): the archive repair mode (_common.archive_compare) — per
+    scoped family, the family's source-of-record table is compared
+    against analysis_signals.history_signals over the FULL history and
+    exactly the plan's codes are computed (the per-family freshness
+    skip is defeated ONLY for those codes; a no-op plan skips the
+    family; db-only rows are reported, never deleted).
   --debt-only (2026-11-30, hedge_pairs alone; either incremental or
     with --force): the SCOPED run of the family's DEBT mode — the
     broad-market flagship x ChinaBond yield-leg pairs ONLY. No industry
@@ -49,6 +56,12 @@ crowdedness runs the codes with crowdedness rows at the sec_type
 volatility runs the codes with realized-vol rows at the sec_type
 (fetch/inputs.resolve_volatility_universe; index only — the vol panel
 covers every index code since 2026-11-29),
+the options families (options_vix / options_wall, 2026-12-15) run the
+option UNDERLYINGS at the sec_type on the measured venues
+(fetch/inputs._options.resolve_options_universe — the CFFEX index
+options at index, the SZSE ETF options at etf; stock resolves empty
+and the families skip) — --codes 'all' takes that universe, a NAMED
+--codes scope NARROWS it,
 the money-flow families (vwap / mfi / cmf / ad) run the REQUESTED
 --codes scope intersected with the codes whose analysis.
 mov_ave_money_flow rows carry the family's OHLCV inputs (fetch/inputs.
@@ -62,6 +75,16 @@ credit curves at 1Y / 3Y / 5Y — config HP_DEBT_YIELD_LEGS),
 '<index>~<curve>_<tenor>' (fetch/inputs.resolve_hedge_debt_pairs), or
 under --debt-only those debt pairs ALONE;
 --codes is ignored for all three.
+
+THE COMPOUNDING PASS (2026-12-15, the pipeline's post-family step —
+analysis/analysis_signals/compounding): after the family loop, the
+co-fire twins of the scope's PLAIN trading cells are measured from the
+families' recorded events and written under signal_rules.is_compounding
+TRUE (their own dated snapshots in history_signal_performance under the
+same flag; no history_signals rows — the twins never enter the trading
+set). A no-op incremental run skips it; --force always runs it;
+--no-compounding skips it; --compounding-only runs it alone over the
+--codes scope.
 Bootstrap-first layout: the runtime setup runs before this module's
 imports.
 """
@@ -75,6 +98,10 @@ from _common.data_pipeline import DataPipeline, bootstrap_runtime
 
 bootstrap_runtime()
 
+from _common.archive_compare import (  # noqa: E402
+    add_archive_arg,
+    validate_archive_mode,
+)
 from _common.code_scope import CodeScope  # noqa: E402
 from _common.log_setup import setup_logging  # noqa: E402
 
@@ -82,7 +109,10 @@ from analysis.analysis_signals.engines.signal_families import (
     SIGNAL_FAMILY_ENTRIES,
     family_label,
 )
-from analysis.analysis_signals.config import MONEY_FLOW_FAMILIES  # noqa: E402
+from analysis.analysis_signals.config import (  # noqa: E402
+    MONEY_FLOW_FAMILIES,
+    OPTIONS_FAMILIES,
+)
 from analysis.analysis_signals.run import (
     HISTORY_TABLE,
     PERF_TABLE,
@@ -91,6 +121,41 @@ from analysis.analysis_signals.run import (
 )
 
 logger = setup_logging("analysis_signals")
+
+# --archive (user-directed 2026-12-16): the family's SOURCE-OF-RECORD
+# table for the _common.archive_compare comparison — the family's
+# primary VALUE SOURCE, the same table run.py's _source_horizon_sql
+# freshness gate reads ('{sec_type}' renders per run; key grain
+# (date, code)). Single-table proxies, stated: crowdedness (its
+# market_crowdedness_year pinned twin carries the same codes' keys),
+# the money-flow four (MONEY_FLOW_READY_SQL's OHLCV-input predicates
+# admit a subset of the same rows — the key grid is the table's),
+# rf_break (the method IN (1, 5) value filter — same key grid),
+# seesaw / rebound / bollinger (the sec_type's base stats closes; the
+# see-saw's debt leg stats.debt_treasury is a shared series, not a
+# per-code key). The options families + hedge_pairs are ABSENT: their
+# sources have no (date, code) key grain (analysis.options_vol_index /
+# options_wall_gex_stats key on underlying_code; hedge_pairs' codes
+# are synthetic 'A~B' pair ids pooled from six tables) and the
+# engine's generic target fetch cannot express the rename — no new
+# rendered view may be added (reported gap), so under --archive they
+# keep the plain freshness gate.
+_FAMILY_ARCHIVE_SOURCE = {
+    "mov_rsi": "analysis.mov_ave_rsi",
+    "bollinger": "stats.{sec_type}_basic_stats",
+    "momentum": "analysis.mov_ave_momentum",
+    "ma_cross": "analysis.mov_ave_spreads_detail",
+    "rf_break": "analysis.mov_ave_spreads_roof_floor_estimates",
+    "rebound": "stats.{sec_type}_basic_stats",
+    "macd": "stats.{sec_type}_tech_stats",
+    "crowdedness": "analysis.market_crowdedness",
+    "volatility": "analysis.volatility",
+    "seesaw": "stats.{sec_type}_basic_stats",
+    "vwap": "analysis.mov_ave_money_flow",
+    "mfi": "analysis.mov_ave_money_flow",
+    "cmf": "analysis.mov_ave_money_flow",
+    "ad": "analysis.mov_ave_money_flow",
+}
 
 
 def _parse_args() -> argparse.Namespace:
@@ -113,15 +178,15 @@ def _parse_args() -> argparse.Namespace:
                         "stats table (close IS NOT NULL) — the daily run "
                         "covers every index since 2026-11-07; 'test': the "
                         "named test scope (the 10 study indices — test "
-                        "runs only, _common.code_scope); ignored for the "
-                        "options families "
-                         "(stats.options_terms), crowdedness (the codes "
-                         "with crowdedness rows), volatility (the codes "
-                         "with realized-vol rows) and hedge_pairs (its "
-                         "all-industry-pairs universe resolves from the "
-                         "composites + offsets); NARROWS the money-flow "
-                         "families (vwap / mfi / cmf / ad run the scope's "
-                         "codes whose money-flow rows carry their inputs)")
+                        "runs only, _common.code_scope); ignored for "
+                         "crowdedness (the codes with crowdedness rows), "
+                         "volatility (the codes with realized-vol rows) "
+                         "and hedge_pairs (its all-industry-pairs universe "
+                         "resolves from the composites + offsets); NARROWS "
+                         "the options families (option underlyings on the "
+                         "measured venues) and the money-flow families "
+                         "(vwap / mfi / cmf / ad run the scope's codes whose "
+                         "money-flow rows carry their inputs)")
     p.add_argument("--analyze", action="store_true",
                    help="run ANALYZE on the two tables after the writes")
     p.add_argument("--no-boost", action="store_true",
@@ -137,7 +202,24 @@ def _parse_args() -> argparse.Namespace:
                         "pairs) — no industry chunk, every wipe / rewrite "
                         "scoped to the debt pair codes; combines with "
                         "--force (purge + regenerate) or runs incremental")
-    return p.parse_args()
+    p.add_argument("--no-compounding", action="store_true",
+                   help="skip the COMPOUNDING pass (the post-family step "
+                        "that writes the co-fire twins, is_compounding "
+                        "TRUE — default ON; a family that ran in this "
+                        "invocation then stays without its twins until "
+                        "the next pass)")
+    p.add_argument("--compounding-only", action="store_true",
+                   help="run ONLY the compounding pass over the --codes "
+                        "scope — no family runs (the families' recorded "
+                        "rows are read as they are; the twins are "
+                        "re-measured and rewritten)")
+    # --archive (user-directed 2026-12-16): the hand-rolled parser
+    # declares + validates the flag itself (the DataAnalysis tasks get
+    # the same check centrally in DataPipeline.parse_argv).
+    add_archive_arg(p)
+    args = p.parse_args()
+    validate_archive_mode(args)
+    return args
 
 
 async def amain() -> None:
@@ -221,6 +303,10 @@ async def amain() -> None:
             # --codes value (_common.code_scope.CodeScope)
             codes = await scope.resolve(read_conn, args.sec_type)
         totals = {"rules": 0, "history": 0}
+        if args.compounding_only:
+            logger.info("[compounding-only] the family loop is skipped — "
+                        "the pass reads the families' recorded rows")
+            labels = []
         for label in labels:
             if label == "crowdedness":
                 # the crowdedness universe is DATA-DRIVEN (the codes
@@ -245,6 +331,23 @@ async def amain() -> None:
                 fam_codes = await resolve_volatility_universe(
                     read_conn, args.sec_type,
                 )
+            elif label in OPTIONS_FAMILIES:
+                # the options families' universe is DATA-DRIVEN (the
+                # option underlyings at the sec_type on the measured
+                # venues with a vol-index row — index: the CFFEX index
+                # options; etf: the SZSE ETF options; stock resolves
+                # empty and the families skip). The default --codes
+                # 'all' run takes that universe; a NAMED --codes scope
+                # (test / an explicit list) NARROWS it — a scoped run
+                # stays small (the seesaw precedent)
+                from analysis.analysis_signals.fetch import (
+                    resolve_options_universe,
+                )
+                fam_codes = await resolve_options_universe(
+                    read_conn, args.sec_type,
+                )
+                if not all_codes:
+                    fam_codes = [c for c in fam_codes if c in set(codes)]
             elif label in MONEY_FLOW_FAMILIES:
                 # the money-flow universe is the REQUESTED --codes scope
                 # intersected with the codes whose money-flow rows carry
@@ -309,11 +412,105 @@ async def amain() -> None:
             if not fam_codes:
                 logger.warning(f"[{label}] empty code scope — skip")
                 continue
+            # ---- the --archive plan (user-directed 2026-12-16) ---------
+            # Per scoped family: the family's source-of-record table vs
+            # analysis_signals.history_signals over the FULL history,
+            # scoped to the family's own codes (the engine's
+            # scope_values). The plan's (code, date) keys are the codes
+            # whose family compute is forced — defeating the per-family
+            # freshness skip ONLY for those codes (run_family's
+            # skip_freshness); codes outside the plan keep the gate's
+            # verdict, and a no-op plan skips the family outright.
+            # TARGET-GRAIN CAVEATS, stated: (1) the engine's generic
+            # target fetch cannot express the family's signal_type
+            # predicate and no rendered view may be added, so the target
+            # side is sec_type-scoped (the subquery fragment below) but
+            # not family-scoped — the recompute set is intersected with
+            # the family's OWN codes (the exemplar's scope_values
+            # pattern) and a key another family's event covers reads as
+            # present; (2) history_signals
+            # holds the replayed EPISODE FIRST DAYS, not every processed
+            # bar, so at (date, code) key grain the plan over-repairs
+            # toward every code with source data — the family compute is
+            # per-code full-history anyway (the normal upsert path
+            # re-emits those codes exactly), never a purge.
+            archive_codes: list[str] | None = None
+            if args.archive:
+                source_table = _FAMILY_ARCHIVE_SOURCE.get(label)
+                if source_table is None:
+                    logger.info(
+                        f"[{label}] [archive] no (date, code)-grained "
+                        f"source table — the plain freshness gate "
+                        f"governs this family")
+                else:
+                    from _common.archive_compare import (
+                        ArchiveComparison,
+                        DbSourceAdapter,
+                    )
+                    from _common.labels import SEC_TYPE_CODE
+                    src = source_table.format(sec_type=args.sec_type)
+                    # BOTH sides are scoped to the run's sec_type via
+                    # aliased subquery fragments (the pe/mov_ave_spread
+                    # wiring's trick): codes collide across sec_types
+                    # (000001 index vs stock), so an unscoped source
+                    # over-detects and an unscoped TARGET under-detects
+                    # — another sec_type's event row would mask this
+                    # sec_type's holes, and the missed hole would never
+                    # repair. The family signal_type predicate stays
+                    # inexpressible (stated caveat below).
+                    st_code = SEC_TYPE_CODE[args.sec_type]
+                    src_fragment = (
+                        f"(SELECT code, date FROM {src} "
+                        f"WHERE sec_type = {st_code}) src"
+                    )
+                    tgt_fragment = (
+                        f"(SELECT code, date FROM {HISTORY_TABLE} "
+                        f"WHERE sec_type = {st_code}) tgt"
+                    )
+                    logger.info(
+                        f"[{label}] [archive] comparing {src} vs "
+                        f"{HISTORY_TABLE} (sec_type={args.sec_type}) over "
+                        f"the FULL history...")
+                    comparison = ArchiveComparison(
+                        source=DbSourceAdapter(
+                            src_fragment, ("date", "code"),
+                            read_conn=read_conn),
+                        target_table=tgt_fragment,
+                        conn=conn,
+                        scope_values=fam_codes,
+                        logger=logger,
+                    )
+                    plan = await comparison.run()
+                    if plan.is_noop:
+                        logger.info(
+                            f"[{label}] -> archive plan is a no-op; "
+                            f"family skipped")
+                        continue
+                    plan_codes = set(comparison.missing_dates_by_scope())
+                    archive_codes = [c for c in fam_codes
+                                     if c in plan_codes]
+                    if not archive_codes:
+                        logger.info(
+                            f"[{label}] -> the archive plan's keys all "
+                            f"fall outside the family's own codes — "
+                            f"family skipped")
+                        continue
+                    logger.info(
+                        f"[{label}] -> archive plan: recomputing "
+                        f"{len(archive_codes)} of {len(fam_codes)} "
+                        f"code(s)")
             n_rules, n_hist = await run_family(
-                conn, label, args.sec_type, fam_codes, force=args.force,
+                conn, label, args.sec_type,
+                fam_codes if archive_codes is None else archive_codes,
+                force=args.force,
                 boost=False if args.no_boost else None,
                 no_action=not args.no_no_action,
                 debt_only=args.debt_only,
+                # skip_freshness: archive mode's plan found missing keys
+                # for these codes — the freshness gate must not re-skip
+                # them (user-directed 2026-12-16); only the plan's codes
+                # ride this bypass, a plain run keeps the gate
+                skip_freshness=archive_codes is not None,
                 # read_conn: the families' INPUT fetches (stats.* and the
                 # other pipelines' analysis.* value sources) ride the
                 # lag-gated read route; run_family's own-target reads and
@@ -322,6 +519,30 @@ async def amain() -> None:
             )
             totals["rules"] += n_rules
             totals["history"] += n_hist
+        # THE COMPOUNDING PASS (2026-12-15): the co-fire twins of the
+        # scope's plain trading cells — after every family has written
+        # its rows (a family's rule wipe removed its twins with its
+        # plain rows; the pass re-measures them from the recorded
+        # events). Skipped when the twins already reach the base
+        # horizon (a no-op incremental run), unless --force.
+        if not args.no_compounding:
+            from analysis.analysis_signals.compounding import (
+                run_compounding_pass,
+            )
+            # --archive (user-directed 2026-12-16): a family the plan
+            # ran wiped its rule scopes — the scope's co-fire twins
+            # (is_compounding TRUE) were wiped with it, so the pass's
+            # own freshness gate must NOT skip while any family ran
+            # (the pass is scope-grain — there is no per-code twin
+            # plan; its write stays the upsert path, never a purge).
+            compounding_force = (
+                args.force
+                or (args.archive and bool(totals["rules"])))
+            digest = await run_compounding_pass(
+                conn, read_conn, args.sec_type, codes,
+                force=compounding_force)
+            if digest is not None:
+                totals["rules"] += digest.n_twins
         analyze_tables = [RULES_TABLE, HISTORY_TABLE, PERF_TABLE]
         if args.analyze and (totals["rules"] or totals["history"]):
             await analyze_tables_async(conn, analyze_tables)

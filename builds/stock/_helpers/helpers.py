@@ -34,6 +34,7 @@ from builds._commons.column_maps import (
     DATE_INVALID_PATTERNS as _DATE_INVALID_PATTERNS,
 )
 from downloads._common import read_csv_gpu_safe
+from downloads._common.codes import classify_sec_type
 
 import logging
 logger = logging.getLogger(__name__)
@@ -317,6 +318,22 @@ def _read_one(path: str, code: str | None = None) -> pd.DataFrame | None:
     if "board" in src_cols:
         out["board"] = df["board"]
     out["code"] = out["code"].astype(str)
+    # Canonical-truth guard (2026-12-17): a source file can MIS-STAMP
+    # sec_type="stock" on an ETF-shaped code — the SSE per-code archive
+    # wrote 588xxx ETF kline as sec_type="stock" with an EMPTY board
+    # (the broadcast stamp overrides the classifier inside
+    # canonicalize_code_column), and those rows crashed the
+    # stock_identity upsert (NaN board → int2). The CODE SHAPE is the
+    # repo's one classifier (downloads._common.codes): a row whose own
+    # code is not a stock never enters the stock build, whatever the
+    # file's sec_type column claims.
+    if "exchange" in _safe_columns(out):
+        _shape_sec = classify_sec_type(
+            out["code"].str[:6], out["exchange"].astype(str))
+        if not bool((_shape_sec == "stock").all()):
+            out = out[_shape_sec == "stock"]
+            if out.empty:
+                return None
     out_cols = _safe_columns(out)
     for c in ("prev_close", "open", "high", "low", "close", "pct_change",
               "volume_wan", "amount_wan", "pe"):

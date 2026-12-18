@@ -7,8 +7,8 @@
   "freq": "once",
   "dependent_prev_task": [],
   "priority": 120,
-  "schedule": "one-time setup/backfill; no recurring schedule (re-run on demand)",
-  "notes": "One-time full-history (2020+) US equity index archive (SPX/IXIC/DJI via sina -> tencent -> eastmoney); daily updates run via downloads.macro.us_index.",
+  "schedule": "one-shot deep-history backfill [range.start, today - recent_years] (the static.download_range 'archive' row is the source of record, currently 2018-01-01 → today−1y); the nightly chain re-runs it each pass (the monitor.non_daily_progress ledger resumes past done chunks) until a normal exit satisfies the once window",
+  "notes": "US equity index deep-history archive seed (SPX/IXIC/DJI via sina -> tencent -> eastmoney, temps/us_index), the trend/archive split 2026-12-17 (formerly the daily's embedded --full mode): the daily downloads.macro.us_index keeps the trend tail (tencent_daily -> sina_quote -> sina_tail); one 'instrument' chunk per index — the present-data span probe stops an instrument whose archive CSV already covers the window at zero requests, the full-history sources serve start-to-today per request.",
   "source_ref": "scripts/orchestration/downloads_once.json",
-  "updated_at": "2026-12-13T03:29:19.238681+00:00"
+  "updated_at": "2026-12-17T00:00:00.000000+00:00"
 }

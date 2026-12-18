@@ -109,6 +109,9 @@ _FAMILY_CONFIG_PREFIXES: dict[str, tuple[str, ...]] = {
     "ad": ("AD_", "MONEY_FLOW_", "DIV_"),
     "seesaw": ("SS_",),
     "hedge_pairs": ("HP_", "PF_"),
+    # the options families share the OPTIONS_* universe vocabulary
+    "options_vix": ("OVIX_", "OPTIONS_"),
+    "options_wall": ("OW_", "OPTIONS_"),
 }
 
 # the fetch-layer vocabularies whose prefixes look family-local but are
@@ -224,6 +227,8 @@ _FAMILY_FETCH_MODULES: dict[str, tuple[str, ...]] = {
     "ad": ("_money_flow.py",),
     "seesaw": ("_seesaw.py",),
     "hedge_pairs": ("_hedge_pairs.py", "_hedge_pairs_debt.py"),
+    "options_vix": ("_options.py",),
+    "options_wall": ("_options.py",),
 }
 _SHARED_FETCH_FILES: tuple[Path, ...] = (
     _PKG_ROOT / "fetch" / "__init__.py",

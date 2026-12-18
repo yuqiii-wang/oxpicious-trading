@@ -20,7 +20,8 @@
 --     (pool_size crosses as its static.label_dim SMALLINT code)
     WITH cal AS (
       SELECT date, ROW_NUMBER() OVER (ORDER BY date) - 1 AS idx
-      FROM (SELECT DISTINCT date FROM stats.industry_basic_stats) s
+      FROM (SELECT DISTINCT date FROM stats.industry_basic_stats
+            WHERE aggregation_src = 3) s
     )
     SELECT
       t.industry_id,

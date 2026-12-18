@@ -211,6 +211,15 @@ def to_dt64(x, unit: str = "us", index=None):
     Returns:
         pd.Series (Series input) or np.ndarray (other inputs) of dtype
         datetime64[unit].
+
+    HAZARD (Series input, cudf.pandas): the returned Series is built
+    ``pd.Series(host_ndarray, index=x.index)`` — on a NON-DEFAULT index
+    the proxy ctor can mis-align and a ``frame[col] = <result>`` setitem
+    writes NaT over most rows (2026-12-17: builds.bond --archive lost
+    12/16 OMA dates). For frame-column assignment pass the ARRAY form
+    (``to_dt64(frame[col].to_numpy(), ...)`` — the ndarray setitem is
+    positional) or assign through :func:`epoch_col_to_dt64` at column
+    construction with a fresh index.
     """
     target = f"datetime64[{unit}]"
     if isinstance(x, pd.Series):

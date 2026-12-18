@@ -91,7 +91,13 @@ _RUN_FAILED = NON_DAILY_RUN_STATE_CODE["failed"]
 
 # what a chunk_key means (the task_state.chunk_kind vocabulary — open
 # TEXT like check_kind, so new units are additive, no label domain)
-ChunkKind = Literal["code", "month", "file", "source", "run"]
+ChunkKind = Literal[
+    "code", "month", "file", "source", "run",
+    # the 2026-12-15 trend/archive split's once archives: one calendar
+    # year of the archive window, one business day of it, one market
+    # instrument series
+    "year", "date", "instrument",
+]
 
 _ERROR_CAP = 500  # error text cap (a chunk row is a ledger, not a log)
 

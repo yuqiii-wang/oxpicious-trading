@@ -23,11 +23,22 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from _common.db_commons import chunked_purge_async
-from _common.sql_views import render_sql_view
+from _common.sql_views import SqlFragment, render_sql_view
+
+from analysis.analysis_signals.risks import config
 
 _VIEW_ROOT = "analysis/analysis_signals/risks/incremental/"
 
 TABLE = "analysis_signals.risk"
+
+#: The TREND risk type's (2, 2026-12-16) close table per sec_type — the
+#: base-stats table the missing-keys view's trend arm LEFT JOINs (a
+#: SQL FRAGMENT arg, never a parameter value). The other arms ignore it.
+_CLOSE_TABLE_BY_SEC_TYPE: dict[int, str] = {
+    0: "stats.etf_basic_stats",
+    1: "stats.index_basic_stats",
+    2: "stats.stock_basic_stats",
+}
 
 
 class RiskPlan(BaseModel):
@@ -84,7 +95,18 @@ async def missing_keys(conn, sec_type_code: int, type_code: int,
         _VIEW_ROOT + "risk_missing_keys",
         sec_type=sec_type_code, risk_type=type_code,
         risk_sub_type=sub_type_code, codes=list(codes),
-        source_window=source_window)
+        # the market-mean margin curve's storage code (the
+        # exchange_mean arm reads it; the other arms ignore the arg)
+        mean_code=config.MARGIN_MEAN_CODE,
+        source_window=source_window,
+        # the trend arm's per-scope close table (a fragment). EVERY
+        # render needs a real table — an empty fragment would break the
+        # whole union's PARSE even on scopes whose WHERE filters the
+        # arm out (industry / exchange never run the trend rule); the
+        # equity map covers them, the index table is the neutral default
+        close_table=SqlFragment(
+            _CLOSE_TABLE_BY_SEC_TYPE.get(sec_type_code,
+                                         "stats.index_basic_stats")))
     rows = await conn.fetch(rendered.sql, *rendered.params)
     return RiskPlan(keys=_keys_frame(rows))
 

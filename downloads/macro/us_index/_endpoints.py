@@ -45,6 +45,7 @@ import pandas as pd
 import requests
 
 from downloads._common import (
+    DEFAULT_START_DATE,
     AntiBotProxy,
     antibot_config_for,
     build_headers_with_referer,
@@ -55,7 +56,9 @@ INDEX_CODES: tuple[str, ...] = ("SPX", "IXIC", "DJI")
 # Uniform CSV schema the builds.us_macro pipeline reads.
 CSV_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
-DEFAULT_START_YEAR = 2020  # the repo-wide backfill horizon
+# The repo-wide backfill horizon (the static.download_range 'archive'
+# row's start; code fallback downloads._common.DEFAULT_START_DATE).
+DEFAULT_START_YEAR = date.fromisoformat(DEFAULT_START_DATE).year
 DEFAULT_DAILY_DAYS = 10    # tiny settled-bar tail for daily incremental
 
 

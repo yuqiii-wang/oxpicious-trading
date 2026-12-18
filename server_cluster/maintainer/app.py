@@ -29,6 +29,10 @@ from server_cluster.maintainer.cache_drop import build_cache_drop_router
 from server_cluster.maintainer.bring_up import FleetBringUpJob
 from server_cluster.maintainer.crypto_daily import CryptoDailyJob
 from server_cluster.maintainer.daily_check import DailyDataCheckJob
+from server_cluster.maintainer.halt import build_halt_router
+from server_cluster.maintainer.archive_repair import (
+    ArchiveRepairJob, ArchiveRepairPlanResponse,
+    ArchiveRepairStateResponse)
 from server_cluster.maintainer.jobs import (DbTableAuditArchiveJob,
                                             HostHealthArchiveJob,
                                             JobResult, LogCleanupJob,
@@ -147,6 +151,14 @@ class MaintenanceApp:
         # the pipeline's chain hold/fire time to stand down around the
         # nightly chain.
         self.proactive_queue = ProactiveQueueDriveJob(self.pipeline)
+        # The on-demand archive repair pass (2026-12-17, user-directed
+        # "by maintainer to send request with arg of archive option to
+        # trigger archive build and analysis calculation"): walks the
+        # tiers' builds./analysis. steps serially, each run with
+        # --archive through its owning area server, yielding between
+        # steps to the nightly chain. Shares the pipeline instance for
+        # the chain hold.
+        self.archive_repair = ArchiveRepairJob(self.pipeline)
         # The 03:30 housekeeping and the daily check ride the lightweight
         # lane; the chain and the backfill the orchestration lane; every
         # non-daily driver the non_daily lane (they never sit in front
@@ -159,7 +171,7 @@ class MaintenanceApp:
                            self.non_daily_backfill,
                            self.weekend_downloads, self.strategy_weekend,
                            self.news_weekend, self.crypto_daily,
-                           self.proactive_queue]
+                           self.proactive_queue, self.archive_repair]
         # Unified queue-driven scheduler (2026-12-08): non-blocking
         # ticker + one worker lane each (lightweight / orchestration /
         # non_daily / proactive). Handles both
@@ -264,7 +276,22 @@ class MaintenanceApp:
             "2026-12-08, the high-workload RECYCLE face (POST "
             "/processes/{service}/recycle: the monitor's WorkloadWatch "
             "asks a continuously-high process be killed, rested two "
-            "minutes and restarted).",
+            "minutes and restarted) — plus, since 2026-12-15, the "
+            "HALT face (POST /halt: pause the RUNNING orchestrated "
+            "tasks of a scope — all | downloads | non_downloads | a "
+            "dotted service prefix, typically non_downloads, the "
+            "computation-intensive stages — into the to-run queue; "
+            "the task engine holds the scope's due tasks meanwhile "
+            "and the queue pickup resumes them when the halt lifts) — "
+            "plus, since 2026-12-17, the ARCHIVE REPAIR pass (the "
+            "on-demand archive_repair job, never scheduled: POST "
+            "/jobs/archive_repair/run walks the orchestration tiers' "
+            "builds./analysis. steps serially, each run with --archive "
+            "— the full-history source-vs-DB repair of "
+            "_common.archive_compare — through its owning area server, "
+            "yielding between steps to the nightly chain; GET "
+            "/archive-repair/plan echoes the resolved plan, GET "
+            "/archive-repair/state the pass progress).",
             version="1.0.0",
         )
 
@@ -275,6 +302,10 @@ class MaintenanceApp:
             # is adopted first, never raced; an ABORTED pass re-drives
             # itself (AbortedPassRedrive, after its settle delay).
             self.pipeline.resume_if_incomplete()
+            # And an interrupted archive repair pass (the maintainer
+            # died mid-walk) resumes the same way — from its first
+            # non-terminal step; an ENDED record is the next POST's.
+            self.archive_repair.resume_if_incomplete()
             # Start the unified queue-driven scheduler (ticker + one
             # worker lane each: lightweight / orchestration / non_daily /
             # proactive): catches up past-due fires after settle AND
@@ -300,6 +331,14 @@ class MaintenanceApp:
         # memory use crosses the high watermark; this server runs the
         # root helper under the scoped sudo -n NOPASSWD entry.
         app.include_router(build_cache_drop_router())
+        # The HALT face (2026-12-15): POST /halt pauses a scope's
+        # running orchestrated tasks (all | downloads | non_downloads |
+        # a dotted service prefix) into the to-run queue — the hold
+        # registers on the shared registry first, the running children
+        # stop at their owning servers, and the task engine's pickup
+        # (the queue driver / the chain passes) brings them back when
+        # the halt lifts (POST /halt/resume, GET /halt).
+        app.include_router(build_halt_router(self.pipeline))
 
         @app.get("/health", response_model=MaintainerHealthResponse)
         async def health() -> MaintainerHealthResponse:
@@ -344,6 +383,21 @@ class MaintenanceApp:
                     self.pipeline,
                     TaskGraph.load(DAILY_CHAIN, NIGHTLY_CHAIN),
                     face=face).plan())
+
+        # THE ARCHIVE REPAIR faces (2026-12-17): the plan echo (the
+        # resolved step list — the dry-run view, nothing executed) and
+        # the live progress face of the on-demand archive-repair job.
+        # Both sync ``def`` on the threadpool like /jobs — the plan
+        # build reads the tier files per call.
+        @app.get("/archive-repair/plan",
+                 response_model=ArchiveRepairPlanResponse)
+        def archive_repair_plan() -> ArchiveRepairPlanResponse:
+            return self.archive_repair.plan_face()
+
+        @app.get("/archive-repair/state",
+                 response_model=ArchiveRepairStateResponse)
+        def archive_repair_state() -> ArchiveRepairStateResponse:
+            return self.archive_repair.state_face()
 
         # The stage data-completeness face (2026-12-09): the last
         # reading the stage gates' data phase / the daily check /

@@ -11,7 +11,7 @@
  *                             marks the regime flip; no slider of its own
  *                             (the page strips it, the broadcast carries it)
  *   buildSeesawYearOption     the calendar-year correlation (bars) with the
- *                             expanding since-first-row correlation (line)
+ *                             5y cap window's correlation (line)
  *                             — a static bar chart, outside the sync group
  *
  * Positive correlation = the see-saw (stocks up → yields up → bonds down);
@@ -42,7 +42,7 @@ import {
 export const SEESAW_CLOSE_SERIES = "Index close";
 export const SEESAW_YIELD_SERIES = "CGB yield";
 export const SEESAW_YEAR_SERIES = "Calendar-year corr";
-export const SEESAW_EXPANDING_SERIES = "Expanding corr";
+export const SEESAW_CAP_SERIES = "5y corr";
 
 const HEADLINE_TENOR = SEESAW_TENOR_SERIES[2];
 
@@ -225,7 +225,7 @@ export function buildSeesawRollingOption(
 }
 
 /** Chart 3 — each calendar year's correlation (the last year to date) as
- *  bars, the expanding since-first-row correlation as a line. */
+ *  bars, the 5y cap window's correlation as a line. */
 export function buildSeesawYearOption(
   rows: DebtStockBondSeesawRow[],
   tenor: DebtSeesawTenor,
@@ -243,10 +243,10 @@ export function buildSeesawYearOption(
   const labels = years.map((y) =>
     (y === finalYear && !lastDate.endsWith("-12-31") ? `${y} YTD` : y));
   const ytdCol = seesawCumulativeColumn("ytd_corr", tenor);
-  const expCol = seesawCumulativeColumn("exp_corr", tenor);
+  const capCol = seesawCumulativeColumn("cap", tenor);
   const yearVals = years.map((y) => lastOfYear.get(y)?.[ytdCol] ?? null);
-  const expVals = years.map((y) => lastOfYear.get(y)?.[expCol] ?? null);
-  const bound = corrBound([...yearVals, ...expVals]);
+  const capVals = years.map((y) => lastOfYear.get(y)?.[capCol] ?? null);
+  const bound = corrBound([...yearVals, ...capVals]);
 
   const bars: BarSeriesOption = {
     type: "bar",
@@ -264,7 +264,7 @@ export function buildSeesawYearOption(
       axisPointer: { type: "shadow" },
       valueFormatter: fmtCorr,
     }),
-    legend: { data: [SEESAW_YEAR_SERIES, SEESAW_EXPANDING_SERIES], right: 64 },
+    legend: { data: [SEESAW_YEAR_SERIES, SEESAW_CAP_SERIES], right: 64 },
     xAxis: {
       type: "category",
       data: labels,
@@ -284,8 +284,8 @@ export function buildSeesawYearOption(
       bars,
       {
         type: "line",
-        name: SEESAW_EXPANDING_SERIES,
-        data: expVals,
+        name: SEESAW_CAP_SERIES,
+        data: capVals,
         showSymbol: true,
         symbolSize: 6,
         connectNulls: true,

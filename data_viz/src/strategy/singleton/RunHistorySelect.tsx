@@ -22,20 +22,22 @@ import {
 } from "@mui/material";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { fmtDate } from "@/shared/datetime";
-import type { RunHistoryItem } from "@shared/types";
+import type { RunHistoryItem, StrategySecType } from "@shared/types";
 import {
   fmtKernel,
   isNeutralKernel,
   isParamsRecord,
   parseKernel,
-} from "./kernels";
+} from "@/shared/components/kernel-weights/kernels";
 
 /** Compact config signature from a run's stored params (different
  *  configs → different labels). The config_source block (stamped by the
  *  Python run) links the run to the algo_configs row it loaded —
  *  "trained 2026-11-15" vs "default". The kernel block reads
- *  "kernel neutral" for the equal blend, its face for a trained one. */
-function configLabel(params: Record<string, unknown>): string {
+ *  "kernel neutral" for the equal blend, its face for a trained one
+ *  (`secType` names the curve a v8–v10 kernel block left to the scope's
+ *  default). */
+function configLabel(params: Record<string, unknown>, secType?: string): string {
   const parts: string[] = [];
   const source = params.config_source as {
     is_default?: boolean;
@@ -50,7 +52,7 @@ function configLabel(params: Record<string, unknown>): string {
   const kernelRaw = params.kernel != null && isParamsRecord(params.kernel)
     ? params.kernel : null;
   if (kernelRaw) {
-    const kernel = parseKernel(kernelRaw);
+    const kernel = parseKernel(kernelRaw, secType);
     if (kernel) {
       const label = isNeutralKernel(kernel)
         ? "kernel neutral"
@@ -90,10 +92,13 @@ export interface RunHistorySelectProps {
   selectedSeqId: number | null;
   onSelect: (seqId: number | null) => void;
   disabled?: boolean;
+  /** The page's security type — names the default curve a run recorded
+   *  before every dim became a rule (v8–v10) leaves to the scope. */
+  secType?: StrategySecType;
 }
 
 export function RunHistorySelect(
-  { runs, selectedSeqId, onSelect, disabled }: RunHistorySelectProps,
+  { runs, selectedSeqId, onSelect, disabled, secType }: RunHistorySelectProps,
 ) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoAnchor, setInfoAnchor] = useState<HTMLElement | null>(null);
@@ -124,7 +129,7 @@ export function RunHistorySelect(
             primary={latest
               ? `Latest — #${latest.seq_no} · ${latest.start_date ? fmtDate(latest.start_date) : "?"} → ${latest.end_date ? fmtDate(latest.end_date) : "∞"}`
               : "Latest run"}
-            secondary={latest ? configLabel(latest.params) || "current run" : null}
+            secondary={latest ? configLabel(latest.params, secType) || "current run" : null}
           />
         </MenuItem>
         {runs.map((r) => (
@@ -138,7 +143,7 @@ export function RunHistorySelect(
                     && <Chip size="small" color="warning" label={r.status} />}
                 </Box>
               }
-              secondary={configLabel(r.params) || r.scenario || undefined}
+              secondary={configLabel(r.params, secType) || r.scenario || undefined}
             />
           </MenuItem>
         ))}

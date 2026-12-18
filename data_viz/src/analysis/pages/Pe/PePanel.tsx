@@ -337,11 +337,11 @@ export function PePanel({
   }, [code, secType]);
 
   // The per-security rebuild button — shown on whichever analysis card the
-  // active mode renders (it runs the whole pe_and_dividends module either
-  // way, refreshing both cards' data sources).
+  // active mode renders (it runs the weekly PE process — the pe stage of
+  // the 2026-12-17 process split — refreshing both cards' data sources).
   const rebuildButton = (
     <AnalysisRunButton
-      module="pe_and_dividends"
+      module="pe_and_dividends.pe"
       secType={secType}
       code={code}
       hasData={hasAnalysisData}
@@ -424,8 +424,8 @@ export function PePanel({
           <Alert severity="warning">
             No streak data for {code}. (Streaks are computed by the Python
             build script against the monthly percentile bands — run{" "}
-            <code>python -m analysis.pe_and_dividends</code> to build
-            analysis.pe_pct_streaks / analysis.dividends_pct_streaks.)
+            <code>python -m analysis.pe_and_dividends.pe</code> to build
+            analysis.pe_pct_streaks.)
           </Alert>
         )}
         {!streaksLoading && !streaksError && hasStreakData && (
